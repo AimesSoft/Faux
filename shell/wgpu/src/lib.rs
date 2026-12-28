@@ -2,6 +2,8 @@
 pub mod assets;
 pub mod channel;
 mod chunk;
+pub mod thumbnail;
+mod voxel_batch;
 mod commands;
 mod font8x8;
 pub mod host;

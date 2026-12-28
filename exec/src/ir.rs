@@ -253,6 +253,10 @@ pub enum Builtin {
     /// 文本和 Unicode 码点数组互换。
     TextCodes,
     TextFromCodes,
+    TextLength,
+    TextTake,
+    TextDrop,
+    TextContains,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

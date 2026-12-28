@@ -3,6 +3,9 @@
 
 use crate::{chunk, font8x8};
 mod clock;
+mod comparison;
+mod environment;
+mod surface_pass;
 mod effects;
 #[cfg(target_vendor = "apple")]
 mod glyphs;
@@ -12,7 +15,7 @@ mod shader;
 mod view;
 mod world;
 use crate::protocol::{
-    BoxCmd, Draw2DCmd, FrameCommands, LabelAt, MeshUploadCmd, Rect2DCmd, RoundCmd, Text2DCmd, WireframeBoxCmd,
+    BoxCmd, Draw2DCmd, FrameCommands, Projection, LabelAt, MeshUploadCmd, Rect2DCmd, RoundCmd, Text2DCmd, WireframeBoxCmd,
 };
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -56,6 +59,19 @@ fn vs_main(v: VertexIn) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_tex, base_sampler, in.uv);
     let pixel = fwidth(in.uv.x);
+    // shape.w=-2 为像素字形，使用一物理像素宽的覆盖率过渡，保留圆角与普通贴图原有的采样。
+    let src = in.uv * vec2f(textureDimensions(base_tex));
+    let span = clamp(fwidth(src), vec2f(.0001), vec2f(1.));
+    if in.shape.w < -1.5 {
+        let origin = vec2i(floor(src - .5));
+    let coverage = clamp((fract(src - .5) - .5) / span + .5, vec2f(0.), vec2f(1.));
+    let top = mix(textureLoad(base_tex, origin, 0).a,
+                  textureLoad(base_tex, origin + vec2i(1,0), 0).a, coverage.x);
+    let bottom = mix(textureLoad(base_tex, origin + vec2i(0,1), 0).a,
+                     textureLoad(base_tex, origin + vec2i(1,1), 0).a, coverage.x);
+    let alpha = mix(top, bottom, coverage.y);
+    return vec4f(in.color.rgb, in.color.a * alpha * (1. + .13 * (1. - alpha)));
+    }
     if in.shape.w >= 0. {
         // 圆角矩形的 uv 是离中心的逻辑像素数，羽化跨在边缘两侧，至少一个物理像素。
         let q = abs(in.uv) - in.shape.xy + in.shape.z;
@@ -122,6 +138,7 @@ struct Vertex3D {
     normal: [f32; 3],
     uv: [f32; 2],
     color: [f32; 4],
+    face_id: u32,
 }
 
 const BOX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -187,6 +204,7 @@ impl TranslucentFace {
     }
 }
 
+#[derive(Clone)]
 struct GpuStaticMesh {
     rev: i32,
     bounds: chunk::Bounds,
@@ -199,7 +217,43 @@ struct BakedBoxes {
     translucent_faces: Vec<TranslucentFace>,
 }
 
+#[derive(Default)]
+struct BatchStream {
+    vertices: Option<wgpu::Buffer>,
+    bytes: Vec<u8>,
+    draws: Vec<(i32, std::ops::Range<u32>)>,
+}
+impl BatchStream {
+    fn upload<V: bytemuck::Pod>(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,
+                                label:&str,batches:Vec<(i32,Vec<V>)>) {
+        self.bytes.clear();
+        self.draws.clear();
+        let mut cursor=0;
+        for (slot,verts) in batches {
+            if verts.is_empty(){continue;}
+            let end=cursor+verts.len() as u32;
+            self.draws.push((slot,cursor..end));
+            self.bytes.extend_from_slice(bytemuck::cast_slice(&verts));
+            cursor=end;
+        }
+        let required=self.bytes.len() as u64;
+        if required==0{return;}
+        if self.vertices.as_ref().is_none_or(|b|b.size()<required) {
+            self.vertices=Some(device.create_buffer(&wgpu::BufferDescriptor{
+                label:Some(label),
+                size:required.next_power_of_two().min(device.limits().max_buffer_size),
+                usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation:false,
+            }));
+        }
+        queue.write_buffer(self.vertices.as_ref().unwrap(),0,&self.bytes);
+    }
+}
+
 pub struct GpuRenderer {
+    surface_pass: Option<surface_pass::SurfacePass>,
+    comparison: Option<comparison::ReferenceScene>,
+    dynamic_ui: BatchStream,
     #[cfg(target_vendor = "apple")]
     glyphs: glyphs::Atlas,
     labels: labels::Labels,
@@ -375,7 +429,7 @@ impl GpuRenderer {
 
         let post_passthrough = Self::compile_post_pipeline(
             &device,
-            &post_bgl,
+            &[&post_bgl],
             target_format,
             "passthrough",
             SHADER_POST_PASSTHROUGH,
@@ -453,11 +507,15 @@ impl GpuRenderer {
             visible_chunks: 0,
             upload_ms: 0.,
             clock: None,
+            surface_pass: None,
+            comparison: None,
+            dynamic_ui: BatchStream::default(),
         }
     }
 
     /// 清空已烘焙的常驻静态 3D 网格缓存与程序画风（会话重开或读档时调用，避免同版本号命中旧世界网格）。
     pub fn clear_mesh_cache(&mut self) {
+        self.comparison = None;
         self.chunks.clear();
         self.cached_meshes.clear();
         self.world.clear();
@@ -502,7 +560,7 @@ impl GpuRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: scene_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -581,7 +639,7 @@ impl GpuRenderer {
 
     fn compile_post_pipeline(
         device: &wgpu::Device,
-        post_bgl: &wgpu::BindGroupLayout,
+        post_bgl: &[&wgpu::BindGroupLayout],
         target_format: wgpu::TextureFormat,
         label: &str,
         wgsl: &str,
@@ -590,7 +648,7 @@ impl GpuRenderer {
         let module = shader::compile(device, label, wgsl);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_post_layout"),
-            bind_group_layouts: &[post_bgl],
+            bind_group_layouts: post_bgl,
             push_constant_ranges: &[],
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -637,9 +695,13 @@ impl GpuRenderer {
             {
                 continue;
             }
-            match asset_path(asset_root, &tex.path)
-                .and_then(|path| image::open(path).map_err(|err| err.to_string()))
-            {
+            let inline = tex.path.starts_with(crate::thumbnail::PREFIX);
+            let image = if inline {
+                crate::thumbnail::decode(&tex.path)
+            } else {
+                asset_path(asset_root, &tex.path).and_then(|path| image::open(path).map_err(|err| err.to_string()))
+            };
+            match image {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let (w, h) = rgba.dimensions();
@@ -652,7 +714,7 @@ impl GpuRenderer {
                     self.loaded_paths.insert(tex.slot, (tex.path.clone(), tex.smooth));
                 }
                 Err(err) => {
-                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, tex.path);
+                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, if inline { "内嵌图片" } else { &tex.path });
                 }
             }
         }
@@ -668,7 +730,7 @@ impl GpuRenderer {
                 if !already_ok && !already_failed {
                     match Self::compile_post_pipeline(
                         &self.device,
-                        &self.post_bgl,
+                        &[&self.post_bgl],
                         self.target_format,
                         &post.name,
                         &post.wgsl,
@@ -838,8 +900,30 @@ impl GpuRenderer {
         self.upload_static_meshes(&frame.mesh_uploads);
         self.upload_ms = start.elapsed().as_secs_f64() * 1000.;
 
-        self.look.sync(&self.device, &self.layouts, frame);
-        let scene = self.prepare_scene(frame);
+        let reveal = self.comparison_layer(target_view, frame, asset_root);
+        self.draw_layers(target_view, frame, asset_root, None, reveal);
+    }
+
+    fn draw_layers(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path,
+                   capture: Option<&wgpu::Texture>, reveal: f32) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("faux_frame_encoder"),
+        });
+        if frame.environment.is_some() {
+            let mut pass = self.surface_pass.take().filter(|p| p.fits(self))
+                .unwrap_or_else(|| surface_pass::SurfacePass::new(self));
+            pass.draw(self, &mut encoder, frame, asset_root);
+            self.surface_pass = Some(pass);
+        } else {
+            self.look.sync(&self.device, &self.layouts, frame);
+            let scene = self.prepare_scene(frame);
+            self.draw_scene(&mut encoder, frame, &scene);
+        }
+        if let Some(dst) = capture {
+            encoder.copy_texture_to_texture(self.scene_tex.as_image_copy(), dst.as_image_copy(), dst.size());
+            self.queue.submit(Some(encoder.finish()));
+            return;
+        }
 
         // 按真实提交顺序合批 2D 矩形与文本（相邻同贴图槽位自动合批，避免底层文字穿透盖在后提交遮罩之上）
         #[cfg(target_vendor = "apple")]
@@ -848,7 +932,7 @@ impl GpuRenderer {
                 .insert(glyphs::SLOT, self.glyphs.upload(self, &rgba));
         }
         let labels = self.lay_labels(frame);
-        let cpu_2d_batches = build_batches(
+        let mut cpu_2d_batches = build_batches(
             frame,
             self.logical_width,
             self.logical_height,
@@ -856,32 +940,17 @@ impl GpuRenderer {
             #[cfg(target_vendor = "apple")]
             Some(&self.glyphs),
         );
-        let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::with_capacity(cpu_2d_batches.len());
-        for (slot, verts) in cpu_2d_batches {
-            let label = if slot == BUILTIN_FONT_SLOT {
-                "faux_batch_2d_text"
-            } else {
-                "faux_batch_2d"
-            };
-            let buf = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(&verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            gpu_2d.push((slot, buf, verts.len() as u32));
+        if reveal>0.0 {
+            let mut verts=Vec::with_capacity(6);
+            let rect=Rect2DCmd{x:0.,y:0.,w:self.logical_width*reveal,h:self.logical_height,
+                color:[1.;4],tex:comparison::SLOT,uv:[0.,0.,reveal,1.]};
+            emit_rect_2d(&mut verts,&rect,self.logical_width,self.logical_height);
+            if !verts.is_empty(){cpu_2d_batches.insert(0,(comparison::SLOT,verts));}
         }
+        self.dynamic_ui.upload(&self.device,&self.queue,"faux_hud",cpu_2d_batches);
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("faux_frame_encoder"),
-            });
-
-        self.draw_scene(&mut encoder, frame, &scene);
-        // 界面以原生分辨率绘制，避开曝光和泛光。
-        if !gpu_2d.is_empty() {
+        // Pass 2: 2D HUD 叠加到 scene_view
+        if let Some(buf)=&self.dynamic_ui.vertices && !self.dynamic_ui.draws.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_2d"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -894,11 +963,14 @@ impl GpuRenderer {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline_2d);
-            for (slot, buf, count) in &gpu_2d {
-                let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                pass.set_bind_group(0, bg, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..*count, 0..1);
+            pass.set_vertex_buffer(0,buf.slice(..));
+            for (slot,range) in &self.dynamic_ui.draws {
+                let bg=if *slot==comparison::SLOT {
+                    let Some(layer)=self.comparison.as_ref().and_then(|c|c.layer.as_ref()) else{continue};
+                    &layer.binding
+                }else{self.textures.get(slot).unwrap_or_else(||&self.textures[&-1])};
+                pass.set_bind_group(0,bg,&[]);
+                pass.draw(range.clone(),0..1);
             }
         }
 
@@ -947,8 +1019,11 @@ impl GpuRenderer {
         (tex, view)
     }
 
-    /// 将离屏渲染目标纹理回读并保存为 PNG。
-    pub fn readback_texture_to_png(&self, tex: &wgpu::Texture, out_path: &Path) -> Result<(), String> {
+    fn rgba_pixels(&self, tex: &wgpu::Texture) -> Result<Vec<u8>, String> {
+        use wgpu::TextureFormat::*;
+        if !matches!(tex.format(), Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb) {
+            return Err("照片暂不支持此交换链格式".into());
+        }
         let bytes_per_pixel = 4u32;
         let unpadded_bpr = self.width * bytes_per_pixel;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1001,7 +1076,21 @@ impl GpuRenderer {
         }
         drop(mapped);
         readback.unmap();
+        if matches!(tex.format(), Bgra8Unorm | Bgra8UnormSrgb) {
+            for px in pixels.chunks_exact_mut(4) { px.swap(0,2); }
+        }
+        Ok(pixels)
+    }
 
+    pub fn thumbnail(&self, tex: &wgpu::Texture, size: (u32,u32)) -> Result<String, String> {
+        crate::thumbnail::encode(&self.rgba_pixels(tex)?, self.width, self.height, size)
+    }
+
+    pub fn photo_frame(&self,tex:&wgpu::Texture)->Result<(Vec<u8>,u32,u32),String>{
+        Ok((self.rgba_pixels(tex)?,self.width,self.height))
+    }
+    pub fn readback_texture_to_png(&self, tex: &wgpu::Texture, out_path: &Path) -> Result<(), String> {
+        let pixels = self.rgba_pixels(tex)?;
         if let Some(parent) = out_path.parent() && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -1053,7 +1142,7 @@ fn shrink(image: image::RgbaImage) -> Vec<Vec<u8>> {
 
 /// 模组给的贴图路径只能指到资源根目录之内：须是相对路径、不含 `..`，
 /// 并且规范化（解开符号链接）之后仍在根目录下。
-pub(crate) fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+pub fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     for part in Path::new(path).components() {
         match part {
             Component::Normal(_) | Component::CurDir => {}
@@ -1147,7 +1236,7 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
             if (b.face_mask & (1 << idx)) == 0 {
                 continue;
             }
-            let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
+            let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color, face_id: (slot as u32).min(8191) | ((idx as u32) << 13) };
             out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
         }
         return out;
@@ -1179,7 +1268,7 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
             let r = rot.rotate(p);
             [r[0] + cx, r[1] + cy, r[2] + cz]
         });
-        let mk = |i: usize| Vertex3D { pos: world_corners[i], normal, uv: uvs[i], color: b.color };
+        let mk = |i: usize| Vertex3D { pos: world_corners[i], normal, uv: uvs[i], color: b.color, face_id: (slot as u32).min(8191) | ((idx as u32) << 13) };
         out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
     }
     out
@@ -1327,6 +1416,12 @@ fn build_batches(
         for item in &frame.draw_2d {
             match item {
                 Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh),
+                Draw2DCmd::Glyph(r) => {
+                    push_rect_2d_batch(&mut batches, r, vw, vh);
+                    if let Some((_, vertices)) = batches.last_mut() {
+                        for v in vertices.iter_mut().rev().take(6) { v.shape[3] = -2.; }
+                    }
+                }
                 Draw2DCmd::Text(t) => text(&mut batches, t),
                 Draw2DCmd::Round(r) => {
                     if batches.last().is_none_or(|(slot, _)| *slot != -1) {
@@ -1418,6 +1513,10 @@ fn emit_text_2d(out: &mut Vec<Vertex2D>, cmd: &Text2DCmd, vw: f32, vh: f32) {
     }
 }
 
+fn mat4_identity() -> [[f32; 4]; 4] {
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+}
+
 fn mat4_mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let mut r = [[0.0; 4]; 4];
     for col in 0..4 {
@@ -1436,6 +1535,18 @@ fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 
         [0.0, f, 0.0, 0.0],
         [0.0, 0.0, far * nf, -1.0],
         [0.0, 0.0, far * near * nf, 0.0],
+    ]
+}
+
+fn mat4_orthographic(height: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
+    let sy = 2.0 / height.max(0.001);
+    let nf = 1.0 / (near - far);
+    // 右手视空间看向 -Z，wgpu 的近远裁剪深度分别为 0 和 1。
+    [
+        [sy / aspect, 0.0, 0.0, 0.0],
+        [0.0, sy, 0.0, 0.0],
+        [0.0, 0.0, nf, 0.0],
+        [0.0, 0.0, near * nf, 1.0],
     ]
 }
 
@@ -1464,6 +1575,19 @@ fn mat4_look_fps(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn orthographic_keeps_screen_scale_and_maps_wgpu_depth() {
+        let m = mat4_orthographic(8.0, 1.5, 0.1, 200.0);
+        for (z, expected_depth) in [(-0.1, 0.0), (-200.0, 1.0)] {
+            let point = [6.0, -4.0, z, 1.0];
+            let clip: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[c][r] * point[c]).sum());
+            for (got, want) in clip.into_iter().zip([1.0, -1.0, expected_depth, 1.0]) {
+                assert!((got - want).abs() < 1e-6, "{clip:?}");
+            }
+        }
+        assert!(mat4_orthographic(0.0, 1.5, 0.1, 200.0)[1][1].is_finite());
+    }
 
     #[test]
     fn box_face_mask_emits_only_selected_faces() {

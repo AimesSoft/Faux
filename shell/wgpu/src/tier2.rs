@@ -7,9 +7,10 @@
 //! - 封装 `Tier2Session`，统一管理 `Vm` 与 `Native`（支持无模组整程序 AOT 与有模组本体缓存 AOT + 模组 VM 混合执行）。
 
 use crate::host::{FaultBanner, SourceEntry};
+
 use crate::protocol::{
     BoxCmd, CameraCmd, FrameCommands, HostInput, LightCmd, MeshUploadCmd, PostShaderCmd,
-    Rect2DCmd, RenderCacheState, Text2DCmd, TextureLoadCmd, WireframeBoxCmd,
+    Projection, Rect2DCmd, RenderCacheState, Text2DCmd, TextureLoadCmd, WireframeBoxCmd,
 };
 use faux::SourceFile;
 use faux_exec::{
@@ -35,6 +36,15 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+fn upgrade_legacy_resources(items: &mut [faux_vm::save::SavedResource]) {
+    for item in items {
+        if let faux_vm::save::EncodedValue::Record { name, .. } = &mut item.value
+            && *name == item.name {
+            *name = crate::host::legacy_record_type(name);
+        }
+    }
+}
 
 /// 每帧充裕的执行预算与模组燃料，避免复杂体素场景（如 9,216 格世界生成与千级方块渲染）触发小预算限流。
 pub const TIER2_BUDGET: u64 = 500_000_000;
@@ -310,12 +320,19 @@ fn pack_variant_payload(
     Ok(JsonValue::Object(outer))
 }
 
-/// 将 9 种强类型 `HostInput` 精确编码为第二档 `faux_exec::reference::Event`（校验 `Layout::Sum` 与 Q32.32 `fix` 编码）。
+/// 将强类型 `HostInput` 精确编码为第二档 `faux_exec::reference::Event`（校验 `Layout::Sum` 与 Q32.32 `fix` 编码）。
 pub fn encode_tier2_input(meta: &Tier2Meta, input: &HostInput) -> Result<Event, String> {
     if let HostInput::Channel(ev) = input {
         return Ok(Event { layout: "std.channel::ChannelEvent".into(), value: ev.json()? });
     }
-    let (layout_name, cases) = find_input_event_layout(meta)?;
+    let (layout_name, cases) = if matches!(input, HostInput::Service(..)) {
+        let Some((name, Layout::Sum(cases))) = meta.layouts.get_key_value("wgpu.input::ServiceEvent") else {
+            return Err("当前程序未声明 wgpu.input::ServiceEvent 布局".into());
+        };
+        (name.as_str(), cases)
+    } else {
+        find_input_event_layout(meta)?
+    };
     let (variant, fields) = match input {
         HostInput::Channel(_) => unreachable!(),
         HostInput::Key(code, down) => ("Key", vec![json!(code), json!(down)]),
@@ -329,6 +346,7 @@ pub fn encode_tier2_input(meta: &Tier2Meta, input: &HostInput) -> Result<Event, 
         ),
         HostInput::MouseButton(button, down) => ("MouseButton", vec![json!(button), json!(down)]),
         HostInput::Wheel(delta) => ("Wheel", vec![json!(delta)]),
+        HostInput::Service(channel, payload, code) => ("Service", vec![json!(channel), json!(payload), json!(code)]),
         HostInput::Text(text) => ("Text", vec![json!(text)]),
         HostInput::Touch(id, phase, x, y) => (
             "Touch",
@@ -407,6 +425,7 @@ pub fn parse_host_input_json(raw: &str) -> Result<HostInput, String> {
             need_bool(down, "1")?,
         )),
         ("Wheel", [delta]) => Ok(HostInput::Wheel(need_i32(delta, "0")?)),
+        ("Service", [channel, body, code]) => Ok(HostInput::Service(need_str(channel, "0")?, need_str(body, "1")?, need_i32(code, "2")?)),
         ("Text", [text]) => Ok(HostInput::Text(need_str(text, "0")?)),
         ("Touch", [id, phase, x, y]) => Ok(HostInput::Touch(
             need_i32(id, "0")?,
@@ -571,7 +590,15 @@ pub fn collect_frame_from_host_requests(
                     eye: [rt_as_f32(ex), rt_as_f32(ey), rt_as_f32(ez)],
                     yaw: rt_as_f32(yaw),
                     pitch: rt_as_f32(pitch),
-                    fov_deg: rt_as_f32(fov).clamp(20.0, 130.0),
+                    projection: Projection::Perspective { fov_deg: rt_as_f32(fov).clamp(20.0, 130.0) },
+                };
+            }
+            ("wgpu.gfx::camera_orthographic", [ex, ey, ez, yaw, pitch, height]) => {
+                cmd.camera = CameraCmd {
+                    eye: [rt_as_f32(ex), rt_as_f32(ey), rt_as_f32(ez)],
+                    yaw: rt_as_f32(yaw),
+                    pitch: rt_as_f32(pitch),
+                    projection: Projection::Orthographic { height: rt_as_f32(height) },
                 };
             }
             ("wgpu.gfx::light", [dx, dy, dz, intensity, ambient]) => {
@@ -619,6 +646,9 @@ pub fn collect_frame_from_host_requests(
                 if let Some(mesh) = recording_mesh.take() {
                     cmd.mesh_uploads.push(mesh);
                 }
+            }
+            ("wgpu.gfx::voxel_batch", args) if recording_mesh.is_none() => {
+                let _ = crate::voxel_batch::enqueue(args, &mut cmd.mesh_uploads);
             }
             ("wgpu.gfx::draw_mesh", [id]) => {
                 cmd.push_mesh(rt_as_i32(id));
@@ -747,6 +777,26 @@ pub fn collect_frame_from_host_requests(
                     color: rt_as_color(color, lanes),
                     scale: rt_as_f32(scale),
                 });
+            }
+            ("wgpu.gfx::bitmap_text", [x, y, txt, color, tex, height, width, lines, align]) => {
+                cmd.bitmap_text([rt_as_f32(x), rt_as_f32(y)], &rt_as_text(txt), rt_as_color(color, lanes), rt_as_i32(tex),
+                                rt_as_f32(height), rt_as_f32(width), rt_as_i32(lines), rt_as_i32(align));
+            }
+            ("wgpu.gfx::environment_texture", [slot]) => cmd.environment_texture = rt_as_i32(slot),
+            ("wgpu.gfx::environment_data", [n,x,y,z,w]) => {
+                if let Some(row)=cmd.environment_data.get_mut(rt_as_i32(n) as usize){*row=[x,y,z,w].map(rt_as_f32);}
+            }
+            ("wgpu.gfx::directional_shadow", [x,y,z,yaw,pitch,span]) => {
+                cmd.shadow_view=Some([x,y,z,yaw,pitch,span].map(rt_as_f32));
+            }
+            ("wgpu.gfx::environment", [path, plane, a, b, c, d, e, f, g, h]) => {
+                cmd.environment = Some(crate::protocol::EnvironmentCmd {
+                    path: rt_as_text(path), plane: rt_as_f32(plane),
+                    values: [a,b,c,d,e,f,g,h].map(rt_as_f32),
+                });
+            }
+            ("wgpu.gfx::signal", [name, body, code]) => {
+                cmd.signals.push((rt_as_text(name), rt_as_text(body), rt_as_i32(code)));
             }
             ("wgpu.gfx::set_post_shader", [name, wgsl]) => {
                 let src = rt_as_text(wgsl);
@@ -1310,8 +1360,39 @@ impl Tier2Session {
         }
     }
 
-    /// 从存档槽名或存档文件路径原子恢复第二档会话，成功后自动清空渲染缓存并立刻刷新一次表现域 `present`。
-    pub fn load_save(&mut self, slot_or_path: &str) -> Result<Tier2LoadReport, String> {
+    pub(crate) fn bookmark(&self)->Result<Vec<u8>,String>{
+        let data=match &self.runtime {
+            Tier2Runtime::Vm(vm)=>vm.sim.export_save()?,
+            Tier2Runtime::Native(n)=>n.session.export_save()?,
+        };
+        serde_json::to_vec(&data).map_err(|e|e.to_string())
+    }
+    pub(crate) fn rewind(&mut self,bytes:&[u8],additions:&[Vec<faux_vm::save::SavedResource>],pinned:&[String])->Result<(),String>{
+        let mut save:faux_vm::save::SaveData=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+        upgrade_legacy_resources(&mut save.resources);
+        crate::host::extend_snapshot(&mut save.resources,additions,|r|&r.name);
+        if !pinned.is_empty(){
+            crate::host::merge_present(&mut save.resources,self.initial_resources()?,pinned,|r|&r.name);
+        }
+        match &mut self.runtime {
+            Tier2Runtime::Vm(vm)=>vm.sim.import_save(&save)?,
+            Tier2Runtime::Native(n)=>n.session.import_save(&save)?,
+        };
+        self.last_fault=None;
+        self.last_view_errors.clear();
+        self.render_cache.lock().unwrap_or_else(|e|e.into_inner()).clear();
+        Ok(())
+    }
+    pub fn initial_resources(&self) -> Result<Vec<faux_vm::save::SavedResource>, String> {
+        Ok(match &self.runtime {
+            Tier2Runtime::Vm(vm) => vm.sim.export_save()?.resources,
+            Tier2Runtime::Native(n) => n.session.export_save()?.resources,
+        })
+    }
+
+    /// 从存档槽名或存档文件路径原子恢复第二档会话，成功后清空渲染缓存并立即刷新表现域。
+    pub fn load_with_defaults(&mut self, slot_or_path: &str,
+        additions: &[Vec<faux_vm::save::SavedResource>]) -> Result<Tier2LoadReport, String> {
         let target_path = Path::new(slot_or_path);
         let is_slot_name = self.save_dir().is_some()
             && !target_path.is_file()
@@ -1319,22 +1400,17 @@ impl Tier2Session {
             && !slot_or_path.contains('\\')
             && !slot_or_path.ends_with(TIER2_SAVE_FILE_EXTENSION)
             && !slot_or_path.starts_with('.');
-        let report = match &mut self.runtime {
-            Tier2Runtime::Vm(vm) => {
-                if is_slot_name {
-                    vm.sim.load_slot_from_disk(slot_or_path)?
-                } else {
-                    vm.sim.load_save_file(target_path)?
-                }
-            }
-            Tier2Runtime::Native(native) => {
-                if is_slot_name {
-                    native.session.load_slot_from_disk(slot_or_path)?
-                } else {
-                    native.session.load_save_file(target_path)?
-                }
-            }
+        let path = if is_slot_name {
+            faux_vm::save::resolve_save_path(self.save_dir().unwrap(), slot_or_path)?
+        } else { target_path.to_owned() };
+        let mut save = faux_vm::save::read_save_file(&path)?;
+        upgrade_legacy_resources(&mut save.resources);
+        let changed = crate::host::extend_snapshot(&mut save.resources, additions, |r| &r.name);
+        let mut report = match &mut self.runtime {
+            Tier2Runtime::Vm(vm) => vm.sim.import_save(&save)?,
+            Tier2Runtime::Native(native) => native.session.import_save(&save)?,
         };
+        if changed { report.warnings.push("已按清单补齐旧存档中的新增资源".into()); }
 
         // 读档成功后立刻清空贴图/静态网格缓存并刷新表现域，保持与一档读档后画面立即可见一致。
         self.render_cache
@@ -1674,7 +1750,7 @@ mod tests {
         assert_arr3_close(left.camera.eye, right.camera.eye, &format!("{tag}.cam.eye"));
         assert_f32_close(left.camera.yaw, right.camera.yaw, &format!("{tag}.cam.yaw"));
         assert_f32_close(left.camera.pitch, right.camera.pitch, &format!("{tag}.cam.pitch"));
-        assert_f32_close(left.camera.fov_deg, right.camera.fov_deg, &format!("{tag}.cam.fov"));
+        assert_eq!(left.camera.projection, right.camera.projection, "{tag}.cam.projection");
         assert_arr3_close(left.light.dir, right.light.dir, &format!("{tag}.light.dir"));
         assert_f32_close(left.light.intensity, right.light.intensity, &format!("{tag}.light.int"));
         assert_f32_close(left.light.ambient, right.light.ambient, &format!("{tag}.light.amb"));
@@ -1714,10 +1790,12 @@ mod tests {
         assert_eq!(left.wireframes.len(), right.wireframes.len(), "{tag}.wireframes.len");
         assert_eq!(left.rects_2d.len(), right.rects_2d.len(), "{tag}.rects_2d.len");
         assert_eq!(left.texts_2d.len(), right.texts_2d.len(), "{tag}.texts_2d.len");
+        assert_eq!(left.environment_texture, right.environment_texture, "{tag}.environment_texture");
         assert_eq!(left.draw_2d.len(), right.draw_2d.len(), "{tag}.draw_2d.len");
         for (i, (a, b)) in left.draw_2d.iter().zip(&right.draw_2d).enumerate() {
             match (a, b) {
-                (Draw2DCmd::Rect(ra), Draw2DCmd::Rect(rb)) => {
+                (Draw2DCmd::Rect(ra), Draw2DCmd::Rect(rb))
+                | (Draw2DCmd::Glyph(ra), Draw2DCmd::Glyph(rb)) => {
                     assert_f32_close(ra.x, rb.x, &format!("{tag}.rect[{i}].x"));
                     assert_f32_close(ra.y, rb.y, &format!("{tag}.rect[{i}].y"));
                     assert_f32_close(ra.w, rb.w, &format!("{tag}.rect[{i}].w"));
@@ -1930,6 +2008,37 @@ system draw in render {
     }
 
     #[test]
+    fn orthographic_camera_matches_across_interp_vm_and_native() {
+        let mut sources = base_api_entries();
+        sources.push(SourceEntry {
+            path: "game/camera.fx".into(),
+            is_mod: false,
+            text: r#"
+module demo.scene : view
+use std.game.*
+use wgpu.gfx.*
+
+system scene in render {
+    camera(0.0, 0.0, 0.0, 0.0, 0.0)
+    camera_orthographic(4.0, 5.0, 6.0, 0.75, -0.5, 8.0)
+}
+"#.into(),
+        });
+        let cache = unique_aot_cache("ortho");
+        for backend in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
+            let mut host = SessionHost::start_with_backend(
+                sources.clone(), None, backend, Some(cache.clone()),
+            ).expect("start camera test");
+            assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Advanced { .. }));
+            let cam = host.collect_frame().camera;
+            assert_eq!(cam.eye, [4.0, 5.0, 6.0]);
+            assert_eq!((cam.yaw, cam.pitch), (0.75, -0.5));
+            assert_eq!(cam.projection, Projection::Orthographic { height: 8.0 });
+        }
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    #[test]
     fn voxel_example_frame_commands_match_across_interp_vm_and_native() {
         let mut base_sources = base_api_entries();
         base_sources.push(SourceEntry {
@@ -2016,7 +2125,7 @@ system draw in render {
     }
 
     #[test]
-    fn encode_tier2_input_all_nine_variants_and_json_parser() {
+    fn encode_tier2_input_all_variants_and_json_parser() {
         let sim = r#"
 module demo.t2_input : sim; use std.game.*
 use wgpu.input.*
@@ -2037,11 +2146,19 @@ struct StateState {
     dt: fix
     vw: i32
     vh: i32
+    service: Text
 }; var state: StateState = default
 
 phase input
 
 system handle in input {
+    for reply in inputs::<ServiceEvent>() {
+        match reply {
+            ServiceEvent.Service(channel, body, code) => {
+                state.service = channel + "/" + body + "/" + format(code)
+            }
+        }
+    }
     for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
@@ -2086,6 +2203,7 @@ system handle in input {
     print("touch=" + format(state.touch_id) + ":" + format(state.touch_phase) + ":" + format(state.tx, 2) + "," + format(state.ty, 3))
     print("dt=" + format(state.dt, 2))
     print("text=" + state.text)
+    print("service=" + state.service)
 }
 "#;
         let mut sources = base_api_entries();
@@ -2109,7 +2227,8 @@ system handle in input {
         assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
         assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Tick(f64::NEG_INFINITY)).is_err());
 
-        // 验证 CLI JSON 解析覆盖 9 种变体
+        // 验证 CLI JSON 解析覆盖 10 种变体
+        assert_eq!(parse_host_input_json(r#"{"Service":["slot","信箱",7]}"#).unwrap(), HostInput::Service("slot".into(), "信箱".into(), 7));
         assert_eq!(parse_host_input_json(r#"{"Key":["KeyA",true]}"#).unwrap(), HostInput::Key("KeyA".into(), true));
         assert_eq!(parse_host_input_json(r#"{"PointerDelta":[-0.25,0.5]}"#).unwrap(), HostInput::PointerDelta(-0.25, 0.5));
         assert_eq!(parse_host_input_json(r#"{"PointerPos":[123.5,456.25]}"#).unwrap(), HostInput::PointerPos(123.5, 456.25));
@@ -2131,6 +2250,7 @@ system handle in input {
             HostInput::Touch(7, 2, 320.75, 180.125),
             HostInput::Tick(0.05),
             HostInput::Resize(1280, 720),
+            HostInput::Service("slot".into(), "信箱".into(), 7),
         ];
 
         let cache_dir = unique_aot_cache("inputs");
@@ -2142,6 +2262,7 @@ system handle in input {
             "touch=7:2:320.75,180.125".to_string(),
             "dt=0.05".to_string(),
             format!("text={tricky_text}"),
+            "service=slot/信箱/7".to_string(),
         ];
         for backend in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
             let mut host = SessionHost::start_with_backend(
@@ -2157,6 +2278,48 @@ system handle in input {
             assert_eq!(new_output, expected_lines, "{backend} 输出与期望不一致");
         }
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn unicode_resource_and_component_queries_share_one_frame() {
+        let mut sources = base_api_entries();
+        sources.push(SourceEntry {
+            path: "test/query_text.fx".into(),
+            is_mod: false,
+            text: r#"
+module check.letters : sim
+use std.game.*
+struct Label { text: Text }
+impl Component for Label {}
+struct Log { entries:[Text] }
+var log:Log=default
+phase update
+fn setup() { spawn(Label { text: "海🌊猫" }) }
+fn count() -> i32 {
+    var n=0
+    for (_, other) in query1::<Label>() { n+=text_len(other.text) }
+    n
+}
+system scan in update {
+    for (_, l) in query1::<Label>() {
+        let word = l.text
+        log.entries.push(text_take(word,2)+"/"+text_drop(word,2)+"/"+format(count()))
+        print(log.entries[0])
+        print(text_take(word,-3)+"["+text_drop(word,-3)+"]"+text_drop(word,100))
+        print(format(text_contains(word,"🌊猫"))+"/"+format(text_contains(word,""))+"/"+format(text_contains(word,"海猫")))
+    }
+}
+"#.into()
+        });
+        let dir = unique_aot_cache("unicode-query");
+        for backend in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
+            let mut host = SessionHost::start_with_backend(sources.clone(), Some("check.letters.setup".into()), backend, Some(dir.clone())).unwrap();
+            let StepOutcome::Advanced { new_output, .. } = host.step_host_inputs(&[]) else {
+                panic!("{backend} step failed")
+            };
+            assert_eq!(new_output, ["海🌊/猫/3", "[海🌊猫]", "true/true/false"], "{backend}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

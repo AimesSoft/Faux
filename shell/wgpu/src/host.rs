@@ -68,7 +68,74 @@ enum SessionBackend {
     Tier2(Tier2Session),
 }
 
-/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主（统一封装一档解释器与二档 VM / Native AOT / AOT 预编译制品包）。
+// 以发行顺序记录成组的新增资源。缺失的只能是完整的尾部版本。
+// 初值来自进程启动时的全新世界，不从其它档位、草稿或模组复制。
+#[derive(Default)]
+struct SaveAdditions {
+    names: Vec<Vec<String>>,
+    interp: Vec<Vec<faux::save::SavedResource>>,
+    tier2: Vec<Vec<faux_vm::save::SavedResource>>,
+}
+
+fn capture_groups<T: Clone>(
+    names: &[Vec<String>], initial: &[T], key: impl Fn(&T) -> &str,
+) -> Result<Vec<Vec<T>>, String> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut groups = Vec::new();
+    for version in names {
+        if version.is_empty() { return Err("新增资源组不能为空".into()); }
+        let mut values = Vec::with_capacity(version.len());
+        for name in version {
+            if !name.contains('.') || !used.insert(name) {
+                return Err("存档新增资源必须使用不重复的全名".into());
+            }
+            let Some(value) = initial.iter().find(|v| key(v) == name) else {
+                return Err(format!("存档迁移引用了不存在的资源 {name}"));
+            };
+            values.push(value.clone());
+        }
+        groups.push(values);
+    }
+    Ok(groups)
+}
+
+impl SaveAdditions {
+    fn capture(runtime: &SessionBackend, names: &[Vec<String>]) -> Result<Self, String> {
+        if names.is_empty() {return Ok(Self::default());}
+        let mut out = Self { names: names.to_vec(), ..Self::default() };
+        match runtime {
+            SessionBackend::Interp(s) => {
+                out.interp = capture_groups(names, &s.export_save()?.resources, |r| &r.name)?;
+            }
+            SessionBackend::Tier2(t) => {
+                out.tier2 = capture_groups(names, &t.initial_resources()?, |r| &r.name)?;
+            }
+        }
+        Ok(out)
+    }
+    fn refresh(&self, inner: &SessionBackend) -> Result<Self, String> {
+        Self::capture(inner, &self.names)
+    }
+}
+
+pub(crate) fn extend_snapshot<T: Clone>(
+    values: &mut Vec<T>, additions: &[Vec<T>], name: impl Fn(&T) -> &str,
+) -> bool {
+    let mut missing = None;
+    for (i, stage) in additions.iter().enumerate() {
+        let count = stage.iter().filter(|item| values.iter().any(|old| name(old)==name(item))).count();
+        if count == 0 {missing.get_or_insert(i);}
+        else if count != stage.len() || missing.is_some() {
+            // 部分缺失或跳过中间版本，交给原来的严格加载校验，绝不推测和修改。
+            return false;
+        }
+    }
+    let Some(begin) = missing else {return false;};
+    for stage in &additions[begin..] {values.extend_from_slice(stage);}
+    true
+}
+
+/// 与窗口和 GPU 解耦的运行时会话。解释器、VM 和 Native 使用相同的迁移规则。
 pub struct SessionHost {
     sources: Vec<SourceEntry>,
     setup_call: Option<String>,
@@ -77,6 +144,8 @@ pub struct SessionHost {
     bundle_dir: Option<PathBuf>,
     disabled_mods: Vec<String>,
     save_dir: Option<PathBuf>,
+    additions: SaveAdditions,
+    pinned: Vec<String>,
     render_cache: Arc<Mutex<RenderCacheState>>,
     packs: crate::assets::Packs,
     port: Option<crate::channel::Port>,
@@ -85,6 +154,33 @@ pub struct SessionHost {
     printed_output: usize,
     printed_log: usize,
     fault_banner: Option<FaultBanner>,
+}
+
+/// 旧版 resource 的根记录与变量同名。迁移到 struct + var 时只改该根记录的名字，
+/// 保留完整模块限定、字段和嵌套记录，类型及字段检查仍由相应后端执行。
+pub fn legacy_record_type(name: &str) -> String {
+    let (prefix, local) = name.rsplit_once('.').map_or(("", name), |(_, local)| (&name[..name.len()-local.len()], local));
+    let mut chars = local.chars();
+    let first = chars.next().map_or_else(String::new, |c| c.to_uppercase().to_string());
+    format!("{prefix}{first}{}State", chars.as_str())
+}
+
+pub fn upgrade_legacy_resources(items: &mut [faux::save::SavedResource]) {
+    for item in items {
+        if let faux::save::EncodedValue::Record { name, .. } = &mut item.value
+            && *name == item.name {
+            *name = legacy_record_type(name);
+        }
+    }
+}
+
+pub(crate) fn merge_present<T>(values:&mut [T],current:Vec<T>,pinned:&[String],name:impl Fn(&T)->&str) {
+    for resource in current {
+        let key=name(&resource);
+        if pinned.iter().any(|s|s==key) && let Some(old)=values.iter_mut().find(|r|name(r)==key) {
+            *old=resource;
+        }
+    }
 }
 
 impl SessionHost {
@@ -132,6 +228,8 @@ impl SessionHost {
             bundle_dir: None,
             disabled_mods,
             save_dir,
+            additions: SaveAdditions::default(),
+            pinned: Vec::new(),
             render_cache,
             packs,
             port: None,
@@ -185,6 +283,8 @@ impl SessionHost {
             bundle_dir: Some(bundle_dir),
             disabled_mods: Vec::new(),
             save_dir,
+            additions: SaveAdditions::default(),
+            pinned: Vec::new(),
             render_cache,
             packs,
             port: None,
@@ -238,6 +338,14 @@ impl SessionHost {
         match &self.inner {
             SessionBackend::Interp(session) => session.frame(),
             SessionBackend::Tier2(tier2) => tier2.frame(),
+        }
+    }
+
+    /// 读取第二档会话当前资源的副本。解释器后端可直接从 session() 只读访问。
+    pub fn vm_resources(&self) -> Result<Option<Vec<faux_vm::save::SavedResource>>,String> {
+        match &self.inner {
+            SessionBackend::Interp(_) => Ok(None),
+            SessionBackend::Tier2(t) => t.initial_resources().map(Some),
         }
     }
 
@@ -304,6 +412,48 @@ impl SessionHost {
         self.save_dir.as_deref()
     }
 
+    pub fn save_additions(&mut self, names: &[Vec<String>]) -> Result<(), String> {
+        self.additions = SaveAdditions::capture(&self.inner, names)?;
+        Ok(())
+    }
+
+    /// Only for local history. Opening another save always restores every resource.
+    pub fn pin_to_present(&mut self, key: &str) {
+        if self.pinned.len() < 32 && key.len() <= 160 && !key.is_empty()
+            && !self.pinned.iter().any(|s|s == key) {
+            self.pinned.push(key.to_owned());
+        }
+    }
+    pub fn bookmark(&self)->Result<Vec<u8>,String>{
+        match &self.inner{
+            SessionBackend::Interp(s)=>serde_json::to_vec(&s.export_save()?).map_err(|e|e.to_string()),
+            SessionBackend::Tier2(t)=>t.bookmark(),
+        }
+    }
+    pub fn rewind(&mut self,data:&[u8])->Result<(),String>{
+        match &mut self.inner{
+            SessionBackend::Interp(s)=>{
+                let mut snap:faux::save::SaveData=serde_json::from_slice(data).map_err(|e|e.to_string())?;
+                upgrade_legacy_resources(&mut snap.resources);
+                extend_snapshot(&mut snap.resources, &self.additions.interp, |r| &r.name);
+                if !self.pinned.is_empty() {
+                    merge_present(&mut snap.resources,s.export_save()?.resources,&self.pinned,|r|&r.name);
+                }
+                s.import_save(&snap)?;
+                self.printed_output=s.output.len();
+                self.printed_log=s.log.len();
+            }
+            SessionBackend::Tier2(t)=>{
+                t.rewind(data,&self.additions.tier2,&self.pinned)?;
+                self.printed_output=t.output().len();
+                self.printed_log=t.log().len();
+            }
+        }
+        self.render_cache.lock().unwrap_or_else(|e|e.into_inner()).clear();
+        self.fault_banner=None;
+        Ok(())
+    }
+
     pub fn save_slot(&self, slot: &str) -> Result<PathBuf, String> {
         match &self.inner {
             SessionBackend::Interp(session) => session.save_slot_to_disk(slot),
@@ -323,11 +473,14 @@ impl SessionHost {
                     && !slot_or_path.contains('\\')
                     && !slot_or_path.ends_with(SAVE_FILE_EXTENSION)
                     && !slot_or_path.starts_with('.');
-                let report = if is_slot_name {
-                    session.load_slot_from_disk(slot_or_path)?
-                } else {
-                    session.load_save_file(target_path)?
-                };
+                let path = if is_slot_name {
+                    faux::save::resolve_save_path(self.save_dir.as_deref().unwrap(), slot_or_path)?
+                } else { target_path.to_owned() };
+                let mut save = faux::save::read_save_file(&path)?;
+                upgrade_legacy_resources(&mut save.resources);
+                let changed = extend_snapshot(&mut save.resources, &self.additions.interp, |r| &r.name);
+                let mut report = session.import_save(&save)?;
+                if changed { report.warnings.push("已按清单补齐旧存档中的新增资源".into()); }
                 self.render_cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -339,7 +492,7 @@ impl SessionHost {
                 Ok(report)
             }
             SessionBackend::Tier2(tier2) => {
-                let report = tier2.load_save(slot_or_path)?;
+                let report = tier2.load_with_defaults(slot_or_path, &self.additions.tier2)?;
                 self.render_cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -480,7 +633,7 @@ impl SessionHost {
                     }
                 }
                 for raw in raw_json_inputs {
-                    let ev = if let Ok(input @ HostInput::Channel(_)) = parse_host_input_json(raw) {
+                    let ev = if let Ok(input @ (HostInput::Channel(_) | HostInput::Service(..))) = parse_host_input_json(raw) {
                         protocol::encode_input(session, &input)
                     } else { session.input("InputEvent", raw) }
                         .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
@@ -592,6 +745,7 @@ impl SessionHost {
         )
         .map_err(|err| format!("停用模组 `{mod_path}` 后重建会话失败：{err}"))?;
 
+        self.additions = self.additions.refresh(&new_inner)?;
         self.disabled_mods = next_disabled;
         self.render_cache = new_cache;
         self.sound_pending.set(false);
@@ -626,6 +780,7 @@ impl SessionHost {
                 Arc::clone(&new_cache),
             )?
         };
+        self.additions = self.additions.refresh(&new_inner)?;
         self.render_cache = new_cache;
         self.sound_pending.set(false);
         self.inner = new_inner;
@@ -1408,6 +1563,62 @@ system emit in update {
             host.find_disableable_mod_path_for(false, "mods/actual_path.fx", "demo.fallback_mod"),
             None
         );
+    }
+
+    #[test]
+    fn additions_require_a_whole_group_and_never_copy_a_different_slots_world() {
+        let root = std::env::temp_dir().join(format!("faux-added-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src = |fields: &str, setup: &str| {
+            let mut entries = std_entries();
+            entries.push(SourceEntry {
+                path: "demo/add.fx".into(), is_mod: false,
+                text: format!("module demo.add : sim; use std.game.*\nstruct WalletState {{ gold:i32 }}; var wallet: WalletState = default\n{fields}\nphase update\nfn setup() {{wallet.gold=36\n{setup}}}\n"),
+            });
+            entries
+        };
+        let mut old = SessionHost::start(src("", ""), Some("demo.add.setup".into())).unwrap();
+        old.set_save_dir(Some(root.clone()));
+        old.save_slot("early").unwrap();
+        let extra = "struct BenchState { count:i32 }; var bench: BenchState = default\nstruct UsedState { count:i32 }; var used: UsedState = default";
+        let mut full = SessionHost::start(src(extra, "bench.count=21"), Some("demo.add.setup".into())).unwrap();
+        full.set_save_dir(Some(root.clone()));
+        full.save_slot("later").unwrap();
+        let mut partial = SessionHost::start(src("struct BenchState {count:i32}; var bench: BenchState = default", ""), Some("demo.add.setup".into())).unwrap();
+        partial.set_save_dir(Some(root.clone()));
+        partial.save_slot("broken").unwrap();
+        let additions: [String; 2] = ["demo.add.bench".into(), "demo.add.used".into()];
+        for backend in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
+            let mut host = SessionHost::start_with_backend(
+                src(extra, "bench.count=4"), Some("demo.add.setup".into()), backend, None,
+            ).unwrap();
+            host.set_save_dir(Some(root.clone()));
+            assert!(host.load_save("early").is_err());
+            assert!(host.save_additions(&[vec!["demo.add.bad".into()]]).is_err());
+            assert!(host.save_additions(&[vec![additions[0].clone()], vec![additions[0].clone()]]).is_err());
+            host.save_additions(&[additions.to_vec()]).unwrap();
+            let expected = host.save_slot("initial").unwrap();
+            assert!(host.load_save("later").unwrap().warnings.is_empty());
+            assert!(host.load_save("broken").is_err());
+            assert!(!host.load_save("early").unwrap().warnings.is_empty());
+            let saved = host.save_slot("restored").unwrap();
+            let snapshot = |path: &Path| {
+                let data = faux::save::read_save_file(path).unwrap();
+                data.resources.into_iter().map(|r| (r.name, r.value)).collect::<std::collections::BTreeMap<_, _>>()
+            };
+            assert_eq!(snapshot(&expected), snapshot(&saved));
+            host.save_additions(&[vec![additions[0].clone()],vec![additions[1].clone()]]).unwrap();
+            assert!(!host.load_save("broken").unwrap().warnings.is_empty());
+            host.rewind(&partial.bookmark().unwrap()).unwrap();
+            let from_partial=host.save_slot("partial").unwrap();
+            assert_ne!(snapshot(&expected), snapshot(&from_partial));
+            host.rewind(&old.bookmark().unwrap()).unwrap();
+            let from_early=host.save_slot("previous").unwrap();
+            assert_eq!(snapshot(&expected), snapshot(&from_early));
+            host.save_additions(&[vec![additions[1].clone()],vec![additions[0].clone()]]).unwrap();
+            assert!(host.load_save("broken").is_err());
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

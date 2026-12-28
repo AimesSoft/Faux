@@ -1312,7 +1312,7 @@ struct HostedEntry {
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; 37],
+    host_ops: [Cell<u64>; rt::REGION_TEXT_CONTAINS as usize + 1],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1761,7 +1761,7 @@ impl HostedFrame<'_> {
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
             let args = unsafe { &*data.cast::<Operands>() };
             // 与 `faux_runtime` 的只读操作号一致；其余操作都可能搬动嵌套数组的页。
-            if !matches!(operation, 17..=20 | 26 | 28 | 29 | 32) { unsafe { (*session.heap).version += 1 }; }
+            if !rt::region_v2_reads_only(operation) { unsafe { (*session.heap).version += 1 }; }
             if matches!(operation, INTERPRET | INTERPRET_PLACES) {
                 let mut texts = TextPool { session, dynamic: dynamic_texts };
                 let target = &session.interpreted[args.index];
@@ -2029,6 +2029,26 @@ impl HostedFrame<'_> {
                     17 => {
                         let eq = u64::from(texts.get(args.key) == texts.get(args.value));
                         unsafe { args.output.write(eq) };
+                    }
+                    rt::REGION_TEXT_LEN => {
+                        let len = texts.get(args.key).chars().count() as u64;
+                        unsafe { args.output.write(len) };
+                    }
+                    rt::REGION_TEXT_TAKE => {
+                        let n = (args.value as i32).max(0) as usize;
+                        let shortened = texts.get(args.key).chars().take(n).collect::<String>();
+                        let handle = texts.intern(shortened);
+                        unsafe { args.output.write(handle) };
+                    }
+                    rt::REGION_TEXT_DROP => {
+                        let n = (args.value as i32).max(0) as usize;
+                        let shortened = texts.get(args.key).chars().skip(n).collect::<String>();
+                        let handle = texts.intern(shortened);
+                        unsafe { args.output.write(handle) };
+                    }
+                    rt::REGION_TEXT_CONTAINS => {
+                        let found = texts.get(args.key).contains(texts.get(args.value));
+                        unsafe { args.output.write(u64::from(found)) };
                     }
                     18 => {
                         let left = texts.get(args.key);
@@ -2724,6 +2744,23 @@ impl Context<'_> {
                                 faux_exec::builtin::from_codes(&input)
                             };
                             self.value(self.codec.to_value(ty(dst), &output))
+                        }
+                        TextLength | TextTake | TextDrop | TextContains => {
+                            let rt::Value::Text(text) = self.raw(ty(src), left) else { unreachable!() };
+                            match kind {
+                                TextLength => text.chars().count() as u64,
+                                TextTake => self.value(rt::Value::Text(
+                                    text.chars().take((right as i32).max(0) as usize).collect()
+                                )),
+                                TextDrop => self.value(rt::Value::Text(
+                                    text.chars().skip((right as i32).max(0) as usize).collect()
+                                )),
+                                TextContains => {
+                                    let rt::Value::Text(part) = self.raw(ty(&args[1]), right) else { unreachable!() };
+                                    u64::from(text.contains(part.as_str()))
+                                }
+                                _ => unreachable!(),
+                            }
                         }
                         TextConcat => {
                             let rt::Value::Text(mut prefix) = self.raw(ty(src), left) else {

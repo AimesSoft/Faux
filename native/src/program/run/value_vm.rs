@@ -227,6 +227,10 @@ fn value_op(op: &Op) -> bool {
                 | ValueBuiltin::SinTurns
                 | ValueBuiltin::CosTurns
                 | ValueBuiltin::Format
+                | ValueBuiltin::TextLength
+                | ValueBuiltin::TextTake
+                | ValueBuiltin::TextDrop
+                | ValueBuiltin::TextContains
                 | ValueBuiltin::TextConcat
                 | ValueBuiltin::ArrayLength
                 | ValueBuiltin::MapLength

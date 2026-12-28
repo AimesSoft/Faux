@@ -18,6 +18,14 @@ extern fn sin_turns(turns: fix) -> fix
 extern fn cos_turns(turns: fix) -> fix
 
 extern fn format<T>(value: T, digits: i32 = 0) -> Text
+/// 以 Unicode 标量值计数；不会将中文或四字节字符拆成字节。
+extern fn text_len(text: Text) -> i32
+/// 返回至多 count 个标量值组成的前缀，负数按零处理。
+extern fn text_take(text: Text, count: i32) -> Text
+/// 跳过开头至多 count 个 Unicode 标量值，负数按零处理。
+extern fn text_drop(text: Text, count: i32) -> Text
+/// 匹配连续子串，区分大小写。空串总是命中。
+extern fn text_contains(text: Text, part: Text) -> bool
 extern fn print(line: Text)
 
 extern fn Array.len<T>(self: ref [T]) -> i32

@@ -1027,6 +1027,14 @@ impl Machine {
             ("std.core.floor", [Value::Fix(x)]) => Value::Fix(x & !0xffff_ffff),
             ("std.core.sin_turns", [Value::Fix(turns)]) => Value::Fix(sin_turns(*turns)),
             ("std.core.cos_turns", [Value::Fix(turns)]) => Value::Fix(sin_turns(turns.wrapping_add(1 << 30))),
+            ("std.core.text_len", [Value::Text(s)]) => Value::Int(s.chars().count() as i128),
+            ("std.core.text_take", [Value::Text(s), Value::Int(n)]) => {
+                Value::Text(s.chars().take((*n).max(0) as usize).collect())
+            }
+            ("std.core.text_drop", [Value::Text(s), Value::Int(n)]) => {
+                Value::Text(s.chars().skip((*n).max(0) as usize).collect())
+            }
+            ("std.core.text_contains", [Value::Text(s), Value::Text(p)]) => Value::Bool(s.contains(p.as_str())),
             ("std.core.format", [value, Value::Int(digits)]) => Value::Text(format_value(value, *digits as usize)),
             ("std.core.Array.len", [Value::Array(_, items)]) => Value::Int(items.len() as i128),
             ("std.core.Array.first", [Value::Array(_, items)]) => Value::Optional(Tag::default(), items.first().map(|(_, value)| Box::new(value.clone()))),

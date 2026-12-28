@@ -506,6 +506,20 @@ impl Code {
                             int(*digits)?;
                             text()?
                         }
+                        (TextLength, [src]) => {
+                            kind(*src, Layout::Text)?;
+                            value("i32")
+                        }
+                        (TextTake | TextDrop, [src, count]) => {
+                            kind(*src, Layout::Text)?;
+                            int(*count)?;
+                            text()?
+                        }
+                        (TextContains, [src, part]) => {
+                            kind(*src, Layout::Text)?;
+                            kind(*part, Layout::Text)?;
+                            value("bool")
+                        }
                         (TextConcat, [left, right]) => {
                             kind(*left, Layout::Text)?;
                             kind(*right, Layout::Text)?;

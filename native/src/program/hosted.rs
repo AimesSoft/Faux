@@ -1,4 +1,5 @@
 use faux_exec::{abi::{Layout, QueryAccess, Ty}, ir::{Builtin as Intrinsic, Op, PlaceProjection, Program, Site, Step}, number::{Number, NumericOp, Overflow}};
+use faux_runtime::{REGION_TEXT_LEN, REGION_TEXT_TAKE, REGION_TEXT_DROP, REGION_TEXT_CONTAINS};
 use faux_runtime::{Kind, RegionArrayV2, RegionEntryV2, RegionFieldV2, RegionSumV2, RuntimeIds};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
@@ -1879,6 +1880,17 @@ impl<'a> Emitter<'a> {
                             writeln!(body, "uint64_t {lower} = ({src_key} > {low_key} ? {src}[0] : {low}[0]);").unwrap();
                             let lower_key = order_key(num, &lower);
                             Some(format!("({lower_key} > {high_key} ? {high}[0] : {lower})"))
+                        }
+                        (Intrinsic::TextLength, [src]) => {
+                            let (src, out) = (val(&slots, src)?, val(&slots, dst)?);
+                            writeln!(body, "N6_HOST({REGION_TEXT_LEN}, 0, 0, 0, {src}[0], 0, {out}, {site}, {ordinal});").unwrap();
+                            None
+                        }
+                        (operation @ (Intrinsic::TextTake | Intrinsic::TextDrop | Intrinsic::TextContains), [left, right]) => {
+                            let tag = match operation { Intrinsic::TextTake => REGION_TEXT_TAKE, Intrinsic::TextDrop => REGION_TEXT_DROP, _ => REGION_TEXT_CONTAINS };
+                            let (left, right, out) = (val(&slots, left)?, val(&slots, right)?, val(&slots, dst)?);
+                            writeln!(body, "N6_HOST({tag}, 0, 0, 0, {left}[0], {right}[0], {out}, {site}, {ordinal});").unwrap();
+                            None
                         }
                         (Intrinsic::TextConcat, [left, right]) => {
                             let (left, right, dst_words) = (val(&slots, left)?, val(&slots, right)?, val(&slots, dst)?);

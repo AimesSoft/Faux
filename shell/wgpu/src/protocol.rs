@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// 外壳侧收集的强类型输入事件，与 `wgpu.input.InputEvent` 的 9 个变体一一对应。
+/// 外壳侧收集的强类型输入事件，分发给 InputEvent 或 ServiceEvent。
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostInput {
     Key(String, bool),
@@ -20,6 +20,7 @@ pub enum HostInput {
     Tick(f64),
     Resize(i32, i32),
     Channel(crate::channel::ChannelEvent),
+    Service(String, String, i32),
 }
 
 /// 过滤键盘或 IME 输入中的控制字符；若结果为空则返回 `None`。
@@ -68,6 +69,9 @@ pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, Strin
         HostInput::Wheel(delta) => {
             enum_variant("Wheel", vec![Json::Number(delta.to_string())])
         }
+        HostInput::Service(channel, payload, code) => enum_variant("Service", vec![
+            Json::Text(channel.clone()), Json::Text(payload.clone()), Json::Number(code.to_string())
+        ]),
         HostInput::Text(text) => enum_variant("Text", vec![Json::Text(text.clone())]),
         HostInput::Touch(id, phase, x, y) => enum_variant(
             "Touch",
@@ -83,7 +87,8 @@ pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, Strin
             enum_variant("Resize", vec![Json::Number(w.to_string()), Json::Number(h.to_string())])
         }
     };
-    session.input_json("InputEvent", &json)
+    let event = if matches!(input, HostInput::Service(..)) { "ServiceEvent" } else { "InputEvent" };
+    session.input_json(event, &json)
 }
 
 /// 到这个编号为止的贴图槽位归外壳自己用。
@@ -228,17 +233,28 @@ fn native_mesh_cached(args: &[Value]) -> Option<Value> {
     Some(Value::Bool(cached))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    Perspective { fov_deg: f32 },
+    Orthographic { height: f32 },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CameraCmd {
     pub eye: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
-    pub fov_deg: f32,
+    pub projection: Projection,
 }
 
 impl Default for CameraCmd {
     fn default() -> Self {
-        Self { eye: [0.0, 4.0, 10.0], yaw: 0.0, pitch: -0.25, fov_deg: 70.0 }
+        Self {
+            eye: [0.0, 4.0, 10.0],
+            yaw: 0.0,
+            pitch: -0.25,
+            projection: Projection::Perspective { fov_deg: 70.0 },
+        }
     }
 }
 
@@ -300,6 +316,7 @@ pub struct Text2DCmd {
 #[derive(Clone, Debug)]
 pub enum Draw2DCmd {
     Rect(Rect2DCmd),
+    Glyph(Rect2DCmd),
     Text(Text2DCmd),
     Round(RoundCmd),
     Label(LabelCmd),
@@ -367,6 +384,13 @@ pub struct TextureLoadCmd {
 }
 
 #[derive(Clone, Debug)]
+pub struct EnvironmentCmd {
+    pub path: String,
+    pub plane: f32,
+    pub values: [f32; 8],
+}
+
+#[derive(Clone, Debug)]
 pub struct PostShaderCmd {
     pub name: String,
     pub wgsl: String,
@@ -378,6 +402,10 @@ pub struct MeshUploadCmd {
     pub rev: i32,
     pub boxes: Vec<BoxCmd>,
 }
+
+// 192 rows can hold a whole 48×48 8-bit shoreline. Leave space beyond
+// the first 256 rows for transient weather and small local simulations.
+pub const ENVIRONMENT_SLOTS: usize = 288;
 
 #[derive(Clone, Debug)]
 pub struct FrameCommands {
@@ -418,6 +446,11 @@ pub struct FrameCommands {
     /// 这一帧提交的画风；没有提交就沿用上一次的。
     pub look: Option<LookCmd>,
     pub look_params: Vec<(usize, [f32; 4])>,
+    pub environment: Option<EnvironmentCmd>,
+    pub environment_texture: i32,
+    pub shadow_view: Option<[f32;6]>,
+    pub environment_data: [[f32;4];ENVIRONMENT_SLOTS],
+    pub signals: Vec<(String, String, i32)>,
 }
 
 impl Default for FrameCommands {
@@ -455,8 +488,100 @@ impl Default for FrameCommands {
             mirror: None,
             look: None,
             look_params: Vec::new(),
+            environment: None,
+            environment_texture: -1,
+            shadow_view: None,
+            environment_data: [[0.;4];ENVIRONMENT_SLOTS],
+            signals: Vec::new(),
         }
     }
+}
+
+// 位图文字的栅格单位为半角。行末不拆开地块坐标、数字、小数点与紧随的单位，
+// 也不把中文前括号或句末标点单独留在边缘。超宽单词退回逐字断行。
+fn cells(ch: char) -> usize {
+    if ch.is_ascii() { 1 } else { 2 }
+}
+
+fn can_wrap(line: &[char], after: char) -> bool {
+    let Some(&prev) = line.last() else { return true };
+    if "，。：！？、；．…」』）】》〉”’!?%,.;:)]}".contains(after)
+        || "「『（【《〈“‘([{".contains(prev)
+    {
+        return false;
+    }
+    if prev.is_ascii_alphanumeric() && after.is_ascii_alphanumeric() { return false; }
+    if (prev.is_ascii_digit() && after == '.') ||
+        (matches!(prev, '.' | ',' | '-' | '+' | '￥' | '¥') && after.is_ascii_digit()) {
+        return false;
+    }
+    if after.is_ascii_digit() && matches!(prev, '第' | '×') { return false; }
+    if "金天家份趟轮笔单项星枚次个年箱封日".contains(after) {
+        let before = line.iter().rev().find(|c| **c != ' ');
+        if before.is_some_and(|c| c.is_ascii_digit()) { return false; }
+    }
+    !(after == '币' && prev == '金')
+}
+
+fn layout_bitmap(text: &str, limit: usize, max_rows: usize, tail: bool) -> Vec<(Vec<char>, usize)> {
+    let mut rows: Vec<(Vec<char>, usize)> = Vec::new();
+    if max_rows == 0 || limit == 0 { return rows; }
+    let chars: Vec<char> = text.chars().take(8192)
+        .filter(|&ch| ch == '\n' || (!ch.is_control() && cells(ch) <= limit)).collect();
+    if tail {
+        let mut size = 0;
+        let mut start = chars.len();
+        for &ch in chars.iter().rev() {
+            if ch == '\n' || size + cells(ch) > limit { break; }
+            size += cells(ch);
+            start -= 1;
+        }
+        return vec![(chars[start..].to_vec(), size)];
+    }
+    let mut at = 0;
+    while at < chars.len() {
+        let mut end = at;
+        let mut size = 0;
+        let mut previous = None;
+        while end < chars.len() {
+            let ch = chars[end];
+            if ch == '\n' { break; }
+            if end > at && can_wrap(&chars[at..end], ch) {
+                previous = Some((end, size));
+            }
+            if size + cells(ch) > limit { break; }
+            end += 1;
+            size += cells(ch);
+        }
+        if end == chars.len() {
+            rows.push((chars[at..end].to_vec(), size));
+            break;
+        }
+        if rows.len() + 1 == max_rows {
+            if chars[end..].iter().all(|c| c.is_whitespace()) || limit < 2 {
+                rows.push((chars[at..end].to_vec(), size));
+            } else {
+                while end > at && (size + 2 > limit || chars[end - 1] == ' ') {
+                    end -= 1;
+                    size -= cells(chars[end]);
+                }
+                let mut row = chars[at..end].to_vec();
+                row.push('…');
+                rows.push((row, size + 2));
+            }
+            break;
+        }
+        let newline = chars[end] == '\n';
+        if !newline {
+            if let Some((split, used)) = previous { end = split; size = used; }
+        }
+        rows.push((chars[at..end].to_vec(), size));
+        at = end + usize::from(newline);
+        if !newline {
+            while chars.get(at) == Some(&' ') { at += 1; }
+        }
+    }
+    rows
 }
 
 impl FrameCommands {
@@ -474,6 +599,34 @@ impl FrameCommands {
     pub fn push_mesh(&mut self, id: i32) {
         self.draw_meshes.push(id);
         self.mesh_states.push((self.layer, self.outline));
+    }
+
+    pub fn bitmap_text(&mut self, pos: [f32; 2], text: &str, color: [f32; 4], tex: i32,
+                       height: f32, width: f32, lines: i32, align: i32) {
+        if height < 1.0 || width < 1.0 || lines <= 0 { return; }
+        let limit = (2.0 * width / height + 0.001).floor() as usize;
+        let rows = layout_bitmap(text, limit, lines.min(128) as usize, align == 3);
+        for (i, (row, n)) in rows.into_iter().enumerate() {
+            let blank = width - n as f32 * height * 0.5;
+            let mut x = pos[0] + match align { 1 => blank * 0.5, 2 => blank, _ => 0.0 };
+            let y = pos[1] + i as f32 * (height * 1.333333).round();
+            for ch in row {
+                let span = cells(ch) as f32 * 0.5;
+                if ch != ' ' && ch != '　' {
+                    let c = u16::try_from(ch as u32).unwrap_or(0xfffe);
+                    let u = (c & 255) as f32;
+                    let v = (c >> 8) as f32;
+                    let glyph = Rect2DCmd {
+                        x: x.round(), y: y.round(), w: (x + height * span).round() - x.round(),
+                        h: height.round(), color, tex,
+                        uv: [u / 256.0, v / 256.0, (u + span) / 256.0, (v + 1.0) / 256.0],
+                    };
+                    self.rects_2d.push(glyph);
+                    self.draw_2d.push(Draw2DCmd::Glyph(glyph));
+                }
+                x += height * span;
+            }
+        }
     }
 
     pub fn push_rect_2d(&mut self, cmd: Rect2DCmd) {
@@ -581,7 +734,15 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     eye: [as_f32(ex), as_f32(ey), as_f32(ez)],
                     yaw: as_f32(yaw),
                     pitch: as_f32(pitch),
-                    fov_deg: as_f32(fov).clamp(20.0, 130.0),
+                    projection: Projection::Perspective { fov_deg: as_f32(fov).clamp(20.0, 130.0) },
+                };
+            }
+            ("wgpu.gfx.camera_orthographic", [ex, ey, ez, yaw, pitch, height]) => {
+                cmd.camera = CameraCmd {
+                    eye: [as_f32(ex), as_f32(ey), as_f32(ez)],
+                    yaw: as_f32(yaw),
+                    pitch: as_f32(pitch),
+                    projection: Projection::Orthographic { height: as_f32(height) },
                 };
             }
             ("wgpu.gfx.light", [dx, dy, dz, intensity, ambient]) => {
@@ -629,6 +790,9 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 if let Some(mesh) = recording_mesh.take() {
                     cmd.mesh_uploads.push(mesh);
                 }
+            }
+            ("wgpu.gfx.voxel_batch", args) if recording_mesh.is_none() => {
+                let _ = crate::voxel_batch::enqueue(args, &mut cmd.mesh_uploads);
             }
             ("wgpu.gfx.draw_mesh", [id]) => {
                 cmd.push_mesh(as_i32(id));
@@ -752,6 +916,26 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     scale: as_f32(scale),
                 });
             }
+            ("wgpu.gfx.bitmap_text", [x, y, txt, color, tex, height, width, lines, align]) => {
+                cmd.bitmap_text([as_f32(x), as_f32(y)], &as_text(txt), as_color(color), as_i32(tex),
+                                as_f32(height), as_f32(width), as_i32(lines), as_i32(align));
+            }
+            ("wgpu.gfx.environment_texture", [slot]) => cmd.environment_texture = as_i32(slot),
+            ("wgpu.gfx.environment_data", [n,x,y,z,w]) => {
+                if let Some(row)=cmd.environment_data.get_mut(as_i32(n) as usize){*row=[x,y,z,w].map(as_f32);}
+            }
+            ("wgpu.gfx.directional_shadow", [x,y,z,yaw,pitch,span]) => {
+                cmd.shadow_view=Some([x,y,z,yaw,pitch,span].map(as_f32));
+            }
+            ("wgpu.gfx.environment", [path, plane, a, b, c, d, e, f, g, h]) => {
+                cmd.environment = Some(crate::protocol::EnvironmentCmd {
+                    path: as_text(path), plane: as_f32(plane),
+                    values: [a,b,c,d,e,f,g,h].map(as_f32),
+                });
+            }
+            ("wgpu.gfx.signal", [name, body, code]) => {
+                cmd.signals.push((as_text(name), as_text(body), as_i32(code)));
+            }
             ("wgpu.gfx.set_post_shader", [name, wgsl]) => {
                 let src = as_text(wgsl);
                 if src.trim().is_empty() {
@@ -775,6 +959,25 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bitmap_cjk_punctuation_and_numbers() {
+        fn split(text: &str, width: usize, rows: usize, tail: bool) -> Vec<String> {
+            super::layout_bitmap(text, width, rows, tail).into_iter().map(|(chars, size)| {
+                assert_eq!(size, chars.iter().map(|&c| super::cells(c)).sum::<usize>());
+                assert!(size <= width);
+                chars.into_iter().collect()
+            }).collect()
+        }
+        assert_eq!(split("会长好。", 6, 3, false), ["会长", "好。"]);
+        assert_eq!(split("她说「等」", 6, 3, false), ["她说", "「等」"]);
+        assert_eq!(split("存款1234金", 8, 3, false), ["存款", "1234金"]);
+        assert_eq!(split("花房D12", 6, 3, false), ["花房", "D12"]);
+        assert_eq!(split("七日\n\n九日", 4, 3, false), ["七日", "", "九日"]);
+        assert_eq!(split("港湾\n向东岸", 4, 1, true), ["东岸"]);
+        assert_eq!(split("ABCDEF", 3, 3, false), ["ABC", "DEF"]);
+        assert_eq!(split("海上升明月", 6, 1, false), ["海上…"]);
+    }
+
     use super::*;
 
     #[test]
@@ -1064,11 +1267,19 @@ struct StateState {
     dt: fix,
     vw: i32,
     vh: i32,
+    service: Text,
 }; var state: StateState = default
 
 phase input
 
 system handle in input {
+    for reply in inputs::<ServiceEvent>() {
+        match reply {
+            ServiceEvent.Service(channel, body, code) => {
+                state.service = channel + "/" + body + "/" + format(code)
+            }
+        }
+    }
     for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
@@ -1133,6 +1344,7 @@ system handle in input {
             HostInput::Touch(7, 2, 320.75, 180.125),
             HostInput::Tick(0.0166667),
             HostInput::Resize(1280, 720),
+            HostInput::Service("slot".into(), "信箱".into(), 7),
         ];
         let decoded: Vec<Value> = host_inputs
             .iter()
@@ -1145,7 +1357,7 @@ system handle in input {
         let Value::Record(_, fields) = state else {
             panic!("expected state record, got {state:?}");
         };
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 16);
         assert!((as_f32(&fields[0]) - 123.5).abs() < 1e-4, "px={:?}", fields[0]);
         assert!((as_f32(&fields[1]) - 456.25).abs() < 1e-4, "py={:?}", fields[1]);
         assert_eq!(as_text(&fields[2]), tricky_text);
@@ -1162,6 +1374,7 @@ system handle in input {
         assert!(matches!(fields[12], Value::Fix(raw) if raw == crate::tier2::encode_fix_q32(0.0166667).unwrap()), "dt={:?}", fields[12]);
         assert_eq!(as_i32(&fields[13]), 1280);
         assert_eq!(as_i32(&fields[14]), 720);
+        assert_eq!(as_text(&fields[15]), "slot/信箱/7");
     }
 
     #[test]

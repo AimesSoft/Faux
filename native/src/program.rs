@@ -388,6 +388,15 @@ struct SharedRegions {
     patched: BTreeSet<String>,
 }
 
+#[test]
+fn shared_table_keeps_one_copy_of_numeric_intrinsics() {
+    let convert = "declare i128 @llvm.fptosi.sat.i128.f64(double)\n";
+    let rounding = "declare double @llvm.round.f64(double)\n";
+    let mut both = format!("{convert}define void @region0() {{ ret void }}\n");
+    append_module(&mut both, &format!("{convert}{rounding}define void @region1() {{ ret void }}\n"));
+    assert_eq!(both, format!("{convert}define void @region0() {{ ret void }}\n{rounding}define void @region1() {{ ret void }}\n"));
+}
+
 impl Image {
     /// 静态链接须保留所有候选入口，包括本次会话未选中的版本。
     pub fn hosted_symbols(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -1735,6 +1744,10 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::IssueTicket
                             | crate::program::Builtin::WriteSave
                             | crate::program::Builtin::Print
+                            | crate::program::Builtin::TextLength
+                            | crate::program::Builtin::TextTake
+                            | crate::program::Builtin::TextDrop
+                            | crate::program::Builtin::TextContains
                             | crate::program::Builtin::TextConcat
                             | crate::program::Builtin::Format
                             | crate::program::Builtin::ColorRgb

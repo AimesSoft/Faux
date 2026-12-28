@@ -1913,6 +1913,18 @@ impl Driver<'_> {
                                     },
                                 }
                             }
+                            (TextLength, [src]) => json!(val!(src).as_str().unwrap().chars().count() as i32),
+                            (TextTake, [src, count]) => {
+                                let n = val!(count).as_i64().unwrap().max(0) as usize;
+                                json!(val!(src).as_str().unwrap().chars().take(n).collect::<String>())
+                            }
+                            (TextDrop, [src, count]) => {
+                                let n = val!(count).as_i64().unwrap().max(0) as usize;
+                                json!(val!(src).as_str().unwrap().chars().skip(n).collect::<String>())
+                            }
+                            (TextContains, [src, part]) => {
+                                json!(val!(src).as_str().unwrap().contains(val!(part).as_str().unwrap()))
+                            }
                             (TextConcat, [left, right]) => json!(
                                 val!(left).as_str().unwrap().to_owned()
                                     + val!(right).as_str().unwrap()

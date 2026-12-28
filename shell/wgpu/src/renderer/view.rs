@@ -165,7 +165,10 @@ fn roll_view(view: [[f32; 4]; 4], roll: f32) -> [[f32; 4]; 4] {
 /// 这一帧相机的观察与投影矩阵。
 pub(super) fn camera(frame: &FrameCommands, aspect: f32) -> ([[f32; 4]; 4], [[f32; 4]; 4]) {
     let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
-    let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 512.0);
+    let proj = match frame.camera.projection {
+        Projection::Perspective { fov_deg } => mat4_perspective(fov_deg.to_radians(), aspect, 0.1, 512.0),
+        Projection::Orthographic { height } => mat4_orthographic(height, aspect, 0.1, 512.0),
+    };
     (roll_view(view, frame.roll), proj)
 }
 

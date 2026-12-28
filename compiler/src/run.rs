@@ -44,6 +44,7 @@ enum Status {
 }
 
 pub struct Session {
+    limits: (u64, u64),
     segment_index: usize,
     machine: Machine,
     transient_defaults: BTreeMap<SymId, Value>,
@@ -66,12 +67,22 @@ pub struct Session {
 impl Session {
     /// 装载：登记外壳实现的外部函数和内容，算出常量，建立资源。
     pub fn new(code: Program, natives: &[(&str, Native)]) -> Result<Session, Box<Record>> {
-        let code = Rc::new(code);
+        Self::with_limits(code, natives, BUDGET_PER_FRAME, FUEL_PER_FRAME)
+    }
+
+    /// 外部作品在独立会话中执行，装载、帧和单次调用使用调用方的配额上限。
+    pub fn with_limits(code: Program, natives: &[(&str, Native)], budget: u64, fuel: u64) -> Result<Session, Box<Record>> {
+        Self::with_shared_limits(Rc::new(code), natives, budget, fuel)
+    }
+
+    /// 复用只读的程序指令，每次仍重新装载常量、资源、实体和配额。
+    pub fn with_shared_limits(code: Rc<Program>, natives: &[(&str, Native)], budget: u64, fuel: u64) -> Result<Session, Box<Record>> {
         let mut machine = Machine::new(code.clone(), natives);
         for (id, _, zero) in &code.resources {
             machine.state.world.resources.insert(*id, zero.clone());
         }
         let mut session = Session {
+            limits: (budget, fuel),
             machine,
             transient_defaults: BTreeMap::new(),
             initial_tags: 0,
@@ -86,7 +97,8 @@ impl Session {
             host_requests: vec![],
             view_errors: vec![],
         };
-        session.machine.budget = BUDGET_PER_FRAME;
+        session.machine.budget = budget;
+        session.machine.fuel = fuel;
         let load = |session: &mut Session, task: Task, func: usize| -> Result<Value, Box<Record>> {
             match session.machine.run(task) {
                 Ok(Outcome::Done(value)) => Ok(value),
@@ -285,8 +297,8 @@ impl Session {
             }));
         };
         let checkpoint = self.machine.state.clone();
-        self.machine.fuel = FUEL_PER_FRAME;
-        self.machine.budget = BUDGET_PER_FRAME;
+        self.machine.fuel = self.limits.1;
+        self.machine.budget = self.limits.0;
         let (mut events, mut queue, mut later) = (vec![], vec![], vec![]);
         let task = self.machine.task(func, args);
         self.machine.visible_events.clear();
@@ -312,8 +324,8 @@ impl Session {
         }
         let checkpoint = self.machine.state.clone();
         self.machine.inputs = inputs;
-        self.machine.fuel = FUEL_PER_FRAME;
-        self.machine.budget = BUDGET_PER_FRAME;
+        self.machine.fuel = self.limits.1;
+        self.machine.budget = self.limits.0;
         match self.simulate() {
             Ok(events) => {
                 self.events = events.iter().map(|(_, value)| value.clone()).collect();
@@ -428,7 +440,7 @@ impl Session {
         self.overlay.clear();
         self.view_errors.clear();
         for system in code.systems.iter().filter(|system| system.view) {
-            self.machine.fuel = FUEL_PER_FRAME;
+            self.machine.fuel = self.limits.1;
             let task = self.machine.task(system.func, vec![]);
             match self.machine.run(task) {
                 Ok(_) => {

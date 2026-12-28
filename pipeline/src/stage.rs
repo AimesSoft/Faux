@@ -329,6 +329,13 @@ fn builtin(target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals
         B::BitAnd | B::BitOr | B::BitXor => done(faux_exec::builtin::bitwise(kind, &raw(0)?, &raw(1)?)),
         B::FixBits => Ok(Number::Fix.from_literal(&values[0]).ok_or_else(unknown)?),
         B::FixFromBits => Ok(literal(Number::Fix, values[0].clone())),
+        B::TextLength => Ok(json!(values[0].as_str().ok_or_else(unknown)?.chars().count() as i32)),
+        B::TextTake | B::TextDrop => {
+            let chars = values[0].as_str().ok_or_else(unknown)?.chars();
+            let count = values[1].as_i64().ok_or_else(unknown)?.max(0) as usize;
+            Ok(Value::String(if kind == B::TextTake { chars.take(count).collect() } else { chars.skip(count).collect() }))
+        }
+        B::TextContains => Ok(json!(values[0].as_str().ok_or_else(unknown)?.contains(values[1].as_str().ok_or_else(unknown)?))),
         B::TextCodes => Ok(faux_exec::builtin::codes(&values[0])),
         B::TextFromCodes => Ok(faux_exec::builtin::from_codes(&values[0])),
         B::ArrayFirst => Ok(values[0].as_array().ok_or_else(unknown)?.first().map_or(Value::Null, |item| json!({"some":item}))),

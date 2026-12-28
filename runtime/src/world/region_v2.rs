@@ -226,12 +226,20 @@ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize,
     }
 }
 
+/// 保留 21–36 给查询、资源、数组和解释器调用。生成器和回调共用这些编号。
+pub const REGION_TEXT_LEN: u32 = 37;
+pub const REGION_TEXT_TAKE: u32 = 38;
+pub const REGION_TEXT_DROP: u32 = 39;
+pub const REGION_TEXT_CONTAINS: u32 = 40;
+
 /// 只读操作号：这些宿主操作不碰世界、游标和两本账，回调返回后无需重新发布任何描述符。
 /// 17 = 文本相等比较，18 = 文本拼接，19 = 数值格式化，20 = 外部函数调用（只收到参数，不收到世界），
 /// 26 = 取本段可见的事件，28、29 = 文本与码点数组互换，32 = 取得嵌套数组的一页只读地址（见 `native/src/program/run.rs`
-/// 的 `callback` 分派与 `n3.h` 的宿主回调说明）。新增操作号时必须重新审一遍这里。
+/// 的 `callback` 分派与 `n3.h` 的宿主回调说明）。37–40 只读文本。新增操作号时必须重新审一遍这里。
 /// 桥借过整个世界，所以即使不刷新，见证计数器的地址也要重新派生。
-fn reads_only(operation: u32) -> bool { matches!(operation, 17..=20 | 26 | 28 | 29 | 32) }
+pub fn region_v2_reads_only(operation: u32) -> bool {
+    matches!(operation, 17..=20 | 26 | 28 | 29 | 32 | REGION_TEXT_LEN | REGION_TEXT_TAKE | REGION_TEXT_DROP | REGION_TEXT_CONTAINS)
+}
 
 #[cold]
 unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, operands: *mut c_void) -> u32 {
@@ -243,7 +251,7 @@ unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, 
         let host = state.host.as_mut().unwrap();
         let status = (host.handle)(&mut *state.world, &mut *host.cursor, &mut *(*context).budget,
             &mut *(*context).fuel, &mut *(*context).fault, operation, operands);
-        if reads_only(operation) {
+        if region_v2_reads_only(operation) {
             state.publish_witness(context);
             return status;
         }

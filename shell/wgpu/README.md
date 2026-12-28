@@ -4,6 +4,15 @@
 
 在 iOS 和 macOS 上发静态链接的原生应用，见 [Apple 打包与触控配置](apple/README.md)。Apple 应用与桌面命令行共用本目录的渲染器。
 
+## NekoBako 与桌面工作室
+
+[NekoBako](https://github.com/AimesSoft/NekoBako) 提供清单、Faux 插件、模拟示例和打包工具。项目代码使用 `std.game` 的组件、变量、阶段和系统。运行 `cargo build --locked --release --features tracks` 可加上桌面循环音轨，`--features player` 另启用 Windows 无控制台的发行入口。Linux 上编译音轨需要 ALSA 开发包。嵌入式宿主可继续使用 `cargo build --lib --no-default-features`。
+
+- `camera_orthographic` 接受以世界单位计的视野高度。`voxel_batch` 将盒体缓存按分块更新。`environment` 为盒体世界指定水面、倒影和材质合成程序，配合 `directional_shadow` 使用。普通网格项目继续使用下文的曲面与画风接口。
+- `--desktop` 为窗口提供存读档、截图和游戏信号。信号通过 `wgpu.input.ServiceEvent` 独立分发。`--replay` 支持 JSON 帧表，可与原有的 `--send-input 帧:JSON` 一同使用。
+- `--save-additions` 每次传入同一版新增的资源全名并用逗号分开。只有缺少整组连续的末尾版本时才补初始值。旧版同名资源记录按 `resource time` 到 `struct TimeState` 和 `var time: TimeState = default` 的规则读取，仍校验字段和类型。
+- `--atelier` 需要项目提供素材清单和对应的岛屿资源。工作室在子进程内试跑玩家的 Faux 原稿，受内存、步数、输出和时间限制。旧稿在编译时局部转换，不修改源文本。在线委托需要宿主另行指定凭据文件和提示文件。外部模组不启用在线委托。密钥不得放入游戏资源或仓库。
+
 ## 分块地形与网格
 
 程序在表现域自己构造外露面，用 `mesh_cached(id, rev)` 查询是否已缓存该版本，未命中时再调用一次 `upload_chunk(id, rev, x, y, z, faces)`。下面两个面组成一块顶面和一面侧墙：
