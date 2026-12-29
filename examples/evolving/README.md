@@ -74,7 +74,7 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 
 ## 程序发起的子任务
 
-[tasks.fx](tasks.fx) 用 [std.tasks](../../std/tasks.fx) 在提交时启动子任务。每项任务复制 JSON 数组中通过类型检查的实参，调用一个不挂起的普通函数。子任务有独立的提交边界，可以继续创建子任务。父项等到子孙全部退出才能领取结果。若子项失败或取消，父项也会报告失败或取消，已提交的段保留。故障会撤销当前段的启动、取消和领取。再次查询已领取的结果得到 `Unknown`。
+[tasks.fx](tasks.fx) 用 [std.tasks](../../std/tasks.fx) 在提交时启动子任务。每项任务复制 JSON 数组中通过类型检查的实参，调用一个普通函数或任务。子任务可以继续创建子任务，也可以多次挂起。每次让出和正常返回时分别提交。父项等到子孙全部退出才能领取结果。若子项失败或取消，父项也会报告失败或取消，已提交的段保留。故障会撤销当前段的启动、取消和领取。再次查询已领取的结果得到 `Unknown`。
 
 ```sh
 work=$(mktemp -d)
@@ -97,3 +97,32 @@ JOBS
 ```
 
 支持 LLVM ORC 的平台可把 `interpreter` 换成 `jit`。两种配置先收到编号 1 和换版状态 `Pending`。第一次排空后，快照列出从 revise 到 submit 再到 add 的阻塞链。第二次排空后才切到代次 1。1 号任务返回 2 号任务的编号，2 号任务按旧公式加 3。再次提交后按新公式加 7，总值为 10。未结束的任务阻止保存检查点，未领取的终态随检查点恢复。
+
+### 取消一个挂起的子任务
+
+继续使用上面构建的初版，重新启动两个进程。给 paused 增加一个调用下层的子句，同时启动两份计算。
+
+```sh
+cat >"$work/slow.jsonl" <<'JOBS'
+{"op":"prepare","change":[{"add":"module adjustment : sim\npatch delta on batches.paused { around(n) { next(n+1) + 7 } }"}]}
+{"op":"adopt"}
+{"op":"call","entry":"batches::submit_slow"}
+{"op":"call","entry":"batches::submit_slow"}
+{"op":"drain"}
+{"op":"drain"}
+{"op":"snapshot"}
+{"op":"call","entry":"batches::cancel","args":[2]}
+{"op":"drain"}
+{"op":"drain"}
+{"op":"call","entry":"batches::result","args":[1]}
+{"op":"call","entry":"batches::result","args":[2]}
+{"op":"drain"}
+{"op":"call","entry":"batches::result","args":[1]}
+{"op":"call","entry":"batches::value"}
+JOBS
+for mode in interpreter jit; do
+    "$tool" --profile "$mode" run "$work/app" "$work/slow.jsonl"
+done
+```
+
+快照中两条路径各有独立的 relay、paused 和下层，已提交的总值是 2。取消 2 号后，第一次查询分别得到 `Pending` 和 `Cancelled`。再排空一步，1 号完成。保存的参数是 4，恢复后加 2，再记入总值，得到 8。子句给结果加 7，relay 再加 10，所以领取到 `{"Done":"25"}`。尚有普通队列工作时，调度器在该队列和就绪子任务之间轮流推进。
