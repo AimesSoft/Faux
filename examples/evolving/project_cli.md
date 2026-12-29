@@ -157,6 +157,8 @@ cd "$repo"
 - `import 新仓库 完整归档` 创建独立仓库。更新已有仓库要提供 `--base 基础归档`，候选须由该基础派生。需要脱离工程继续编辑时，用 `export 仓库 新归档 --structured` 明确另存，再用 `release edit` 等命令操作。
 - `faux-pipeline release lsp 完整归档` 的 `faux.program` 无参数请求返回版本和工程修订。带上这两个字段可用 `faux.project` 查询文件与来源对应，或用 `faux.preview` 取得结构化编辑的 `projectDiff`。修订过期返回 `-32801`。
 - `publish` 不会覆盖已签出的文件。旧草稿直接提交返回 `Stale`，可用 `merge 仓库 旧草稿 新草稿` 三方比较。合并后会重新检查，仍需显式发布新草稿。冲突报告中的 `files` 和 `publishedFiles` 分别显示草稿和当前发布物相对共同基础的差异。
+- `build`、`publish` 和 `import` 会在取得仓库写锁后复核本次输入，包括另行传入的移动表、附加编辑或导入归档。等锁时又保存了文件，原命令可能返回 `Stale`。确认整批保存完成后再预览、提交。写锁只协调仓库发布，编辑器仍可继续保存草稿。
+- 使用通配导入的函数可能在其他文件修改后解析到另一模块。若旧代码仍写着 `rate()`，实际提供者却要从 `a` 换成 `b`，提交会报告绑定冲突。可以在同一批中将调用改为 `b.rate()`。见[跨模块调用测试](../../pipeline/tests/project_delta.rs)。
 - `preview`、`merge` 和 `publish` 可附加 `--moves 移动.json`，内容如 `{"rule.fx":"pricing.fx"}`。用 `--edits 编辑.json` 将结构化编辑和文件变更一同检查。合并过期草稿时，要先核对附加编辑在当前版本上的含义，传入 `{"base":"当前程序版本","projectRevision":"当前工程修订","edits":[…]}`。两个选项都只用于本次命令。合并输出的是文件草稿，下一次发布仍须传入相同选项。
 - 在 `--edits` 中写 `[{"remove":"rule"}]`，同时让草稿清单保留 `rule.fx`，表示显式撤下再重交。即使名称和内容不变，新声明也有新来源。仍引用它的 `correction::premium` 须在同一批中用 `retarget` 确认目标。核对预检报告中候选的 `projectSource`，把选定候选的 `operation` 追加到该编辑数组。原地修改函数体或用编辑器的临时文件替换原文件都会保留声明来源。
 - 把原有的 `weight(1)` 调用拆成两处时，查看错误报告的 `error.selectors`。若新源码显式标记 `#two` 和 `#four`，作者可通过 `[{"retarget":"correction::premium","target":"rule::double","key":"four"}]` 选择后者。检查通过后再发布，详见[命令行回归](../../pipeline/tests/project_cli.rs)。
