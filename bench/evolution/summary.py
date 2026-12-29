@@ -7,6 +7,8 @@ from statistics import mean, median
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--counts", type=argparse.FileType("r"),
                     help="read actual operation and boundary counts from a matching instrumented run")
+parser.add_argument("--clock", choices=("wall", "thread"), default="wall",
+                    help="use wall time or the execution thread's CPU time for steady-state samples")
 options = parser.parse_args()
 rows = list(map(json.loads, sys.stdin))
 samples = [row for row in rows if "entry" in row]
@@ -24,6 +26,7 @@ def check_samples(rows):
             continue
         series = ("plain", "unchanged") if "plain" in row else ("aot", "interp", "jit")
         intervals = []
+        cpu = []
         for mode in series:
             data = row[mode]
             spans = data["intervals_ns"]
@@ -32,11 +35,19 @@ def check_samples(rows):
                     or [min(ns), median(ns), max(ns)] != [data["min"], data["ns"], data["max"]]):
                 raise ValueError(f"bad timing data for {row['entry']} {mode}")
             intervals.extend((start, duration) for start, duration in spans)
-        end = 0
-        for start, duration in sorted(intervals):
-            if start < end:
-                raise ValueError(f"overlap in {row['entry']}")
-            end = start + duration
+            if "thread_intervals_ns" in data:
+                spans = data["thread_intervals_ns"]
+                if len(spans) != row["rounds"] or any(duration <= 0 for _, duration in spans):
+                    raise ValueError(f"bad thread timing for {row['entry']} {mode}")
+                cpu.extend(spans)
+        if (cpu or options.clock == "thread") and len(cpu) != len(intervals):
+            raise ValueError(f"incomplete thread timing for {row['entry']}")
+        for group in (intervals, cpu):
+            end = 0
+            for start, duration in sorted(group):
+                if start < end:
+                    raise ValueError(f"overlap in {row['entry']}")
+                end = start + duration
 
 
 def attach_counts(timed, measured):
@@ -69,6 +80,8 @@ elif any(not row.get("instrumented", True) for row in samples):
 
 
 def time(row, mode):
+    if options.clock == "thread":
+        return median(duration for _, duration in row[mode]["thread_intervals_ns"]) / row["repeat"]
     return row[mode]["ns"]
 
 
@@ -87,6 +100,7 @@ iterations = full["input"][1]
 modes = ("aot", "interp", "jit")
 increment = {mode: (time(full, mode) - time(zero, mode)) / iterations for mode in modes}
 c = {mode: overhead(empty, mode) for mode in ("interp", "jit")}
+print("Steady-state clock", options.clock, "(preparation and restart use wall time)")
 print("Incremental ns per iteration", increment)
 print("r", {mode: increment[mode] / increment["aot"] for mode in modes})
 for mode in c:

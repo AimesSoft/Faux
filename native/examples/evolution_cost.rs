@@ -19,6 +19,31 @@ const BASE: &str = include_str!("../../bench/evolution/base.fx");
 const EDIT: &str = include_str!("../../bench/evolution/edit.fx");
 const LEAF: &str = include_str!("../../bench/evolution/leaf.fx");
 
+// 另取当前线程实际获得的 CPU 时间，用来区分工作量和等候调度的时间。
+// 只在有明确 timespec 布局的实验平台使用，其他平台保留原有的墙钟数据。
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn thread_ns() -> Option<u128> {
+    use std::ffi::{c_int, c_long};
+    #[repr(C)]
+    struct Timespec {
+        sec: c_long,
+        nsec: c_long,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: c_int, output: *mut Timespec) -> c_int;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
+    let mut time = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: Linux LP64 的 timespec 为两个 long，指针在调用期间有效且可写。
+    (unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut time) } == 0)
+        .then(|| time.sec as u128 * 1_000_000_000 + time.nsec as u128)
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn thread_ns() -> Option<u128> {
+    None
+}
+
 fn script() -> Script {
     serde_json::from_value(json!({"frames":0})).unwrap()
 }
@@ -67,27 +92,39 @@ fn sample(version: &str, name: &str, input: &[i32], sessions: &mut [(&str, AotSe
     }
     // 轮流改变各策略的先后顺序，计数时单独再跑一次。
     let start = Instant::now();
+    let cpu_start = thread_ns();
     let mut times = vec![vec![]; sessions.len()];
     let mut intervals = vec![vec![]; sessions.len()];
+    let mut cpu = vec![vec![]; sessions.len()];
     for round in 0..ROUNDS {
         for shift in 0..sessions.len() {
             let i = (shift + round) % sessions.len();
             let (mode, session) = &mut sessions[i];
+            let cpu_begin = thread_ns();
             let begin = Instant::now();
             for _ in 0..REPEAT {
                 assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
             }
             let elapsed = begin.elapsed().as_nanos();
+            if let Some(start) = cpu_start {
+                let begin = cpu_begin.expect("线程时钟不可用");
+                let end = thread_ns().expect("线程时钟不可用");
+                cpu[i].push((begin - start, end - begin));
+            }
             times[i].push(elapsed as f64 / REPEAT as f64);
             intervals[i].push((begin.duration_since(start).as_nanos(), elapsed));
         }
     }
-    for (((mode, session), mut timings), intervals) in sessions.iter_mut().zip(times).zip(intervals)
+    for ((((mode, session), mut timings), intervals), cpu) in
+        sessions.iter_mut().zip(times).zip(intervals).zip(cpu)
     {
         timings.sort_by(f64::total_cmp);
         result[*mode] = json!({
             "intervals_ns":intervals, "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
         });
+        if cpu_start.is_some() {
+            result[*mode]["thread_intervals_ns"] = json!(cpu);
+        }
         if count::ENABLED {
             count::start();
             assert_eq!(run(session, &entry, &args), expected);
