@@ -82,7 +82,7 @@ fn path_expr(nodes: &mut u32, pos: Pos, path: &[Name]) -> Result<Expr, String> {
 
 fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashSet<Path>) -> Result<Vec<Decl>, String> {
     let pos = app.pos;
-    let decl = |kind| Decl { pos, was: None, external: false, kind };
+    let decl = |kind| Decl { pos, was: None, private: false, external: false, kind };
     let name = &app.routine.name[0];
     let mut fields = vec![];
     let has_body = schema.fields.iter().any(|f| f.keyword == "body");
@@ -203,7 +203,7 @@ pub fn entries(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
                 kind: ExprKind::Call { callee: Box::new(callee), const_args: None, args: vec![] } };
             let value = std::mem::replace(&mut define.value, call);
             let (result, stmt, block) = (NodeId(start + 3), NodeId(start + 4), NodeId(start + 5));
-            added.push(Decl { pos, was: None, external: false, kind: DeclKind::Routine(Routine {
+            added.push(Decl { pos, was: None, private: false, external: false, kind: DeclKind::Routine(Routine {
                 implementation: None,
                 name_pos: pos,
                 flavor: RoutineKind::Fn,

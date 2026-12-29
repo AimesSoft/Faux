@@ -1991,7 +1991,9 @@ impl<'a> Checker<'a> {
             Ty::Error => return Ty::Error,
             _ => None,
         };
-        if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone()))) {
+        if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone())))
+            && self.res.symbols[id.0].visible_from(self.file)
+        {
             return self.apply(call, *id, Some((base_ty, access, base)), args);
         }
         if let Ty::Param(parameter) = &concrete && let Some(caller) = self.routine_owner {
@@ -2007,6 +2009,7 @@ impl<'a> Checker<'a> {
         let methods = self.implementations(&concrete);
         let mut seen = HashSet::new();
         let mut methods = methods.iter().map(|(implementation, _)| implementation)
+            .filter(|implementation| self.res.symbols[implementation.iface.0].visible_from(self.file))
             .filter_map(|implementation| implementation.methods.iter().find(|(method, _)| method == name)
                 .map(|(_, target)| (implementation.iface, *target)))
             .filter(|(iface, _)| seen.insert(*iface));

@@ -296,6 +296,7 @@ impl Context<'_> {
         let id = self.id(sym);
         let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
         let mut decl = Decl {
+            private: source.private,
             was: source.was.clone(),
             default_nodes: vec![],
             id: id.clone(),
@@ -1197,7 +1198,7 @@ impl Tree<'_> {
                     core_generics(ctx.res, &owner.generics, &owner.const_generics, &owner.bounds)
                 });
                 let declaration = Decl {
-                    id: target.clone(), kind: Kind::Function, api, was: Option::None,
+                    id: target.clone(), kind: Kind::Function, api, was: Option::None, private: false,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false, external: Some(*sim) },
                     transient: false, nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
@@ -2266,6 +2267,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if let DeclKind::Define(define) = &source.kind {
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
+                    private: false,
                     was: None,
                     default_nodes: vec![],
                     id: stage.clone(),
@@ -2665,7 +2667,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
 
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
-        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None,
+        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None, private: false,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false, external: None },
         stage: None, after: vec![], transient: false, nosuspend: false,

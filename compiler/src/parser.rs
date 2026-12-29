@@ -256,7 +256,7 @@ impl Parser {
             } else if self.is("impl") {
                 self.implementation(&mut decls)?;
             } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
-                "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
+                "private" | "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
                 "stage" | "define" | "generate" | "transient" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
                 applications.push((decls.len(), self.application()?));
             } else {
@@ -355,18 +355,19 @@ impl Parser {
                 routine.name.push(symbol.clone());
                 routine.implementation = Some(name.clone());
                 methods.push((method, symbol));
-                routines.push(Decl { pos: routine.name_pos, was: None, external: false, kind: DeclKind::Routine(routine) });
+                routines.push(Decl { pos: routine.name_pos, was: None, private: false, external: false, kind: DeclKind::Routine(routine) });
             }
             self.end_of_statement()?;
         }
         if indexed && store.is_none() { return self.fail("实现缺少关联位置 store"); }
-        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
+        decls.push(Decl { pos, was: None, private: false, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
         decls.extend(routines);
         Ok(())
     }
 
     fn decl(&mut self) -> Parse<Decl> {
         let pos = self.pos();
+        let private = self.eat("private");
         let was = if self.eat("was") { Some(self.path()?) } else { None };
         let transient = self.eat("transient");
         if transient && !self.is("var") { return self.fail("`transient` 只能修饰模块级 `var`"); }
@@ -474,7 +475,7 @@ impl Parser {
         if was.is_some() && matches!(kind, DeclKind::Define(_) | DeclKind::Extend { .. } | DeclKind::Patch(_)) {
             return Err(Error { pos, message: "这一项没有可迁移的声明身份".into() });
         }
-        Ok(Decl { pos, was, external, kind })
+        Ok(Decl { pos, was, private, external, kind })
     }
 
     fn record(&mut self, flavor: Record) -> Parse<DeclKind> {

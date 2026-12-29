@@ -337,6 +337,7 @@ fn declaration(
     Ok(Decl {
         pos,
         was: None,
+        private: false,
         external: false,
         kind: DeclKind::Patch(patch),
     })

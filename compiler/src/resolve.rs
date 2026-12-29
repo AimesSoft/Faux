@@ -26,6 +26,14 @@ pub struct Symbol {
     pub kind: SymKind,
     pub file: usize,
     pub decl: usize,
+    pub private: bool,
+}
+
+impl Symbol {
+    // 每个模块恰有一份源文件，重复模块在收集声明时即被拒绝。
+    pub(crate) fn visible_from(&self, file: usize) -> bool {
+        !self.private || self.file == file
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -305,6 +313,11 @@ impl<'a> Resolver<'a> {
             }
             let mut names = HashMap::new();
             for (index, decl) in ast.decls.iter().enumerate() {
+                if decl.private && matches!(decl.kind, DeclKind::Define(_) | DeclKind::Extend { .. }
+                    | DeclKind::Patch(_) | DeclKind::Impl { .. } | DeclKind::Phase { .. })
+                {
+                    self.error(file, decl.pos, "`private` 只修饰具名的普通声明");
+                }
                 let (name, kind) = match &decl.kind {
                     DeclKind::Record { name, .. } => (name.clone(), SymKind::Record),
                     DeclKind::Enum { name, .. } => (name.clone(), SymKind::Enum),
@@ -321,7 +334,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Define(_) | DeclKind::Extend { .. } => continue,
                 };
                 let id = SymId(self.out.symbols.len());
-                self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index });
+                self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index, private: decl.private });
                 self.out.decl_syms.insert((file, index), id);
 
                 let on_type = matches!(&decl.kind, DeclKind::Routine(routine) if routine.name.len() > 1);
@@ -432,6 +445,8 @@ impl<'a> Resolver<'a> {
                         let found: Vec<_> = names.iter().map(|n| (n.clone(), module.get(n).copied())).collect();
                         for (name, sym) in found {
                             match sym {
+                                Some(id) if !self.out.symbols[id.0].visible_from(file) =>
+                                    self.error(file, pos, format!("`{path}.{name}` 是模块私有声明")),
                                 Some(id) => {
                                     imports.named.insert(name, Target::Sym(id));
                                 }
@@ -447,7 +462,11 @@ impl<'a> Resolver<'a> {
                     if self.modules.contains_key(&path) {
                         imports.named.insert(last.clone(), Target::Module(path));
                     } else if let Some(id) = in_parent {
-                        imports.named.insert(last.clone(), Target::Sym(id));
+                        if self.out.symbols[id.0].visible_from(file) {
+                            imports.named.insert(last.clone(), Target::Sym(id));
+                        } else {
+                            self.error(file, pos, format!("`{path}` 是模块私有声明"));
+                        }
                     } else {
                         self.error(file, pos, format!("找不到 `{path}`"));
                     }
@@ -483,6 +502,7 @@ impl<'a> Resolver<'a> {
         let globs = imports.into_iter().flat_map(|i| i.globs.iter().map(String::as_str));
         for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
             if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
+                if !self.out.symbols[id.0].visible_from(ctx.file) { continue; }
                 if self.out.runner.primitives.contains(id) {
                     return Some(Target::Intrinsic);
                 }
@@ -498,22 +518,22 @@ impl<'a> Resolver<'a> {
     fn lookup_path(&self, ctx: &Ctx, path: &Path) -> Option<Target> {
         let (first, rest) = path.split_first()?;
         if let Some(target) = self.lookup(ctx, first) {
-            return self.chain(target, first, rest);
+            return self.chain(ctx.file, target, first, rest);
         }
         let split = (1..path.len()).rev().find(|&split| self.modules.contains_key(&path[..split].join(".")))?;
-        self.chain(Target::Module(path[..split].join(".")), &path[split - 1], &path[split..])
+        self.chain(ctx.file, Target::Module(path[..split].join(".")), &path[split - 1], &path[split..])
     }
 
-    fn chain<'p>(&self, mut target: Target, mut name: &'p Name, rest: &'p [Name]) -> Option<Target> {
+    fn chain<'p>(&self, file: usize, mut target: Target, mut name: &'p Name, rest: &'p [Name]) -> Option<Target> {
         for member in rest {
-            target = self.member(&target, name, member).ok()??;
+            target = self.member(file, &target, name, member).ok()??;
             name = member;
         }
         Some(target)
     }
 
     /// `base.member`。`Ok(None)` 表示 base 是一个值，member 是它的字段，留给类型检查。
-    fn member(&self, base: &Target, base_name: &str, member: &str) -> Result<Option<Target>, String> {
+    fn member(&self, file: usize, base: &Target, base_name: &str, member: &str) -> Result<Option<Target>, String> {
         match base {
             Target::Sym(id) => match self.kind(*id) {
                 SymKind::Enum if self.variants[id].iter().any(|v| v == member) => {
@@ -529,7 +549,8 @@ impl<'a> Resolver<'a> {
                         .map(|(_, name)| Target::Method(self.modules[&symbol.module][name])))
                 }
                 SymKind::Record | SymKind::Enum => match self.out.methods.get(&(Owner::Sym(*id), member.into())) {
-                    Some(method) => Ok(Some(Target::Method(*method))),
+                    Some(method) if self.out.symbols[method.0].visible_from(file) => Ok(Some(Target::Method(*method))),
+                    Some(_) => Err(format!("`{base_name}.{member}` 是模块私有声明")),
                     None if self.kind(*id) == SymKind::Enum => Err(format!("枚举 `{base_name}` 没有变体 `{member}`")),
                     None => Err(format!("`{base_name}` 上没有函数 `{member}`")),
                 },
@@ -537,6 +558,7 @@ impl<'a> Resolver<'a> {
                 _ => Ok(None),
             },
             Target::Module(module) => match self.modules[module].get(member) {
+                Some(id) if !self.out.symbols[id.0].visible_from(file) => Err(format!("`{module}.{member}` 是模块私有声明")),
                 Some(id) if self.out.runner.primitives.contains(id) => Ok(Some(Target::Intrinsic)),
                 Some(id) => Ok(Some(Target::Sym(*id))),
                 None => Err(format!("模块 `{module}` 里没有 `{member}`")),
@@ -1227,7 +1249,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Name(name) | ExprKind::Field { name, .. } => name.as_str(),
             _ => return,
         };
-        match self.member(&target, base_name, name) {
+        match self.member(ctx.file, &target, base_name, name) {
             Ok(Some(member)) => {
                 self.out.refs.insert(key, member);
             }
@@ -1265,7 +1287,18 @@ impl<'a> Resolver<'a> {
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
         // 对注册表条目打补丁，就是对算出这一项内容的函数打补丁。
-        let target = match self.lookup_path(ctx, &patch.target) {
+        // on 的完整定义名是编辑地址。既不把内部名字引入补丁模块，也不放宽通知体的名字查找。
+        let address = self.lookup_path(ctx, &patch.target).or_else(|| {
+            let name = patch.target.join(".");
+            let mut matches = self.out.symbols.iter().enumerate().filter_map(|(index, sym)| {
+                (sym.private && name.strip_prefix(&sym.module)?.strip_prefix('.')? == sym.name)
+                    .then_some(SymId(index))
+            });
+            let id = matches.next()?;
+            if matches.next().is_some() { return None; }
+            Some(if self.out.runner.primitives.contains(&id) { Target::Intrinsic } else { Target::Sym(id) })
+        });
+        let target = match address {
             Some(Target::Entry(registry, key)) => self.entry_values.get(&(registry, key)).map(|id| Target::Sym(*id)),
             target => target,
         };

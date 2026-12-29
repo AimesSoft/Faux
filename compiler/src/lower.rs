@@ -591,7 +591,7 @@ impl<'a> Lower<'a> {
     fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
         let func = self.out.by_sym[&sym];
         let signature = &self.sigs.routines[&sym];
-        if routine.implementation.is_none() && signature.generics.is_empty()
+        if !self.res.symbols[sym.0].private && routine.implementation.is_none() && signature.generics.is_empty()
             && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
         {
             let symbol = &self.res.symbols[sym.0];

@@ -74,6 +74,9 @@ pub enum Imported {
 pub struct Decl {
     pub pos: Pos,
     pub was: Option<Path>,
+    /// 仅在声明模块内参与普通名字查找。结构化编辑仍可按身份指向此声明。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// 由外壳提供，这里只有声明。
     pub external: bool,
     pub kind: DeclKind,
