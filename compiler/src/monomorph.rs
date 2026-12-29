@@ -1,6 +1,6 @@
 use crate::core::*;
 use crate::instances::{self, Bindings, Proof, Rule};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Key = (String, String);
 
@@ -19,7 +19,60 @@ struct Frame<'a> {
 fn key(id: &Id) -> Key { (id.pkg.clone(), id.key_name()) }
 fn name(id: &Id) -> String { format!("{}.{}", id.pkg, id.name) }
 
+// 旧制品的复制使用记录只包含发射时已知的名字。实例化和扩展都可能
+// 改变一个槽的可复制性，故按组合后的成员重新求出不可复制的值类型。
+#[derive(Default)]
+struct Unique<'a>(BTreeSet<&'a Id>);
+
+impl<'a> Unique<'a> {
+    fn read(artifacts: &'a [Artifact]) -> Self {
+        let mut unique = Self::default();
+        let mut dependents = BTreeMap::<&Id, Vec<&Id>>::new();
+        let mut work = vec![];
+        let mut add = |owner, members: &'a [Member]| {
+            for member in members {
+                Self::names(&member.ty, &mut |id| {
+                    dependents.entry(id).or_default().push(owner);
+                    false
+                });
+            }
+        };
+        for module in artifacts {
+            for decl in &module.decls {
+                match decl.kind {
+                    Kind::UniqueRecord => work.push(&decl.id),
+                    Kind::Variant | Kind::Record | Kind::Component => add(&decl.id, &decl.members),
+                    _ => (),
+                }
+            }
+            for extension in &module.extensions {
+                add(&extension.target, &extension.members);
+            }
+        }
+        while let Some(id) = work.pop() {
+            if unique.0.insert(id) && let Some(users) = dependents.get(id) {
+                work.extend(users);
+            }
+        }
+        unique
+    }
+
+    fn names<'t>(ty: &'t Ty, visit: &mut impl FnMut(&'t Id) -> bool) -> bool {
+        match ty {
+            Ty::Named { id } => visit(id),
+            Ty::App { head, arg } => Self::names(head, visit) || Self::names(arg, visit),
+            // 函数签名使用这个类型并不表示函数值捕获了它。
+            _ => false,
+        }
+    }
+
+    fn contains(&self, ty: &Ty) -> bool {
+        Self::names(ty, &mut |id| self.0.contains(id))
+    }
+}
+
 struct Loader<'a> {
+    unique: Unique<'a>,
     declarations: BTreeMap<Key, &'a Decl>,
     patches: Vec<&'a Patch>,
     rules: Vec<Rule>,
@@ -75,6 +128,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         (id.clone(), targets)
     }).collect();
     let mut loader = Loader {
+        unique: Unique::read(artifacts),
         patches, calls, reaches: BTreeMap::new(),
         roots: BTreeMap::new(), dispatch: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
@@ -211,8 +265,12 @@ impl<'a> Loader<'a> {
         for param in &decl.generics {
             for bound in bounds(param) { self.select(bound, &bindings[param.name()], site)?; }
         }
-        for ty in std::iter::once(&decl.api.result).chain(decl.api.params.iter().map(|slot| &slot.ty)) {
-            self.project(substitute(ty, &bindings), site, &mut vec![])?;
+        let result = self.project(substitute(&decl.api.result, &bindings), site, &mut vec![])?;
+        if decl.body.is_some() && self.unique.contains(&result) {
+            return Err(failure(site, format!("函数 `{}` 不能返回 `unique struct` 值", name(&decl.id))));
+        }
+        for slot in &decl.api.params {
+            self.project(substitute(&slot.ty, &bindings), site, &mut vec![])?;
         }
         let actuals = decl.generics.iter().map(|param| bindings[param.name()].clone()).collect();
         self.active.push(Frame { decl, actuals, defaults: defaults.clone(), edge });
@@ -230,7 +288,18 @@ impl<'a> Loader<'a> {
     fn nodes(&mut self, nodes: &[Node], bindings: &Bindings, owner: Option<&Id>) -> Result<(), String> {
         for node in nodes {
             let site = Some(&node.site);
-            self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
+            let ty = self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
+            let copy = match (&node.op, &ty) {
+                (Op::Local { .. }, _) => self.unique.contains(&ty),
+                (Op::Load, _) => node.edges.first().is_some_and(|edge| edge.r#use != Use::Consume)
+                    && self.unique.contains(&ty),
+                (Op::Arguments { .. }, Ty::Args { slots }) => slots.iter()
+                    .any(|slot| slot.mode == Mode::Val && self.unique.contains(&slot.ty)),
+                _ => false,
+            };
+            if copy {
+                return Err(failure(site, "`unique struct` 值不能复制；请借位置或移交所有权".into()));
+            }
             if let Op::Resource { id, argument: Some(arg) } = &node.op {
                 let actual = self.project(substitute(arg, bindings), site, &mut vec![])?;
                 let template = self.declarations.get(&key(id)).ok_or_else(|| failure(site, "找不到状态根".into()))?;

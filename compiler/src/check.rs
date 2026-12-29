@@ -1306,11 +1306,18 @@ impl<'a> Checker<'a> {
     }
 
     fn contains_unique(&self, ty: &Ty) -> bool {
+        self.contains_unique_in(ty, &mut HashSet::new())
+    }
+
+    fn contains_unique_in(&self, ty: &Ty, seen: &mut HashSet<SymId>) -> bool {
         match self.shallow(ty) {
             Ty::Record(id) => self.flavor(id) == Some(&Record::Unique),
-            Ty::Array(inner) | Ty::FixedArray(inner, _) | Ty::Optional(inner) | Ty::Set(inner) => self.contains_unique(&inner),
-            Ty::Tuple(items) => items.iter().any(|item| self.contains_unique(item)),
-            Ty::Map(key, value) | Ty::OrderedMap(key, value) => self.contains_unique(&key) || self.contains_unique(&value),
+            // 和型的可复制性取决于全部分支，包含扩展和相互递归的负载。
+            Ty::Enum(id) => seen.insert(id) && self.sigs.variants[&id].iter().flat_map(|v| &v.payload)
+                .any(|item| self.contains_unique_in(item, seen)),
+            Ty::Array(inner) | Ty::FixedArray(inner, _) | Ty::Optional(inner) | Ty::Set(inner) => self.contains_unique_in(&inner, seen),
+            Ty::Tuple(items) => items.iter().any(|item| self.contains_unique_in(item, seen)),
+            Ty::Map(key, value) | Ty::OrderedMap(key, value) => self.contains_unique_in(&key, seen) || self.contains_unique_in(&value, seen),
             _ => false,
         }
     }
@@ -1369,7 +1376,7 @@ impl<'a> Checker<'a> {
 
     fn infer(&mut self, expr: &Expr) -> (Ty, Access) {
         let (ty, access) = self.infer_kind(expr);
-        if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
+        if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Enum(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
             | Ty::Tuple(_) | Ty::Set(_) | Ty::Map(..) | Ty::OrderedMap(..))
         {
             self.uniques.push((self.file, expr.id, expr.pos));
@@ -2114,6 +2121,9 @@ impl<'a> Checker<'a> {
             match sig.params.first() {
                 Some(this) if this.name == "self" => {
                     self.same(&ty, &slots[0].ty, at);
+                    if this.mode == Mode::Value && self.contains_unique(&ty) {
+                        self.error(at, "`unique struct` 不能按值复制给 `self`；请借位置或移交所有权");
+                    }
                     if this.mode == Mode::Inout && access != Access::Write {
                         self.error(at, "这个函数要修改它的对象，但这里不是可写的位置");
                     }
