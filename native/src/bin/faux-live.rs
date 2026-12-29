@@ -1,0 +1,322 @@
+//! 从公开的发布接口构建应用。在同一进程中逐项执行 JSON 工作、检查和换版。
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Plan, Profile};
+use faux_pipeline::{
+    evolution::{Error, Migration},
+    release::{Change, Release},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命令
+  build 应用目录 本体.fx… [--mods 扩展.fx…]
+  import 应用目录 版本.json
+  inspect 应用目录 [模块::定义]
+  report 应用目录
+  run 应用目录 [操作.jsonl]
+  republish 应用目录 新目录
+run 未给文件时从标准输入逐行读取操作，详见 examples/evolving/self_edit.md";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Transfer {
+    Discard(String),
+    DiscardField(String, String),
+    Initialize(String),
+    Relocate(String, String),
+    Convert(String, String, String),
+}
+
+impl Transfer {
+    fn apply(migration: Migration, op: Self) -> Migration {
+        match op {
+            Self::Discard(root) => migration.discard(root),
+            Self::DiscardField(target, field) => migration.discard_field(target, field),
+            Self::Initialize(root) => migration.initialize(root),
+            Self::Relocate(old, next) => migration.relocate(&old, &next),
+            Self::Convert(old, next, function) => migration.convert(&old, &next, &function),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Action {
+    Call {
+        entry: String,
+        #[serde(default)]
+        args: Vec<Value>,
+    },
+    Inspect {
+        #[serde(default)]
+        id: String,
+    },
+    Report,
+    Prepare {
+        change: Value,
+        #[serde(default)]
+        migration: Vec<Transfer>,
+    },
+    Preview,
+    Adopt,
+    Drain,
+    Snapshot,
+    Export {
+        dir: PathBuf,
+    },
+    Republish {
+        dir: PathBuf,
+    },
+    Archive {
+        path: PathBuf,
+    },
+}
+
+struct Live {
+    instance: Instance,
+    plan: Option<Plan>,
+    cache: PathBuf,
+}
+
+fn describe(error: &Error) -> &'static str {
+    match error {
+        Error::Conflict(_) => "Conflict",
+        Error::Invalid => "Invalid",
+        Error::Stale => "Stale",
+        Error::Blocked(_) => "Blocked",
+        Error::Fault(_) => "Fault",
+        Error::Failed(_) => "Failed",
+        Error::Unavailable(_) => "Unavailable",
+        Error::Cancelled => "Cancelled",
+    }
+}
+
+impl Live {
+    fn execute(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
+        let instance = &mut self.instance;
+        let release = instance.current_release();
+        Ok(match action {
+            Action::Call { entry, args } => match instance.work(&entry, &args)? {
+                Some(value) => ("Returned", value),
+                None => ("Suspended", Value::Null),
+            },
+            Action::Inspect { id } => ("Inspected", release.inspect(&id).map_err(Error::Failed)?),
+            Action::Report => ("Report", json!(instance.executable().report())),
+            Action::Prepare { change, migration } => {
+                self.plan = None;
+                let next = if change.is_array() {
+                    release.edit(&change)
+                } else {
+                    let bound: Change = serde_json::from_value(change)
+                        .map_err(|e| Error::Conflict(e.to_string()))?;
+                    release.derive(&bound)
+                }
+                .map_err(Error::Conflict)?;
+                let impact = release.impact(&next);
+                let migration = migration
+                    .into_iter()
+                    .fold(Migration::default(), Transfer::apply);
+                let plan = instance.prepare(next, migration)?;
+                let result =
+                    json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
+                self.plan = Some(plan);
+                ("Prepared", result)
+            }
+            Action::Preview => {
+                let state = instance.preview(self.plan.as_mut().ok_or(Error::Invalid)?)?;
+                (
+                    "Previewed",
+                    json!({"resources":state.resources, "entities":state.entities}),
+                )
+            }
+            Action::Adopt => {
+                instance.adopt(self.plan.as_ref().ok_or(Error::Invalid)?)?;
+                self.plan = None;
+                ("Adopted", Value::Null)
+            }
+            Action::Drain => (
+                "Drained",
+                json!(instance.drain_once().map_err(Error::Failed)?),
+            ),
+            Action::Snapshot => {
+                let state = instance.snapshot();
+                (
+                    "Snapshot",
+                    json!({"resources":state.resources,"entities":state.entities,"blockers":instance.blockers()}),
+                )
+            }
+            Action::Export { dir } => {
+                instance.executable().export(&dir).map_err(Error::Failed)?;
+                ("Exported", json!(dir))
+            }
+            Action::Republish { dir } => {
+                instance
+                    .executable()
+                    .republish(&dir, &self.cache)
+                    .map_err(Error::Failed)?;
+                ("Republished", json!(dir))
+            }
+            Action::Archive { path } => {
+                fs::write(&path, release.encode().map_err(Error::Failed)?)
+                    .map_err(|e| Error::Failed(format!("{}：{e}", path.display())))?;
+                ("Archived", json!(path))
+            }
+        })
+    }
+
+    fn run(&mut self, input: impl BufRead) -> Result<(), String> {
+        let mut out = io::stdout().lock();
+        let mut failures = 0;
+        for (index, line) in input.lines().enumerate() {
+            let line = line.map_err(|e| e.to_string())?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let before = self.instance.current_release().version().to_owned();
+            let generation = self.instance.generation();
+            let result = serde_json::from_str(&line)
+                .map_err(|e| Error::Failed(e.to_string()))
+                .and_then(|action| self.execute(action));
+            let mut reply = match result {
+                Ok((status, value)) => json!({"status":status,"result":value}),
+                Err(error) => {
+                    failures += 1;
+                    let mut reply = json!({"status":describe(&error),"error":error.to_string()});
+                    match error {
+                        Error::Blocked(blockers) => reply["blockers"] = json!(blockers),
+                        Error::Fault(fault) => {
+                            reply["fault"] = json!({"kind":fault.kind,"site":fault.site,"segment":fault.segment,"frame":fault.frame})
+                        }
+                        _ => (),
+                    }
+                    reply
+                }
+            };
+            reply["line"] = json!(index + 1);
+            reply["start"] = json!({"version":before,"generation":generation});
+            reply["version"] = json!(self.instance.current_release().version());
+            reply["generation"] = json!(self.instance.generation());
+            reply["output"] = json!(self.instance.take_output());
+            writeln!(out, "{reply}")
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())?;
+        }
+        if failures != 0 {
+            return Err(format!("{failures} 项操作失败"));
+        }
+        Ok(())
+    }
+}
+
+fn read(path: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("{path}：{e}"))
+}
+
+fn show(value: Value) -> Result<(), String> {
+    writeln!(io::stdout().lock(), "{value}").map_err(|e| e.to_string())
+}
+
+fn compile(paths: &[String]) -> Result<Release, String> {
+    let mut files = vec![];
+    let mut is_mod = false;
+    for (index, path) in paths.iter().enumerate() {
+        if path == "--mods" {
+            if is_mod || files.is_empty() || index + 1 == paths.len() {
+                return Err(USAGE.into());
+            }
+            is_mod = true;
+        } else {
+            files.push(SourceFile {
+                path: path.clone(),
+                text: read(path)?,
+                is_mod,
+            });
+        }
+    }
+    Release::compile(&faux::library::complete(files))
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let mut profile = Profile::default();
+    let mut cache = env::temp_dir().join("faux-live-cache");
+    let mut remaining = args;
+    while let [name, value, rest @ ..] = remaining {
+        match name.as_str() {
+            "--cache" => cache = value.into(),
+            "--profile" => {
+                profile = match value.as_str() {
+                    "jit" => Profile::Jit,
+                    "interpreter" => Profile::Interpreter,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            _ => break,
+        }
+        remaining = rest;
+    }
+    let [command, dir, rest @ ..] = remaining else {
+        return Err(USAGE.into());
+    };
+    let dir = Path::new(dir);
+    let load = || Executable::load(dir, profile);
+    match (command.as_str(), rest) {
+        ("build", [_, ..]) | ("import", [_]) => {
+            let release = if command == "build" {
+                compile(rest)?
+            } else {
+                Release::decode(&read(&rest[0])?)?
+            };
+            let script = serde_json::from_value(json!({"frames":0})).map_err(|e| e.to_string())?;
+            let app = Executable::build(release, script, &cache, profile)?;
+            app.export(dir)?;
+            show(json!(app.report()))?;
+        }
+        ("inspect", [] | [_]) => show(
+            load()?
+                .release()
+                .inspect(rest.first().map_or("", String::as_str))?,
+        )?,
+        ("report", []) => show(json!(load()?.report()))?,
+        ("republish", [new]) => {
+            let app = load()?;
+            app.republish(Path::new(new), &cache)?;
+            show(json!({"version":app.release().version(),"dir":new}))?;
+        }
+        ("run", [] | [_]) => {
+            let mut live = Live {
+                instance: Instance::new(load()?).map_err(|e| e.to_string())?,
+                plan: None,
+                cache,
+            };
+            match rest.first() {
+                Some(path) => live.run(io::BufReader::new(
+                    fs::File::open(path).map_err(|e| format!("{path}：{e}"))?,
+                ))?,
+                None => live.run(io::stdin().lock())?,
+            }
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

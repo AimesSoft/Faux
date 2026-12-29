@@ -1,0 +1,191 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+struct App(PathBuf);
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl App {
+    fn from_source(test: &str, source: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("faux-live-cli-{test}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let app = App(dir);
+        fs::write(app.0.join("main.fx"), source).unwrap();
+        let report = app.cmd(&["build", "base", "main.fx"]);
+        assert_eq!(report["bytecode"], json!({}));
+        assert_eq!(report["compiled"], json!([]));
+        fs::remove_file(app.0.join("main.fx")).unwrap();
+        fs::remove_dir_all(app.0.join("cache")).unwrap();
+        app
+    }
+
+    fn tool(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_faux-live"));
+        cmd.current_dir(&self.0).args(["--cache", "cache"]);
+        cmd
+    }
+
+    fn cmd(&self, args: &[&str]) -> Value {
+        let result = self.tool().args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    }
+
+    fn run(&self, profile: &str, dir: &str, actions: &[Value], ok: bool) -> Vec<Value> {
+        let mut child = self
+            .tool()
+            .args(["--profile", profile, "run", dir])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for action in actions {
+            writeln!(input, "{action}").unwrap();
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{} {}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let rows: Vec<Value> = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), actions.len());
+        rows
+    }
+}
+
+#[test]
+fn self_edit_restart_continue_editing_and_republish_without_the_project() {
+    let app = App::from_source("edit", include_str!("../../examples/evolving/self_edit.fx"));
+    let score = json!({"op":"call","entry":"notebook::score","args":[1]});
+    let before = app.cmd(&["inspect", "base", "notebook::score"]);
+    let base = fs::read(app.0.join("base/release.json")).unwrap();
+    let first = app.run(
+        "interpreter",
+        "base",
+        &[
+            json!({"op":"call","entry":"notebook::revise","args":[3]}),
+            json!({"op":"call","entry":"notebook::status"}),
+            score.clone(),
+            json!({"op":"report"}),
+            json!({"op":"export","dir":"derived"}),
+        ],
+        true,
+    );
+    assert_eq!(first[0]["start"]["version"], before["version"]);
+    assert_eq!(first[0]["result"], 2);
+    assert_eq!(first[0]["generation"], 1);
+    assert_eq!(first[1]["result"], "Adopted");
+    assert_eq!(first[2]["result"], 5);
+    assert!(
+        first[3]["result"]["bytecode"]["notebook::score"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let info = app.cmd(&["inspect", "derived", "extra::bonus"]);
+    assert_eq!(info["version"], first[0]["version"]);
+    let literal = info["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["op"]["lit"]["v"] == 3)
+        .unwrap();
+    let edit = json!({"op":"prepare","change":[{"patch":"further::adjust","target":"extra::bonus","key":literal["key"],"op":"replace","value":8}]});
+    let second = app.run(
+        "jit",
+        "derived",
+        &[
+            score.clone(),
+            edit,
+            json!({"op":"preview"}),
+            json!({"op":"adopt"}),
+            score.clone(),
+            json!({"op":"archive","path":"portable.json"}),
+            json!({"op":"republish","dir":"fresh"}),
+        ],
+        true,
+    );
+    assert_eq!(second[0]["result"], 5);
+    assert_eq!(second[0]["generation"], 0);
+    assert_eq!(second[1]["result"]["impact"]["base"], info["version"]);
+    assert!(
+        second[1]["result"]["report"]["compiled"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("notebook::score"))
+    );
+    assert_eq!(second[2]["status"], "Previewed");
+    assert_eq!(second[3]["status"], "Adopted");
+    assert_eq!(second[4]["result"], 10);
+    assert_eq!(
+        second[4]["version"],
+        second[1]["result"]["impact"]["target"]
+    );
+    let imported = app.cmd(&["import", "imported", "portable.json"]);
+    assert_eq!(imported["version"], second[4]["version"]);
+    let report = app.cmd(&["--profile", "interpreter", "report", "fresh"]);
+    assert_eq!(report["version"], imported["version"]);
+    assert_eq!(report["bytecode"], json!({}));
+    assert_eq!(report["compiled"], json!([]));
+    assert_eq!(
+        app.run("interpreter", "fresh", &[score], true)[0]["result"],
+        10
+    );
+    assert_eq!(fs::read(app.0.join("base/release.json")).unwrap(), base);
+}
+
+#[test]
+fn command_stream_survives_fault_stale_and_blocked_adoption() {
+    let source = "module store : sim
+var total:i32 = 2
+fn tick() { total += 1 }
+fn bad() { tick(); total = 1 / (total-total) }
+task wait() { yield; tick() }";
+    let app = App::from_source("state", source);
+    let prepare = json!({"op":"prepare","change":[{"add":"module newunit : sim\nfn convert(n:i32) -> i32 { n*10 }"}],"migration":[{"convert":["store::total","store::total","newunit::convert"]}]});
+    let adopt = json!({"op":"adopt"});
+    let ops = [
+        json!({"op":"call","entry":"store::bad"}),
+        prepare.clone(),
+        json!({"op":"preview"}),
+        json!({"op":"call","entry":"store::tick"}),
+        adopt.clone(),
+        json!({"op":"call","entry":"store::wait"}),
+        prepare,
+        adopt.clone(),
+        json!({"op":"drain"}),
+        adopt,
+        json!({"op":"snapshot"}),
+    ];
+    let rows = app.run("interpreter", "base", &ops, false);
+    assert_eq!(rows[0]["status"], "Fault");
+    assert_eq!(rows[2]["result"]["resources"]["store::total"], 20);
+    assert_eq!(rows[4]["status"], "Stale");
+    assert_eq!(rows[5]["status"], "Suspended");
+    assert_eq!(rows[7]["status"], "Blocked");
+    assert!(!rows[7]["blockers"].as_array().unwrap().is_empty());
+    assert_eq!(rows[9]["status"], "Adopted");
+    assert_eq!(rows[10]["generation"], 1);
+    assert_eq!(rows[10]["result"]["resources"]["store::total"], 40);
+}

@@ -1,0 +1,72 @@
+# 一个会给自己加分的程序
+
+[self_edit.fx](self_edit.fx) 的 `score(n)` 初始返回 `n + 1`。`revise(3)` 使用 `std.program` 构造变更、分析影响并申请采用。该函数最后调用一次 `score(1)`。利用这个返回值可以检查本次工作是否一直执行原版本。
+
+以下命令在仓库根目录开始，使用同一个 Bash 会话。构建机需要原生后端使用的 LLVM 工具和 Rust，示例第二步还用了 Python 3。应用目录含可执行代码，请只加载可信构建。
+
+## 构建并申请采用
+
+```sh
+faux_root=$(pwd)
+work=$(mktemp -d)
+faux_live() {
+    cargo run --quiet --locked --offline --manifest-path "$faux_root/native/Cargo.toml" \
+        --bin faux-live -- --cache "$work/cache" "$@"
+}
+cd "$work"
+faux_live build initial "$faux_root/examples/evolving/self_edit.fx"
+faux_live inspect initial notebook::score
+faux_live --profile interpreter run initial <<'JSON'
+{"op":"call","entry":"notebook::revise","args":[3]}
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"call","entry":"notebook::report"}
+{"op":"report"}
+{"op":"export","dir":"derived"}
+JSON
+```
+
+`build` 的 `compiled` 和 `bytecode` 为空，所有入口都在 `aot` 中。每个 `run` 启动独立实例，逐行读取 JSON。也可以把操作保存为文件，执行 `faux_live run initial 操作.jsonl`。
+
+前三项 `result` 依次为 `2`、`"Adopted"`、`5`。每行的 `start` 是开始时的版本和发布代次，行末的 `version` 和 `generation` 是工作结算后的值。请求提出时 `observed` 中的状态是 `Pending`。旧工作结束后才采用，所以第一个返回值仍为 `2`。`notebook::report` 返回程序自己查询的影响报告，`report` 操作则列出各入口的实际执行方式和失效原因。
+
+## 重启后编辑刚增加的子句
+
+`export` 复制原生基础镜像及完整可编辑版本。新进程重建所需的增量实现。它从初值和发布代次 0 开始，不恢复上个进程的堆、请求票据、活动任务或 JIT 地址。
+
+```sh
+faux_live --profile jit inspect derived extra::bonus > bonus.json
+python3 - <<'PY' > edit.jsonl
+import json
+with open("bonus.json") as f:
+    info = json.load(f)
+literal, = [s for s in info["sites"] if s["op"] == {"lit": {"v": 3}}]
+edit = {"patch": "further::adjust", "target": info["id"],
+        "key": literal["key"], "op": "replace", "value": 8}
+change = {"base": info["version"], "edits": [edit]}
+score = {"op": "call", "entry": "notebook::score", "args": [1]}
+for action in [score, {"op": "prepare", "change": change},
+               {"op": "preview"}, {"op": "adopt"}, score,
+               {"op": "archive", "path": "portable.json"},
+               {"op": "export", "dir": "updated"}]:
+    print(json.dumps(action))
+PY
+faux_live --profile jit run derived edit.jsonl
+faux_live republish updated fresh
+faux_live --profile interpreter report fresh
+faux_live --profile interpreter run fresh <<'JSON'
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+cd "$faux_root"
+```
+
+第二次运行的两次评分依次得到 `5` 和 `10`。新的通知只改了 `extra::bonus` 内的那个整数。`republish` 在构建机上为修改后的程序重建完整原生镜像。`fresh` 中再次得到 `10`，且报告中 `compiled` 和 `bytecode` 都为空。`archive` 写出的纯定义文件也可交给 `faux-pipeline release` 或 `faux-live import 应用目录 版本.json`。
+
+## 试算、拒绝和迁移
+
+- `prepare` 可接收上述带版本的变更，或直接接收相对于当前程序的编辑数组。它替换会话内待采用的计划，返回影响、执行方案和当前阻塞者。`preview` 在隔离视图中执行迁移。预演后若有普通工作提交，原计划将返回 `Stale`，必须重新准备。
+- 可在 `prepare` 操作中添加 `"migration":[{"convert":["old::total","new::total","new::convert"]}]`，使用候选版本的纯函数显式转换状态。其他操作为 `{"relocate":["旧根","新根"]}`、`{"discard":"旧根"}`、`{"discardField":["记录","字段"]}`、`{"initialize":"新根"}`。
+- `{"op":"snapshot"}` 显示当前根、实体和阻塞者。`call` 也可以进入任务。收到 `Suspended` 后，用 `{"op":"drain"}` 推进一次，再查询状态。`Blocked` 不会自动重试，在阻塞者退出后可以再次 `adopt`。
+- 失败行带有 `status` 和 `error`。进程继续处理下一行，便于检查原版本和状态。任意一行失败都会使本次 `run` 最终以非零状态退出。
+
+端到端回归命令为 `cargo test --locked --offline --manifest-path native/Cargo.toml --test live_cli --test self_edit --test live_delivery`。
