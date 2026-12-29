@@ -47,10 +47,11 @@ pub(super) fn edits(
                 delta.optional(&format!("{pkg}::{name}"), a.as_ref(), b.as_ref(), "default")?;
             }
             (Define(a), Define(b)) => {
-                let Some(owner) = registrations.get(&i) else {
+                if let Some(owner) = registrations.get(&i) {
+                    delta.expr(json!({"revise":owner}), &a.value, &b.value)?;
+                } else if !delta.same_registration(&a.value, &b.value)? {
                     return Ok(None);
-                };
-                delta.expr(json!({"revise":owner}), &a.value, &b.value)?;
+                }
             }
             (Patch(a), Patch(b)) => {
                 let name = format!("{pkg}::{}", a.name);
@@ -80,13 +81,14 @@ pub(super) fn edits(
         if a.routine.body.is_some() {
             delta.routine(pkg, &a.routine, &b.routine)?;
         }
-        let Some(owner) = applications.get(&i) else {
-            return Ok(None);
-        };
         let left = a.clauses.iter().flat_map(|(_, values)| values);
         let right = b.clauses.iter().flat_map(|(_, values)| values);
         for (n, ((_, x), (_, y))) in left.zip(right).enumerate() {
-            delta.expr(json!({"revise":owner,"formArgument":n}), x, y)?;
+            if let Some(owner) = applications.get(&i) {
+                delta.expr(json!({"revise":owner,"formArgument":n}), x, y)?;
+            } else if !delta.same_registration(x, y)? {
+                return Ok(None);
+            }
         }
     }
     // 成员地址属于被扩展的类型，但表达式属于贡献该字段或变体的模块。
@@ -152,8 +154,21 @@ impl Delta<'_> {
         )
     }
 
+    // 有些登记已降为调度信息，没有独立的取值声明。只把这些实参算入
+    // 签名，登记的回调和同模块其他函数仍可按原身份分别修订。
+    fn same_registration(&self, a: &Expr, b: &Expr) -> Result<bool, String> {
+        self.same_block(
+            &syntax::expression_block(self.old, a)?,
+            &syntax::expression_block(self.new, b)?,
+        )
+    }
+
+    fn same_block(&self, a: &Block, b: &Block) -> Result<bool, String> {
+        Ok(comparable_body(a, &self.old.state_args)? == comparable_body(b, &self.new.state_args)?)
+    }
+
     fn block(&mut self, mut edit: Value, a: &Block, b: &Block) -> Result<(), String> {
-        if comparable_body(a, &self.old.state_args)? != comparable_body(b, &self.new.state_args)? {
+        if !self.same_block(a, b)? {
             edit["body"] = json!(syntax::extract(self.new, b));
             self.edits.push(edit);
         }
@@ -255,6 +270,60 @@ mod tests {
                 .iter()
                 .any(|e| e["revise"] == "bookings::record" && e["parameter"] == "n")
         );
+    }
+
+    #[test]
+    fn lowered_registrations_only_block_changes_to_the_schedule_itself() {
+        let framework = "module std.game : sim
+            struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+            registry Phases:Phase
+            form phase for Phases { before:before, after:after }
+            struct System { run:sim fn(), phase:Id<Phases>, before:[Id<Systems>], after:[Id<Systems>] }
+            registry Systems:System
+            form system for Systems { body:run, in:phase, before:before, after:after }";
+        let host = "module clock : sim
+            use std.game.*
+            phase tick
+            phase later after tick
+            var total:i32=0
+            fn update() { total+=2 }
+            system count in tick { total+=3 }
+            define Systems.update = System { phase:Phases.tick, run:update, before:[], after:[] }";
+        let consumer = "module stats : sim
+            fn read()->i32 { clock.total }";
+        let inputs = [framework, host, consumer].map(|text| SourceFile {
+            path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+            text: text.into(),
+            is_mod: text == consumer,
+        });
+        let base = Release::compile_project(&inputs).unwrap();
+        let mut draft = base.project_files().unwrap();
+        let i = draft.iter().position(|f| f.path == "clock.fx").unwrap();
+        for (from, to) in [("+=2", "+=4"), ("+=3", "+=5")] {
+            draft[i].text = host.replace(from, to);
+            let next = base
+                .with_project_files(&draft, &Default::default(), &json!([]))
+                .unwrap();
+            let reopened = Release::decode_project(&next.encode_project().unwrap()).unwrap();
+            assert_eq!(reopened.project_files().unwrap(), draft);
+            assert_ne!(base.version(), reopened.version());
+            for name in [
+                "clock::count",
+                "clock::update",
+                "clock::total",
+                "stats::read",
+            ] {
+                assert_eq!(
+                    base.definition_origin(name).unwrap(),
+                    reopened.definition_origin(name).unwrap()
+                );
+            }
+        }
+        for (from, to) in [("in tick", "in later"), ("Phases.tick", "Phases.later")] {
+            draft[i].text = host.replace(from, to);
+            let parsed = faux::parse_sources(&draft).unwrap();
+            assert!(edits(&base, i, &parsed[i].1).unwrap().is_none());
+        }
     }
 
     #[test]
