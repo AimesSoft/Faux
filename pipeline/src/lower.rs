@@ -3224,9 +3224,9 @@ impl Builder<'_> {
                 break;
             }
         }
-        let members = self.linked.decls[&variant].members.clone();
-        for member in members.iter().filter(|_| exhausted) {
-            let replacement = member.fallback_tree.as_ref();
+        let mut members = self.linked.decls[&variant].members.clone();
+        for member in members.iter_mut().filter(|_| exhausted) {
+            let replacement = member.fallback_tree.as_mut();
             if replacement.is_none() && member.fallback.is_none() {
                 continue;
             }
@@ -3248,12 +3248,13 @@ impl Builder<'_> {
                     self.bind_tuple(anchor, &pattern, &member.ty, payload, &mut scope)?;
                 }
                 let original = std::mem::replace(&mut self.source, key(&tree.decl));
+                instantiate_nodes(self.linked, &mut tree.body.nodes, &Names::new())?;
                 let next = self.expr(&tree.body.nodes, &tree.body.root, &scope)?;
                 self.source = original;
                 next
             } else {
                 let tag = member.fallback.as_ref().unwrap();
-                let target = members.iter().find(|target| target.name == *tag).ok_or("回退目标不存在")?;
+                let target = self.linked.decls[&variant].members.iter().find(|target| target.name == *tag).ok_or("回退目标不存在")?;
                 let data = if layout(&target.ty)? == "unit" {
                     self.unit(anchor)?
                 } else {

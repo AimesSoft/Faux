@@ -45,7 +45,7 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
         for id in &source.retained {
             if id.pkg != file.module.join(".")
                 || !seen.insert(id)
-                || syntax::root(file, id) != source.owner
+                || release.closure_owner(file, id) != source.owner
                 || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
                 || syntax::condition_lambda(file, id).is_some() != source.condition
                 || release.body(file, id).is_none()
@@ -58,14 +58,19 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
     Ok(())
 }
 
-type Owner = (Id, Option<String>, bool);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Owner {
+    id: Id,
+    parameter: Option<String>,
+    condition: bool,
+}
 
-fn enclosing(file: &File, id: &Id) -> Owner {
-    (
-        syntax::root(file, id),
-        syntax::argument_lambda(file, id).map(|(p, _)| p.to_owned()),
-        syntax::condition_lambda(file, id).is_some(),
-    )
+fn enclosing(release: &Release, file: &File, id: &Id) -> Owner {
+    Owner {
+        id: release.closure_owner(file, id),
+        parameter: syntax::argument_lambda(file, id).map(|(p, _)| p.to_owned()),
+        condition: syntax::condition_lambda(file, id).is_some(),
+    }
 }
 
 // 新体可能引用原包引入时尚不存在的外部声明。
@@ -77,6 +82,7 @@ fn current(
     saved: &[Source],
 ) -> Check<BTreeMap<Owner, Source>> {
     let mut owners = BTreeMap::new();
+    let mut fields = None;
     for id in module
         .decls
         .iter()
@@ -86,13 +92,24 @@ fn current(
         if saved.iter().any(|source| source.retained.contains(id)) {
             continue;
         }
-        let (owner, parameter, condition) = enclosing(file, id);
-        let entry = match owners.entry((owner.clone(), parameter.clone(), condition)) {
+        let outer = enclosing(release, file, id);
+        let Owner {
+            id: owner,
+            parameter,
+            condition,
+        } = outer.clone();
+        let entry = match owners.entry(outer) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
                 body: match parameter.as_deref() {
                     Some(name) => Some(parameters::body(file, &owner, name)?),
                     None if condition => Some(condition::body(file, &owner)?),
-                    None => release.editable_body(file, &owner)?,
+                    None => match fields
+                        .get_or_insert_with(|| release.fields())
+                        .get(&key(&owner))
+                    {
+                        Some(field) => field.editable_body(file)?,
+                        None => release.editable_body(file, &owner)?,
+                    },
                 },
                 owner,
                 parameter,
@@ -121,7 +138,7 @@ fn current(
         }
     };
     for scope in faux::lineage::scopes(module) {
-        let owner = enclosing(file, scope.id);
+        let owner = enclosing(release, file, scope.id);
         if let Some(body) = scope.body {
             for node in &body.nodes {
                 record(&owner, node);
@@ -132,8 +149,28 @@ fn current(
         let locations = parameters::locations(decl);
         for node in &decl.default_nodes {
             if let Some(parameter) = locations.get(node.key.as_str()) {
-                record(&(decl.id.clone(), Some(parameter.to_string()), false), node);
+                record(
+                    &Owner {
+                        id: decl.id.clone(),
+                        parameter: Some(parameter.to_string()),
+                        condition: false,
+                    },
+                    node,
+                );
             }
+        }
+    }
+    for field in fields.iter().flat_map(|fields| fields.values()) {
+        if release.modules()[field.package].pkg != module.pkg {
+            continue;
+        }
+        let owner = Owner {
+            id: field.id(),
+            parameter: None,
+            condition: false,
+        };
+        for node in release.member_nodes(field) {
+            record(&owner, node);
         }
     }
     Ok(owners)
@@ -189,18 +226,18 @@ impl Release {
                 .find(|(_, f)| f.module.join(".") == id.pkg)
                 .unwrap()
                 .1;
-            let root = enclosing(file, id);
+            let root = enclosing(self, file, id);
             let mut current = id;
             while let Some(derived) = current.derivation() {
                 current = &derived.owner;
                 let overlap = if current.derivation().is_some() {
                     changed.contains(current)
-                } else if let Some(name) = &root.1 {
-                    changed_parameters.contains(&(root.0.clone(), name.clone()))
-                } else if root.2 {
-                    changed_conditions.contains(&root.0)
+                } else if let Some(name) = &root.parameter {
+                    changed_parameters.contains(&(root.id.clone(), name.clone()))
+                } else if root.condition {
+                    changed_conditions.contains(&root.id)
                 } else {
-                    changed.contains(&root.0)
+                    changed.contains(&root.id)
                 };
                 if overlap {
                     return Err(format!("匿名函数与外层的修订重叠：{}", key(id)));

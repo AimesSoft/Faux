@@ -18,6 +18,15 @@ pub(super) struct Field<'a> {
     pub extension: bool,
 }
 
+impl Field<'_> {
+    pub(super) fn id(&self) -> Id {
+        Id::named(
+            self.owner.pkg.clone(),
+            format!("{}.{}", self.owner.name, self.member.name),
+        )
+    }
+}
+
 fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
     let Op::Field { name } = &node.op else {
         return None;
@@ -307,6 +316,13 @@ impl Release {
             .get(&self.modules()[field.package].pkg)
             .map_or(file, |initial| &initial.file);
         let nodes = self.member_nodes(field);
+        let anonymous = nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                Op::MakeFn { target } if target.derivation().is_some() => Some(key(target)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         let mut unresolved = vec![];
         let sites = nodes
             .iter()
@@ -326,7 +342,7 @@ impl Release {
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
             "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"sites":sites,"unknown":unresolved,
-            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,
+            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,"anonymous":anonymous,
             "writers":{"possible":possible,"unknown":unknown,"observed":null},
             "implementations":implementations,"unavailable":why}),
         )

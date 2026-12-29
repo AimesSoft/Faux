@@ -313,6 +313,30 @@ pub(super) fn argument_lambda<'a>(file: &'a File, id: &Id) -> Option<(&'a str, &
 }
 
 impl Release {
+    // 同一类型的各成员共用声明身份。扩展成员的声明和引入它的源码还可能
+    // 分属不同的包。按表达式内唯一的节点号恢复真正可以修订的成员。
+    fn member_lambda<'a>(&self, file: &'a File, id: &Id) -> Option<(Id, &'a Block)> {
+        id.derivation()?;
+        let declared = |d: &ast::Decl| match &d.kind {
+            DeclKind::Record { name, .. } | DeclKind::Enum { name, .. } => *name == id.name,
+            _ => false,
+        };
+        if !id.name.starts_with("$extend.") && !file.decls.iter().any(declared) {
+            return None;
+        }
+        self.fields().into_values().find_map(|field| {
+            if self.modules()[field.package].pkg != id.pkg {
+                return None;
+            }
+            Some((field.id(), expression_lambda(field.expression(file)?, id)?))
+        })
+    }
+
+    pub(super) fn closure_owner(&self, file: &File, id: &Id) -> Id {
+        self.member_lambda(file, id)
+            .map_or_else(|| root(file, id), |(owner, _)| owner)
+    }
+
     pub(super) fn body<'a>(&self, file: &'a File, id: &Id) -> Option<&'a Block> {
         if id.derivation().is_some() {
             let root = root(file, id);
@@ -321,6 +345,7 @@ impl Release {
                 .and_then(|outer| lambda(outer, id))
                 .or_else(|| argument_lambda(file, id).map(|(_, block)| block))
                 .or_else(|| condition_lambda(file, id))
+                .or_else(|| self.member_lambda(file, id).map(|(_, block)| block))
                 .or_else(|| expression_lambda(self.value_expression(file, &root)?, id));
         }
         let (name, number) = revision::clause(&id.name);

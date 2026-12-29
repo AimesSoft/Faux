@@ -98,12 +98,12 @@ impl Release {
                     let owner = if derived.owner.derivation().is_some() {
                         key(&derived.owner)
                     } else {
-                        key(&syntax::root(file, &id))
+                        key(&self.closure_owner(file, &id))
                     };
                     origin["owner"] = json!(owner);
                     if let Some((parameter, _)) = syntax::argument_lambda(file, &id) {
                         origin["parameter"] = json!(parameter);
-                    } else if syntax::condition_lambda(file,&id).is_some() {
+                    } else if syntax::condition_lambda(file, &id).is_some() {
                         origin["condition"] = json!(true);
                     }
                 }

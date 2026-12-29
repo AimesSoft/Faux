@@ -166,3 +166,75 @@ fn revising_a_variant_fallback_rebinds_payload_rechecks_exits_and_republishes() 
     );
     assert_eq!(value(&restored, "inventory::sample", &[json!(5)]), 8);
 }
+
+#[test]
+fn a_default_or_fallback_can_retain_and_edit_its_own_nested_closure() {
+    let host = format!("{HOST}\nfn eval(f:fn(i32)->i32)->i32 {{ f(4) }}");
+    let initial = Release::compile(&[SourceFile {
+        path: "absent/item.fx".into(),
+        text: host,
+        is_mod: false,
+    }])
+    .unwrap();
+    let original = restore(initial.edit(&json!([{"add":EXT}])).unwrap());
+    for (member, source, entry, result, changed) in [
+        (
+            "inventory::Item.cost",
+            "{ eval(fn(n:i32){ n+1 }) }",
+            "inventory::fresh",
+            5,
+            8,
+        ),
+        (
+            "inventory::Item.margin",
+            "{ eval(fn(n:i32){ n+1 }) }",
+            "inventory::fresh",
+            5,
+            8,
+        ),
+        (
+            "inventory::Grade.Beta",
+            "{ Grade.Plus(eval(fn(n:i32){ n+x+1 })) }",
+            "inventory::sample",
+            9,
+            8,
+        ),
+    ] {
+        let release = restore(
+            original
+                .edit(&json!([{"revise":member,"body":source}]))
+                .unwrap(),
+        );
+        let current = release.inspect(member).unwrap();
+        let nested = current["anonymous"][0]
+            .as_str()
+            .unwrap_or_else(|| panic!("{member} has no editable closure: {current}"));
+        let query = release.inspect(nested).unwrap();
+        assert_eq!(query["origin"]["owner"], member);
+        assert!(query["editableBody"].is_object());
+        let update = json!({"revise":nested,"body":"{ n*2 }"});
+        assert!(
+            release
+                .edit(&json!([update,{"revise":member,"body":current["introducedBody"]}]))
+                .is_err()
+        );
+        let next = restore(release.edit(&json!([update])).unwrap());
+        let read = |program: &Release| {
+            if member.ends_with(".Beta") {
+                value(program, entry, &[json!(4)])
+            } else {
+                value(program, entry, &[])[member.rsplit_once('.').unwrap().1].clone()
+            }
+        };
+        assert_eq!(read(&release), result);
+        assert_eq!(read(&next), changed);
+        let revised = next.inspect(nested).unwrap();
+        assert_eq!(query["origin"], revised["origin"]);
+        assert_eq!(query["editableBody"], revised["introducedBody"]);
+        let back = restore(
+            next.edit(&json!([{"revise":nested,"body":revised["introducedBody"]}]))
+                .unwrap(),
+        );
+        assert_eq!(read(&back), result);
+    }
+}

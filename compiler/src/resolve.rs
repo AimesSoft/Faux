@@ -654,6 +654,11 @@ impl<'a> Resolver<'a> {
                     }
                     DeclKind::Routine(routine) => self.routine(ctx, routine, pos),
                     DeclKind::Extend { fields, variants, .. } => {
+                        // 扩展的匿名函数由引入该成员的模块持有，不能借用被扩展类型所在的包。
+                        if let Some(target) = self.out.extends.get(&(file, index)) {
+                            ctx.owner_sym = Some(*target);
+                            ctx.owner = Some(crate::core::Id::named(ast.module.join("."), format!("$extend.{index}")));
+                        }
                         self.fields(ctx, fields, pos);
                         self.variants(ctx, variants);
                     }

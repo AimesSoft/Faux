@@ -50,7 +50,7 @@ impl Field<'_> {
         None
     }
 
-    fn expression<'a>(&self, file: &'a File) -> Option<&'a Expr> {
+    pub(in crate::release) fn expression<'a>(&self, file: &'a File) -> Option<&'a Expr> {
         match self.slot(file)? {
             Slot::Field(index, at) => match &file.decls[index].kind {
                 DeclKind::Extend { fields, .. } | DeclKind::Record { fields, .. } => {
