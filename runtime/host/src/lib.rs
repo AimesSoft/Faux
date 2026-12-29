@@ -263,6 +263,7 @@ impl Host {
         }).collect();
         json!({"version":self.release.version(),"generation":self.instance.generation(),
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
+               "stored_blockers": self.instance.stored_blockers(),
                "operation_details":operations, "borrow_details":borrows,
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "closures":self.instance.closures().ids(),

@@ -223,7 +223,7 @@ static void migrate(FauxBuffer fail, FauxBuffer scale) {
     api->close(host);
 }
 
-static void update(FauxBuffer change, FauxBuffer request, const char *profile) {
+static void update(FauxBuffer change, FauxBuffer request, FauxBuffer rollback, const char *profile) {
     FauxBuffer report, result;
     uint64_t trial = branch(request);
     uint64_t handle = track_total();
@@ -238,11 +238,8 @@ static void update(FauxBuffer change, FauxBuffer request, const char *profile) {
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
     position("promote", trial, FAUX_STALE, NULL);
-    position("release", trial, FAUX_OK, "null");
     deliver(entry, 2, FAUX_OK, "22");
-    position("release", entry, FAUX_OK, "null");
     position("read", handle, FAUX_OK, "22");
-    position("release", handle, FAUX_OK, "null");
     assert(api->call(host,span("\"report\""),NULL,NULL,&report) == FAUX_OK);
     char *text = calloc(report.len + 1, 1);
     assert(text);
@@ -257,6 +254,17 @@ static void update(FauxBuffer change, FauxBuffer request, const char *profile) {
     }
     free(text);
     api->release(report);
+    assert(api->call(host, view(rollback), NULL, NULL, &result) == FAUX_OK);
+    api->release(result);
+    /* Content is back at the original version, but generation zero has retired. */
+    position("promote", trial, FAUX_STALE, NULL);
+    assert(api->call(host, view(request), NULL, NULL, &result) == FAUX_STALE);
+    api->release(result);
+    deliver(entry, 2, FAUX_OK, "24");
+    position("read", handle, FAUX_OK, "24");
+    position("release", trial, FAUX_OK, "null");
+    position("release", entry, FAUX_OK, "null");
+    position("release", handle, FAUX_OK, "null");
     api->close(host);
 }
 #endif
@@ -279,7 +287,7 @@ int main(int argc, char **argv) {
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 8 && api->open_linked);
+    assert(argc == 9 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
     assert(!api->open_package);
 #else
@@ -287,13 +295,14 @@ int main(int argc, char **argv) {
 #endif
     FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
     FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
+    FauxBuffer rollback = read_file(argv[7]);
     assert(api->open(view(program),&host,&result)==FAUX_OK);
     api->release(result);
     migrate(fail, scale);
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     exercise();
-    update(change,request,"Interpreter");
+    update(change,request,rollback,"Interpreter");
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     migrate(fail, scale);
@@ -303,13 +312,14 @@ int main(int argc, char **argv) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         exercise();
-        update(change,request,profile==FAUX_JIT ? "Jit":"Interpreter");
+        update(change,request,rollback,profile==FAUX_JIT ? "Jit":"Interpreter");
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         migrate(fail, scale);
     }
 #endif
     free(change.data);
+    free(rollback.data);
     free(fail.data);
     free(scale.data);
 #else

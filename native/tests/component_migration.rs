@@ -127,6 +127,16 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         let old_alias = reference.component_handle(first, marker, &rank).unwrap();
         let callback = live.component_handle(second, tag, &[]).unwrap();
         let old_callback = reference.component_handle(second, tag, &[]).unwrap();
+        for instance in [
+            live.stored_blockers(&Migration::default()),
+            reference.stored_blockers(&Migration::default()),
+        ] {
+            assert_eq!(instance.len(), 2);
+            for (path, id) in instance.iter().zip([first, second]) {
+                assert!(path.starts_with(&format!("{id}.{tag}.notify → ")), "{path}");
+            }
+        }
+        assert!(live.closures().ids().is_empty() && reference.closures().ids().is_empty());
         assert!(
             matches!(live.prepare(next.clone(),Migration::default()),Err(Error::Blocked(paths)) if paths[0].contains("同名异源"))
         );
@@ -135,6 +145,8 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
             Err(Error::Blocked(_))
         ));
         let valid = migrate("sensor::scale").discard(tag);
+        assert!(live.stored_blockers(&valid).is_empty());
+        assert!(reference.stored_blockers(&valid).is_empty());
         for migration in [
             migrate("sensor::scale"),
             valid.clone().relocate(marker, label),

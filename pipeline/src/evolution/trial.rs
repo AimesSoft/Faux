@@ -53,6 +53,9 @@ impl Trial {
     pub fn blockers(&self) -> Vec<String> {
         self.instance.blockers()
     }
+    pub fn stored_blockers(&self, migration: &Migration) -> Vec<String> {
+        self.instance.stored_blockers(migration)
+    }
     pub fn closures(&self) -> &Closures {
         self.instance.closures()
     }

@@ -213,6 +213,15 @@ impl Backend {
         }
     }
 
+    pub fn stored_blockers(&self) -> Vec<String> {
+        let migration = Migration::default();
+        match self {
+            Self::Reference(i, _) => i.stored_blockers(&migration),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.stored_blockers(&migration),
+        }
+    }
+
     pub fn drain_once(&mut self) -> Result<(), Error> {
         match self {
             Self::Reference(i, _) => i.drain_once(),

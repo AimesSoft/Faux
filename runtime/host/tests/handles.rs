@@ -431,6 +431,16 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
             json!({"invoke":{"entry":"pool::remember","args":[6]}}),
         )
         .unwrap();
+        let status = call(host, json!("status")).unwrap();
+        assert_eq!(status["closures"], json!([]));
+        let stored = &status["stored_blockers"];
+        assert_eq!(stored.as_array().unwrap().len(), 1);
+        assert!(stored[0].as_str().unwrap().contains("pool::held.items.0"));
+        let adopt = json!({"adopt":change});
+        assert!(
+            matches!(call(host, adopt.clone()), Err(Error::Blocked(paths)) if json!(paths) == *stored)
+        );
+        assert_eq!(call(host, json!("status")).unwrap(), status);
         let handle = call(
             host,
             json!({"track":{"name":"pool::held","path":[{"Field":"items"},{"Index":0}]}}),
@@ -440,14 +450,63 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
         let value = call(host, read.clone()).unwrap();
         let id = value["$closure"].as_u64().unwrap();
         call(host, json!({"invoke":{"entry":"pool::clear","args":[]}})).unwrap();
+        let status = call(host, json!("status")).unwrap();
+        assert_eq!(status["stored_blockers"], json!([]));
+        assert_eq!(status["closures"], json!([id]));
         assert_eq!(call(host, read), Err(Error::Stale));
         let apply = json!({"invoke":{"entry":"pool::apply","args":[value]}});
         assert_eq!(call(host, apply.clone()).unwrap(), 11);
-        let adopt = json!({"adopt":change});
         assert!(matches!(call(host, adopt.clone()), Err(Error::Blocked(_))));
         call(host, json!({"release":{"id":id}})).unwrap();
         assert_eq!(call(host, adopt).unwrap()["generation"], 1);
         assert_eq!(call(host, apply), Err(Error::Stale));
+    });
+}
+
+#[test]
+fn restoring_the_same_version_does_not_revalidate_old_trials_or_migrations() {
+    let base = Release::compile(&[SourceFile {
+        path: "counter.fx".into(),
+        text: "module counter : sim\nvar n:i32=0\nfn step()->i32 { n+=1; n }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let forward = base.change(&json!([{"add":"module delta : sim\npatch more on counter.step { around() { next(); next() } }"}])).unwrap();
+    let candidate = base.derive(&forward).unwrap();
+    let back = candidate.change(&json!([{"remove":"delta"}])).unwrap();
+    assert_eq!(candidate.derive(&back).unwrap().version(), base.version());
+    let trial = |generation| json!({"trial":{"generation":generation,"change":forward}});
+    let old = json!({"migrate":{"generation":0,"change":forward,"migration":[]}});
+    let step = json!({"invoke":{"entry":"counter::step","args":[]}});
+    profiles(&base, |host| {
+        let original = call(host, trial(0)).unwrap();
+        let promote = json!({"promote":{"id":original}});
+        for cycle in 0..3 {
+            let generation = 2 * cycle;
+            let id = call(host, trial(generation)).unwrap();
+            let status = call(host, json!({"trial_status":{"id":id}})).unwrap();
+            assert_eq!(status["base_generation"], generation);
+            assert_eq!(status["base_version"], base.version());
+            assert_eq!(status["candidate_version"], candidate.version());
+            let live = call(host, json!({"promote":{"id":id}})).unwrap();
+            assert_eq!(live["generation"], generation + 1);
+            assert_eq!(call(host, step.clone()).unwrap(), 3 * cycle + 2);
+            let reset = call(
+                host,
+                json!({"migrate":{"generation":generation+1,"change":back,"migration":[]}}),
+            )
+            .unwrap();
+            assert_eq!(reset["generation"], generation + 2);
+            assert_eq!(reset["version"], base.version());
+            for request in [promote.clone(), trial(0), old.clone()] {
+                assert_eq!(call(host, request), Err(Error::Stale));
+            }
+            assert_eq!(call(host, json!("status")).unwrap(), reset);
+            assert_eq!(call(host, step.clone()).unwrap(), 3 * cycle + 3);
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
+        call(host, json!({"release":{"id":original}})).unwrap();
+        assert_eq!(call(host, json!("status")).unwrap()["trials"], json!([]));
     });
 }
 

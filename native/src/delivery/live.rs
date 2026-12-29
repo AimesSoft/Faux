@@ -265,6 +265,15 @@ impl Instance {
         result
     }
 
+    /// 只查会阻塞此次迁移的已存闭包，避免读取快照时另登记宿主引用。
+    pub fn stored_blockers(&self, migration: &Migration) -> Vec<String> {
+        if !self.closures.storage_can_hold_closures(self.loaded()) {
+            return Vec::new();
+        }
+        let state = self.snapshot();
+        migration.stored_blockers(self.loaded(), &state.resources, &state.entities)
+    }
+
     pub(super) fn preparation_blockers(
         &self,
         migration: &Migration,

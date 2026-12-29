@@ -340,6 +340,19 @@ impl<'p> Instance<'p> {
         blockers
     }
 
+    /// 持久根和组件中的旧闭包取决于迁移处置。查询只读，不为环境另发宿主引用号。
+    pub fn stored_blockers(&self, migration: &Migration) -> Vec<String> {
+        let loaded = self.revision.loaded();
+        if !self.closures.storage_can_hold_closures(loaded) {
+            return Vec::new();
+        }
+        migration.stored_blockers(
+            loaded,
+            &self.session.world.resource_snapshot(),
+            &self.session.world.entity_snapshot(),
+        )
+    }
+
     pub fn events(&self) -> &[Event] {
         &self.session.events
     }
@@ -490,16 +503,7 @@ impl<'p> Instance<'p> {
             self.current_release().zip(next.release.as_deref()),
             &self.session.events,
         ));
-        if self
-            .closures
-            .storage_can_hold_closures(&self.revision.loaded)
-        {
-            blockers.extend(migration.stored_blockers(
-                &self.revision.loaded,
-                &self.session.world.resource_snapshot(),
-                &self.session.world.entity_snapshot(),
-            ));
-        }
+        blockers.extend(self.stored_blockers(&migration));
         Plan {
             owner: self.owner.clone(),
             generation: self.generation,

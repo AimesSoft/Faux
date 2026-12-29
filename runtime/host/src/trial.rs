@@ -5,6 +5,9 @@ use faux_pipeline::evolution::{Closures, Trial};
 pub(super) struct Branch {
     engine: Engine,
     replay: Replay,
+    base_generation: u64,
+    base_version: String,
+    candidate_version: String,
 }
 
 enum Engine {
@@ -22,6 +25,7 @@ impl Branch {
         replay: Replay,
     ) -> Result<Self, Error> {
         let next = old.derive(change).map_err(Error::Conflict)?;
+        let candidate_version = next.version().to_owned();
         let engine = match backend {
             Backend::Reference(i, _) => {
                 let revision = Revision::from_release(&next)?;
@@ -34,7 +38,13 @@ impl Branch {
                 Engine::Native(Box::new(i.trial_replay(&plan, &replay)?))
             }
         };
-        Ok(Self { engine, replay })
+        Ok(Self {
+            engine,
+            replay,
+            base_generation: backend.generation(),
+            base_version: old.version().to_owned(),
+            candidate_version,
+        })
     }
 
     pub fn closures(&self) -> &Closures {
@@ -46,16 +56,25 @@ impl Branch {
     }
 
     pub fn status(&self) -> Value {
-        let (program, generation, blockers) = match &self.engine {
+        let migration = Migration::default();
+        let (program, generation, blockers, stored) = match &self.engine {
             Engine::Reference(t) => (
                 t.current_release().expect("宿主试验持有发布物"),
                 t.generation(),
                 t.blockers(),
+                t.stored_blockers(&migration),
             ),
             #[cfg(feature = "native")]
-            Engine::Native(t) => (t.current_release(), t.generation(), t.blockers()),
+            Engine::Native(t) => (
+                t.current_release(),
+                t.generation(),
+                t.blockers(),
+                t.stored_blockers(&migration),
+            ),
         };
         json!({"version":program.version(),"generation":generation,"blockers":blockers,
+                "stored_blockers":stored, "base_generation":self.base_generation,
+                "base_version":self.base_version, "candidate_version": self.candidate_version,
                 "closures":self.closures().ids(),"remaining":self.replay.remaining()})
     }
 

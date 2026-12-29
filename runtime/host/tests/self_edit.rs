@@ -719,6 +719,15 @@ fn attach() { saved.hooks=[make(9)] }
             cmd(json!({"trial_release":{"id":id,"closure":f["$closure"]}})),
         );
         run(host, step(&id, "attach", json!([])));
+        let stored = run(host, status(&id));
+        assert_eq!(stored["closures"], json!([]));
+        assert!(
+            stored["stored_blockers"][0]
+                .as_str()
+                .unwrap()
+                .contains("client::saved.hooks.0")
+        );
+        assert_eq!(run(host, Command::Status)["stored_blockers"], json!([]));
         let copied = run(host, state(&id))["resources"]["client::saved"]["hooks"][0].clone();
         let closure = copied["$closure"].as_u64().unwrap();
         assert_eq!(run(host, step(&id, "apply", json!([copied])))["value"], 14);
@@ -768,6 +777,9 @@ fn a_branch_that_updated_itself_is_not_the_original_candidate() {
         assert_eq!(run(host, call_branch("revise"))["value"], 5);
         let revised = run(host, Command::TrialStatus { id });
         assert_ne!(revised["version"], planned["version"]);
+        assert_eq!(revised["base_version"], base.version());
+        assert_eq!(revised["base_generation"], 0);
+        assert_eq!(revised["candidate_version"], planned["version"]);
         assert_eq!(revised["generation"], 1);
         assert_eq!(run(host, call_branch("score"))["value"], 6);
         assert_eq!(
