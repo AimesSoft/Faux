@@ -2140,14 +2140,12 @@ pub fn write_version(sources: &[crate::SourceFile], dir: &Path, base: &str) -> R
 }
 
 pub fn write_version_with_prior(sources: &[crate::SourceFile], dir: &Path, base: &str, prior: Option<&Path>) -> Result<(), String> {
-    let (program, res, sigs, checked) = crate::frontend(sources).map_err(|messages| messages.join("\n"))?;
+    let mut artifacts = crate::emit_artifacts(sources).map_err(|messages| messages.join("\n"))?;
     let mods = sources
         .iter()
         .enumerate()
         .filter_map(|(index, source)| source.is_mod.then_some(index))
         .collect::<Vec<_>>();
-    crate::lower::lower(&program, &res, &sigs, &checked, &mods).map_err(|errors| crate::report(&program, &errors).join("\n"))?;
-    let mut artifacts = artifacts(&program, &res, &sigs, &checked, false)?;
     let mut revisions = std::collections::BTreeMap::new();
     if let Some(prior) = prior {
         let mut found = false;

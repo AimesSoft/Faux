@@ -70,13 +70,13 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
 /// 从源码在内存中编译并生成格式 1 核心形制品（不写入磁盘）。
 /// 制品顺序与输入 `sources` 一致。
 pub fn emit_artifacts(sources: &[SourceFile]) -> Result<Vec<core::Artifact>, Vec<String>> {
-    let (program, resolution, signatures, checked) = frontend(sources)?;
-    let mods: Vec<usize> = sources
-        .iter()
-        .enumerate()
-        .filter_map(|(index, source)| source.is_mod.then_some(index))
-        .collect();
-    lower::lower(&program, &resolution, &signatures, &checked, &mods)
+    emit_syntax(parse_sources(sources)?)
+}
+
+/// 编译已构造的语法图。解析源码与读取发布物从此处共用同一检查路径。
+pub fn emit_syntax(files: Vec<(String, ast::File)>) -> Result<Vec<core::Artifact>, Vec<String>> {
+    let (program, resolution, signatures, checked) = check_syntax(files)?;
+    lower::validate(&program, &resolution, &signatures, &checked)
         .map_err(|diagnostics| report(&program, &diagnostics))?;
     emit::artifacts(&program, &resolution, &signatures, &checked, false)
         .map_err(|error| vec![error])
@@ -87,6 +87,10 @@ fn report(program: &resolve::Program, diagnostics: &[resolve::Diagnostic]) -> Ve
 }
 
 fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+    check_syntax(parse_sources(sources)?)
+}
+
+pub fn parse_sources(sources: &[SourceFile]) -> Result<Vec<(String, ast::File)>, Vec<String>> {
     let mut files = vec![];
     let mut errors = vec![];
     for source in sources {
@@ -102,6 +106,10 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     if !errors.is_empty() {
         return Err(errors);
     }
+    Ok(files)
+}
+
+fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     framework::imports(&mut files)?;
     forms::expand(&mut files)?;
     framework::registrations(&mut files)?;

@@ -1,0 +1,160 @@
+use faux::SourceFile;
+use faux_exec::reference::{FrameMeter, Session};
+use faux_pipeline::release::{Change, Release};
+use serde_json::{Value, json};
+
+const BASE: &str = "module counter : sim\nfn step(n: i32) -> i32 { n + 1 }";
+const A: &str = "module growth : sim
+fn scale(x: i32) -> i32 { x * 2 }
+patch wrap on counter.step { around(n) { scale(next(n)) } }";
+const B: &str = "module bonus : sim
+patch tip on growth.wrap at call scale { around(x) { next(x) + 3 } }";
+
+fn source(text: &str, is_mod: bool) -> SourceFile {
+    SourceFile {
+        text: text.into(),
+        path: format!("/absent/{}.fx", text.split_whitespace().nth(1).unwrap()),
+        is_mod,
+    }
+}
+
+fn restored(release: Release) -> Release {
+    let version = release.version().to_owned();
+    let data = release.encode().unwrap();
+    assert!(!data.contains("module counter : sim"));
+    drop(release);
+    let decoded = Release::decode(&data).unwrap();
+    assert_eq!(version, decoded.version());
+    assert_eq!(data, decoded.encode().unwrap());
+    decoded
+}
+
+fn run(release: &Release, name: &str, n: i32) -> i32 {
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let program = release.load(&script).unwrap().program;
+    let mut session = Session::new(&program).unwrap();
+    let result = session
+        .root_values(
+            name,
+            &[json!(n)],
+            0,
+            false,
+            FrameMeter {
+                budget: 100000,
+                fuel: 100000,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_value(result).unwrap()
+}
+
+fn base() -> Release {
+    Release::compile(&[source(BASE, false)]).unwrap()
+}
+
+#[test]
+fn republish_then_address_an_expression_introduced_by_the_second_author() {
+    let p0 = restored(base());
+    assert_eq!(run(&p0, "counter::step", 1), 2);
+    let pa = restored(p0.append(&[source(A, true)]).unwrap());
+    assert_eq!(run(&pa, "counter::step", 1), 4);
+    let uses = pa.inspect("growth::scale").unwrap();
+    assert_eq!(uses["uses"][0]["owner"], "growth::wrap");
+    let anchor = uses["uses"][0]["key"].clone();
+    let pab = restored(pa.append(&[source(B, true)]).unwrap());
+    assert_eq!(run(&pab, "counter::step", 1), 7);
+    assert_eq!(run(&pab, "growth::scale", 2), 4);
+    let report = pab.inspect("growth::wrap").unwrap();
+    assert_eq!(report["layers"][0]["key"], anchor);
+    assert_eq!(report["layers"][0]["id"], "bonus::tip");
+    assert_eq!(
+        pa.inspect("growth::wrap").unwrap()["origin"],
+        report["origin"]
+    );
+    let tip = pab.inspect("bonus::tip").unwrap();
+    let literal = tip["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["op"]["lit"]["v"] == 3)
+        .unwrap();
+    let pabc=restored(pab.edit(&json!([{"patch":"third::revise", "target":"bonus::tip", "key":literal["key"],"op":"replace","value":8}])).unwrap());
+    assert_eq!(run(&pabc, "counter::step", 1), 12);
+    assert_eq!(run(&pab, "counter::step", 1), 7);
+    assert_eq!(
+        pab.impact(&pabc)["affected"],
+        json!([
+            "bonus::tip",
+            "counter::step",
+            "growth::wrap",
+            "third::revise"
+        ])
+    );
+}
+
+#[test]
+fn structural_edits_are_rechecked_and_ordered_against_the_exact_base() {
+    let p0 = base();
+    let (_, ast) = faux::parse_sources(&[source(A, true)])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let pa = p0.edit(&json!([{"module":ast}])).unwrap();
+    let query = pa.inspect("growth::scale").unwrap();
+    let edits = json!([{"patch":"bonus::tip","target":"growth::wrap","key":query["uses"][0]["key"], "op":"add","value":3}]);
+    let change: Change =
+        serde_json::from_str(&serde_json::to_string(&pa.change(&edits).unwrap()).unwrap()).unwrap();
+    let pab = restored(pa.derive(&change).unwrap());
+    assert_eq!(run(&pab, "counter::step", 1), 7);
+    let again = restored(pa.clone()).derive(&change).unwrap();
+    assert_eq!(again.version(), pab.version());
+    assert!(again.derive(&change).is_err());
+    assert!(pab.edit(&edits).is_err());
+    let other = p0
+        .append(&[source(&A.replace("x * 2", "x * 8"), true)])
+        .unwrap();
+    assert!(other.derive(&change).is_err());
+    assert!(
+        pa.edit(
+            &json!([{"patch":"bad::bad","target":"growth::scale","op":"replace","value":false}])
+        )
+        .is_err()
+    );
+    assert!(pa.edit(&json!([{"patch":"bad::bad","target":"growth::wrap","key":"not-a-node","op":"replace","value":0}])).is_err());
+    assert_eq!(run(&pa, "counter::step", 1), 4);
+}
+
+#[test]
+fn dependent_removal_or_silent_rebinding_rejected_as_one_change() {
+    let p0 = base();
+    let pab = p0.append(&[source(A, true), source(B, true)]).unwrap();
+    assert!(pab.remove(&["growth"]).err().unwrap().contains("bonus"));
+    assert!(
+        pab.edit(&json!([{"remove":"growth"},{"add":A.replace("x * 2","x * 4")}]))
+            .is_err()
+    );
+    assert_eq!(
+        pab.remove(&["bonus", "growth"]).unwrap().version(),
+        p0.version()
+    );
+    let mut archive: Value = serde_json::from_str(&pab.encode().unwrap()).unwrap();
+    archive["modules"][2]["patches"][0]["target"]["key"] = json!("wrong");
+    assert!(Release::decode(&archive.to_string()).is_err());
+    assert_eq!(run(&pab, "counter::step", 1), 7);
+}
+
+#[test]
+fn a_structured_call_replacement_preserves_argument_side_effects() {
+    let code = "module order : sim
+var count: i32 = 0
+fn touch(n: i32) -> i32 { count += n\n count }
+fn op(n: i32) -> i32 { n + 1 }
+fn value(n: i32) -> i32 { let x = #site op(touch(n))\n x + count }";
+    let p0 = Release::compile(&[source(code, false)]).unwrap();
+    for (anchor, expected) in [("site", 6), ("site$expr", 5)] {
+        let patched=restored(p0.edit(&json!([{"patch":"test::select","target":"order::value","key":anchor,"op":"replace","value":5}])).unwrap());
+        assert_eq!(run(&patched, "order::value", 1), expected);
+    }
+}

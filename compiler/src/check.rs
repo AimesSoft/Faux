@@ -2553,6 +2553,7 @@ impl<'a> Checker<'a> {
             }
         };
         let mut on_expr = |expr: &'a Expr| match (site, &expr.kind) {
+            (Site::Node { id, whole }, _) if *id == expr.id => hits.borrow_mut().push((expr, expr.id, *whole)),
             (Site::Anchor { name, whole }, ExprKind::Labeled { label, inner }) if name == label => {
                 hits.borrow_mut().push((inner, expr.id, *whole));
             }

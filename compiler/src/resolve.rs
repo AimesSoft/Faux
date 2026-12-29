@@ -139,7 +139,7 @@ pub fn resolve(program: &Program) -> Resolution {
         imports: vec![],
         locals: 0,
         structural_sites: program.files.iter().any(|(_, file)| file.decls.iter().any(|decl| {
-            matches!(&decl.kind, DeclKind::Patch(Patch { site: Site::Structure(_) | Site::Position(_), .. }))
+            matches!(&decl.kind, DeclKind::Patch(Patch { site: Site::Structure(_) | Site::Position(_) | Site::Node { .. }, .. }))
         })),
     };
     r.declare();

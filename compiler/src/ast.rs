@@ -3,22 +3,27 @@
 //! 语法树。每个表达式和语句都带一个节点号；补丁靠它寻址。
 
 use crate::lexer::Pos;
+use serde::{Deserialize, Serialize};
 
 pub type Name = String;
 pub type Path = Vec<Name>;
 
 /// 文件内唯一的节点号，按出现顺序分配。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NodeId(pub u32);
 
+fn sorted_args<S: serde::Serializer>(map: &std::collections::HashMap<NodeId, Type>, serializer: S) -> Result<S::Ok, S::Error> {
+    map.iter().collect::<std::collections::BTreeMap<_, _>>().serialize(serializer)
+}
+
 /// 引入一个局部名字的地方。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binder {
     pub id: NodeId,
     pub name: Name,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct File {
     pub implicit: bool,
     pub module: Path,
@@ -28,10 +33,11 @@ pub struct File {
     pub forms: Vec<Form>,
     pub applications: Vec<(usize, Application)>,
     pub nodes: u32,
+    #[serde(serialize_with = "sorted_args")]
     pub state_args: std::collections::HashMap<NodeId, Type>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Form {
     pub pos: Pos,
     pub name: Name,
@@ -39,7 +45,7 @@ pub struct Form {
     pub fields: Vec<(Name, Name)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Application {
     pub pos: Pos,
     pub form: Name,
@@ -47,14 +53,14 @@ pub struct Application {
     pub clauses: Vec<(Name, Vec<(bool, Expr)>)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Use {
     pub pos: Pos,
     pub path: Path,
     pub names: Imported,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Imported {
     /// `use a.b`：引入 b 这一个名字。
     Itself,
@@ -64,7 +70,7 @@ pub enum Imported {
     Some(Vec<Name>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Decl {
     pub pos: Pos,
     pub was: Option<Path>,
@@ -73,7 +79,7 @@ pub struct Decl {
     pub kind: DeclKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DeclKind {
     Record { flavor: Record, name: Name, fields: Vec<Field> },
     Enum { name: Name, variants: Vec<Variant> },
@@ -92,7 +98,7 @@ pub enum DeclKind {
     Patch(Patch),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Record {
     Struct,
     /// 不可复制的结构。
@@ -101,7 +107,7 @@ pub enum Record {
     Event,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Field {
     pub name: Name,
     pub was: Option<Path>,
@@ -109,7 +115,7 @@ pub struct Field {
     pub default: Option<Expr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variant {
     pub name: Name,
     /// 负载的各项。扩展加的变体给各项起名字，供回退使用。
@@ -119,14 +125,14 @@ pub struct Variant {
 }
 
 /// 相对另一个声明的先后。`optional` 的目标不在场时忽略这条约束。
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Order {
     pub after: bool,
     pub optional: bool,
     pub target: Path,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Define {
     pub target: Expr,
     pub value: Expr,
@@ -134,7 +140,7 @@ pub struct Define {
 
 pub type GenericParams = Vec<(Name, Option<std::sync::Arc<Type>>, Vec<Path>)>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Routine {
     pub implementation: Option<Name>,
     pub name_pos: Pos,
@@ -154,7 +160,7 @@ pub struct Routine {
     pub body: Option<Block>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RoutineKind {
     Fn,
     Task,
@@ -162,7 +168,7 @@ pub enum RoutineKind {
     Action,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Param {
     pub binder: Binder,
     pub mode: Mode,
@@ -171,7 +177,7 @@ pub struct Param {
     pub default: Option<Expr>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Mode {
     /// 求值时取值的快照。
     Value,
@@ -184,14 +190,14 @@ pub enum Mode {
 }
 
 /// 作者对这段源码的断言。编译器核验，不写不算错。
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Claim {
     Pure,
     NoSuspend,
     Touches(Vec<Path>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Type {
     Named { id: NodeId, pos: Pos, path: Path, args: Vec<Type> },
     Array(Box<Type>),
@@ -203,7 +209,7 @@ pub enum Type {
     EntryOf { id: NodeId, registry: Path },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Patch {
     pub name: Name,
     pub when: Option<Expr>,
@@ -224,7 +230,7 @@ impl Advice {
 }
 
 /// 补丁落在目标声明的哪个节点上。
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Site {
     /// 整个声明：函数边界，或常量的值。
     Boundary,
@@ -238,15 +244,17 @@ pub enum Site {
     Init { local: Name },
     Structure(Vec<SelectorStep>),
     Position(Pos),
+    /// 结构化变更在已固定的程序内选择语法节点。发射后还要核对实际锚点。
+    Node { id: NodeId, whole: bool },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SelectorStep {
     pub name: String,
     pub nth: Option<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Advice {
     Around { params: Vec<Binder>, result: Option<Type>, body: Block, linear: Option<Pos> },
     Before(Block),
@@ -258,7 +266,7 @@ pub enum Advice {
     Adjust { op: Adjust, amount: Expr },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Adjust {
     Add,
     Scale,
@@ -266,14 +274,14 @@ pub enum Adjust {
     AtMost,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Block {
     pub id: NodeId,
     pub pos: Pos,
     pub stmts: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stmt {
     pub id: NodeId,
     pub pos: Pos,
@@ -281,7 +289,7 @@ pub struct Stmt {
     pub kind: StmtKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum StmtKind {
     Let { mutable: bool, pattern: Pattern, ty: Option<Type>, value: Option<Expr> },
     /// 给一个位置起名字。之后读写这个名字就是读写那个位置。
@@ -303,7 +311,7 @@ pub enum StmtKind {
 }
 
 /// `if` / `guard` / `while` 条件里的一项，依次求值。
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Cond {
     Test(Expr),
     Let { pattern: Pattern, value: Expr },
@@ -311,14 +319,14 @@ pub enum Cond {
     Alias { binder: Binder, place: Expr },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expr {
     pub id: NodeId,
     pub pos: Pos,
     pub kind: ExprKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExprKind {
     Int(String),
     Decimal(String),
@@ -350,19 +358,19 @@ pub enum ExprKind {
     Define(Box<Define>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arg {
     pub label: Option<Name>,
     pub value: Expr,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arm {
     pub pattern: Pattern,
     pub body: Expr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UnOp {
     Neg,
     Not,
@@ -371,7 +379,7 @@ pub enum UnOp {
     Move,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BinOp {
     Or,
     And,
@@ -393,7 +401,7 @@ pub enum BinOp {
     Shr,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Pattern {
     Wildcard,
     Bind(Binder),

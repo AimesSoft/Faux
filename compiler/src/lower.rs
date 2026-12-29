@@ -22,6 +22,25 @@ pub fn lower(
     checked: &Checked,
     mods: &[usize],
 ) -> Result<Code, Vec<Diagnostic>> {
+    let mut l = prepare(program, res, sigs, checked, mods)?;
+    l.declarations();
+    for implementation in sigs.implementations.values() {
+        for (_, method) in &implementation.methods {
+            let symbol = &res.symbols[method.0];
+            l.out.methods.insert((symbol.module.clone(), symbol.name.clone()), l.out.by_sym[method]);
+        }
+    }
+    l.resource_initializers();
+    l.extern_bodies();
+    if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
+}
+
+/// 校验声明顺序和调度约束。生成可编辑的制品无需生成源码解释器的指令。
+pub(crate) fn validate(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked) -> Result<(), Vec<Diagnostic>> {
+    prepare(program, res, sigs, checked, &[]).map(|_| ())
+}
+
+fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, checked: &'a Checked, mods: &[usize]) -> Result<Lower<'a>, Vec<Diagnostic>> {
     let mut l = Lower {
         program,
         res,
@@ -42,16 +61,7 @@ pub fn lower(
     l.out.implementations = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
     l.schedule();
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
-    l.declarations();
-    for implementation in sigs.implementations.values() {
-        for (_, method) in &implementation.methods {
-            let symbol = &res.symbols[method.0];
-            l.out.methods.insert((symbol.module.clone(), symbol.name.clone()), l.out.by_sym[method]);
-        }
-    }
-    l.resource_initializers();
-    l.extern_bodies();
-    if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
+    Ok(l)
 }
 
 /// 包在一个节点外面的一层。
