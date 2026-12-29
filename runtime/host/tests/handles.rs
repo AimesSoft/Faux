@@ -1747,3 +1747,112 @@ fn committed_saves_are_bound_to_the_original_version_and_claimed_once() {
         assert!(call(host, json!("saves")).unwrap()[0]["snapshot"].is_string());
     });
 }
+
+#[test]
+fn project_commands_keep_the_source_of_requests_plans_pins_and_trials() {
+    let first = Release::compile_project(&[SourceFile {
+        path: "ledger.fx".into(),
+        is_mod: false,
+        text: "module ledger : sim
+extern fn post(n:i32)
+fn send() { post(2) }
+fn step(n:i32)->i32 { n*2 }
+"
+        .into(),
+    }])
+    .unwrap();
+    let mut files = first.project_files().unwrap();
+    files[0].text.push_str("// 只改注释\n");
+    let note = first
+        .with_project_files(&files, &Default::default(), &json!([]))
+        .unwrap();
+    assert_eq!(first.version(), note.version());
+    let rev = |release: &Release| json!(release.project_revision().unwrap());
+    assert_ne!(rev(&first), rev(&note));
+    let edits = json!([{"revise":"ledger::step","body":"{ n*3 }"}]);
+    let third = note.edit(&edits).unwrap();
+    let review = |base: &Release| json!({"check_edits":{"version":base.version(),"projectRevision":rev(base),"edits":edits}});
+    let prepare = |base: &Release, generation: u64, next: &Release| {
+        json!({"prepare_project":{
+            "version":base.version(), "projectRevision":rev(base),
+            "generation":generation,"current":next.encode().unwrap()
+        }})
+    };
+    profiles(&first, |host| {
+        let initial = call(host, review(&first)).unwrap();
+        let pin = call(host, json!({"pin":{"generation":0,"origin":"source"}})).unwrap();
+        let send = json!({"invoke":{"entry":"ledger::send","args":[]}});
+        call(host, send.clone()).unwrap();
+        assert_eq!(call(host, prepare(&first, 1, &note)), Err(Error::Stale));
+        assert_eq!(call(host, prepare(&note, 0, &third)), Err(Error::Stale));
+        assert!(matches!(
+            call(host, prepare(&first, 0, &third)),
+            Err(Error::Conflict(_))
+        ));
+        let mut wrong = prepare(&first, 0, &note);
+        wrong["prepare_project"]["version"] = json!(third.version());
+        assert_eq!(call(host, wrong), Err(Error::Stale));
+        let plan = call(host, prepare(&first, 0, &note)).unwrap();
+        let branch = json!({"trial_plan":{"id":plan}});
+        let mut other = Host::open(first.clone()).unwrap();
+        assert_eq!(call(&mut other, branch.clone()), Err(Error::Invalid));
+        let id = call(host, branch.clone()).unwrap();
+        assert_eq!(
+            call(host, json!({"trial_status":{"id":id}})).unwrap()["projectRevision"],
+            rev(&note)
+        );
+        call(host, json!({"release":{"id":id}})).unwrap();
+        assert_eq!(
+            call(host, json!({"plan":{"id":plan}})).unwrap()["report"]["projectRevision"],
+            rev(&note)
+        );
+        assert_eq!(
+            call(host, json!("project")).unwrap(),
+            first.project_info().unwrap()
+        );
+        let status = call(host, json!({"adopt_plan":{"id":plan}})).unwrap();
+        assert_eq!(status["generation"], 1);
+        assert_eq!(status["projectRevision"], rev(&note));
+        assert_eq!(status["pins"][0]["id"], pin);
+        assert_eq!(status["pins"][0]["projectRevision"], rev(&first));
+        assert_eq!(call(host, branch), Err(Error::Stale));
+        assert_eq!(call(host, review(&first)), Err(Error::Stale));
+        for kind in ["prepare", "trial", "migrate"] {
+            let mut request = json!({"generation":1,"change":initial["change"]});
+            if kind == "migrate" {
+                request["migration"] = json!([]);
+            }
+            assert_eq!(call(host, json!({(kind):request})), Err(Error::Stale));
+        }
+        call(host, send).unwrap();
+        let requests = call(host, json!("typed_requests")).unwrap();
+        assert_eq!(requests[0]["projectRevision"], rev(&first));
+        assert_eq!(requests[1]["projectRevision"], rev(&note));
+
+        let checked = call(host, review(&note)).unwrap();
+        assert_eq!(checked["change"]["projectRevision"], rev(&note));
+        let trial = call(
+            host,
+            json!({"trial":{"generation":1,"change":checked["change"]}}),
+        )
+        .unwrap();
+        let status = call(host, json!({"trial_status":{"id":trial}})).unwrap();
+        assert_eq!(status["baseProjectRevision"], rev(&note));
+        assert_eq!(status["candidateProjectRevision"], rev(&third));
+        assert_eq!(status["projectRevision"], rev(&third));
+        let status = call(host, json!({"promote":{"id":trial}})).unwrap();
+        assert_eq!(status["generation"], 2);
+        assert_eq!(status["projectRevision"], rev(&third));
+        assert_eq!(
+            call(host, json!({"invoke":{"entry":"ledger::step","args":[7]}})).unwrap(),
+            21
+        );
+        let archive = call(host, json!("export")).unwrap();
+        let reopened = Release::decode(&archive.to_string()).unwrap();
+        assert_eq!(
+            reopened.project_files().unwrap(),
+            third.project_files().unwrap()
+        );
+        assert_eq!(rev(&reopened), rev(&third));
+    });
+}

@@ -117,4 +117,5 @@ sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
     "$tmp/other/program.json" "$tmp/other/catalog.json" "$tmp/prepare" "$tmp/trial"
 if [ "${1:-}" = static ]; then
     sh runtime/host/tests/self_reopen.sh "$tmp/notebook" "$target"
+    sh runtime/host/tests/project.sh "$tmp/project" "$target"
 fi

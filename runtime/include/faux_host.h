@@ -50,7 +50,9 @@ typedef struct {
        changed program, pass {"base": <trusted release>, "current": <export>}
        as release, the original catalog bytes and the generated resolver. This
        checks the base/catalog identity and replans the current definitions.
-       This starts with fresh state. Pass {"base": <trusted release>, "resume":
+       The current release selects its exact source revision, even when the
+       program version is unchanged. This starts with fresh state.
+       Pass {"base": <trusted release>, "resume":
        <checkpoint result>} to restore a drained instance and its definitions.
        The resolver is borrowed during
        open. Its function addresses must remain valid for the process. */

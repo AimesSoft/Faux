@@ -42,6 +42,7 @@ mod lifetime;
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status,
+    Project,
     Roots,
     Snapshot,
     Report,
@@ -75,6 +76,8 @@ pub enum Command {
     },
     CheckEdits {
         version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: Option<String>,
         edits: Value,
         #[serde(default)]
         name: String,
@@ -142,6 +145,11 @@ pub enum Command {
         #[serde(default)]
         replay: Replay,
     },
+    TrialPlan {
+        id: u64,
+        #[serde(default)]
+        replay: Replay,
+    },
     TrialStatus {
         id: u64,
     },
@@ -184,6 +192,15 @@ pub enum Command {
         #[serde(default)]
         migration: Migration,
     },
+    PrepareProject {
+        generation: u64,
+        version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: String,
+        current: String,
+        #[serde(default)]
+        migration: Migration,
+    },
     Plan {
         id: u64,
     },
@@ -222,9 +239,17 @@ struct Borrow {
 
 struct RequestBatch {
     version: String,
+    project_revision: Option<String>,
     layouts: Arc<ReplayLayouts>,
     generation: u64,
     items: Vec<faux_exec::reference::HostRequest>,
+}
+
+fn with_revision(release: &Release, mut info: Value) -> Value {
+    if let Some(revision) = release.project_revision() {
+        info["projectRevision"] = json!(revision);
+    }
+    info
 }
 
 fn work_result(value: Option<Value>) -> Value {
@@ -363,7 +388,9 @@ impl Host {
         let resources: Vec<_> = self.resources.iter().map(|(id, lease)| {
             json!({"id":id,"generation":self.instance.generation(),"origin":lease.origin()})
         }).collect();
-        json!({"version":self.release.version(),"generation":self.instance.generation(),
+        with_revision(
+            &self.release,
+            json!({"version":self.release.version(),"generation":self.instance.generation(),
                "external_resources":resources,
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
                "stored_blockers": self.instance.stored_blockers(),
@@ -373,7 +400,8 @@ impl Host {
                "pins":self.pins.iter().map(|(&id,p)| p.status(id)).collect::<Vec<_>>(),
                "plans":self.plans.ids(), "draining":self.plans.draining(),
                "trials":self.trials.keys().collect::<Vec<_>>(),
-               "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
+               "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()}),
+        )
     }
 
     pub fn dispatch(
@@ -437,6 +465,7 @@ impl Host {
             self.requests.push(RequestBatch {
                 layouts: self.layouts.clone(),
                 version: self.release.version().to_owned(),
+                project_revision: self.release.project_revision().map(str::to_owned),
                 generation,
                 items,
             });
@@ -452,9 +481,16 @@ impl Host {
         Ok(Value::Null)
     }
 
+    fn keep_trial(&mut self, trial: Branch) -> Result<Value, Error> {
+        let id = reference_id()?;
+        self.trials.insert(id, trial);
+        Ok(json!(id))
+    }
+
     fn execute(&mut self, command: Command) -> Result<Value, Error> {
         match command {
             Command::Status => Ok(self.status()),
+            Command::Project => self.release.project_info().map_err(Error::Unavailable),
             Command::Roots => Ok(self.instance.root_index()),
             Command::Snapshot => self.instance.snapshot(),
             Command::Report => Ok(self.instance.report()),
@@ -466,6 +502,9 @@ impl Host {
                         let mut value = json!({});
                         if typed {
                             value["version"] = json!(batch.version);
+                            if let Some(revision) = &batch.project_revision {
+                                value["projectRevision"] = json!(revision);
+                            }
                             value["generation"] = json!(batch.generation);
                             value["layout"] = batch.layouts.request(&item);
                         }
@@ -494,8 +533,15 @@ impl Host {
             Command::PinFrames { id, region } => self.pins.get(&id).ok_or(Error::Stale)?.frames(&region),
             Command::Inspect { name } => self.instance.inspect(&name),
             Command::Frames { region } => self.instance.frames(&region),
-            Command::CheckEdits { version, edits, name } => {
-                if version != self.release.version() {
+            Command::CheckEdits {
+                version,
+                project_revision,
+                edits,
+                name,
+            } => {
+                if version != self.release.version()
+                    || project_revision.as_deref() != self.release.project_revision()
+                {
                     return Err(Error::Stale);
                 }
                 Ok(self.release.preview_report(&edits, &name).unwrap_or_else(|data| data))
@@ -621,10 +667,13 @@ impl Host {
                 Ok(Value::Null)
             }
             Command::Trial { change, migration, replay, .. } => {
-                let trial = Branch::new(&self.instance, &self.release, &change, migration, replay)?;
-                let id = reference_id()?;
-                self.trials.insert(id, trial);
-                Ok(json!(id))
+                let plan = plans::Plan::prepare(&self.instance, &self.release, &change, migration)?;
+                let trial = Branch::new(&self.instance, &self.release, &plan, replay)?;
+                self.keep_trial(trial)
+            }
+            Command::TrialPlan { id, replay } => {
+                let trial = Branch::new(&self.instance, &self.release, self.plans.get(id)?, replay)?;
+                self.keep_trial(trial)
             }
             Command::TrialStatus { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.status()),
             Command::TrialReport { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.report()),
@@ -658,7 +707,13 @@ impl Host {
                 .ok_or(Error::Stale)?
                 .promote(&mut self.instance),
             Command::Prepare { change, migration, .. } => {
-                self.plans.prepare(&self.instance, &self.release, &change, migration)
+                let plan = plans::Plan::prepare(&self.instance, &self.release, &change, migration)?;
+                self.plans.hold(plan)
+            }
+            Command::PrepareProject { current, migration, .. } => {
+                let next = Release::decode(&current).map_err(Error::Conflict)?;
+                let plan = plans::Plan::prepare_project(&self.instance, &self.release, &next, migration)?;
+                self.plans.hold(plan)
             }
             Command::Plan { id } => self.plans.report(id),
             Command::Preview { id } => self.plans.preview(&self.instance, id),

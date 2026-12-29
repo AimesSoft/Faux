@@ -8,13 +8,50 @@ use std::{
     time::{Duration, Instant},
 };
 
-enum Plan {
+pub(super) enum Plan {
     Reference(Box<faux_pipeline::evolution::Plan<'static>>),
     #[cfg(feature = "native")]
     Native(Box<faux_native::delivery::Plan>),
 }
 
 impl Plan {
+    pub fn prepare(
+        instance: &Backend,
+        base: &Release,
+        change: &Change,
+        migration: Migration,
+    ) -> Result<Self, Error> {
+        let next = base.derive(change).map_err(Error::Conflict)?;
+        let plan = match instance {
+            Backend::Reference(i, _) => {
+                let revision = Revision::from_release(&next)?;
+                let plan = i.prepare_change(base, change, &revision, migration)?;
+                Plan::Reference(Box::new(plan.into_owned()))
+            }
+            #[cfg(feature = "native")]
+            Backend::Native(i, _) => Plan::Native(Box::new(i.prepare(next, migration)?)),
+        };
+        Ok(plan)
+    }
+
+    pub fn prepare_project(
+        instance: &Backend,
+        base: &Release,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<Self, Error> {
+        let plan = match instance {
+            Backend::Reference(i, _) => {
+                Plan::Reference(Box::new(i.prepare_project(base, next, migration)?))
+            }
+            #[cfg(feature = "native")]
+            Backend::Native(i, _) => {
+                Plan::Native(Box::new(i.prepare_project(base, next, migration)?))
+            }
+        };
+        Ok(plan)
+    }
+
     fn check(&self, instance: &Backend) -> Result<(), Error> {
         match (instance, self) {
             (Backend::Reference(i, _), Self::Reference(p)) => i.check_plan(p),
@@ -67,6 +104,17 @@ impl super::Host {
     /// 排空只阻塞仍可采用的候选。失效的计划、分支和变更保持原有错误类别。
     pub(super) fn admit(&mut self, command: &Command) -> Result<(), Error> {
         match command {
+            Command::PrepareProject {
+                generation,
+                version,
+                project_revision,
+                ..
+            } if *generation != self.instance.generation()
+                || version != self.release.version()
+                || Some(project_revision.as_str()) != self.release.project_revision() =>
+            {
+                return Err(Error::Stale);
+            }
             Command::Prepare {
                 generation, change, ..
             }
@@ -76,7 +124,8 @@ impl super::Host {
             | Command::Migrate {
                 generation, change, ..
             } if *generation != self.instance.generation()
-                || change.base() != self.release.version() =>
+                || change.base() != self.release.version()
+                || change.project_revision() != self.release.project_revision() =>
             {
                 return Err(Error::Stale);
             }
@@ -88,6 +137,11 @@ impl super::Host {
             // adopt 接收的是定义变更，基础版本不符仍是派生冲突。
             Command::Adopt(change) if change.base() != self.release.version() => {
                 return Err(Error::Conflict("变更预期的基础版本不符".into()));
+            }
+            Command::Adopt(change)
+                if change.project_revision() != self.release.project_revision() =>
+            {
+                return Err(Error::Conflict("变更预期的工程修订不符".into()));
             }
             _ => {}
         }
@@ -129,6 +183,7 @@ impl Plans {
     fn admit(&mut self, command: &Command) -> Result<(), Error> {
         if let Command::AdoptPlan { id }
         | Command::DrainPlan { id, .. }
+        | Command::TrialPlan { id, .. }
         | Command::Preview { id }
         | Command::Plan { id } = command
             && !self.ready.contains_key(id)
@@ -168,23 +223,11 @@ impl Plans {
         Ok(())
     }
 
-    pub fn prepare(
-        &mut self,
-        instance: &Backend,
-        base: &Release,
-        change: &Change,
-        migration: Migration,
-    ) -> Result<Value, Error> {
-        let next = base.derive(change).map_err(Error::Conflict)?;
-        let plan = match instance {
-            Backend::Reference(i, _) => {
-                let revision = Revision::from_release(&next)?;
-                let plan = i.prepare_change(base, change, &revision, migration)?;
-                Plan::Reference(Box::new(plan.into_owned()))
-            }
-            #[cfg(feature = "native")]
-            Backend::Native(i, _) => Plan::Native(Box::new(i.prepare(next, migration)?)),
-        };
+    pub fn get(&self, id: u64) -> Result<&Plan, Error> {
+        self.ready.get(&id).map(|held| &held.plan).ok_or(Error::Stale)
+    }
+
+    pub fn hold(&mut self, plan: Plan) -> Result<Value, Error> {
         let id = reference_id()?;
         LIVE.lock().unwrap().insert(id);
         self.ready.insert(id, Held { id, plan });

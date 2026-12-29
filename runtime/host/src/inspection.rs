@@ -31,7 +31,10 @@ impl Pin {
             #[cfg(feature = "native")]
             Self::Native(pin) => (pin.generation, &pin.origin),
         };
-        json!({"id":id, "origin":origin, "version":self.program().version(), "generation":generation})
+        super::with_revision(
+            self.program(),
+            json!({"id":id, "origin":origin, "version":self.program().version(), "generation":generation}),
+        )
     }
 
     pub fn report(&self) -> Value {

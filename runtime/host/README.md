@@ -78,6 +78,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"pin_report":{"id":5}}` | 查询该引用保存的选版报告 |
 | `{"pin_inspect":{"id":5,"name":"service::step"}}` | 查保存的定义与来源。省略名称查程序目录 |
 | `{"pin_frames":{"id":5,"region":"service::step"}}` | 按保存的执行计划解析展开帧 |
+| `"project"` | 查询正在执行的源码工程、文件顺序、来源和字节范围。无工程时返回 `FAUX_UNAVAILABLE` |
+| `{"prepare_project":{"generation":0,"version":"…","projectRevision":"…","current":"…"}}` | 提交工具端核对的完整工程候选，返回采用计划号。可选 `migration` 与 `prepare` 相同 |
 | `{"check_edits":{"version":"…","edits":[…],"name":"adjust::scale"}}` | 按指定版本检查编辑并查询候选。省略 `name` 查候选目录 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"prepare":{"generation":0,"change":{"base":"…","edits":[…]}}}` | 返回[采用计划](#保留计划等旧工作完成)的编号，可检查、预演、采用或排空 |
@@ -86,6 +88,10 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `"checkpoint"` | 原生实例排空并交付输出和请求后，保存完整定义和可恢复的状态 |
 
 `status.pins` 按引用号列出 `origin`、版本和代次。调试器可在采样时保留引用，在线上撤回相应定义后再解析旧帧。调试引用只延长定义和实现的寿命，不保存业务状态和现场采样，也不阻止换版。用 `{"release":{"id":5}}` 释放引用。释放后或从其他实例查询返回 `Stale`。
+
+附带[源码工程](../../spec/proposals/evolution/06-随应用分发源码工程.md)时，`status`、调试引用和 `typed_requests` 还标出各自的 `projectRevision`。只有注释发生变化时，`version` 可以相同。此时仍须核对工程修订，`open_linked` 会保留 `current` 所带的确切工程。检查点的工程修订也必须与恢复的定义一致。
+
+对这样的版本调用 `check_edits` 时须同时给出 `version` 和 `projectRevision`，再将报告中的整个 `change` 传给 `prepare` 或 `trial`。无文本前端的接收端可用 `prepare_project` 接收由工具端生成的候选。`generation`、`version` 和 `projectRevision` 填实例当前状态的三个值，`current` 填候选的完整发布物 JSON 字符串。基础已变时返回 `FAUX_STALE`。计划可照常预演、排空和采用，采用前 `project` 仍返回旧工程。见 [C11 用例](tests/project.c)。
 
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
@@ -167,9 +173,9 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 ## 分支试验
 
-`trial` 请求含当前 `generation`、绑定基础版本的 `change`，以及可选的 `migration` 和 `replay` 数组。返回分支号。`status.trials` 列出尚未释放的分支。每个分支有独立的托管状态、工作队列和操作号。分支里的 `std.io` 与其他外调只能读记录，不能调用在线宿主。
+`trial` 请求含当前 `generation`、绑定基础版本的 `change`，以及可选的 `migration` 和 `replay` 数组。已有计划时可用 `{"trial_plan":{"id":5,"replay":[]}}` 直接试验该候选和迁移。这样，无文本前端的应用也能试验通过 `prepare_project` 接收的工程。两种请求都返回分支号。`status.trials` 列出尚未释放的分支。每个分支有独立的托管状态、工作队列和操作号。分支里的 `std.io` 与其他外调只能读记录，不能调用在线宿主。
 
-`trial_status` 保留开始试验时的线上版本 `base_version`、线上代次 `base_generation` 和原候选版本 `candidate_version`。`version` 与 `generation` 随分支实际运行的版本变化。分支自行换版后，宿主仍可查到原候选的版本号，失效的试验计划不再保留它的可执行代码。
+`trial_status` 保留开始试验时的线上版本 `base_version`、线上代次 `base_generation` 和原候选版本 `candidate_version`。`version` 与 `generation` 随分支实际运行的版本变化。附带工程时，`baseProjectRevision`、`candidateProjectRevision` 和 `projectRevision` 分别对应初始线上版本、原候选和分支当前版本。分支自行换版后，宿主仍可查到原候选的版本号，失效的试验计划不再保留它的可执行代码。
 
 | 请求 | 含义 |
 | --- | --- |

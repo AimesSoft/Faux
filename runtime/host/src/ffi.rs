@@ -349,7 +349,12 @@ unsafe extern "C" fn open_linked(
             } else {
                 decode_base(text, false)?
             };
-            let current = current.filter(|program| program.version() != release.version());
+            // 两份源码可以共用机器码。重开时仍须使用调用者给出的确切工程，
+            // 包括仅改变注释、重新定位或显式脱离工程的版本。
+            let (release, current) = match current {
+                Some(program) if program.version() == release.version() => (program, None),
+                other => (release, other),
+            };
             let catalog: StaticBundle = serde_json::from_slice(&bytes)
                 .map_err(|e| Failure::Input("catalog", e.to_string()))?;
             let mut symbols = Vec::new();

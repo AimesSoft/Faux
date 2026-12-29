@@ -1,5 +1,5 @@
 //! 分支拥有独立的工作队列和外调记录，不能取得在线实例的处理器。
-use super::{Backend, Change, Error, Migration, Release, Replay, Revision, Value, json};
+use super::{Backend, Error, Migration, Release, Replay, Value, json, plans::Plan};
 use faux_pipeline::evolution::{Closures, Trial};
 
 pub(super) struct Branch {
@@ -8,6 +8,8 @@ pub(super) struct Branch {
     base_generation: u64,
     base_version: String,
     candidate_version: String,
+    base_project: Option<String>,
+    candidate_project: Option<String>,
 }
 
 enum Engine {
@@ -20,30 +22,35 @@ impl Branch {
     pub fn new(
         backend: &Backend,
         old: &Release,
-        change: &Change,
-        migration: Migration,
+        plan: &Plan,
         replay: Replay,
     ) -> Result<Self, Error> {
-        let next = old.derive(change).map_err(Error::Conflict)?;
-        let candidate_version = next.version().to_owned();
-        let engine = match backend {
-            Backend::Reference(i, _) => {
-                let revision = Revision::from_release(&next)?;
-                let plan = i.prepare_change(old, change, &revision, migration)?;
-                Engine::Reference(Box::new(i.trial_replay(&plan, &replay)?))
+        let engine = match (backend, plan) {
+            (Backend::Reference(i, _), Plan::Reference(plan)) => {
+                Engine::Reference(Box::new(i.trial_replay(plan, &replay)?))
             }
             #[cfg(feature = "native")]
-            Backend::Native(i, _) => {
-                let plan = i.prepare(next, migration)?;
-                Engine::Native(Box::new(i.trial_replay(&plan, &replay)?))
+            (Backend::Native(i, _), Plan::Native(plan)) => {
+                Engine::Native(Box::new(i.trial_replay(plan, &replay)?))
             }
+            #[cfg(feature = "native")]
+            _ => return Err(Error::Invalid),
         };
+        let next = match &engine {
+            Engine::Reference(t) => t.current_release().expect("宿主试验持有发布物"),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => t.current_release(),
+        };
+        let candidate_version = next.version().to_owned();
+        let candidate_project = next.project_revision().map(str::to_owned);
         Ok(Self {
             engine,
             replay,
             base_generation: backend.generation(),
             base_version: old.version().to_owned(),
             candidate_version,
+            base_project: old.project_revision().map(str::to_owned),
+            candidate_project,
         })
     }
 
@@ -98,10 +105,17 @@ impl Branch {
                 t.stored_blockers(&migration),
             ),
         };
-        json!({"version":program.version(),"generation":generation,"blockers":blockers,
+        let mut info = json!({"version":program.version(),"generation":generation,"blockers":blockers,
                 "stored_blockers":stored, "base_generation":self.base_generation,
                 "base_version":self.base_version, "candidate_version": self.candidate_version,
-                "closures":self.closures().ids(),"remaining":self.replay.remaining()})
+                "closures":self.closures().ids(),"remaining":self.replay.remaining()});
+        if let Some(revision) = &self.base_project {
+            info["baseProjectRevision"] = json!(revision);
+        }
+        if let Some(revision) = &self.candidate_project {
+            info["candidateProjectRevision"] = json!(revision);
+        }
+        super::with_revision(program, info)
     }
 
     pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
