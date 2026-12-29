@@ -21,6 +21,22 @@ const FUEL_PER_FRAME: u64 = 5_000_000;
 /// 不管是谁的代码，一帧里总共最多做这么多次；超过了外壳就放弃这一帧。
 const BUDGET_PER_FRAME: u64 = 200_000_000;
 
+/// 源码使用点分全名，制品也接受链接名。短名必须唯一，不能因扩展的装载顺序改变目标。
+pub fn resolve_input<'a, T>(
+    ty: &str,
+    candidates: impl Iterator<Item = (&'a str, &'a str, T)>,
+) -> Result<Option<T>, String> {
+    let path = ty.rsplit_once("::").or_else(|| ty.rsplit_once('.'));
+    let mut matches = candidates.filter_map(|(module, name, value)| {
+        path.map_or(ty == name, |pair| pair == (module, name)).then_some(value)
+    });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("输入类型 `{ty}` 不唯一，请指定模块名"));
+    }
+    Ok(first)
+}
+
 /// 一次故障的记录。
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -658,24 +674,22 @@ impl Session {
         }
     }
 
-    /// 把外壳给的输入（JSON）按类型变成值。`ty` 是 `模块.类型名`。
+    /// 把外壳给的输入（JSON）按类型变成值。`ty` 是 `模块.类型名` 或唯一的短名。
     pub fn input(&self, ty: &str, json: &str) -> Result<Value, String> {
-        let code = &self.machine.code;
-        let (name, module) = ty.rsplit_once('.').map_or((ty, ""), |(module, name)| (name, module));
-        let _ = module;
-        let id = code.enums.iter().find(|(_, (n, _))| n == name).map(|(id, _)| Ty::Enum(*id));
-        let id = id.or_else(|| code.records.iter().find(|(_, info)| info.name == name).map(|(id, _)| Ty::Record(*id)));
-        let ty = id.ok_or(format!("没有类型 `{ty}`"))?;
-        let json = Json::parse(json)?;
-        self.decode(&ty, &json)
+        self.input_json(ty, &Json::parse(json)?)
     }
 
     /// 同上，输入已经读成了 JSON。
     pub fn input_json(&self, ty: &str, json: &Json) -> Result<Value, String> {
         let code = &self.machine.code;
-        let id = code.enums.iter().find(|(_, (n, _))| n == ty).map(|(id, _)| Ty::Enum(*id));
-        let id = id.or_else(|| code.records.iter().find(|(_, info)| info.name == ty).map(|(id, _)| Ty::Record(*id)));
-        self.decode(&id.ok_or(format!("没有类型 `{ty}`"))?, json)
+        let candidates = code.records.keys().map(|id| (id, Ty::Record(*id)))
+            .chain(code.enums.keys().map(|id| (id, Ty::Enum(*id))))
+            .filter_map(|(id, ty)| {
+                let (module, name) = code.qualified_names.get(id)?.rsplit_once('.')?;
+                Some((module, name, ty))
+            });
+        let selected = resolve_input(ty, candidates)?.ok_or_else(|| format!("没有类型 `{ty}`"))?;
+        self.decode(&selected, json)
     }
 
     fn decode(&self, ty: &Ty, json: &Json) -> Result<Value, String> {

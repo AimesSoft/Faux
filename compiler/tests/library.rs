@@ -30,6 +30,33 @@ fn an_application_uses_only_the_requested_modules() {
 }
 
 #[test]
+fn qualified_inputs_do_not_change_target_when_another_module_adds_the_same_name() {
+    use faux::{code::Value, run::Json};
+    let sources = [
+        file("shop.stock", "struct Change { n: i32 }"),
+        file("warehouse", "struct Change { n: i32 }"),
+        file("audit", "enum Change { Clear }"),
+    ];
+    for files in [sources.to_vec(), sources.into_iter().rev().collect()] {
+        let session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+        let input = r#"{"n":12}"#;
+        let json = Json::parse(input).unwrap();
+        let stock = session.input("shop.stock.Change", input).unwrap();
+        let warehouse = session.input_json("warehouse.Change", &json).unwrap();
+        assert_ne!(stock, warehouse);
+        assert_eq!(stock, session.input_json("shop.stock::Change", &json).unwrap());
+        assert!(matches!(
+            session.input("audit.Change", r#""Clear""#).unwrap(),
+            Value::Variant(..)
+        ));
+        assert!(session.input("missing.Change", input).is_err());
+        assert!(session.input_json("stock.Change", &json).is_err());
+        assert!(session.input("Change", input).unwrap_err().contains("不唯一"));
+        assert!(session.input_json("Change", &json).unwrap_err().contains("不唯一"));
+    }
+}
+
+#[test]
 fn supplied_library_can_add_regular_externs_and_registries() {
     let sources = library::complete(vec![
         file(
