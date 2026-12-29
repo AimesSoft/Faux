@@ -734,6 +734,9 @@ pub struct Patch {
     pub target: Anchor,
     pub api: Interface,
     pub advice: Advice,
+    /// 作者声明的下游调用次数约束。独立装载时也要在组合后复核。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
     /// 需要在通知体以外判定的条件，在 body.nodes 内寻址。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,

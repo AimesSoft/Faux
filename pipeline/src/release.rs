@@ -76,9 +76,14 @@ fn derived_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bo
 impl Archive {
     fn version(&mut self) -> Check<String> {
         let saved = derived_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
-        // 声明顺序表由归档中的语法和名称绑定唯一确定。旧格式只有平铺通知。
+        // 声明顺序表和 linear 位由语法和名称绑定唯一确定。旧格式只有平铺通知。
         let groups = self.modules.iter_mut().map(|m| std::mem::take(&mut m.patch_groups)).collect::<Vec<_>>();
+        let linear = self.modules.iter_mut().flat_map(|m| &mut m.patches)
+            .map(|p| std::mem::take(&mut p.linear)).collect::<Vec<_>>();
         let bytes = serde_json::to_vec(self);
+        for (patch, assertion) in self.modules.iter_mut().flat_map(|m| &mut m.patches).zip(linear) {
+            patch.linear = assertion;
+        }
         for (module, order) in self.modules.iter_mut().zip(groups) { module.patch_groups = order; }
         for (bit, value) in derived_bits(&mut self.modules).zip(saved) {
             *bit = value;
@@ -237,6 +242,7 @@ impl Release {
         });
         let old_records = archive.modules.iter().flat_map(|m| &m.decls).all(|d| d.extern_record.is_none());
         let old_groups = archive.modules.iter().all(|m| m.patch_groups.is_empty());
+        let old_linear = archive.modules.iter().flat_map(|m| &m.patches).all(|p| !p.linear);
         for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
             for (d, current) in stored.decls.iter_mut().zip(&checked.decls) {
                 if old_effects { d.effects.external = current.effects.external; }
@@ -248,6 +254,11 @@ impl Release {
                 }
             }
             if old_groups { stored.patch_groups.clone_from(&checked.patch_groups); }
+            if old_linear {
+                for (p, current) in stored.patches.iter_mut().zip(&checked.patches) {
+                    p.linear = current.linear;
+                }
+            }
         }
         if result.modules() != archive.modules && !legacy::matches(&result, &archive.modules) {
             return Err("发布物的类型图与语法和绑定不一致".into());

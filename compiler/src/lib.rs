@@ -31,6 +31,7 @@ mod effects;
 mod forms;
 mod framework;
 mod linear;
+pub use linear::check_linear;
 mod downstream;
 mod monomorph;
 pub use monomorph::{closure_instances, instances as program_instances, validate_instances};
@@ -58,7 +59,13 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let needs_instances = signatures.implementations.values().any(|item| {
         !resolution.runner.columns.contains_key(&item.iface) && item.store.is_none()
     });
-    if checked.state_args.is_empty() && (needs_instances || checked.calls.values().any(|call| {
+    let nested_linear = checked.bindings.iter().any(|b| resolution.symbols[b.target.0].kind == resolve::SymKind::Patch)
+        && checked.bindings.iter().any(|b| {
+            let owner = &resolution.symbols[b.patch.0];
+            b.binds || matches!(&program.files[owner.file].1.decls[owner.decl].kind,
+                ast::DeclKind::Patch(p) if p.advice.iter().any(|a| matches!(a, ast::Advice::Around { linear: Some(_), .. })))
+        });
+    if checked.state_args.is_empty() && (nested_linear || needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))

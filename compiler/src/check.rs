@@ -68,6 +68,8 @@ pub struct Binding {
     pub whole: bool,
     /// 声明调用和函数值调用都在求完实参后进入这一层。
     pub call: bool,
+    /// 绑定整句的包围通知必须在线性检查后才可执行。
+    pub(crate) binds: bool,
     /// 节点处可见的宿主变量，内层的在后。
     pub captures: Vec<(Name, LocalId)>,
     /// 节点收到的各个参数和它交出的类型。
@@ -2533,6 +2535,7 @@ impl<'a> Checker<'a> {
             node: interface.node,
             whole: interface.whole,
             call: interface.call,
+            binds: interface.binds,
             captures: interface.slots.clone(),
             params: interface.params.clone(),
             result: interface.result.clone(),

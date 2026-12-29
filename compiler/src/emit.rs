@@ -2518,6 +2518,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     let mut order = BTreeMap::new();
     let mut disabled = HashSet::new();
     let mut dormant = std::collections::BTreeSet::new();
+    let mut binding_layers = std::collections::BTreeSet::new();
     for binding in &checked.bindings {
         let sym = binding.patch;
         let (file, index) = (res.symbols[sym.0].file, res.symbols[sym.0].decl);
@@ -2603,6 +2604,10 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 id.name = format!("{}@{}", id.name, number + 1)
             }
             let mut condition = None;
+            let linear = matches!(advice, ast::Advice::Around { linear: Some(_), .. });
+            if !inactive && binding.binds && matches!(advice, ast::Advice::Around { .. }) {
+                binding_layers.insert(id.clone());
+            }
             let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
                 let op = match op {
                     ast::Adjust::Add => Adjustment::Add,
@@ -2731,6 +2736,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 target: anchor.clone(),
                 api: api.clone(),
                 advice,
+                linear,
                 when: condition,
                 body,
                 after: ctx.predecessors(sym),
@@ -2793,6 +2799,8 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             }
         }
     }
+    crate::check_linear(artifacts.iter().flat_map(|a| &a.patches)
+        .filter(|p| !dormant.contains(&p.id)), &binding_layers)?;
     if instance_check { return Ok(artifacts); }
     if !dormant.is_empty() && let Some(bindings) = bindings {
         // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入

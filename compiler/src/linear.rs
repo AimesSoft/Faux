@@ -1,4 +1,6 @@
 use crate::ast::*;
+mod composed;
+pub use composed::check_linear;
 
 const ZERO: u8 = 1;
 const ONE: u8 = 2;

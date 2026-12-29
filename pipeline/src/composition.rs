@@ -201,98 +201,6 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
     Ok(())
 }
 
-fn linear_binding(body: &Body) -> Check<bool> {
-    const ZERO: u8 = 1;
-    const ONE: u8 = 2;
-    const MANY: u8 = 4;
-    fn flow(body: &Body, key: &str, incoming: u8, exits: &mut u8, loops: &mut Vec<(u8, u8)>) -> Check<u8> {
-        if incoming == 0 { return Ok(0); }
-        let node = crate::stage::node(&body.nodes, key)?;
-        let edges = &node.edges;
-        let child = |index: usize| -> Check<&Node> {
-            crate::stage::node(&body.nodes, &edges.get(index).ok_or("通知节点缺子节点")?.child)
-        };
-        match &node.op {
-            Op::Branch => {
-                let test = child(0)?;
-                let counts = flow(body, &test.key, incoming, exits, loops)?;
-                let yes = if test.op == (Op::Lit { v: false.into() }) { 0 } else { flow(body, &child(1)?.key, counts, exits, loops)? };
-                let no = if test.op == (Op::Lit { v: true.into() }) { 0 } else { flow(body, &child(2)?.key, counts, exits, loops)? };
-                return Ok(yes | no);
-            }
-            Op::Conditions { checks } => {
-                let mut counts = incoming;
-                let mut missed = 0;
-                for index in 0..checks.len() {
-                    let test = child(index)?;
-                    counts = flow(body, &test.key, counts, exits, loops)?;
-                    if test.op != (Op::Lit { v: true.into() }) { missed |= counts; }
-                    if test.op == (Op::Lit { v: false.into() }) { counts = 0; }
-                }
-                return Ok(flow(body, &child(checks.len())?.key, counts, exits, loops)?
-                    | flow(body, &child(checks.len() + 1)?.key, missed, exits, loops)?);
-            }
-            Op::MatchOn { .. } => {
-                let counts = flow(body, &child(0)?.key, incoming, exits, loops)?;
-                let mut branches = 0;
-                for edge in &edges[1..] { branches |= flow(body, &edge.child, counts, exits, loops)?; }
-                return Ok(branches);
-            }
-            Op::Loop => {
-                let mut pending = incoming;
-                let mut seen = 0;
-                let mut result = 0;
-                let inner = child(0)?;
-                while pending != 0 {
-                    seen |= pending;
-                    loops.push((0, 0));
-                    let normal = flow(body, &inner.key, pending, exits, loops)?;
-                    let (broken, continued) = loops.pop().unwrap();
-                    result |= broken;
-                    pending = (normal | continued) & !seen;
-                }
-                return Ok(result);
-            }
-            Op::Brk { depth } | Op::Cont { depth } => {
-                let index = loops.len().checked_sub(1 + *depth as usize).ok_or("循环出口越界")?;
-                let (broken, continued) = &mut loops[index];
-                if matches!(node.op, Op::Brk { .. }) { *broken |= incoming; } else { *continued |= incoming; }
-                return Ok(0);
-            }
-            Op::AdvanceRow { pattern, .. } => {
-                let counts = flow(body, &child(0)?.key, incoming, exits, loops)?;
-                return Ok(flow(body, &child(1)?.key, counts, exits, loops)?
-                    | flow(body, &child(2)?.key, counts, exits, loops)?
-                    | if matches!(pattern, Pattern::Any | Pattern::Bind { .. }) { 0 } else { counts });
-            }
-            Op::DeferScope { .. } => {
-                let mut pending = vec![child(1)?.key.as_str()];
-                while let Some(key) = pending.pop() {
-                    let nested = crate::stage::node(&body.nodes, key)?;
-                    if matches!(nested.op, Op::Next { .. }) { *exits |= MANY; }
-                    pending.extend(nested.edges.iter().map(|edge| edge.child.as_str()));
-                }
-                return flow(body, &child(0)?.key, incoming, exits, loops);
-            }
-            Op::Miss => return Ok(0),
-            _ => {}
-        }
-        let mut counts = incoming;
-        for edge in edges { counts = flow(body, &edge.child, counts, exits, loops)?; }
-        if matches!(node.op, Op::Next { .. }) {
-            if counts & (ONE | MANY) != 0 { *exits |= MANY; }
-            counts = ((counts & ZERO) << 1) | (*exits & MANY);
-        } else if node.op == Op::Ret {
-            *exits |= counts;
-            counts = 0;
-        }
-        Ok(counts)
-    }
-    let mut exits = 0;
-    let fallthrough = flow(body, &body.root, ZERO, &mut exits, &mut Vec::new())?;
-    Ok((exits | fallthrough) & (ZERO | MANY) == 0)
-}
-
 pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
     for import in artifacts.iter().flat_map(|artifact| &artifact.imports) {
         let owner = linked.patches.iter().find(|patch| patch.id == import.target);
@@ -311,6 +219,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             }
         }
     }
+    let mut bindings = BTreeSet::new();
     for patch in &linked.patches {
         let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
         patch_interface(&patch.api, clause)?;
@@ -387,10 +296,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 return Err("绑定整句锚点没有参数或结果".into());
             }
             if patch.advice == Advice::Around {
-                let body = patch.body.as_ref().ok_or("绑定整句的包围通知缺少通知体")?;
-                if !linear_binding(body)? {
-                    return Err("绑定整句的包围通知必须恰好执行一次 `next()`".into());
-                }
+                bindings.insert(patch.id.clone());
             } else if !matches!(patch.advice, Advice::Before | Advice::After) {
                 return Err("绑定整句锚点只接受前后通知或恰好执行一次 `next()` 的包围通知".into());
             }
@@ -415,5 +321,5 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             case(linked, pattern, &crate::stage::node(nodes, &subject.child)?.ty)?;
         }
     }
-    Ok(())
+    faux::check_linear(&linked.patches, &bindings)
 }
