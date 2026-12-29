@@ -91,8 +91,13 @@ fn sample(name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Val
         }
         result[*mode] = json!({
             "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
-            "ops":stats.ops, "to_vm":stats.native_to_vm,"to_native":stats.vm_to_native
+            "ops":stats.ops, "to_vm":stats.native_to_vm,"to_native":stats.vm_to_native,
+            "to_jit":stats.aot_to_jit,"to_aot":stats.jit_to_aot
         });
+    }
+    if result.get("interp").is_some() {
+        assert_eq!(result["interp"]["to_vm"], result["jit"]["to_jit"]);
+        assert_eq!(result["interp"]["to_native"], result["jit"]["to_aot"]);
     }
     result
 }

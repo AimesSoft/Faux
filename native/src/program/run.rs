@@ -1370,6 +1370,7 @@ struct HostedActivation {
 struct Interpreted {
     /// `id` 是它在会话解释函数表里的下标。
     _data: Rc<scalar::Stub>,
+    jit: bool,
     code: faux_vm::MixedCode,
     /// 参数的布局、字宽，以及是不是位置。
     params: Vec<(String, usize, bool)>,
@@ -1391,10 +1392,10 @@ const INTERPRET: u32 = 31;
 const FOREIGN_FAULT: u32 = 24;
 
 impl Interpreted {
-    fn link(data: Rc<scalar::Stub>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
+    fn link(data: Rc<scalar::Stub>, jit: bool, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
         widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
     {
-        Self { _data: data, code,
+        Self { _data: data, jit, code,
             params: signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
@@ -1553,6 +1554,7 @@ impl HostedSession {
         let mut interpreted = Vec::<Interpreted>::new();
         let mut stubs = BTreeMap::<String, (rt::RegionEntryV2, *const super::hosted::Entry)>::new();
         let mut guarded = BTreeMap::<String, u64>::new();
+        let jit = |name: &str| image.symbols.get(name).is_some_and(|index| library.jit_sites(*index).is_some());
         let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
@@ -1565,7 +1567,7 @@ impl HostedSession {
                             let bridge = scalar::Bridge::link(library, image, program, name, &calls, &entries);
                             let stub = scalar::Stub::new(interpreted.len(), bridge);
                             let slot = stub.slot();
-                            interpreted.push(Interpreted::link(stub, interpret(name)?, signature, &widths));
+                            interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, signature, &widths));
                             stubs.insert(name.clone(), slot);
                             slot
                         }
@@ -1583,7 +1585,7 @@ impl HostedSession {
                     Some(&entry) => entry,
                     None => {
                         let stub = scalar::Stub::new(interpreted.len(), None);
-                        interpreted.push(Interpreted::link(stub, interpret(name)?, &program.regions[name].header.signature, &widths));
+                        interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, &program.regions[name].header.signature, &widths));
                         guarded.insert(name.clone(), interpreted.len() as u64);
                         interpreted.len() as u64
                     }

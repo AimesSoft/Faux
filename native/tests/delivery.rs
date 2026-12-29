@@ -163,6 +163,8 @@ patch call on base.target { around(x) { base.other(x) } }";
         assert_eq!(invoke(&changed, "base::outer", 3), 14);
         let stats = faux_vm::count::take();
         let n = u64::from(mode == Profile::Interpreter && stats.native_calls != 0);
+        let j = u64::from(mode == Profile::Jit && stats.native_calls != 0);
+        assert_eq!((stats.aot_to_jit, stats.jit_to_aot), (j, j), "{stats:?}");
         assert_eq!(
             (stats.native_to_vm, stats.vm_to_native),
             (n, n),

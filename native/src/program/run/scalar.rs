@@ -108,6 +108,11 @@ impl Bridge {
                             | Op::Equal(..)
                             | Op::Less(..)
                             | Op::Copy(..)
+                            | Op::Local(..)
+                            | Op::ReadOnlyLocal(..)
+                            | Op::Read(..)
+                            | Op::TakeLocal(..)
+                            | Op::Write(..)
                             | Op::Return(..)
                             | Op::Jump(..)
                             | Op::Back(..)
@@ -166,6 +171,7 @@ unsafe extern "C" fn reverse(
             depth: active.caller.depth + 1,
             ..*active.caller
         };
+        faux_vm::count::machine_edge(false);
         active.nested_status = code(active.context, ptr::from_mut(&mut nested).cast());
         meter.write(rt::RegionContextV2::meter(active.context));
         active.nested_status
@@ -186,6 +192,7 @@ extern "C" fn enter(context: *const rt::RegionContextV2, data: *mut c_void) -> u
         let mut meter = rt::RegionContextV2::meter(context);
         let mut site = 0;
         // 非空父激活使生成代码无需 LEAVE。此类入口不会创建可逃逸位置。
+        faux_vm::count::machine_edge(true);
         let status = (bridge.entry)(
             ptr::from_mut(&mut active).cast(),
             meter.as_mut_ptr(),

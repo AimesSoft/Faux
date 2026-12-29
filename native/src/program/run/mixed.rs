@@ -255,6 +255,7 @@ struct Linked {
     layouts: Rc<Shapes>,
     steps: Vec<StepPlan>,
     callees: OnceCell<Vec<Option<MixedEntry>>>,
+    machine_edges: Vec<Option<bool>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
     step_sites: Vec<Site>,
@@ -524,8 +525,15 @@ impl MixedTable<'_> {
         sleeping: &BTreeSet<String>,
     ) -> Result<Linked, String> {
         let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping)?;
+        let sites = self.library.jit_sites(index);
+        let machine_edges = plan.steps.iter().map(|step| {
+            let StepPlan::Call { name, .. } = step else { return None; };
+            let to_jit = self.library.jit_sites(*self.image.symbols.get(name)?).is_some();
+            (to_jit != sites.is_some()).then_some(to_jit)
+        }).collect();
         Ok(Linked {
             entry: self.library.entry(index)?,
+            machine_edges,
             saved: plan.saved,
             params: plan.params,
             result: plan.result,
@@ -533,7 +541,7 @@ impl MixedTable<'_> {
             steps: plan.steps,
             callees: OnceCell::new(),
             fields: OnceCell::new(),
-            sites: self.library.jit_sites(index).unwrap_or_else(|| self.sites.clone()),
+            sites: sites.unwrap_or_else(|| self.sites.clone()),
             step_sites: self.program.regions[name].steps.iter().map(|step| step.site.clone()).collect(),
             itself: OnceCell::new(),
             hosted: OnceCell::new(),
@@ -1299,6 +1307,7 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         let result = unsafe { std::slice::from_raw_parts_mut(result, *width) };
         // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
         let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
+        if target.jit { faux_vm::count::machine_edge(true); }
         let back = context.interpret(&target.code, metered, args.into_iter(), result)?;
         if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
@@ -1535,6 +1544,9 @@ unsafe extern "C" fn bridge(
             let entry = linked.callees.get().unwrap()[left as usize]
                 .as_ref()
                 .unwrap();
+            if let Some(to_jit) = linked.machine_edges[left as usize] {
+                faux_vm::count::machine_edge(to_jit);
+            }
             let outcome = if *next {
                 call.context.enter_next(entry, args)
             } else {

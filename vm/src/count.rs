@@ -18,6 +18,9 @@ pub struct Stats {
     /// 已发生的普通调用或 next，排除宿主根、任务入口、恢复和同后端调用。
     pub native_to_vm: u64,
     pub vm_to_native: u64,
+    /// 机器码之间的实际跨实现调用，不含根或恢复。
+    pub aot_to_jit: u64,
+    pub jit_to_aot: u64,
     /// VM 独占的墙钟时间。
     pub vm_ns: u64,
     /// 原生独占的墙钟时间。
@@ -46,6 +49,8 @@ mod imp {
         native_calls: u64,
         native_to_vm: u64,
         vm_to_native: u64,
+        aot_to_jit: u64,
+        jit_to_aot: u64,
         vm_ns: u64,
         native_ns: u64,
         by_func: Vec<u64>,
@@ -56,7 +61,7 @@ mod imp {
 
     thread_local! {
         static STATE: RefCell<State> = RefCell::new(State {
-            on: false, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0,
+            on: false, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
             vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], seen: 0, last: None,
         });
     }
@@ -64,7 +69,7 @@ mod imp {
     pub fn start() {
         STATE.with_borrow_mut(|state| {
             *state = State {
-                on: true, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0,
+                on: true, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
                 vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], seen: 0, last: None,
             };
         });
@@ -82,6 +87,7 @@ mod imp {
                 .map(|(func, count)| (state.names.get(func).cloned().unwrap_or_else(|| func.to_string()), *count))
                 .collect();
             Stats { ops: state.ops, native_calls: state.native_calls, native_to_vm: state.native_to_vm, vm_to_native: state.vm_to_native, vm_ns: state.vm_ns,
+                aot_to_jit: state.aot_to_jit, jit_to_aot: state.jit_to_aot,
                 native_ns: state.native_ns, regions }
         })
     }
@@ -143,6 +149,14 @@ mod imp {
         });
     }
 
+    pub fn machine_edge(to_jit: bool) {
+        STATE.with_borrow_mut(|state| {
+            if state.on {
+                if to_jit { state.aot_to_jit += 1; } else { state.jit_to_aot += 1; }
+            }
+        });
+    }
+
     pub fn native_call() {
         STATE.with_borrow_mut(|state| {
             if state.on {
@@ -176,8 +190,10 @@ mod imp {
     #[inline(always)]
     pub fn crossing(_: bool) {}
     #[inline(always)]
+    pub fn machine_edge(_: bool) {}
+    #[inline(always)]
     pub fn native_call() {}
 }
 
 pub(crate) use imp::{Owner, crossing, flush, native_call, seen, switch};
-pub use imp::{start, take};
+pub use imp::{machine_edge, start, take};
