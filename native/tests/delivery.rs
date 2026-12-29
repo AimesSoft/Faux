@@ -283,3 +283,48 @@ patch offset on reciprocal.divide { replace(x,n) { n / (x + 1) } }"}]))
     assert_eq!(invoke(&second, "reciprocal::outer", 2), 19);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loader_rejects_mixed_catalog_library_and_execution_configuration() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("faux-image-id-{}", std::process::id()));
+    let file = dir.join("release.json");
+    let build = |delta, budget| {
+        let source = BASE.replace("n + 1", if delta == 1 { "n * 3" } else { "n + 2" });
+        let p = Release::compile(&[SourceFile {
+            path: "same.fx".into(),
+            text: source,
+            is_mod: false,
+        }])
+        .unwrap();
+        let script = serde_json::from_value(json!({"frames":0,"budget":budget})).unwrap();
+        let app = Executable::build(p, script, &dir.join("cache"), Profile::Jit).unwrap();
+        app.export(&dir).unwrap();
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        (metadata, app.report().execution_id.clone())
+    };
+    let (a, first) = build(1, 100);
+    let (b, second) = build(2, 100);
+    let (c, other_limit) = build(2, 101);
+    assert_ne!(first, second);
+    assert_ne!(second, other_limit);
+    assert_eq!(b["current"], c["current"]);
+    for field in ["base", "catalog", "library", "budget"] {
+        let mut mixed = b.clone();
+        mixed[field] = if field == "budget" {
+            c[field].clone()
+        } else {
+            a[field].clone()
+        };
+        assert_ne!(mixed[field], b[field], "{field}");
+        fs::write(&file, serde_json::to_vec(&mixed).unwrap()).unwrap();
+        let err = Executable::load(&dir, Profile::Interpreter).err().unwrap();
+        assert!(err.contains("不同源"), "{field} {err}");
+    }
+    fs::write(&file, serde_json::to_vec(&b).unwrap()).unwrap();
+    let app = Executable::load(&dir, Profile::Interpreter).unwrap();
+    assert_eq!(app.report().execution_id, second);
+    assert_eq!(invoke(&app, "counter::step", 3), 5);
+    fs::remove_dir_all(dir).unwrap();
+}

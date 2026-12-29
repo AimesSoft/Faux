@@ -54,6 +54,8 @@ impl Default for Profile {
 #[derive(Serialize)]
 pub struct Report {
     pub version: String,
+    /// 当前定义与执行配置的共同身份，两种策略相同。
+    pub execution_id: String,
     pub profile: Profile,
     pub aot: BTreeSet<String>,
     pub compiled: BTreeSet<String>,
@@ -100,8 +102,14 @@ impl Executable {
     ) -> Result<Self, String> {
         let loaded = release.load(&script)?;
         let domains = infer_domains(&loaded);
-        let (catalog, image) = StaticBundle::build(&loaded, None, &domains)?;
+        let (catalog, mut image) = StaticBundle::build(&loaded, None, &domains)?;
+        let symbol = package::binding(&release, &script, &catalog)?;
+        let linkage = if cfg!(windows) { "dllexport " } else { "" };
+        image.ll.push_str(&format!(
+            "\ndefine {linkage}void @{symbol}() {{ ret void }}\n"
+        ));
         let artifact = compile_image(&image, cache, &catalog.indices(), true)?;
+        package::verify(&artifact.library, &symbol)?;
         let base = Rc::new(Baseline {
             catalog,
             library: artifact.library,
@@ -172,6 +180,7 @@ impl Executable {
             .collect();
         let mut report = Report {
             version: release.version().into(),
+            execution_id: package::execution_id(&release, &base.script),
             profile,
             aot: image.symbols.keys().cloned().collect(),
             compiled: BTreeSet::new(),

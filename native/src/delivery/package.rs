@@ -6,7 +6,41 @@ use faux_pipeline::resume::{LOWERING_VERSION, digest};
 use serde::Deserialize;
 use std::fs;
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+
+/// 语言版本已在 Release 身份里。运行预算独立于逻辑编辑，仍须绑定到交付实例。
+pub(super) fn execution_id(release: &Release, script: &Script) -> String {
+    digest(
+        &serde_json::to_vec(&(release.version(), script.budget, script.fuel, script.depth))
+            .unwrap(),
+    )
+}
+
+/// 查找标识只验证来源一致性。动态库和发布目录仍由宿主提供并信任。
+pub(super) fn binding(
+    release: &Release,
+    script: &Script,
+    catalog: &StaticBundle,
+) -> Result<String, String> {
+    let record = (
+        FORMAT,
+        BUNDLE_ABI_VERSION,
+        LOWERING_VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        execution_id(release, script),
+        catalog,
+    );
+    let fingerprint = digest(&serde_json::to_vec(&record).map_err(|e| e.to_string())?);
+    Ok(format!("faux_publication_{fingerprint}"))
+}
+
+pub(super) fn verify(library: &Library, symbol: &str) -> Result<(), String> {
+    library
+        .symbol(symbol)
+        .map(|_| ())
+        .map_err(|_| "AOT 镜像与基础版本、配置或入口目录不同源".into())
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,11 +150,14 @@ impl Executable {
         };
         let release = Release::decode(&pkg.current)?;
         let loaded = release.load(&script)?;
+        let original = Release::decode(&pkg.base)?;
+        let library = unsafe { Library::open(&path) }?;
+        verify(&library, &binding(&original, &script, &pkg.catalog)?)?;
         let base = Rc::new(Baseline {
             catalog: pkg.catalog,
-            library: Rc::new(unsafe { Library::open(&path) }?),
+            library: Rc::new(library),
             path: Some(path),
-            release: Release::decode(&pkg.base)?,
+            release: original,
             script,
         });
         Self::select(base, release, loaded, profile, None)
