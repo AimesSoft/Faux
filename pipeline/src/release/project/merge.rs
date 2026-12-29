@@ -1,4 +1,5 @@
 //! 三方比较只生成候选文件。声明、使用位置和版本仍由工程派生流程核对。
+use crate::link::key;
 use crate::release::{Release, revision};
 use faux::SourceFile;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,26 +138,7 @@ fn check_side(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(),
         }
     }
 
-    // 还可能在相同来源内明确移动了选择器。修改通知体须确认新的调用点。
-    let targets: BTreeMap<_, _> = other.release.selectors().collect();
-    let rebound: BTreeMap<_, _> = base
-        .release
-        .patches()
-        .filter(|p| targets.get(&p.id).copied() != Some(&p.target))
-        .map(|p| (&p.id, p))
-        .collect();
-    for patch in edits.release.patches() {
-        if let Some(&old) = rebound.get(&patch.id)
-            && old != patch
-            && targets.get(&patch.id).copied() != Some(&patch.target)
-            && let Some(file) = edits.files.get(patch.id.pkg.as_str())
-        {
-            return Err(format!(
-                "{} 合并冲突：{}::{} 的目标已变，请确认绑定",
-                file.path, patch.id.pkg, patch.id.name
-            ));
-        }
-    }
+    check_patches(base, other, edits, &reordered)?;
     if base.origins == other.origins {
         return Ok(());
     }
@@ -180,6 +162,98 @@ fn check_side(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(),
                     "{path} 合并冲突：{name} 引用的模块 {target} 已撤下或来源已变，请确认绑定"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+// 给已有模块追加的子句有各自的引入身份。定义来源还记住了经由其他
+// 子句绑定到追加目标的情况。只检查改动的声明和引用，允许同文件的独立编辑。
+fn check_patches(
+    base: &Side<'_>,
+    other: &Side<'_>,
+    edits: &Side<'_>,
+    reordered: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let changed = |name: &str| {
+        let target = other.release.definition_origin(name);
+        target != base.release.definition_origin(name)
+            && target != edits.release.definition_origin(name)
+    };
+    let mut original: BTreeMap<_, _> = base.release.patches().map(|p| (&p.id, p)).collect();
+    let orders: BTreeMap<_, _> = base
+        .release
+        .definitions_by_module()
+        .flat_map(|m| &m.patch_groups)
+        .filter(|group| !group.order.is_empty())
+        .map(|group| (&group.id, &group.order))
+        .collect();
+    let targets: BTreeMap<_, _> = other.release.selectors().collect();
+    for module in edits.release.definitions_by_module() {
+        let mut touched = BTreeSet::new();
+        let reordered = reordered.contains(module.pkg.as_str());
+        for patch in &module.patches {
+            let old = original.remove(&patch.id);
+            let name = key(&patch.id);
+            if !reordered
+                && old == Some(patch)
+                && base.release.definition_origin(&name) == edits.release.definition_origin(&name)
+            {
+                continue;
+            }
+            touched.insert(revision::clause(&patch.id.name).0);
+            let Some(file) = edits.files.get(module.pkg.as_str()) else {
+                continue;
+            };
+            if changed(&name) {
+                return Err(format!(
+                    "{} 合并冲突：子句 {name} 的来源已变，请确认修改",
+                    file.path
+                ));
+            }
+            let target = key(&patch.target.decl);
+            let other_target = targets.get(&patch.id).copied();
+            if changed(&target)
+                || old.is_some_and(|p| {
+                    other_target != Some(&p.target) && other_target != Some(&patch.target)
+                })
+            {
+                return Err(format!(
+                    "{} 合并冲突：{name} 的目标 {target} 已变，请确认绑定",
+                    file.path
+                ));
+            }
+        }
+        for group in &module.patch_groups {
+            if group.order.is_empty()
+                || (!touched.contains(group.id.name.as_str())
+                    && orders.get(&group.id).copied() == Some(&group.order))
+            {
+                continue;
+            }
+            for edge in &group.order {
+                let target = key(&edge.target);
+                if changed(&target)
+                    && let Some(file) = edits.files.get(module.pkg.as_str())
+                {
+                    return Err(format!(
+                        "{} 合并冲突：{} 的排序目标 {target} 来源已变，请确认绑定",
+                        file.path,
+                        key(&group.id)
+                    ));
+                }
+            }
+        }
+    }
+    for id in original.keys() {
+        let name = key(id);
+        if changed(&name)
+            && let Some(file) = base.files.get(id.pkg.as_str())
+        {
+            return Err(format!(
+                "{} 合并冲突：子句 {name} 的来源已变，请确认删除",
+                file.path
+            ));
         }
     }
     Ok(())
