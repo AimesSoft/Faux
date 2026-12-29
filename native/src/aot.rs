@@ -9,7 +9,7 @@ pub use crate::bundle::{
 };
 use crate::program::{
     Image, lower_shared_hosted, native_regions,
-    publication::{Audit, audit_session_tables_with_regions, full_aot_unavailable, lower_session_tables},
+    publication::{Audit, audit_session_tables_with_regions, verify_full_aot, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable},
 };
 use faux_exec::{
@@ -357,13 +357,10 @@ impl AotModule {
         let sim_reachable = collect_reachable(program, &sim_roots);
         let view_reachable = collect_reachable(program, views);
 
-        let unavailable = full_aot_unavailable(program, &image);
+        verify_full_aot(program, roots, &image)?;
         let mut entries = BTreeMap::new();
         for name in program.regions.keys() {
-            if let Some(reason) = unavailable.get(name) {
-                return Err(format!("AOT 缺少入口 {name}：{reason}"));
-            }
-            let index = image.symbols.get(name).ok_or_else(|| format!("AOT 缺少入口 {name}"))?;
+            let index = image.symbols[name];
             let binding = Binding::Signed(format!("region{index}"));
             let in_view = view_reachable.contains(name);
             let in_sim = sim_reachable.contains(name) || !in_view;
@@ -397,7 +394,7 @@ impl AotModule {
             entries: entries.into_iter().collect(),
         };
         let rejected = image.bind_shared_plan(program, &plan, &BTreeMap::new())?;
-        report_selection(&image, &plan, &rejected, &unavailable);
+        report_selection(&image, &plan, &rejected, &Names::new());
         let exports: Vec<usize> = image.symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(program, &image, &plan)?;

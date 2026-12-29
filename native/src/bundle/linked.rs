@@ -36,9 +36,7 @@ impl StaticBundle {
             .chain(kickoff.map(str::to_owned))
             .collect::<Vec<_>>();
         let mut image = lower_shared_hosted(&base.program, &roots, true)?;
-        if let Some((name, why)) = crate::program::publication::full_aot_unavailable(&base.program, &image).first_key_value() {
-            return Err(format!("AOT 缺少入口 {name}：{why}"));
-        }
+        crate::program::publication::verify_full_aot(&base.program, &roots, &image)?;
         let table = lower_session_tables(base, &roots, &image)?.image;
         let candidates = collect_candidates(base, base, &image, Some(&table), domains, true)?;
         let symbols = table.symbols.clone();

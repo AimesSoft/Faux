@@ -226,29 +226,65 @@ fn calls(region: &Region) -> BTreeSet<String> {
     targets
 }
 
-/// 单程序镜像只有全速版，Call 和 Next 直接引用被调者的符号。
-/// 沿反向直接边排除无法链接的调用者，排队目标仍按自己的入口选版。
-pub(crate) fn full_aot_unavailable(program: &Program, image: &Image) -> Names<String> {
-    let mut unavailable = super::run::bridge_failures(program, image.symbols.keys());
-    if unavailable.is_empty() {
-        return unavailable;
-    }
-    let mut callers = Names::<Vec<&String>>::new();
-    for name in image.symbols.keys() {
-        for target in calls(&program.regions[name]) {
-            callers.entry(target).or_default().push(name);
+/// 优先从宿主根寻找调用链。另行导出的函数也可单独进入，故不要求从某个系统可达。
+/// 普通调用、下层、排队目标都使用本版绑定。由访问集截断递归。
+pub(crate) fn coverage_error(program: &Program, roots: &[String], failures: &Names<String>) -> String {
+    let mut pending = std::collections::VecDeque::new();
+    let mut parent = Names::new();
+    let entry = &program.config.entry;
+    for root in roots.iter().chain([entry]).chain(program.config.before_resume.iter()) {
+        if program.regions.contains_key(root) && !parent.contains_key(root) {
+            parent.insert(root.clone(), None);
+            pending.push_back(root.clone());
         }
     }
-    let mut pending: Vec<_> = unavailable.keys().cloned().collect();
-    while let Some(target) = pending.pop() {
-        for &caller in callers.get(&target).into_iter().flatten() {
-            if !unavailable.contains_key(caller) {
-                unavailable.insert(caller.clone(), format!("缺少直接调用目标 {target}"));
-                pending.push(caller.clone());
+    while let Some(name) = pending.pop_front() {
+        let region = &program.regions[&name];
+        let mut targets = calls(region);
+        for step in &region.steps {
+            if let Op::Start(target, _) | Op::Schedule(target, ..) = &step.op {
+                targets.insert(target.clone());
+            }
+        }
+        for target in targets {
+            if !parent.contains_key(&target) {
+                parent.insert(target.clone(), Some(name.clone()));
+                pending.push_back(target);
             }
         }
     }
-    unavailable
+    failures.iter().map(|(name, reason)| {
+        let mut path = vec![name.as_str()];
+        let mut origin = name;
+        while let Some(Some(caller)) = parent.get(origin) {
+            path.push(caller);
+            origin = caller;
+        }
+        path.reverse();
+        format!("{}（{}）", path.join(" → "), reason)
+    }).collect::<Vec<_>>().join("、")
+}
+
+/// 未修改的制品必须有全部入口。检查调用表之前先找出所有缺失目标，避免按空索引链接。
+pub(crate) fn verify_full_aot(program: &Program, roots: &[String], image: &Image) -> Result<(), String> {
+    let mut missing = super::run::bridge_failures(program, image.symbols.keys());
+    for name in program.regions.keys().filter(|name| !image.symbols.contains_key(*name)) {
+        missing.insert(name.clone(), "无预编译符号".into());
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("AOT 缺少入口 {}", coverage_error(program, roots, &missing)))
+    }
+}
+
+#[test]
+fn missing_entries_show_call_and_layer_paths() {
+    let mut program: Program = include_str!("../../../exec/samples/default.exec").parse().unwrap();
+    let failures = Names::from([("echo".into(), "ABI".into())]);
+    assert_eq!(coverage_error(&program, &[], &failures), "main → old → body → echo（ABI）");
+    program.regions.get_mut("main").unwrap().steps[1].op = Op::Start("echo".into(), Names::new());
+    assert_eq!(coverage_error(&program, &[], &failures), "main → echo（ABI）");
 }
 
 /// 动态和静态共享镜像都在当前程序上检查桥能力，再由发布器验证版本前提和直接边。

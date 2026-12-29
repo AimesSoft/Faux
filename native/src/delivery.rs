@@ -191,7 +191,10 @@ impl Executable {
             prepare_ns: 0,
         };
         if release.version() == base.release.version() && !todo.is_empty() {
-            return Err(format!("基础发布物缺少 AOT 入口：{}", todo.join("、")));
+            let roots: Vec<_> = loaded.systems().iter().chain(loaded.views()).cloned().collect();
+            let gaps = todo.iter().map(|name| (name.clone(), "无有效候选".into())).collect();
+            let details = crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
+            return Err(format!("基础发布物缺少 AOT 入口：{details}"));
         }
         let mut generated = Names::new();
         if profile == Profile::Jit && !todo.is_empty() {
