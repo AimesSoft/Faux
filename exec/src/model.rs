@@ -2,6 +2,7 @@ use crate::{abi::*, ir::Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Root {
@@ -221,7 +222,12 @@ pub struct MigratedState {
 pub struct World {
     roots: BTreeMap<Root, Cell>,
     clock: u64,
-    entities: BTreeSet<u64>,
+    // 普通位置和状态根不要求实体目录。快照、迁移候选和试验分支共享未改动的目录。
+    directory: Option<Arc<EntityDirectory>>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+struct EntityDirectory {
+    live: BTreeSet<u64>,
     born: u64,
 }
 impl World {
@@ -231,7 +237,11 @@ impl World {
     }
     /// 只读：活着的实体。
     pub fn entities(&self) -> &BTreeSet<u64> {
-        &self.entities
+        static EMPTY: BTreeSet<u64> = BTreeSet::new();
+        self.directory.as_ref().map_or(&EMPTY, |directory| &directory.live)
+    }
+    fn directory_mut(&mut self) -> &mut EntityDirectory {
+        Arc::make_mut(self.directory.get_or_insert_with(Arc::default))
     }
     pub fn new(config: &Config) -> Self {
         let mut world = Self::default();
@@ -239,8 +249,9 @@ impl World {
             world.create(Root::Resource(key.clone()), ty, value, config);
         }
         for (born, key, value) in &config.installed {
-            world.born = world.born.max(*born);
-            world.entities.insert(*born);
+            let directory = world.directory_mut();
+            directory.born = directory.born.max(*born);
+            directory.live.insert(*born);
             world.install(*born, key, value, config).unwrap();
         }
         world
@@ -253,14 +264,13 @@ impl World {
         state: &MigratedState,
     ) -> Result<Self, String> {
         let MigratedState { resources, entities: components, sources } = state;
-        if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities.iter()) {
+        if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities().iter()) {
             return Err("迁移后的根集合不一致".into());
         }
         let mut next = Self {
             roots: BTreeMap::new(),
             clock: self.clock,
-            entities: self.entities.clone(),
-            born: self.born,
+            directory: self.directory.clone(),
         };
         let mut used = BTreeSet::new();
         let mut fill = |root: Root, ty: &str, value: &Value, source: Option<Root>| -> Result<(), String> {
@@ -323,31 +333,35 @@ impl World {
     }
 
     pub fn spawn(&mut self) -> Outcome<u64> {
-        self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
-        self.entities.insert(self.born);
-        Ok(self.born)
+        let born = self.born().checked_add(1).ok_or(Fault::Overflow)?;
+        let directory = self.directory_mut();
+        directory.born = born;
+        directory.live.insert(born);
+        Ok(born)
     }
     pub fn destroy(&mut self, entity: u64) {
-        self.entities.remove(&entity);
+        if let Some(directory) = &mut self.directory {
+            Arc::make_mut(directory).live.remove(&entity);
+        }
         self.roots
             .retain(|root, _| !matches!(root, Root::Component(id, _, _) if *id == entity));
     }
     pub fn attach(&mut self, entity: u64, key: &str, value: &Value, cfg: &Config) -> Outcome<()> {
-        if !self.entities.contains(&entity) {
+        if !self.entities().contains(&entity) {
             return Err(Fault::InvalidLocation);
         }
         self.replace_component(entity, key, value, cfg);
         Ok(())
     }
     pub fn detach_entity(&mut self, entity: u64, key: &str) -> Outcome<()> {
-        if !self.entities.contains(&entity) {
+        if !self.entities().contains(&entity) {
             return Err(Fault::InvalidLocation);
         }
         self.remove_component(entity, key);
         Ok(())
     }
     pub fn born(&self) -> u64 {
-        self.born
+        self.directory.as_ref().map_or(0, |directory| directory.born)
     }
     /// 资源的值转储。
     pub fn resource_snapshot(&self) -> Names<Value> {
@@ -360,7 +374,7 @@ impl World {
             .collect()
     }
     pub fn entity_candidates(&self, required: &[Id]) -> Vec<(u64, Vec<Root>)> {
-        self.entities
+        self.entities()
             .iter()
             .filter_map(|entity| {
                 let roots = required
@@ -373,8 +387,9 @@ impl World {
             .collect()
     }
     pub fn entity_snapshot(&self) -> BTreeMap<u64, Names<Value>> {
+        if self.entities().is_empty() { return BTreeMap::new(); }
         let mut result: BTreeMap<_, _> =
-            self.entities.iter().map(|id| (*id, Names::new())).collect();
+            self.entities().iter().map(|id| (*id, Names::new())).collect();
         for (root, cell) in &self.roots {
             if let Root::Component(entity, key, _) = root
                 && let Some(components) = result.get_mut(entity)
@@ -385,7 +400,7 @@ impl World {
         result
     }
     pub fn current_candidate(&self, entity: u64, roots: &[Root]) -> bool {
-        self.entities.contains(&entity) && roots.iter().all(|root| self.installed(root))
+        self.entities().contains(&entity) && roots.iter().all(|root| self.installed(root))
     }
     pub fn query_matches(&self, entity: u64, terms: &[(Id, QueryAccess)]) -> bool {
         terms.iter().all(|(component, access)| {
@@ -641,5 +656,62 @@ impl World {
         }
         self.clock = clock;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    fn config() -> Config {
+        serde_json::from_value(json!({
+            "session":"ordinary", "entry":"run",
+            "layouts":{"i32":"I32"}, "resources":{"value":["i32",17]},
+            "components":{}, "installed":[], "before_resume":null, "budget":10, "fuel":10
+        })).unwrap()
+    }
+
+    fn migration(world: &World) -> MigratedState {
+        MigratedState {
+            resources: world.resource_snapshot(),
+            entities: world.entity_snapshot(),
+            sources: [("value".into(), "value".into())].into(),
+        }
+    }
+
+    #[test]
+    fn plain_roots_and_empty_observations_never_create_a_directory() {
+        let cfg = config();
+        let mut plain = World::new(&cfg);
+        assert_eq!(plain.resource_snapshot()["value"], 17);
+        assert!(plain.entities().is_empty());
+        assert!(plain.entity_candidates(&[]).is_empty());
+        assert_eq!(plain.born(), 0);
+        assert_eq!(plain.detach_entity(1, "unused"), Err(Fault::InvalidLocation));
+        plain.destroy(99);
+        let next = plain.migrated(&cfg, &migration(&plain)).unwrap();
+        assert_eq!(plain, next);
+        assert!(plain.directory.is_none() && next.directory.is_none());
+    }
+
+    #[test]
+    fn migration_shares_the_directory_until_one_branch_changes_it() {
+        let mut cfg = config();
+        cfg.components.insert("count".into(), "i32".into());
+        cfg.installed.push((42, "count".into(), json!(8)));
+        let world = World::new(&cfg);
+        let mut state = migration(&world);
+        state.sources.insert("count".into(), "count".into());
+        let mut branch = world.migrated(&cfg, &state).unwrap();
+        assert!(Arc::ptr_eq(world.directory.as_ref().unwrap(), branch.directory.as_ref().unwrap()));
+        let before = world.entity_snapshot();
+        let old = world.component(42, "count").unwrap();
+        branch.destroy(42);
+        assert!(branch.entities().is_empty());
+        assert_eq!(branch.spawn(), Ok(43));
+        assert!(!branch.current_candidate(42, std::slice::from_ref(&old)));
+        assert!(world.current_candidate(42, &[old]));
+        assert_eq!(world.entity_snapshot(), before);
+        assert_eq!(world.born(), 42);
     }
 }
