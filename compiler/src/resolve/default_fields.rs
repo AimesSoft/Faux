@@ -59,12 +59,13 @@ pub(crate) fn expand(program: &mut Program) -> Result<(), Vec<String>> {
             continue;
         }
         let (member, prefix) = path.split_last().unwrap();
-        let prefix = match prefix {
+        let visible = match prefix {
             [.., marker] if marker == "#method" => continue,
-            [owner @ .., marker] if marker == "#member" => owner,
-            _ => prefix,
+            [pkg @ .., ty, marker] if marker == "#member" => {
+                r.modules.get(&pkg.join(".")).and_then(|names| names.get(ty)).copied().map(Target::Sym)
+            }
+            _ => r.lookup_path(&ctx, &prefix.to_vec()),
         };
-        let visible = r.lookup_path(&ctx, &prefix.to_vec());
         for &(at, decl, field) in &defaults[member] {
             let key = (at, decl);
             let Some(id) = r

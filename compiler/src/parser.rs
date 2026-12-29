@@ -628,7 +628,27 @@ impl Parser {
         let name = self.name()?;
         let when = if self.eat("when") { Some(self.with_records(false, Self::expr)?) } else { None };
         self.expect("on")?;
-        let target = self.path()?;
+        let mut target = self.path()?;
+        // 只有 on 接受显式的编辑地址。与结构化补丁共用同一条目标路径。
+        if self.eat(".") {
+            self.expect("#")?;
+            if self.eat("member") {
+                if target.len() < 2 {
+                    return self.fail("字段或变体的地址需要包含模块和类型名");
+                }
+                self.expect(".")?;
+                target.extend(["#member".into(), self.name()?]);
+            } else if self.eat("method") {
+                self.expect(".")?;
+                let method = self.path()?;
+                if method.len() < 2 {
+                    return self.fail("方法地址需要包含类型和方法名");
+                }
+                target.extend(["#method".into(), method.join(".")]);
+            } else {
+                return self.fail("补丁目标只支持 #member 或 #method");
+            }
+        }
         let site = if self.eat("at") { self.site()? } else { Site::Boundary };
 
         let (mut order, mut advice) = (vec![], vec![]);

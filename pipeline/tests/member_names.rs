@@ -329,3 +329,32 @@ fn prior_field_closure_origins_can_be_reopened_and_revised() {
     legacy["introductions"]["cart"]["closures"][0]["owner"]["name"] = json!("Row.other");
     assert!(Release::decode(&legacy.to_string()).is_err());
 }
+
+#[test]
+fn text_and_structural_patches_bind_the_same_two_addresses() {
+    let host = Release::compile(&[module(START)]).unwrap();
+    let answer = host
+        .edit(&json!([{"add":"module delta : sim
+patch field on cart.Row.#member.n { map(n) { n + 2 } }
+patch method on cart.#method.Row.n { map(n) { n + 3 } }"}]))
+        .unwrap();
+    let answer = reopen(answer);
+    assert_eq!(sample(&answer), 316);
+    let swapped = reopen(
+        answer
+            .edit(&json!([
+                {"retarget":"delta::field","target":METHOD,"key":"$entry"},
+                {"retarget":"delta::method","target":FIELD,"key":"$entry"}
+            ]))
+            .unwrap(),
+    );
+    assert_eq!(sample(&swapped), 416);
+    for (patch, before, after) in [
+        ("delta::field", FIELD, METHOD),
+        ("delta::method", METHOD, FIELD),
+    ] {
+        let info = swapped.inspect(patch).unwrap();
+        assert_eq!(info["introducedTarget"]["owner"], before);
+        assert_eq!(info["editableTarget"]["owner"], after);
+    }
+}
