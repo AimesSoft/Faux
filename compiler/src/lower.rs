@@ -223,6 +223,9 @@ impl<'a> Lower<'a> {
         let res = self.res;
         for (file, (path, ast)) in program.files.iter().enumerate() {
             let module = ast.module.join(".");
+            if module == "std.shell" {
+                self.out.save_actions = crate::save::protocol::bindings(file, ast, res, self.sigs);
+            }
             if mods.contains(&file) && !self.out.mods.contains(&module) {
                 self.out.mods.push(module.clone());
             }

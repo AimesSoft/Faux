@@ -59,23 +59,23 @@ struct Archive {
     introductions: Introductions,
 }
 
-// 外调效果由存档中已有的源码契约和绑定唯一导出。格式 1 的版本摘要保持
+// 外调效果和空记录的外部标记由语法和绑定唯一导出。格式 1 的版本摘要保持
 // 首次发布时的输入，避免重开旧包时使已有变更和签名 AOT 目录失效。
-fn external_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bool>> {
+fn derived_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bool>> {
     modules.iter_mut().flat_map(|m| {
-        m.decls.iter_mut().map(|d| &mut d.effects.external)
+        m.decls.iter_mut().flat_map(|d| [&mut d.effects.external, &mut d.extern_record])
             .chain(m.imports.iter_mut().map(|i| &mut i.allowed.external))
     })
 }
 
 impl Archive {
     fn version(&mut self) -> Check<String> {
-        let saved = external_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
+        let saved = derived_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
         // 声明顺序表由归档中的语法和名称绑定唯一确定。旧格式只有平铺通知。
         let groups = self.modules.iter_mut().map(|m| std::mem::take(&mut m.patch_groups)).collect::<Vec<_>>();
         let bytes = serde_json::to_vec(self);
         for (module, order) in self.modules.iter_mut().zip(groups) { module.patch_groups = order; }
-        for (bit, value) in external_bits(&mut self.modules).zip(saved) {
+        for (bit, value) in derived_bits(&mut self.modules).zip(saved) {
             *bit = value;
         }
         Ok(digest(&bytes.map_err(|e| e.to_string())?))
@@ -221,20 +221,23 @@ impl Release {
         }
         let result = Self::checked(archive.files, archive.hosts, archive.introductions)?;
         // 只有整份旧图都没有该位时才补入复核所得的事实，部分缺失和篡改仍由全图比较拒绝。
-        if external_bits(&mut archive.modules).all(|bit| bit.is_none()) {
-            for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
-                for (d, current) in stored.decls.iter_mut().zip(&checked.decls) {
-                    d.effects.external = current.effects.external;
-                }
+        let old_effects = archive.modules.iter().all(|m| {
+            m.decls.iter().all(|d| d.effects.external.is_none())
+                && m.imports.iter().all(|i| i.allowed.external.is_none())
+        });
+        let old_records = archive.modules.iter().flat_map(|m| &m.decls).all(|d| d.extern_record.is_none());
+        let old_groups = archive.modules.iter().all(|m| m.patch_groups.is_empty());
+        for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
+            for (d, current) in stored.decls.iter_mut().zip(&checked.decls) {
+                if old_effects { d.effects.external = current.effects.external; }
+                if old_records { d.extern_record = current.extern_record; }
+            }
+            if old_effects {
                 for (i, current) in stored.imports.iter_mut().zip(&checked.imports) {
                     i.allowed.external = current.allowed.external;
                 }
             }
-        }
-        if archive.modules.iter().all(|module| module.patch_groups.is_empty()) {
-            for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
-                stored.patch_groups.clone_from(&checked.patch_groups);
-            }
+            if old_groups { stored.patch_groups.clone_from(&checked.patch_groups); }
         }
         if result.modules() != archive.modules {
             return Err("发布物的类型图与语法和绑定不一致".into());

@@ -296,13 +296,8 @@ pub fn config(
             layouts.insert(id.clone(), shape.clone());
             continue;
         }
-        if let Some(shape) = match id.as_str() {
-            "std.shell::SaveSlot" => Some(Layout::Text),
-            "std.shell::SaveTicket" => Some(Layout::SaveTicket),
-            "std.shell::WorldSnapshot" => Some(Layout::Snapshot),
-            _ => None,
-        } {
-            layouts.insert(id.clone(), shape);
+        if let Some(handle) = faux::save::protocol::Handle::from_decl(d) {
+            layouts.insert(id.clone(), save_layout(handle));
             continue;
         }
         if d.kind == c::Kind::Variant {
@@ -522,15 +517,31 @@ fn closure_api(linked: &Linked, decl: &c::Decl, actuals: &[c::Ty]) -> Check<c::I
     }
     Ok(api)
 }
-pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
-    if id.pkg == "std.shell" {
-        return Some(match id.name.as_str() {
-            "SaveSlot.custom" => Builtin::SaveSlot,
-            "save_ticket" => Builtin::IssueTicket,
-            "write_save" => Builtin::WriteSave,
-            _ => return None,
-        });
+fn save_layout(handle: faux::save::protocol::Handle) -> Layout {
+    use faux::save::protocol::Handle;
+    match handle {
+        Handle::Slot => Layout::Text,
+        Handle::Ticket => Layout::SaveTicket,
+        Handle::Snapshot => Layout::Snapshot,
     }
+}
+
+fn runtime_builtin(decl: &c::Decl, linked: &Linked, layouts: &Names<Layout>) -> Option<Builtin> {
+    use faux::save::protocol::{Action, Handle, action};
+    if decl.id.pkg != "std.shell" { return builtin(&decl.id); }
+    if !decl.generics.is_empty() || decl.kind != c::Kind::Function { return None; }
+    action(&decl.id.name, &decl.api, |handle| {
+        let key = format!("std.shell::{}", handle.name());
+        linked.decls.get(&key).and_then(Handle::from_decl) == Some(handle)
+            && layouts.get(&key) == Some(&save_layout(handle))
+    }).map(|op| match op {
+        Action::Custom => Builtin::SaveSlot,
+        Action::Issue => Builtin::IssueTicket,
+        Action::Write => Builtin::WriteSave,
+    })
+}
+
+pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
     if id.pkg == "std.bits" {
         return Some(match id.name.as_str() {
             "bit_and" => Builtin::BitAnd,
@@ -1530,7 +1541,7 @@ impl Builder<'_> {
                             .iter()
                             .map(|slot| window[&slot.key].clone())
                             .collect();
-                        if let Some(intrinsic) = builtin(&target.id) {
+                        if let Some(intrinsic) = runtime_builtin(target, self.linked, &self.pool.layouts) {
                             self.emit(id, Op::Builtin(dst.clone(), intrinsic, args, true));
                         } else if !self.emit_collection_intrinsic(id, &target.id, &dst, &args, true)? {
                             self.emit(
@@ -4012,7 +4023,7 @@ pub fn lower(
                     .map(|(param, _)| param.clone())
                     .collect();
                 let dst = builder.temp(Ty::Value(signature.result.clone()));
-                if let Some(intrinsic) = builtin(&d.id) {
+                if let Some(intrinsic) = runtime_builtin(d, builder.linked, &builder.pool.layouts) {
                     builder.emit("$entry", Op::Builtin(dst.clone(), intrinsic, args, false));
                 } else if !builder.emit_collection_intrinsic("$entry", &d.id, &dst, &args, false)? {
                     builder.emit(

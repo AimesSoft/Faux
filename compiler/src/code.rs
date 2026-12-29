@@ -197,6 +197,7 @@ pub(crate) struct Entry {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
+    pub(crate) save_actions: HashMap<String, crate::save::protocol::Action>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,

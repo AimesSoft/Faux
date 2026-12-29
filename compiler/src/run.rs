@@ -495,7 +495,9 @@ impl Session {
             if let ("std.core.print", [Value::Text(line)]) = (request.name.as_str(), request.args.as_slice()) {
                 self.output.push(line.clone());
             }
-            if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), snapshot]) = (request.name.as_str(), request.args.as_slice()) {
+            if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), snapshot]) = (request.name.as_str(), request.args.as_slice())
+                && self.machine.code.save_actions.contains_key(&request.name)
+            {
                 let frame = self.machine.state.frame;
                 self.log.push(match ticket.first() {
                     Some(Value::Text(issued)) if issued == slot => {

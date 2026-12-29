@@ -261,3 +261,53 @@ fn nested_input_variants_use_declared_tags_and_validate_the_payload() {
         json!({"data":[{"Change":[{"Green":[]},3]},{"Clear":[]},{"Wait":[null]}]})
     );
 }
+
+#[test]
+fn empty_records_and_legacy_opaque_save_handles_have_different_layouts() {
+    use faux_exec::abi::Layout;
+    let files = [SourceFile {
+        path: "ordinary.fx".into(),
+        text: "module std.shell : sim
+            struct SaveSlot {}
+            struct SaveTicket {}
+            struct WorldSnapshot {}"
+            .into(),
+        is_mod: false,
+    }];
+    let published = Release::compile(&files).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&published.encode().unwrap()).unwrap();
+    let decls = &mut saved["modules"][0]["decls"];
+    assert_eq!(decls[0]["externRecord"], false);
+    decls[0]["externRecord"] = true.into();
+    assert!(Release::decode(&saved.to_string()).is_err());
+    saved["modules"][0]["decls"][0].as_object_mut().unwrap().remove("externRecord");
+    assert!(Release::decode(&saved.to_string()).is_err());
+    for decl in saved["modules"][0]["decls"].as_array_mut().unwrap() {
+        decl.as_object_mut().unwrap().remove("externRecord");
+    }
+    let reopened = Release::decode(&saved.to_string()).unwrap();
+    assert_eq!(reopened.version(), published.version());
+    assert_eq!(reopened.modules(), published.modules());
+    let ordinary = reopened.load_program(Default::default()).unwrap();
+    for name in ["SaveSlot", "SaveTicket", "WorldSnapshot"] {
+        assert!(matches!(
+            &ordinary.program.config.layouts[&format!("std.shell::{name}")],
+            Layout::Record(_)
+        ));
+    }
+    let shell = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../std/shell.fx")).unwrap();
+    let mut modules = faux::emit_artifacts(&[SourceFile {
+        path: "shell.fx".into(),
+        text: shell,
+        is_mod: false,
+    }])
+    .unwrap();
+    for decl in &mut modules[0].decls {
+        decl.extern_record = None;
+    }
+    let old = load_program(modules, 1, Default::default(), None, &Default::default()).unwrap();
+    let layouts = &old.program.config.layouts;
+    assert_eq!(layouts["std.shell::SaveSlot"], Layout::Text);
+    assert_eq!(layouts["std.shell::SaveTicket"], Layout::SaveTicket);
+    assert_eq!(layouts["std.shell::WorldSnapshot"], Layout::Snapshot);
+}

@@ -1076,8 +1076,8 @@ impl Machine {
                 }
                 Value::Unit
             }
-            ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
-            ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
+            ("std.shell.SaveSlot.custom", [Value::Text(path)]) if self.code.save_actions.contains_key(name) => Value::Text(path.clone()),
+            ("std.shell.save_ticket", [slot]) if self.code.save_actions.contains_key(name) => Value::Tuple(vec![slot.clone()]),
             _ => match self.natives.get(name) {
                 Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参")))?,
                 None if unit => {

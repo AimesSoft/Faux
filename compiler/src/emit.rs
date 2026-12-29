@@ -296,6 +296,7 @@ impl Context<'_> {
         let id = self.id(sym);
         let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
         let mut decl = Decl {
+            extern_record: None,
             private: source.private,
             was: source.was.clone(),
             default_nodes: vec![],
@@ -335,6 +336,7 @@ impl Context<'_> {
                 decl.implementation = Some(core_implementation(self.res, implementation));
             }
             DeclKind::Record { flavor, fields, .. } => {
+                decl.extern_record = fields.is_empty().then_some(source.external);
                 decl.kind = match flavor {
                     ast::Record::Component => Kind::Component,
                     ast::Record::Unique => Kind::UniqueRecord,
@@ -1198,6 +1200,7 @@ impl Tree<'_> {
                     core_generics(ctx.res, &owner.generics, &owner.const_generics, &owner.bounds)
                 });
                 let declaration = Decl {
+                    extern_record: Option::None,
                     id: target.clone(), kind: Kind::Function, api, was: Option::None, private: false,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false, external: Some(*sim) },
@@ -2267,6 +2270,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if let DeclKind::Define(define) = &source.kind {
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
+                    extern_record: None,
                     private: false,
                     was: None,
                     default_nodes: vec![],
@@ -2673,6 +2677,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
 
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
+        extern_record: None,
         id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None, private: false,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false, external: None },

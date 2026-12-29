@@ -532,6 +532,9 @@ pub struct VariantFallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decl {
+    /// 无成员记录可以是普通空值，也可以是宿主提供的句柄。旧制品未作区分。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extern_record: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

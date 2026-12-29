@@ -4,6 +4,8 @@
 //! R-6（原子读档与卸载扩展字段容错）与 R-9（外壳履行与失败不回滚）。
 //! 遵循 `spec/10-未定与未展开.md`，不直接持久化物理字节码调用栈 `tasks`。
 
+pub mod protocol;
+
 use crate::code::{Float, FunctionTypes, Program, Tag, Value};
 use crate::number::bounds;
 use crate::resolve::SymId;
