@@ -326,6 +326,10 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 `rule::weight` 的 `projectSource` 指向声明。它的 `uses[0].projectSource` 和 `correction::premium` 的 `targetSource` 都指向 `rule.fx` 里的 `weight(1)`。读取 `path` 对应文件的 UTF-8 原始字节，从 `range.start` 取到 `range.end` 之前。移动文件、修改注释或换行后，程序版本 `version` 可以不变，字节区间须按新的 `projectRevision` 重新查询。子句的 `clauseRange` 指向对应通知，`selectorRange` 包含 `at`。
 
+完整归档的 `Release::decode` 在启动时读取和核验内嵌工程。有文本前端时重建对应表，无文本接收端核对发布记录、内容摘要和模块对应。核验后只保留工程头和规范字节。普通调用、版本核对和原样导出不展开文件表，首次查原文、定位故障或编辑时才展开。编辑还会按需解析原文，归档本身不依赖磁盘工作副本。
+
+`compile_project`、`decode_project` 和编辑产生的新工程保留已解析的语法和范围。同一份工程的多次修改共享字节完全相同的输入。路径变动不会触发重新解析。依赖或源码发生变化时重新核对来源、绑定与整批类型。仅从源码归档重建时仍会读取并检查全部源文件。见[按需展开](src/release/project/packed.rs)和[输入复用与释放](src/release/project/input.rs)。
+
 工程索引按文件列出 `definitions` 和词法绑定 `lexical`。局部使用可按 `binderRange` 找到绑定。定义查询的 `lexicalUses` 包含签名里的类型引用等位置。省略的类型（如方法形参 `self` 的隐含类型）占空区间。给调用添加子句时，使用 `uses` 的 `owner` 和 `key`。没有独立原文的合成声明或执行节点列在 `unmapped`，外调声明的 `external` 只描述接口与效果。见[原文区间、使用位置与重绑预检](tests/project_query.rs)。
 
 补丁的 `order` 按原文列出先后约束。每项的 `projectSource` 从 `before` 或 `after` 开始。缺失的可选目标仍保留区间，`bound` 为 `false`。检查字段写入者时，`writers.possible` 和参考执行的 `writers.observed.writes` 也给出能定位的原文。
