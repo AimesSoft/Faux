@@ -95,6 +95,42 @@ fn check_version(info: &Value, release: &Release) {
 }
 
 #[test]
+fn an_explicit_archive_can_attach_its_source_to_a_running_definition_only_application() {
+    let project = Release::compile_project(&[SourceFile {
+        path: "counter.fx".into(),
+        text: "module counter : sim\nvar n:i32 = 0\nfn tick()->i32 { n+=1; n }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let app = App::import("attach", &project.without_project());
+    app.save("complete.json", &project);
+    let tick = json!({"op":"call", "entry":"counter::tick"});
+    for (profile, background) in [("interpreter", false), ("jit", true)] {
+        let mut actions = vec![
+            tick.clone(),
+            json!({
+                "op":"prepareArchive","path":"complete.json","version":project.version(),
+                "generation":0,"background":background,
+            }),
+        ];
+        if background {
+            actions.push(json!({"op":"finish"}));
+        }
+        let adopt = actions.len();
+        actions.extend([json!({"op":"adopt"}), json!({"op":"project"}), tick.clone()]);
+        let rows = app.run(profile, &["run", "base"], &actions, true);
+        assert_eq!(rows[0]["result"], 1);
+        assert!(rows[adopt]["start"].get("projectRevision").is_none());
+        assert_eq!(rows[adopt - 1]["result"]["report"]["compiled"], json!([]));
+        assert_eq!(rows[adopt - 1]["result"]["report"]["bytecode"], json!({}));
+        assert_eq!(rows[adopt]["generation"], 1);
+        check_version(&rows[adopt], &project);
+        check_version(&rows[adopt + 1]["result"], &project);
+        assert_eq!(rows[adopt + 2]["result"], 2);
+    }
+}
+
+#[test]
 fn prepare_checks_program_text_and_generation_and_offline_checkout_preserves_the_adopted_pair() {
     let files = [
         SourceFile {

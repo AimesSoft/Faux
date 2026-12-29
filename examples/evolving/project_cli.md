@@ -94,6 +94,8 @@ JSON
 
 结构化预检 `checkEdits` 在附带工程时同时接收 `version` 和 `projectRevision`。应把返回的完整 `change` 交给 `prepare`，这样即使同一程序已有新工程修订，旧变更也会被识别出来。
 
+已有工程的实例要求 `prepareArchive` 指向当前工程的直接后继或当前版本。只有结构化定义的实例可以显式选择含工程的完整归档。此时传入当前 `version` 和 `generation`，省略 `projectRevision`。
+
 ## 从第三版继续开发
 
 ```sh

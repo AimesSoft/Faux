@@ -247,11 +247,12 @@ impl Live {
         if release.project_revision().is_some() && next.project_revision().is_some() {
             impact["projectDiff"] = project_diff(release, &next).map_err(Error::Conflict)?;
         }
+        // 已有工程的实例要求直接后继。只有显式选择完整归档才能给无工程实例附上源码。
         if background {
             let job = if release.project_revision().is_some() {
                 instance.prepare_project_async(release, &next, migration)?
             } else {
-                instance.prepare_async(next, migration)?
+                instance.prepare_release_async(next, migration)?
             };
             self.pending = Some((job, impact.clone()));
             return Ok(("Preparing", impact));
@@ -259,7 +260,7 @@ impl Live {
         let plan = if release.project_revision().is_some() {
             instance.prepare_project(release, &next, migration)?
         } else {
-            instance.prepare(next, migration)?
+            instance.prepare_release(next, migration)?
         };
         Ok(self.prepared(plan, impact))
     }
