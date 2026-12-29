@@ -24,6 +24,7 @@ pub use work::{Continuation, Work};
 struct Bound {
     session: AotSession<'static>,
     suspending: std::collections::BTreeSet<String>,
+    uses_io: bool,
     executable: Rc<Executable>,
 }
 
@@ -36,6 +37,11 @@ impl Bound {
         Ok(Self {
             session,
             suspending: faux_exec::live::suspending(&executable.loaded().program),
+            uses_io: executable
+                .release()
+                .modules()
+                .iter()
+                .any(|m| m.pkg == "std.io"),
             executable,
         })
     }
@@ -164,10 +170,7 @@ impl Instance {
             move |info| report.annotate_layouts(&loaded, info),
         );
         let tasks = self.tasks.bind(exe.loaded.clone());
-        let io = self
-            .io
-            .clone()
-            .filter(|_| release.modules().iter().any(|m| m.pkg == "std.io"));
+        let io = self.io.clone().filter(|_| target.uses_io);
         if program.is_none() && io.is_none() && tasks.is_none() {
             return host;
         }
@@ -180,7 +183,10 @@ impl Instance {
                 .as_ref()
                 .and_then(|service| service(name, args))
                 .or_else(|| tasks.as_ref().and_then(|service| service(name, args)))
-                .or_else(|| io.as_ref().and_then(|service| service.invoke(name, args)))
+                .or_else(|| {
+                    io.as_ref()
+                        .and_then(|service| service.invoke_in_segment(name, args))
+                })
         }));
         Some(Arc::new(move |name, args| {
             if (name.starts_with("std.io::")
@@ -198,6 +204,14 @@ impl Instance {
         let bound = self.bind_host(&self.bound, handler.clone());
         self.bound.session.set_extern_handler(bound);
         self.handler = handler;
+    }
+
+    fn finish_io(&self, committed: bool) {
+        if self.bound.uses_io
+            && let Some(io) = &self.io
+        {
+            io.finish_segment(committed);
+        }
     }
 
     /// 领取底层值。需要自行保存发出请求时的运行时编号。跨代次领取请用 take_json_requests。
@@ -528,6 +542,7 @@ impl Instance {
         if let Some(handler) = restore {
             self.bound.session.set_extern_handler(handler);
         }
+        self.finish_io(result.is_ok());
         if let Ok(Some(value)) = &mut result {
             self.closures.returned(self.loaded(), name, value)?;
         }
@@ -619,6 +634,7 @@ impl Instance {
         let start = prior.len();
         prior.append(&mut self.bound.session.host_requests);
         self.bound.session.host_requests = prior;
+        self.finish_io(count.is_ok());
         if count.is_ok() {
             self.bind_requests(start)?;
             self.revision = next;

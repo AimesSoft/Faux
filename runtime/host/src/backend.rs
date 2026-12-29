@@ -75,8 +75,10 @@ impl Backend {
         }
     }
 
-    pub fn reference(instance: Instance<'static>) -> Self {
+    pub fn reference(mut instance: Instance<'static>) -> Self {
         let io = Arc::new(Service::new(0, instance.resource_holder()));
+        let receipts = io.clone();
+        instance.set_segment_handler(move |committed| receipts.finish_segment(committed));
         let mut backend = Self::Reference(Box::new(instance), io);
         backend.set_extern_handler(None);
         backend
@@ -252,7 +254,7 @@ impl Backend {
             Self::Reference(i, io) => {
                 let io = io.clone();
                 i.set_extern_handler(Some(Arc::new(move |entry, args| {
-                    io.invoke(entry, args)
+                    io.invoke_in_segment(entry, args)
                         .or_else(|| handler.as_ref().and_then(|host| host(entry, args)))
                 })));
             }

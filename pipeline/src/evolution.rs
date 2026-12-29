@@ -287,6 +287,7 @@ pub struct Instance<'p> {
     revision: Revision,
     session: Session<'p>,
     handler: Option<faux_exec::reference::ExternHandler>,
+    finish_segment: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     mail: crate::program::Inbox,
     tasks: Tasks<Revision>,
     activity: Arc<Activity>,
@@ -301,6 +302,7 @@ impl<'p> Instance<'p> {
         let activity = Arc::new(Activity::default());
         let mut instance = Self {
             handler: None,
+            finish_segment: None,
             mail: Default::default(),
             tasks: Tasks::default(),
             owner: Arc::new(()),
@@ -717,6 +719,9 @@ impl<'p> Instance<'p> {
                 }
             })
         });
+        if let Some(finish) = &self.finish_segment {
+            finish(result.is_ok());
+        }
         if let Ok(Some(value)) = &mut result {
             // 只有实际交给宿主的闭包才登记租约。结算本工作申请的变更前就丢弃其余值。
             if matches!(mode, EntryMode::Discard) {
@@ -802,6 +807,9 @@ impl<'p> Instance<'p> {
         let start = prior.len();
         prior.append(&mut self.session.host_requests);
         self.session.host_requests = prior;
+        if let Some(finish) = &self.finish_segment {
+            finish(result.is_ok());
+        }
         if result.is_ok() {
             self.bind_requests(start)?;
             self.state_revision = state;
@@ -820,6 +828,12 @@ impl<'p> Instance<'p> {
     pub fn set_extern_handler(&mut self, handler: Option<faux_exec::reference::ExternHandler>) {
         self.handler = handler;
         self.bind_host();
+    }
+
+    /// 通知宿主结算本地领取等托管操作。同步工作、子任务和队列步均按实际提交结果
+    /// 通知一次，先于本段发起的换版。已发出的外调不在回滚范围内。
+    pub fn set_segment_handler(&mut self, finish: impl Fn(bool) + Send + Sync + 'static) {
+        self.finish_segment = Some(Arc::new(finish));
     }
 
     fn bind_requests(&mut self, start: usize) -> Result<(), Error> {

@@ -559,6 +559,13 @@ fn submitted_io_outlives_a_fault_without_committing_the_failed_work() {
         include_str!("../../../examples/evolving/io.fx"),
         r#"
 var attempts:i32=0
+var divisor:i32=0
+fn recover() { divisor=1 }
+task retrieve(id:i64) {
+    yield
+    cancel(id)
+    attempts+=1/divisor
+}
 fn count()->i32 { attempts }
 fn fail(path:Text, n:i32)->i32 {
     attempts+=1
@@ -609,6 +616,21 @@ fn fail(path:Text, n:i32)->i32 {
             call(host, "client::result", &[json!(2)]),
             json!({"Unknown":2})
         );
+        assert_eq!(call(host, "client::load", &[json!(path)]), json!({"Ok":3}));
+        let work = Command::Work {
+            entry: "client::retrieve".into(),
+            args: vec![json!(3)],
+        };
+        assert_eq!(run(host, work), json!({"status":"Suspended"}));
+        assert!(matches!(
+            host.dispatch(Command::Drain, None),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(call(host, "client::pending", &[]), json!([3]));
+        call(host, "client::recover", &[]);
+        run(host, Command::Drain);
+        assert_eq!(call(host, "client::count", &[]), 3);
+        assert_eq!(call(host, "client::pending", &[]), json!([]));
         assert_eq!(run(host, Command::Status)["blockers"], json!([]));
     });
 }
@@ -811,5 +833,101 @@ fn an_application_can_republish_the_deep_expression_it_adopted() {
         assert_eq!(base.edit(&edits).unwrap().version(), reopened.version());
         let mut fresh = Host::open(reopened).unwrap();
         assert_eq!(call(&mut fresh, "notebook::score", &[json!(9)]), 540);
+    });
+}
+
+#[test]
+fn io_receipts_and_local_cancellation_commit_with_the_calling_segment() {
+    use faux_pipeline::evolution::Error;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let text = concat!(
+        include_str!("../../../examples/evolving/io.fx"),
+        r#"
+var received:i32=0
+var ticket:i64=0
+fn value()->i32 { received }
+fn abandon(id:i64,n:i32)->i32 {
+    cancel(id)
+    received+=1
+    received/n
+}
+fn failed_read(n:i32)->i32 { received+=1; received/n }
+fn attempt(id:i64,n:i32)->i32 {
+    match result(id) {
+        Completion.Ok(bytes) => failed_read(n),
+        _ => 0
+    }
+}
+struct Receipts { first:Completion, again:Completion, waiting:[i64] }
+fn finish(id:i64)->Receipts {
+    let answer=result(id)
+    ticket=request_adoption(patch_integer("update::raise", "client::value", "$entry", "add", 9))
+    Receipts { first:answer, again:result(id), waiting:pending() }
+}
+fn status()->Text { read_property(adoption_result(ticket), "/status") }
+"#
+    )
+    .replace("use std.io.*", "use std.io.*\nuse std.program.*");
+    exercise(&text, |host, base, _| {
+        let change = base
+            .change(&json!([{"add": "module later : sim
+use std.io.*
+patch consume on client.result { replace(id) { poll_io(id) } }
+patch stop on client.cancel { replace(id) { cancel_io(id) } }"}]))
+            .unwrap();
+        assert_eq!(run(host, Command::Adopt(change))["generation"], 1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = json!(listener.local_addr().unwrap().to_string());
+        let (send, receive) = mpsc::channel();
+        let remote = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut data = Vec::new();
+            socket.read_to_end(&mut data).unwrap();
+            assert_eq!(data, b"PING");
+            receive.recv_timeout(Duration::from_secs(10)).unwrap();
+            socket.write_all(b"OK").unwrap();
+        });
+        assert_eq!(call(host, "client::send", &[peer]), json!({"Ok":1}));
+        let attempt = |name: &str| invoke(name, &[json!(1), json!(0)]);
+        assert!(matches!(
+            host.dispatch(attempt("client::abandon"), None),
+            Err(Error::Fault(_))
+        ));
+        let pending = call(host, "client::pending", &[]);
+        send.send(()).unwrap();
+        remote.join().unwrap();
+        assert_eq!(pending, json!([1]), "取消所在段失败，操作仍可领取");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match host.dispatch(attempt("client::attempt"), None) {
+                Err(Error::Fault(_)) => break,
+                Ok(value) if value == 0 && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                other => panic!("等待 TCP 结果：{other:?}"),
+            }
+        }
+        assert_eq!(call(host, "client::value", &[]), 0);
+        assert_eq!(call(host, "client::pending", &[]), json!([1]));
+        assert!(matches!(
+            host.dispatch(Command::Export, None),
+            Err(Error::Blocked(_))
+        ));
+        assert_eq!(
+            call(host, "client::finish", &[json!(1)]),
+            json!({"first":{"Ok":[79,75]},"again":{"Unknown":1},"waiting":[]})
+        );
+        assert_eq!(call(host, "client::status", &[]), "Adopted");
+        assert_eq!(call(host, "client::value", &[]), 9);
+        assert_eq!(
+            call(host, "client::result", &[json!(1)]),
+            json!({"Unknown":1})
+        );
+        assert_eq!(run(host, Command::Status)["blockers"], json!([]));
     });
 }

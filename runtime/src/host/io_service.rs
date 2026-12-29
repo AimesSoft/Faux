@@ -1,20 +1,22 @@
 //! std.io 的操作表归一个活实例。工作线程只持有回复槽的弱引用。
-//! 请求完成与取消在同一把锁上竞争，领取结果时释放宿主交给本表的资源。
+//! 领取和本地取消随调用段提交。已发出的操作不会回滚，工作线程仍可写入到达的结果。
 use super::{Reply, Request};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
 struct Slot<L> {
     _lease: L,
-    reply: Option<Reply>,
+    reply: Option<Arc<Reply>>,
 }
 
 struct State<L> {
     next: i64,
     slots: BTreeMap<i64, Slot<L>>,
+    // 已向当前段交付。提交前保留原槽，故障时无需重发请求，也不会错过并发完成。
+    claimed: BTreeSet<i64>,
 }
 
 pub struct Service<L> {
@@ -55,6 +57,7 @@ impl<L: Send + 'static> Service<L> {
             state: Arc::new(Mutex::new(State {
                 next: last,
                 slots: BTreeMap::new(),
+                claimed: BTreeSet::new(),
             })),
             hold: Box::new(hold),
         }
@@ -74,7 +77,7 @@ impl<L: Send + 'static> Service<L> {
                 if let Some(state) = weak.upgrade()
                     && let Some(slot) = state.lock().unwrap().slots.get_mut(&(operation as i64))
                 {
-                    slot.reply = Some(reply);
+                    slot.reply = Some(Arc::new(reply));
                 }
             })
             .map_err(|error| error.to_string())?;
@@ -89,32 +92,72 @@ impl<L: Send + 'static> Service<L> {
         Ok(id)
     }
 
-    fn settle(&self, id: i64, cancel: bool) -> Value {
+    fn settle(&self, id: i64, cancel: bool, staged: bool) -> Value {
         let mut state = self.state.lock().unwrap();
-        let Some(slot) = state.slots.get(&id) else {
+        let Some(slot) = state
+            .slots
+            .get(&id)
+            .filter(|_| !state.claimed.contains(&id))
+        else {
             return json!({"Unknown":id});
         };
         if !cancel && slot.reply.is_none() {
             return json!({"Pending": id});
         }
-        let slot = state.slots.remove(&id).unwrap();
+        let reply = slot.reply.clone();
+        if staged {
+            state.claimed.insert(id);
+        } else {
+            state.slots.remove(&id);
+        }
         drop(state);
-        match slot.reply {
+        match reply {
             None => json!({"Cancelled":id}),
             Some(reply) if reply.error.is_empty() => json!({"Ok":reply.data}),
             Some(reply) => json!({"Error":reply.error}),
         }
     }
 
-    /// 与参考执行器及 JsonExtern 共用带类型的值布局。外部错误作为普通返回值传出。
+    /// 串行执行器在托管段的提交结果确定后、处理该段的换版申请前调用一次。
+    pub fn finish_segment(&self, committed: bool) {
+        let mut state = self.state.lock().unwrap();
+        let claimed = std::mem::take(&mut state.claimed);
+        if committed {
+            for id in claimed {
+                state.slots.remove(&id);
+            }
+        }
+    }
+
+    pub fn invoke_in_segment(&self, entry: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        self.invoke_with(entry, args, true)
+    }
+
+    /// 单独执行一项宿主操作，立即领取结果。
     pub fn invoke(&self, entry: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        self.invoke_with(entry, args, false)
+    }
+
+    fn invoke_with(
+        &self,
+        entry: &str,
+        args: &[Value],
+        staged: bool,
+    ) -> Option<Result<Value, String>> {
         let name = entry.strip_prefix("std.io::")?;
         Some(Ok(match (name, args) {
             ("pending_io", []) => {
-                json!(self.state.lock().unwrap().slots.keys().collect::<Vec<_>>())
+                let state = self.state.lock().unwrap();
+                json!(
+                    state
+                        .slots
+                        .keys()
+                        .filter(|id| !state.claimed.contains(id))
+                        .collect::<Vec<_>>()
+                )
             }
             ("poll_io" | "cancel_io", [id]) if id.is_i64() => {
-                self.settle(id.as_i64().unwrap(), name == "cancel_io")
+                self.settle(id.as_i64().unwrap(), name == "cancel_io", staged)
             }
             ("read_file" | "write_file" | "tcp_exchange" | "unix_millis", args) => {
                 match request(name, args).and_then(|request| self.submit(name, request)) {
