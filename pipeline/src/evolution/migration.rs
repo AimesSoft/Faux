@@ -1,5 +1,5 @@
 //! 迁移输入是旧执行布局。读取值和构造结果均在发布边界内的独立视图上完成。
-use super::{Error, Loaded};
+use super::{Closures, Error, Loaded};
 use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
@@ -121,27 +121,38 @@ impl Migration {
     }
 
     /// 参考世界按新布局和新成员名查原格子。只在迁移映射已通过验证后调用。
-    pub(super) fn field_sources(&self) -> Names<Names<String>> {
+    pub(super) fn field_sources(&self) -> Names<(String, Names<String>)> {
         self.field_moves.iter().filter_map(|(layout, moves)| {
             let target = self.retained_target(layout)?;
             let sources = moves.iter().map(|(from, to)| (to.clone(), from.clone())).collect();
-            Some((target.to_owned(), sources))
+            Some((target.to_owned(), (layout.clone(), sources)))
         }).collect()
     }
 
-    /// 原生实例中的逻辑位置按旧布局逐层翻译，容器键和变体保持原值。
+    /// 同一类型既可作为组件安装，也可作为普通记录嵌套在别处。
+    /// 只在当前投影的实际布局对吻合时重命名字段，容器键和变体保持原值。
     pub fn retained_path<'a>(
-        &self, old: &Loaded, entity: Option<u64>, name: &str, path: &'a [Projection],
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        entity: Option<u64>,
+        name: &str,
+        path: &'a [Projection],
     ) -> Option<std::borrow::Cow<'a, [Projection]>> {
         let mut result = std::borrow::Cow::Borrowed(path);
         if !self.field_moves.is_empty() {
-            super::Closures::projected_with(old, entity, name, path, |index, layout, step| {
+            let mut from = Closures::root_layout(old, entity, name)?;
+            let mut to = Closures::root_layout(next, entity, self.retained_target(name)?)?;
+            for (index, step) in path.iter().enumerate() {
                 if let Projection::Field(field) = step
-                    && let Some(to) = self.field_target(layout, field)
+                    && self.retained_target(from) == Some(to)
+                    && let Some(target) = self.field_target(from, field)
                 {
-                    result.to_mut()[index] = Projection::Field(to.clone());
+                    result.to_mut()[index] = Projection::Field(target.clone());
                 }
-            }).ok()?;
+                from = Closures::child_layout(old, from, step)?;
+                to = Closures::child_layout(next, to, &result[index])?;
+            }
         }
         Some(result)
     }
@@ -329,7 +340,7 @@ impl Migration {
             migrated.insert(birth, output);
         }
         let resources =
-            resource_plan.migrate_resources(old, next, resources, cancelled, &mut run)?;
+            resource_plan.migrate_resources(old, next, resources, self, cancelled, &mut run)?;
         for source in before.resources.keys() {
             if let Some(target) = resource_plan.retained_target(source) {
                 sources.insert(target.to_owned(), source.clone());
@@ -379,7 +390,7 @@ impl Migration {
         run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<Names<Value>, Error> {
         self.validate_fields(old, next)?;
-        self.migrate_resources(old, next, resources, &|| false, run)
+        self.migrate_resources(old, next, resources, self, &|| false, run)
     }
 
     fn migrate_resources(
@@ -387,6 +398,8 @@ impl Migration {
         old: &Loaded,
         next: &Loaded,
         resources: &Names<Value>,
+        // 根映射只含资源，内部值仍需按包含组件对应的完整计划迁移。
+        transfer: &Migration,
         cancelled: &dyn Fn() -> bool,
         mut run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<Names<Value>, Error> {
@@ -453,7 +466,7 @@ impl Migration {
                     conversions.push((target, ty, entry, value));
                     continue;
                 }
-                self.transfer_checked(old, next, old_ty, ty, value, source)?
+                transfer.transfer_checked(old, next, old_ty, ty, value, source)?
             } else {
                 initial.clone()
             };
@@ -675,20 +688,18 @@ impl Migration {
                 Err(blocked(format!("{path} 的枚举分支发生变化，需要显式迁移")))
             }
             (Layout::Record(a), Layout::Record(b)) => {
-                if self.field_moves.contains_key(from) && self.retained_target(from) != Some(to) {
-                    return Err(blocked(format!("{path} 的字段映射与目标记录 {to} 不符")));
-                }
+                let mapped = self.retained_target(from) == Some(to);
                 let mut record = serde_json::Map::new();
                 for name in a.keys() {
                     if !b.contains_key(name)
-                        && !self.drops_field(from, name)
-                        && self.field_target(from, name).is_none()
+                        && !(mapped && (self.drops_field(from, name)
+                            || self.field_target(from, name).is_some()))
                     {
                         return Err(blocked(format!("删除 {path}.{name} 需要明确处置")));
                     }
                 }
                 for (name, ty) in b.iter() {
-                    let source = self.field_source(from, name);
+                    let source = if mapped { self.field_source(from, name) } else { name };
                     let field = if let Some(old_ty) = a.get(source) {
                         child(old_ty, ty, source, &value[source])?
                     } else {

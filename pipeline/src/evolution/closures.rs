@@ -168,38 +168,43 @@ impl Closures {
         name: &str,
         path: impl IntoIterator<Item = &'p Projection>,
     ) -> Result<&'a str, Error> {
-        Self::projected_with(loaded, entity, name, path, |_, _, _| {})
-    }
-
-    pub(super) fn projected_with<'a, 'p>(
-        loaded: &'a Loaded,
-        entity: Option<u64>,
-        name: &str,
-        path: impl IntoIterator<Item = &'p Projection>,
-        mut visit: impl FnMut(usize, &str, &Projection),
-    ) -> Result<&'a str, Error> {
-        let config = &loaded.program.config;
-        let mut ty = if entity.is_some() {
-            config.components.get(name)
-        } else {
-            config.resources.get(name).map(|(ty, _)| ty)
-        }
-        .ok_or_else(|| Error::Failed(format!("位置不存在 {name}")))?;
-        for (index, step) in path.into_iter().enumerate() {
+        let mut ty = Self::root_layout(loaded, entity, name)
+            .ok_or_else(|| Error::Failed(format!("位置不存在 {name}")))?;
+        for step in path {
             if ty.starts_with("$fn:") {
                 return Err(Error::Failed(format!("不能从 {name} 投影闭包的内部表示")));
             }
-            visit(index, ty, step);
-            ty = match (&config.layouts[ty], step) {
-                (Layout::Record(fields), Projection::Field(k)) => fields.get(k),
-                (Layout::Sum(tags), Projection::Case(k)) => tags.get(k),
-                (Layout::Array(t) | Layout::FixedArray(t, _), Projection::Index(_))
-                | (Layout::Map(_, t), Projection::Key(_)) => Some(t),
-                _ => None,
-            }
-            .ok_or_else(|| Error::Failed(format!("无效的位置 {name}.{step:?}")))?;
+            ty = Self::child_layout(loaded, ty, step)
+                .ok_or_else(|| Error::Failed(format!("无效的位置 {name}.{step:?}")))?;
         }
         Ok(ty)
+    }
+
+    pub(super) fn root_layout<'a>(
+        loaded: &'a Loaded,
+        entity: Option<u64>,
+        name: &str,
+    ) -> Option<&'a str> {
+        let config = &loaded.program.config;
+        if entity.is_some() {
+            config.components.get(name).map(String::as_str)
+        } else {
+            config.resources.get(name).map(|(ty, _)| ty.as_str())
+        }
+    }
+
+    pub(super) fn child_layout<'a>(
+        loaded: &'a Loaded,
+        ty: &str,
+        step: &Projection,
+    ) -> Option<&'a str> {
+        match (&loaded.program.config.layouts[ty], step) {
+            (Layout::Record(fields), Projection::Field(k)) => fields.get(k),
+            (Layout::Sum(tags), Projection::Case(k)) => tags.get(k),
+            (Layout::Array(t) | Layout::FixedArray(t, _), Projection::Index(_))
+            | (Layout::Map(_, t), Projection::Key(_)) => Some(t),
+            _ => None,
+        }.map(String::as_str)
     }
 
     /// 解引用复制的闭包独立于原句柄。租约仍保留复制时的实际安装、投影及子路径。

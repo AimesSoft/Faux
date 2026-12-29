@@ -36,7 +36,11 @@ impl Handles {
                 return false;
             };
             let Some(path) = migration.retained_path(
-                before.executable.loaded(), prior.entity(), prior.name(), prior.path(),
+                before.executable.loaded(),
+                after.executable.loaded(),
+                prior.entity(),
+                prior.name(),
+                prior.path(),
             ) else {
                 return false;
             };

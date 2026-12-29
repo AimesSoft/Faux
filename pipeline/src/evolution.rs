@@ -578,7 +578,12 @@ impl<'p> Instance<'p> {
         })?;
         let state = migration.migrate_state(old, next, &resources, &components, cancelled)?;
         let world = world
-            .migrated_with_fields(&next.program.config, &state, &migration.field_sources())
+            .migrated_with_fields(
+                &old.program.config,
+                &next.program.config,
+                &state,
+                &migration.field_sources(),
+            )
             .map_err(Error::Failed)?;
         Ok(Candidate { world, events })
     }

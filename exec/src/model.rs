@@ -141,37 +141,42 @@ impl Cell {
             ),
         }
     }
-    // 同源且沿用身份的格子沿用其见证。新成员、显式替换的根使用全新见证。
+    // 同源且沿用身份的格子沿用其见证。选择映射时须核对实际的两侧布局。
     fn preserve_stamps(
         &mut self,
         prior: &Cell,
-        ty: &str,
-        config: &Config,
-        fields: &Names<Names<Id>>,
+        (before, from): (&Config, &str),
+        (after, to): (&Config, &str),
+        moves: &Names<(Id, Names<Id>)>,
     ) {
         self.stamp = prior.stamp;
-        match (&mut self.body, &prior.body, &config.layouts[ty]) {
-            (Body::Record(items), Body::Record(old), Layout::Record(layout)) => {
+        let layouts = (&before.layouts[from], &after.layouts[to]);
+        match (&mut self.body, &prior.body, layouts) {
+            (Body::Record(items), Body::Record(old), (Layout::Record(a), Layout::Record(b))) => {
+                let mapping = moves.get(to).filter(|(source, _)| source == from);
                 for (k, child) in items {
-                    let source = fields.get(ty).and_then(|m| m.get(k)).unwrap_or(k);
+                    let source = mapping.and_then(|(_, fields)| fields.get(k)).unwrap_or(k);
                     if let Some(item) = old.get(source) {
-                        child.preserve_stamps(item, &layout[k], config, fields);
+                        child.preserve_stamps(item, (before, &a[source]), (after, &b[k]), moves);
                     }
                 }
             }
-            (Body::Map(items), Body::Map(old), Layout::Map(_, value)) => {
+            (Body::Map(items), Body::Map(old), (Layout::Map(_, a), Layout::Map(_, b))) => {
                 for (k, child) in items {
                     if let Some(item) = old.get(k) {
-                        child.preserve_stamps(item, value, config, fields);
+                        child.preserve_stamps(item, (before, a), (after, b), moves);
                     }
                 }
             }
-            (Body::Sum(tag, payload), Body::Sum(old_tag, old), Layout::Sum(arms)) if tag == old_tag => {
-                payload.preserve_stamps(old, &arms[tag], config, fields);
+            (Body::Sum(tag, payload), Body::Sum(old_tag, old), (Layout::Sum(a), Layout::Sum(b)))
+                if tag == old_tag => {
+                payload.preserve_stamps(old, (before, &a[tag]), (after, &b[tag]), moves);
             }
-            (Body::Array(items), Body::Array(old), Layout::Array(ty) | Layout::FixedArray(ty, _)) => {
+            (Body::Array(items), Body::Array(old),
+                (Layout::Array(a) | Layout::FixedArray(a, _),
+                 Layout::Array(b) | Layout::FixedArray(b, _))) => {
                 for (child, item) in items.iter_mut().zip(old) {
-                    child.preserve_stamps(item, ty, config, fields);
+                    child.preserve_stamps(item, (before, a), (after, b), moves);
                 }
             }
             _ => {}
@@ -277,29 +282,33 @@ impl World {
         config: &Config,
         state: &MigratedState,
     ) -> Result<Self, String> {
-        self.migrated_with_fields(config, state, &Names::new())
+        self.migrated_with_fields(config, config, state, &Names::new())
     }
 
-    /// 字段映射按目标布局和目标成员名指定旧成员名。普通表的字符串键不参与重命名。
+    /// 字段映射按目标布局指定源布局和目标字段对应的旧名。普通表的字符串键不参与重命名。
     pub fn migrated_with_fields(
         &self,
+        before: &Config,
         config: &Config,
         state: &MigratedState,
-        fields: &Names<Names<Id>>,
+        fields: &Names<(Id, Names<Id>)>,
     ) -> Result<Self, String> {
         let MigratedState { resources, entities: components, sources } = state;
         if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities().iter()) {
             return Err("迁移后的根集合不一致".into());
         }
         // 一格的见证不得同时出现在同名保留字段和重命名字段，或多个新字段。
-        for (ty, sources) in fields {
-            let Some(Layout::Record(layout)) = config.layouts.get(ty) else {
-                return Err(format!("字段迁移缺少记录布局 {ty}"));
+        for (ty, (prior, sources)) in fields {
+            let (Some(Layout::Record(old)), Some(Layout::Record(layout))) =
+                (before.layouts.get(prior), config.layouts.get(ty))
+            else {
+                return Err(format!("字段迁移缺少记录布局 {prior} → {ty}"));
             };
             let mut seen = BTreeSet::new();
-            for (new, old) in sources {
-                if !layout.contains_key(new) || layout.contains_key(old) || !seen.insert(old) {
-                    return Err(format!("字段迁移不唯一 {ty}.{old} → {new}"));
+            for (new, old_name) in sources {
+                if !old.contains_key(old_name) || old.contains_key(new)
+                    || !layout.contains_key(new) || layout.contains_key(old_name) || !seen.insert(old_name) {
+                    return Err(format!("字段迁移不唯一 {prior}.{old_name} → {ty}.{new}"));
                 }
             }
         }
@@ -313,11 +322,11 @@ impl World {
             if !crate::check::fits(value, ty, &config.layouts) {
                 return Err(format!("迁移值不合布局：{root:?} → {ty}"));
             }
-            let old = if let Some(source) = source {
+            let old = if let Some(source) = &source {
                 if !used.insert(source.clone()) {
                     return Err(format!("根 {source:?} 已经迁移"));
                 }
-                Some(self.roots.get(&source).ok_or_else(|| format!("根 {source:?} 不存在"))?)
+                Some(self.roots.get(source).ok_or_else(|| format!("根 {source:?} 不存在"))?)
             } else {
                 None
             };
@@ -326,7 +335,15 @@ impl World {
                 old.clone()
             } else {
                 let mut fresh = Cell::make(value, ty, &config.layouts, &mut next.clock);
-                if let Some(prior) = old { fresh.preserve_stamps(prior, ty, config, fields); }
+                if let Some(prior) = old {
+                    let from = match source.as_ref().unwrap() {
+                        _ if fields.is_empty() => (config, ty),
+                        Root::Resource(name) => (before, before.resources[name].0.as_str()),
+                        Root::Component(_, name, _) => (before, before.components[name].as_str()),
+                        Root::Local(..) => return Err("活跃局部位置不可迁移".into()),
+                    };
+                    fresh.preserve_stamps(prior, from, (config, ty), fields);
+                }
                 fresh
             };
             // 新组件的安装序号和新根见证使用同一时钟，校验层分别保存两者。

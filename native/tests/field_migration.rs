@@ -360,3 +360,65 @@ fn send() { emit(Mark {value:8}) }
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn moving_an_installation_does_not_rename_values_of_the_same_type_kept_elsewhere() {
+    let host = r#"
+module storage : sim
+use std.game.*
+struct Marker { rank:i32 }
+impl Component for Marker {}
+struct Label { weight:i32 }
+impl Component for Label {}
+struct Pair { marker:Marker, label:Label }
+var data:Pair=Pair { marker:Marker{rank:11}, label:Label{weight:17} }
+fn install()->Entity { spawn(Marker{rank:5}) }
+"#;
+    let source = "module source : sim\nfn version()->i32 { 1 }";
+    let target = "module target : sim\nuse storage.*\nextend Label { price:i32=3 }";
+    let (base, change, next) = versions(vec![support::runner()], host, source, target);
+    let revision = Revision::from_release(&next).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-mixed-owners-{}", std::process::id()));
+    let old = "storage::Marker";
+    let new = "storage::Label";
+    let migration = Migration::default()
+        .discard(new)
+        .relocate(old, new)
+        .relocate_field(old, "rank", "weight");
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let id = live.invoke("storage::install", &[]).unwrap();
+        assert_eq!(reference.invoke("storage::install", &[]).unwrap(), id);
+        let id = id.as_u64().unwrap();
+        let installation = live.component_handle(id, old, &[field("rank")]).unwrap();
+        let prior = reference
+            .component_handle(id, old, &[field("rank")])
+            .unwrap();
+        let embedded = [
+            [field("marker"), field("rank")],
+            [field("label"), field("weight")],
+        ]
+        .map(|path| {
+            (
+                live.handle(ROOT, &path).unwrap(),
+                reference.handle(ROOT, &path).unwrap(),
+            )
+        });
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration.clone())
+            .unwrap();
+        live.adopt(plan).unwrap();
+        reference.adopt(&other).unwrap();
+        assert_eq!(live.resolve(&installation).unwrap(), 5);
+        assert_eq!(reference.resolve(&prior).unwrap(), 5);
+        for ((a, b), n) in embedded.iter().zip([11, 17]) {
+            assert_eq!(live.resolve(a), Ok(json!(n)));
+            assert_eq!(reference.resolve(b), Ok(json!(n)));
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
