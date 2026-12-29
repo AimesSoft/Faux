@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::lexer::Pos;
 use crate::resolve::Selector;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) struct Node<'a> {
     pub name: String,
@@ -30,14 +30,16 @@ fn edge<'a>(name: impl Into<String>, value: &'a Expr, matched: &impl Fn(&Expr) -
     node
 }
 
+fn routine_nodes<'a>(routine: &'a Routine, matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a>> {
+    let mut nodes = routine.body.iter().map(|body| block_node("body", body, matched)).collect::<Vec<_>>();
+    nodes.extend(routine.params.iter().filter_map(|param| param.default.as_ref()).map(|value| edge("default", value, matched)));
+    nodes
+}
+
 pub(crate) fn tree<'a>(decl: &'a Decl, fallback: Option<&'a Expr>, matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a>> {
     match &decl.kind {
         DeclKind::Extend { .. } | DeclKind::Enum { .. } => fallback.into_iter().map(|value| expr(value, matched)).collect(),
-        DeclKind::Routine(routine) => {
-            let mut nodes = routine.body.iter().map(|body| block_node("body", body, matched)).collect::<Vec<_>>();
-            nodes.extend(routine.params.iter().filter_map(|param| param.default.as_ref()).map(|value| edge("default", value, matched)));
-            nodes
-        }
+        DeclKind::Routine(routine) => routine_nodes(routine, matched),
         DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => vec![expr(value, matched)],
         DeclKind::Generate { body, .. } => vec![block_node("body", body, matched)],
         DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body)
@@ -45,6 +47,53 @@ pub(crate) fn tree<'a>(decl: &'a Decl, fallback: Option<&'a Expr>, matched: &imp
             .chain(patch.when.iter().map(|test| edge("when", crate::check::peel(test), matched))).collect(),
         _ => vec![],
     }
+}
+
+/// 未展开源码里各节点供 `at @行:列` 使用的起点。多个节点可共用坐标，
+/// 只能从已检查的目标查位置，不能用这张表反向决定绑定。
+pub fn selector_positions(file: &File) -> BTreeMap<NodeId, Pos> {
+    fn collect(node: &Node<'_>, positions: &mut BTreeMap<NodeId, Pos>) {
+        if let Some(pos) = node.pos
+            && let Some(id) = node.expr.map(|e| e.id)
+                .or_else(|| node.stmt.map(|s| s.id))
+                .or_else(|| node.block.map(|b| b.id))
+        {
+            positions.insert(id, pos);
+        }
+        for child in &node.children {
+            collect(child, positions);
+        }
+    }
+    let mut positions = BTreeMap::new();
+    let matched = |_: &Expr| String::new();
+    for decl in &file.decls {
+        for node in tree(decl, None, &matched) {
+            collect(&node, &mut positions);
+        }
+        // 这些表达式在展开后进入生成的声明或成员作用域。
+        if let DeclKind::Record { fields, .. } | DeclKind::Extend { fields, .. } = &decl.kind {
+            for value in fields.iter().filter_map(|f| f.default.as_ref()) {
+                collect(&expr(value, &matched), &mut positions);
+            }
+        }
+        if let DeclKind::Enum { variants, .. } | DeclKind::Extend { variants, .. } = &decl.kind {
+            for value in variants.iter().filter_map(|v| v.fallback.as_ref()) {
+                collect(&expr(value, &matched), &mut positions);
+            }
+        }
+        if let DeclKind::Define(entry) = &decl.kind {
+            collect(&expr(&entry.value, &matched), &mut positions);
+        }
+    }
+    for (_, app) in &file.applications {
+        for node in routine_nodes(&app.routine, &matched) {
+            collect(&node, &mut positions);
+        }
+        for (_, value) in app.clauses.iter().flat_map(|(_, args)| args) {
+            collect(&expr(value, &matched), &mut positions);
+        }
+    }
+    positions
 }
 
 fn conds<'a>(items: &'a [Cond], matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a>> {

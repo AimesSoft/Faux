@@ -180,3 +180,43 @@ fn read()->i32 { inc(2) }";
         assert!(emit_artifacts(&source).is_err());
     }
 }
+
+#[test]
+fn position_bindings_record_the_checked_node_even_when_the_patch_is_dormant() {
+    use faux::{ast::Pos, core::Id};
+    let host = "module quote : sim
+struct Row { cost:i32=3 }
+fn inc(n:i32)->i32 { n+1 }
+fn read()->i32 {
+    let a=inc(2)
+    a
+}";
+    let edit = "module edits : sim
+patch dormant when false on quote.read at @5:11 { map(n){n+9} }";
+    let syntax = parse_sources(&files(&[host, edit])).unwrap();
+    let source = &syntax[0].1;
+    let positions = faux::selector_positions(source);
+    let DeclKind::Record { fields, .. } = &source.decls[0].kind else {
+        panic!()
+    };
+    let cost = fields[0].default.as_ref().unwrap();
+    assert_eq!(positions[&cost.id], cost.pos);
+    let body = read_body(host);
+    assert_eq!(positions[&body.id], body.pos);
+    let statement = &body.stmts[0];
+    assert_eq!(positions[&statement.id], statement.pos);
+    let StmtKind::Let {
+        value: Some(call), ..
+    } = &statement.kind
+    else {
+        panic!()
+    };
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!()
+    };
+    assert_eq!(positions[&call.id], Pos { line: 5, col: 11 });
+    assert_eq!(positions[&call.id], positions[&callee.id]);
+    let (_, bindings) = faux::emit_release_bindings(syntax).unwrap();
+    let patch = Id::named("edits".into(), "dormant".into());
+    assert_eq!(bindings.position_sites[&patch], (0, call.id));
+}

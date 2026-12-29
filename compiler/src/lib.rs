@@ -28,6 +28,7 @@ pub mod types;
 pub mod vm;
 pub mod walk;
 mod selector;
+pub use selector::selector_positions;
 mod number;
 #[path = "../../exec/src/document.rs"]
 mod document;

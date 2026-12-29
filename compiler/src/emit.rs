@@ -2421,6 +2421,8 @@ pub struct FormRegistration {
 
 #[derive(Default)]
 pub struct ReleaseBindings {
+    /// 行列选择器实际选中的宿主文件和节点，供工程重排原文时更新坐标。
+    pub position_sites: BTreeMap<Id, (usize, ast::NodeId)>,
     /// 只因泛型状态实参而新增引入的模块下标及其旧表长度。由类型图重新计算。
     pub state_type_imports: Vec<(usize, usize)>,
     /// 常量、状态及字段默认值折叠前的类型图。执行和归档仍只需要字面量。
@@ -2701,6 +2703,12 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             });
         }
         let host = &res.symbols[binding.target.0];
+        if matches!(patch.site, ast::Site::Position(_))
+            && let Some(node) = binding.node
+            && let Some(bindings) = &mut bindings
+        {
+            bindings.position_sites.insert(ctx.id(sym), (host.file, node));
+        }
         let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
         // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
         // 时省略它们，后续编辑仍能选取其节点及局部绑定。
