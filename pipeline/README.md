@@ -77,11 +77,21 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 这次输出 6。`change` 检查整批编辑并绑定基础版本，`derive` 核对版本后重新检查并发布。仅编辑当前版本可用 `release edit 输入 输出 编辑文件`。操作还支持 `scale`、`replace`、`atLeast`、`atMost`。指定 `key` 可以选中 `inspect` 返回的值表达式。调用节点保留实参求值，具名调用的 `$expr` 节点包含整个表达式。
 
+`target` 也可以直接指向有通知体的子句。省略 `key` 或写 `"$entry"` 就只包装这段通知体。例如在已有 `patch raise on quote.adjust { map(x) { x+1 } }` 的模块 `tax` 上，追加下面这条变更。
+
+```json
+[{"patch":"again::raise","target":"tax::raise","op":"add","value":5}]
+```
+
+通知入口只在原通知实际执行时进入。它不接收新实参，外层 `around { next()+host.x }` 可以读原通知已经绑定的 `x`。外层的 `next()` 只求原通知体，原通知内的 `next` 仍指向原来的下游。通知中提前返回的值也会经过包装。`before` 和 `after` 的体只交出 `unit`。同一声明的第二条通知用 `tax::raise@2` 选择，后续依次编号。`add`、`scale`、`at_least` 和 `at_most` 的常量调整量用 `revise` 修改。参见[通知入口与词法捕获](tests/clause_entry.rs)和[运行中的程序继续修改上次发布的子句](../native/tests/clause_entry.rs)。
+
 补丁的 `order` 约束作用于整个声明。同一补丁的多条通知连续展开。按包序和声明序从就绪的声明中逐次选择，静态关闭的补丁参与排序但不执行。`inspect` 的 `order` 列出约束目标、方向 `after`、是否可选 `optional` 及当前是否绑定 `bound`，被引用方的 `uses` 列出写下该约束的补丁。仅在模块缺席时忽略显式可选的约束。
 
 `{"revise":"sale::adjust","condition":true,"body":"{ allow() }"}` 只修订现有的 `when`，按原声明位置检查布尔类型、效果与引用。同一补丁的多条通知共用 `condition.owner`，一批中仅能改一次条件，可与通知体分别修订。`condition.editableBody` 和 `condition.introducedBody` 分别是当前与引入时的结构化条件。条件中的匿名函数也可以独立查询和修订。
 
 查询返回的 `active` 表示该定义在本版执行图中保留。恒假条件下的子句、其内部的子句和匿名函数有类型化的 `sites` 和 `uses`，仍可编辑、显式重绑并在重发后启用。关闭期间它们没有执行入口。运行时条件是否满足取决于本次调用，不能从 `active` 推断。
+
+较早的格式 1 发布物曾把顺序通知的动态条件写成体内的分支。`release` 会用保留的语法重建并核对完整旧图，重开后生成当前版本的条件图。新版本中 `map` 和 `after` 都在进入下游前判定条件。发生这种转换时版本标识会变化，绑定旧版本的变更需按新版本重新检查，原生目录需重新构建。旧图有部分不一致时拒绝重开。见[兼容与反例](tests/release_guards.rs)。
 
 格式 1 模块的 `patchGroups` 表记录每个声明的身份、通知数和约束，独立装载时 `before` 随写下它的包生效。没有该表的旧模块沿用平铺通知的 `after`。完整发布物重开时从语法和绑定复核分组，旧发布物可补回缺失的整张表。见[子句组合与反例](tests/open_clauses.rs)。
 
