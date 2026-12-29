@@ -219,7 +219,8 @@ pub struct Session<'a> {
     snapshots: Snapshots,
     published: Vec<(u64, Event)>,
     serial: u64,
-    inputs: Vec<Event>,
+    // 已提交输入仅供本帧的表现入口重读。普通工作没有帧输入。
+    view_inputs: Option<Arc<[Event]>>,
 }
 
 impl<'a> Session<'a> {
@@ -252,7 +253,7 @@ impl<'a> Session<'a> {
             published: vec![],
             serial: initial_serial(&program.config),
             program,
-            inputs: vec![],
+            view_inputs: None,
         })
     }
 
@@ -290,8 +291,8 @@ impl<'a> Session<'a> {
         for (due, launch) in &self.timers {
             blockers.push(format!("未结算的定时器 {}@{due}", launch.target));
         }
-        // root 可读取上次输入和事件，step 还会按段次序读取 published。
-        if !self.inputs.is_empty() {
+        // 当前表现入口仍能读取这批输入，不能按新布局解码。
+        if self.view_inputs.is_some() {
             blockers.push("旧版输入仍可见".into());
         }
         if !self.snapshots.is_empty() {
@@ -492,6 +493,7 @@ impl<'a> Session<'a> {
         position: u64,
         meter: &mut FrameMeter,
         visible: &[Event],
+        inputs: &[Event],
         cancelled: &dyn Fn() -> bool,
         observed: Option<&mut Vec<ObservedWrite>>,
     ) -> Result<(Option<Task>, Outbox, Option<Value>), ExecutionFault> {
@@ -510,7 +512,7 @@ impl<'a> Session<'a> {
             fuel: meter.fuel,
             segment: position,
             visible,
-            inputs: &self.inputs,
+            inputs,
             timers: &self.timers,
             snapshots: std::mem::take(&mut self.snapshots),
             externs: Some(&self.externs),
@@ -645,9 +647,10 @@ impl<'a> Session<'a> {
             (pending, task)
         };
         let visible = if view { pending.events.clone() } else { vec![] };
+        let inputs = if view { self.view_inputs.as_deref().unwrap_or_default() } else { &[] };
         // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
         let waiting = std::mem::take(&mut pending.timers);
-        match pending.run_segment(program, task, position, &mut meter, &visible, cancelled, observed) {
+        match pending.run_segment(program, task, position, &mut meter, &visible, inputs, cancelled, observed) {
             Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
                 pending.output.extend(outbox.output);
@@ -711,7 +714,6 @@ impl<'a> Session<'a> {
             return Err("外壳输入不合布局".into());
         }
         let mut pending = self.clone();
-        pending.inputs = inputs;
         pending.host_requests.clear();
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.timers)
             .into_iter()
@@ -741,7 +743,7 @@ impl<'a> Session<'a> {
                 .map(|(_, event): &(u64, Event)| event.clone())
                 .collect::<Vec<_>>();
             let (sleeping, outbox, _) =
-                match pending.run_segment(program, task, position, &mut meter, &visible, &||false, None) {
+                match pending.run_segment(program, task, position, &mut meter, &visible, &inputs, &||false, None) {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),
                 };
@@ -760,6 +762,7 @@ impl<'a> Session<'a> {
         }
         pending.events = published.iter().map(|(_, event)| event.clone()).collect();
         pending.overlay.clear();
+        pending.view_inputs = (!inputs.is_empty()).then(|| inputs.into());
         pending.published = published;
         pending.frame += 1;
         // 帧已提交：跨帧的旧句柄不再解析得到内容，与快速 VM 的 `commit_effects` 一致。

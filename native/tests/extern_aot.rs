@@ -976,3 +976,98 @@ fn voxel_render_trees_enter_hosted() {
     drop(voxel_aot);
     let _ = fs::remove_dir_all(voxel_cache);
 }
+
+#[test]
+fn frame_input_reaches_views_but_not_independent_host_calls() {
+    use faux::{code::Value as SourceValue, run::Session};
+    let sources = [
+        support::runner(),
+        SourceFile {
+            path: "meter.fx".into(),
+            is_mod: false,
+            text: "module meter : sim
+                use std.game.*
+                phase sample
+                struct Reading { value: i32 }
+                var seen: i32 = 0
+                fn total() -> i32 {
+                    var n = 0
+                    for row in inputs::<Reading>() { n += row.value }
+                    n
+                }
+                fn independent() { seen = total() }
+                system capture in sample {
+                    seen = total()
+                    if seen < 0 { seen = 1 / (seen + 1) }
+                }".into(),
+        },
+        SourceFile {
+            path: "panel.fx".into(),
+            is_mod: false,
+            text: "module panel : view
+                use std.game.*
+                use meter.*
+                extern fn display(n: i32)
+                system show in sample { display(total()) }".into(),
+        },
+    ];
+    let script: Script = serde_json::from_value(json!({
+        "frames":2, "inputs":[[{"type":"meter.Reading","data":{"value":17}}],[]]
+    })).unwrap();
+    let mut source = Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
+    let loaded = faux_pipeline::load_modules(faux::emit_artifacts(&sources).unwrap(), sources.len(), &script).unwrap();
+    let mut oracle = Oracle::new(&loaded.program).unwrap();
+    let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
+    let vm = faux_vm::compile(&loaded.program).unwrap();
+    let mut sim = vm.simulation();
+    let call = "meter::independent";
+    let mut roots = loaded.systems().to_vec();
+    roots.extend_from_slice(loaded.views());
+    roots.push(call.into());
+    let cache = unique_cache_dir("input");
+    let module = AotModule::compile_program(&loaded.program, &roots, loaded.views(), &cache).unwrap();
+    let mut native = module.session(None).unwrap();
+
+    for (inputs, expected) in loaded.script_inputs(&script).unwrap().into_iter().zip([17, 0]) {
+        let raw = inputs.iter().map(|event| source.input(&event.layout, &event.value.to_string()).unwrap()).collect();
+        assert!(source.step(raw));
+        assert_eq!(source.resource("seen"), Some(&SourceValue::Int(expected)));
+        assert_eq!(source.overlay[0].args, [SourceValue::Int(expected)]);
+        source.call("meter.independent", vec![]).unwrap();
+        assert_eq!(source.resource("seen"), Some(&SourceValue::Int(0)));
+
+        let seg = oracle.step(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        let vs = sim.step::<true>(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        let ns = native.step(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        assert_eq!((vs, ns), (seg, seg));
+        assert_eq!(oracle.world.resource_snapshot()["meter::seen"], json!(expected));
+        assert_eq!(sim.resources()["meter::seen"], json!(expected));
+        assert_eq!(native.snapshot().resources["meter::seen"], json!(expected));
+
+        // 失败的下一帧与同版重新装载都不能替换已提交的输入。
+        let bad = vec![Event { layout: "meter::Reading".into(), value: json!({"value":-1}) }];
+        assert!(oracle.step(loaded.systems(), bad.clone(), meter()).unwrap().is_err());
+        assert!(sim.step::<true>(loaded.systems(), bad.clone(), meter()).unwrap().is_err());
+        assert!(native.step(loaded.systems(), bad, meter()).unwrap().is_err());
+        sim = sim.switch_code(&vm).unwrap();
+        oracle.root(call, 0, false, meter()).unwrap().unwrap();
+        sim.root::<true>(call, meter()).unwrap().unwrap();
+        native.invoke(call, &[], meter()).unwrap().unwrap();
+        let mut view = oracle.clone();
+        view.frame -= 1;
+        view.root(&loaded.views()[0], seg, true, meter()).unwrap().unwrap();
+        assert!(sim.present::<true>(loaded.views(), vs, meter()).unwrap().is_empty());
+        assert!(native.present(loaded.views(), &inputs, meter).unwrap().is_empty());
+        assert_eq!(view.host_requests[0].args, [json!(expected)]);
+        assert_eq!(requests_to_oracle(&native.host_requests, native.runtime_ids()), view.host_requests);
+        assert_eq!(
+            (oracle.world.resource_snapshot()["meter::seen"].clone(), requests_to_oracle(&sim.host_requests, sim.runtime_ids())),
+            (json!(0), view.host_requests)
+        );
+        assert_eq!(sim.resources()["meter::seen"], 0);
+        assert_eq!(native.snapshot().resources["meter::seen"], 0);
+    }
+    drop(native);
+    drop(module);
+    fs::remove_dir_all(cache).unwrap();
+}

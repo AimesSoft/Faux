@@ -13,6 +13,8 @@ pub struct Simulation<'a> {
     scheduled: Vec<(u64, Launch)>,
     roots: VecDeque<Launch>,
     root_events: Option<Vec<Event>>,
+    // 只在表现时交给执行器，独立调用不能观察上一帧输入。
+    view_inputs: Vec<(String, Rc<[Value]>)>,
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
@@ -33,6 +35,7 @@ impl Code {
             scheduled: vec![],
             roots: VecDeque::new(),
             root_events: None,
+            view_inputs: vec![],
             save_dir: None,
             output: vec![],
             log: vec![],
@@ -68,7 +71,7 @@ impl<'a> Simulation<'a> {
             return Err("只能在帧边界换字节码".into());
         }
         let Simulation {
-            driver, frame, sleeping, timers, scheduled, root_events, save_dir, output, log, overlay, host_requests, ..
+            driver, frame, sleeping, timers, scheduled, root_events, view_inputs, save_dir, output, log, overlay, host_requests, ..
         } = self;
         let mut next = code.driver_with(driver.world);
         next.frame = driver.frame;
@@ -91,6 +94,7 @@ impl<'a> Simulation<'a> {
             scheduled,
             roots: VecDeque::new(),
             root_events,
+            view_inputs,
             save_dir,
             output,
             log,
@@ -184,6 +188,7 @@ impl<'a> Simulation<'a> {
         self.scheduled.clear();
         self.roots.clear();
         self.root_events = None;
+        self.view_inputs.clear();
         self.driver.ready.clear();
         self.driver.started.clear();
         self.driver.suspended.clear();
@@ -397,6 +402,7 @@ impl<'a> Simulation<'a> {
             return Ok(failures);
         }
         let mut visible = self.events();
+        std::mem::swap(&mut self.driver.inputs, &mut self.view_inputs);
         self.frame -= 1;
         let initial_serial = self.driver.serial;
         for (index, launch) in entries.into_iter().enumerate() {
@@ -422,6 +428,7 @@ impl<'a> Simulation<'a> {
             }
         }
         self.driver.serial = initial_serial;
+        std::mem::swap(&mut self.driver.inputs, &mut self.view_inputs);
         self.frame += 1;
         Ok(failures)
     }
@@ -519,7 +526,7 @@ impl<'a> Simulation<'a> {
             self.driver.dropped_tasks = self.next_sleeping.len() + queue.len();
             self.driver.segment += 1;
         }
-        self.driver.inputs.clear();
+        self.view_inputs = std::mem::take(&mut self.driver.inputs);
         self.driver.world.commit(!self.next_sleeping.is_empty());
         self.root_events = None;
         timers.retain_mut(|(due, launch)| {
