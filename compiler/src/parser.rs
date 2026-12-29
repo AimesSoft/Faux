@@ -18,6 +18,19 @@ pub fn parse(tokens: Vec<Token>) -> Parse<File> {
     Parser { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }.file()
 }
 
+/// 在原文件剩余的节点号空间中解析一个新块。调用者负责插回原声明并复查整个程序。
+pub fn parse_body(tokens: Vec<Token>, file: &mut File) -> Parse<Block> {
+    let mut parser = Parser { tokens, at: 0, nodes: file.nodes, record_ok: true, state_args: Default::default() };
+    parser.skip_newlines();
+    let body = parser.block()?;
+    parser.skip_newlines();
+    if *parser.tok() != Tok::Eof { return parser.fail("块后面还有输入"); }
+    if parser.nodes == u32::MAX { return parser.fail("节点号耗尽"); }
+    file.nodes = parser.nodes;
+    file.state_args.extend(parser.state_args);
+    Ok(body)
+}
+
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
@@ -146,7 +159,7 @@ impl Parser {
     }
 
     fn id(&mut self) -> NodeId {
-        self.nodes += 1;
+        self.nodes = self.nodes.saturating_add(1);
         NodeId(self.nodes)
     }
 

@@ -84,6 +84,31 @@ fn program_changes_itself_from_the_distributed_graph() {
         i.invoke("notebook::compose", &[json!(bad)]).unwrap();
         assert_eq!(read(&mut i, "outcome")["status"], "Conflict");
         assert_eq!(i.generation(), 2);
+        let previous = i.current_release().clone();
+        let old_score = i.invoke("notebook::score", &[json!(1)]).unwrap();
+        let revision = json!([
+            {"revise":"notebook::score","body":"{ n + 2 }"},
+            {"revise":"second::three","body":"{ 4 }"}
+        ]);
+        assert_eq!(
+            i.invoke("notebook::compose", &[json!(revision.to_string())])
+                .unwrap(),
+            old_score
+        );
+        assert_eq!(read(&mut i, "outcome")["status"], "Adopted");
+        assert_eq!(i.generation(), 3);
+        assert_eq!(i.invoke("notebook::score", &[json!(1)]).unwrap(), 15);
+        let next = Release::decode(&i.current_release().encode().unwrap()).unwrap();
+        for name in ["notebook::score", "second::three", "notebook::ticket"] {
+            assert_eq!(
+                next.inspect(name).unwrap()["origin"],
+                previous.inspect(name).unwrap()["origin"]
+            );
+        }
+        assert_eq!(
+            read(&mut i, "report")["changed"],
+            json!(["notebook::score", "second::three"])
+        );
         i.invoke("notebook::release_ticket", &[]).unwrap();
         assert_eq!(read(&mut i, "outcome")["status"], "Unknown");
     }

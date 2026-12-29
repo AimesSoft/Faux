@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 mod fields;
 mod inline;
 mod query;
+mod revision;
 pub use fields::Observation;
+use revision::{BodyEdit, Introductions};
 
 type Syntax = (String, ast::File);
 const FORMAT: &str = "faux.release.1";
@@ -41,6 +43,8 @@ struct Archive {
     hosts: usize,
     files: Vec<Syntax>,
     modules: Vec<Artifact>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    introductions: Introductions,
 }
 
 /// 精确绑定基础发布物的变更。可跨实例保存和传递，不包含运行状态。
@@ -63,6 +67,7 @@ impl Change {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Edit {
+    Revise(BodyEdit),
     Add {
         add: String,
         path: Option<String>,
@@ -118,11 +123,16 @@ impl Release {
 
     /// 结构化构造绕过文本解析器，名称解析、捕获和类型检查路径相同。
     pub fn from_syntax(files: Vec<Syntax>, hosts: usize) -> Check<Self> {
+        Self::checked(files, hosts, Introductions::new())
+    }
+
+    fn checked(files: Vec<Syntax>, hosts: usize, introductions: Introductions) -> Check<Self> {
         if files.iter().any(|(_, f)| {
             f.implicit || f.module.is_empty() || f.uses.iter().any(|u| u.path.is_empty())
         }) {
             return Err("发布物需要具名的显式模块".into());
         }
+        revision::validate(&files, &introductions)?;
         let modules = faux::emit_syntax(files.clone()).map_err(|errors| errors.join("\n"))?;
         if files.len() != modules.len() {
             return Err("模块与语法图不对应".into());
@@ -135,6 +145,7 @@ impl Release {
             hosts,
             files,
             modules,
+            introductions,
         };
         let version = digest(&serde_json::to_vec(&archive).map_err(|e| e.to_string())?);
         Ok(Self {
@@ -154,7 +165,7 @@ impl Release {
         if archive.format != FORMAT || archive.language != LANGUAGE {
             return Err("发布格式或语言版本不匹配".into());
         }
-        let result = Self::from_syntax(archive.files, archive.hosts)?;
+        let result = Self::checked(archive.files, archive.hosts, archive.introductions)?;
         if result.modules() != archive.modules {
             return Err("发布物的类型图与语法和绑定不一致".into());
         }
@@ -198,7 +209,7 @@ impl Release {
         if sources.is_empty() || sources.iter().any(|s| !s.is_mod) {
             return Err("需要新增扩展模块".into());
         }
-        self.compose(BTreeSet::new(), parsed(sources)?)
+        self.compose(BTreeSet::new(), parsed(sources)?, vec![])
     }
 
     pub fn remove(&self, modules: &[&str]) -> Check<Self> {
@@ -209,7 +220,7 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        self.compose(names, Vec::new())
+        self.compose(names, Vec::new(), vec![])
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
@@ -234,9 +245,11 @@ impl Release {
         let mut added = Vec::<Syntax>::new();
         let mut generated = BTreeMap::<String, usize>::new();
         let mut removed = BTreeSet::new();
+        let mut revisions = Vec::new();
         let mut anchors = Vec::new();
         for edit in edits {
             match edit {
+                Edit::Revise(edit) => revisions.push(edit),
                 Edit::Add { add, path } => {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
@@ -294,7 +307,7 @@ impl Release {
                 }
             }
         }
-        let result = self.compose(removed, added)?;
+        let result = self.compose(removed, added, revisions)?;
         // 选择器只是编译手段，必须精确命中预期定义和调用阶段。
         for (id, target, anchor) in anchors {
             if !result
@@ -307,8 +320,13 @@ impl Release {
         Ok(result)
     }
 
-    fn compose(&self, removed: BTreeSet<String>, added: Vec<Syntax>) -> Check<Self> {
-        if added.is_empty() && removed.is_empty() {
+    fn compose(
+        &self,
+        removed: BTreeSet<String>,
+        added: Vec<Syntax>,
+        revisions: Vec<BodyEdit>,
+    ) -> Check<Self> {
+        if added.is_empty() && removed.is_empty() && revisions.is_empty() {
             return Err("缺少变更".into());
         }
         for pkg in &removed {
@@ -331,8 +349,10 @@ impl Release {
             }
             files.push(file.clone());
         }
+        let (introductions, targets) = self.revise(&mut files, &removed, revisions)?;
         files.extend(added);
-        let result = Self::from_syntax(files, self.hosts())?;
+        let result = Self::checked(files, self.hosts(), introductions)?;
+        self.check_targets(&result, &removed, &targets)?;
         if self.version == result.version {
             return Err("重复变更".into());
         }

@@ -20,13 +20,7 @@ impl Release {
         let mut origins = BTreeMap::new();
         for (i, module) in self.modules().iter().enumerate() {
             let identity = self.source_identity(i)?;
-            for (ordinal, id) in module
-                .decls
-                .iter()
-                .map(|d| &d.id)
-                .chain(module.patches.iter().map(|p| &p.id))
-                .enumerate()
-            {
+            for (ordinal, id) in revision::definition_order(module).enumerate() {
                 origins.insert(key(id),json!({"change":identity,"ordinal":ordinal,"module":module.pkg,"path":self.syntax()[i].0}));
             }
         }

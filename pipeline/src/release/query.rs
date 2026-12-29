@@ -80,22 +80,23 @@ impl Release {
                 continue;
             }
             let module = &self.modules()[index];
-            let dependencies = module
-                .imports
-                .iter()
-                .map(|i| &i.target)
-                .chain(module.extensions.iter().map(|e| &e.target))
-                .chain(
-                    module
-                        .patches
-                        .iter()
-                        .flat_map(|p| std::iter::once(&p.target.decl).chain(&p.after)),
-                );
-            pending.extend(dependencies.filter_map(|id| indices.get(id.pkg.as_str()).copied()));
+            let dependencies = self.archive.introductions.get(&module.pkg).map_or_else(
+                || revision::dependencies(module),
+                |initial| initial.dependencies.clone(),
+            );
+            pending.extend(
+                dependencies
+                    .iter()
+                    .filter_map(|pkg| indices.get(pkg.as_str()).copied()),
+            );
         }
         let sources = seen
             .into_iter()
-            .map(|i| &self.syntax()[i])
+            .map(|i| {
+                let (path, source) = &self.syntax()[i];
+                let initial = self.archive.introductions.get(&self.modules()[i].pkg);
+                (path, initial.map_or(source, |intro| &intro.file))
+            })
             .collect::<Vec<_>>();
         Ok(digest(
             &serde_json::to_vec(&(package, sources)).map_err(|e| e.to_string())?,
@@ -225,11 +226,7 @@ impl Release {
             .enumerate()
             .find(|(_, m)| m.pkg == id.pkg)
             .unwrap();
-        let ordinal = self.modules()[at]
-            .decls
-            .iter()
-            .map(|d| &d.id)
-            .chain(self.modules()[at].patches.iter().map(|p| &p.id))
+        let ordinal = revision::definition_order(&self.modules()[at])
             .position(|d| d == id)
             .unwrap();
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);

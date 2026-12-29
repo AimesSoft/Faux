@@ -1,0 +1,183 @@
+use faux::SourceFile;
+use faux_pipeline::{evolution::Migration, release::Release};
+use serde_json::{Value, json};
+
+fn source(text: &str, index: usize) -> SourceFile {
+    SourceFile {
+        path: format!("missing/{index}.fx"),
+        text: text.into(),
+        is_mod: index > 0,
+    }
+}
+
+fn release(texts: &[&str]) -> Release {
+    let sources = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| source(text, i))
+        .collect::<Vec<_>>();
+    Release::compile(&sources).unwrap()
+}
+
+fn restore(release: Release) -> Release {
+    let encoded = release.encode().unwrap();
+    let decoded = Release::decode(&encoded).unwrap();
+    assert_eq!(release.version(), decoded.version());
+    assert_eq!(encoded, decoded.encode().unwrap());
+    decoded
+}
+
+const COUNTER: &str = "module counter : sim
+var calls:i32 = 0
+fn step(n:i32)->i32 { calls += 1; n+1 }";
+const GROWTH: &str = "module growth : sim
+fn scale(x:i32)->i32 { x * 2 }
+patch wrap on counter.step { around(n) { scale(next(n)) } }";
+const BONUS: &str = "module bonus : sim
+patch tip on growth.wrap at call scale { around(x) { next(x) + 3 } }";
+
+fn call(program: &Release) -> Value {
+    serde_json::to_value(program.observe("counter::step", &[json!(1)]).unwrap()).unwrap()["result"]
+        .clone()
+}
+
+#[test]
+fn revise_preserves_the_introduced_definition_and_its_dependents_across_republication() {
+    let base = release(&[COUNTER, GROWTH, BONUS]);
+    let edits = json!([{"revise":"counter::step","body":"{ calls += 1; n + 2 }"},
+        {"revise":"growth::scale","body":"{ x * 3 }"}]);
+    let delta = base.change(&edits).unwrap();
+    let next = restore(restore(base.clone()).derive(&delta).unwrap());
+    assert_eq!(call(&base), 7);
+    assert_eq!(call(&next), 12);
+    for name in [
+        "counter::step",
+        "counter::calls",
+        "growth::scale",
+        "growth::wrap",
+        "bonus::tip",
+    ] {
+        let before = base.inspect(name).unwrap();
+        let after = next.inspect(name).unwrap();
+        assert_eq!(before["origin"], after["origin"], "{name}");
+        assert_eq!(
+            before["revision"] != after["revision"],
+            matches!(name, "counter::step" | "growth::scale"),
+            "{name}"
+        );
+    }
+    Migration::default().validate_origins(&base, &next).unwrap();
+    assert!(next.derive(&delta).is_err());
+    assert!(next.edit(&edits).is_err());
+    let again = restore(
+        next.edit(&json!([{"revise":"bonus::tip","body":"{ next(x)+8 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(call(&again), 17);
+    assert_eq!(
+        again.inspect("bonus::tip").unwrap()["origin"],
+        base.inspect("bonus::tip").unwrap()["origin"]
+    );
+    assert_eq!(call(&again.remove(&["bonus"]).unwrap()), 9);
+    let rebuilt = release(&[&COUNTER.replace("n+1", "n+2"), GROWTH, BONUS]);
+    assert_ne!(
+        rebuilt.inspect("counter::step").unwrap()["origin"],
+        next.inspect("counter::step").unwrap()["origin"]
+    );
+    assert!(
+        Migration::default()
+            .validate_origins(&base, &rebuilt)
+            .is_err()
+    );
+}
+
+#[test]
+fn split_clauses_need_a_unique_explicit_position_and_recheck_all_captures() {
+    let base = release(&[COUNTER, GROWTH, BONUS]);
+    let edit = |body: &str, targets: Value| json!([{"revise":"growth::wrap","body":body,"targets":targets}]);
+    let split = "{ let first = #left scale(next(n)); first + #right scale(n) }";
+    let why = base.edit(&edit(split, json!({}))).err().unwrap();
+    assert!(why.contains("2 处"), "{why}");
+    let single = base
+        .edit(&edit("{ scale(next(n)+2) }", json!({})))
+        .err()
+        .unwrap();
+    assert!(
+        single.contains("对应未确认") && single.contains("bonus::tip"),
+        "{single}"
+    );
+    for targets in [
+        json!({"bonus::tip":"missing"}),
+        json!({"bonus::tip":"$entry"}),
+        json!({"other::x":"left"}),
+    ] {
+        assert!(base.edit(&edit(split, targets)).is_err());
+    }
+    let next = restore(
+        base.edit(&edit(split, json!({"bonus::tip":"right"})))
+            .unwrap(),
+    );
+    assert_eq!(
+        next.inspect("growth::wrap").unwrap()["layers"][0]["key"],
+        "right"
+    );
+    assert_eq!(
+        next.inspect("bonus::tip").unwrap()["origin"],
+        base.inspect("bonus::tip").unwrap()["origin"]
+    );
+    assert_eq!(call(&next), 9);
+    let reordered = next.edit(&json!([{"revise":"growth::wrap","body":"{ let r = #right scale(n); #left scale(next(n)) * r }"}])).unwrap();
+    assert_eq!(call(&reordered), 20);
+    assert!(
+        next.edit(&json!([{"revise":"bonus::tip","body":"{ next(x) + host.missing }"}]))
+            .is_err()
+    );
+    assert_eq!(call(&base), 7);
+}
+
+#[test]
+fn external_signatures_and_introduced_state_cannot_be_overwritten() {
+    let base = release(&[&format!("{COUNTER}\nextern fn write(n:i32)")]);
+    for edit in [
+        json!({"revise":"counter::write","body":"{ calls += n }"}),
+        json!({"revise":"counter::calls","body":"{ 0 }"}),
+        json!({"revise":"counter::step","body":"{ n } fn unrelated() {}"}),
+        json!({"revise":"counter::step","body":"{ true }"}),
+    ] {
+        assert!(base.edit(&json!([edit])).is_err());
+    }
+    let next = base
+        .edit(&json!([{"revise":"counter::step","body":"{ n+2 }"}]))
+        .unwrap();
+    let mut value: Value = serde_json::from_str(&next.encode().unwrap()).unwrap();
+    value["introductions"]["counter"]["file"]["decls"][0]["kind"]["State"]["name"] =
+        json!("replaced");
+    assert!(
+        Release::decode(&value.to_string())
+            .err()
+            .unwrap()
+            .contains("引入记录")
+    );
+}
+
+#[test]
+fn a_reused_label_cannot_redirect_a_patch_to_a_different_call() {
+    let source = "module pricing : sim
+fn full(n:i32) -> i32 { n+2 }
+fn half(n:i32) -> i32 { n/2 }
+fn price(n:i32) -> i32 { #quote full(n) }";
+    let adjust = "module pricing_ext : sim
+patch add on pricing.price at #quote { around(n) { next(n)+3 } }";
+    let base = release(&[source, adjust]);
+    let mut edit = json!([{"revise":"pricing::price","body":"{ #quote half(n) }"}]);
+    let diagnostic = base.edit(&edit).err().unwrap();
+    assert!(
+        diagnostic.contains("对应未确认") && diagnostic.contains("pricing_ext::add"),
+        "{diagnostic}"
+    );
+    edit[0]["targets"] = json!({"pricing_ext::add":"quote"});
+    let next = restore(base.edit(&edit).unwrap());
+    let answer =
+        serde_json::to_value(next.observe("pricing::price", &[json!(8)]).unwrap()).unwrap();
+    assert_eq!(answer["result"], 7);
+}

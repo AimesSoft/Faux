@@ -66,6 +66,25 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 同一编辑数组可包含 `{"add":"模块源码"}`、`{"module":语法树}` 和 `{"remove":"扩展模块名"}`。Rust 接口见 `faux_pipeline::release`。发布格式目前使用项目内部 AST 编码，读取时会重新检查完整语法图，不读取来源路径。仅使用普通格式 1 模块目录时不包含上述语法图。
 
+## 修订函数体或子句体
+
+`revise` 在原词法环境中替换完整的块。函数签名、类型、状态根和子句的参数保持原样，外部实现不可修改。同一批可以修订多个体。新发布物保留初次引入时的语法和绑定来源，重复修订不累计旧版本。
+
+```sh
+cat > "$out/revisions" <<'JSON'
+[
+  {"revise":"rule::weight","body":"{ value * 4 }"},
+  {"revise":"rule::double","body":"{ if message == \"two\" { #paid weight(1) } else { next(message) } }",
+   "targets":{"correction::premium":"paid"}}
+]
+JSON
+"$tool" release edit "$out/pab" "$out/revised" "$out/revisions"
+"$tool" release reference "$out/revised" service::receive '["two"]'
+"$tool" release inspect "$out/revised" rule::weight
+```
+
+输出为 7。对比修订前的 `inspect`，`origin` 保持原值，`revision` 改变。旧子句要从原有调用移到新位置时，用 `targets` 把依赖它的子句明确对应到新块里的具名位置。若旧目标丢失、选择不唯一或调用绑定改变，缺少明确对应时整批失败。也可以在同一批撤销旧子句所在的扩展。程序内的 `std.program.build_change` 接受相同的编辑数组文本。
+
 ## 字段、来源和写入者
 
 `inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。

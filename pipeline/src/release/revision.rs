@@ -1,0 +1,323 @@
+//! 修改体时保留引入时的包和绑定。发布物只需当前语法及有修订的包的初始记录，
+//! 不需要沿着历次版本重放变更。
+use super::*;
+use ast::{Advice, Block, DeclKind, File, Site};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BodyEdit {
+    revise: String,
+    body: String,
+    #[serde(default)]
+    targets: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Introduction {
+    pub file: File,
+    pub dependencies: BTreeSet<String>,
+}
+
+pub(super) type Introductions = BTreeMap<String, Introduction>;
+type Targets = BTreeMap<Id, String>;
+
+pub(super) fn dependencies(module: &Artifact) -> BTreeSet<String> {
+    module
+        .imports
+        .iter()
+        .map(|i| &i.target)
+        .chain(module.extensions.iter().map(|e| &e.target))
+        .chain(
+            module
+                .patches
+                .iter()
+                .flat_map(|p| std::iter::once(&p.target.decl).chain(&p.after)),
+        )
+        .filter(|id| id.pkg != module.pkg)
+        .map(|id| id.pkg.clone())
+        .collect()
+}
+
+fn advice_body(advice: &mut Advice) -> Option<&mut Block> {
+    match advice {
+        Advice::Around { body, .. }
+        | Advice::Replace { body, .. }
+        | Advice::Before(body)
+        | Advice::After { body, .. }
+        | Advice::Map { body, .. }
+        | Advice::Case { body, .. } => Some(body),
+        Advice::Adjust { .. } => None,
+    }
+}
+
+fn discard_args(body: &Block, args: &mut std::collections::HashMap<ast::NodeId, ast::Type>) {
+    faux::walk::block(body, &mut |_| {}, &mut |expr| {
+        args.remove(&expr.id);
+    });
+}
+
+// 不能借由携带旧的引入记录使不同的类型、字段、根、参数或词法声明同源。
+fn signature(file: &File) -> Check<Vec<u8>> {
+    let mut template = file.clone();
+    template.nodes = 0;
+    let mut erase = |body: &mut Block| {
+        discard_args(body, &mut template.state_args);
+        body.stmts.clear();
+        body.id = ast::NodeId(0);
+        body.pos = Pos { line: 0, col: 0 };
+    };
+    for decl in &mut template.decls {
+        match &mut decl.kind {
+            DeclKind::Routine(routine) => {
+                if let Some(body) = &mut routine.body {
+                    erase(body);
+                }
+            }
+            DeclKind::Patch(patch) => {
+                patch.site = Site::Boundary;
+                for body in patch.advice.iter_mut().filter_map(advice_body) {
+                    erase(body);
+                }
+            }
+            _ => {}
+        }
+    }
+    serde_json::to_vec(&template).map_err(|e| e.to_string())
+}
+
+pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check<()> {
+    if introductions.is_empty() {
+        return Ok(());
+    }
+    let current = files
+        .iter()
+        .map(|(_, file)| (file.module.join("."), file))
+        .collect::<BTreeMap<_, _>>();
+    for (pkg, initial) in introductions {
+        let file = current
+            .get(pkg)
+            .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
+        if signature(&initial.file)? != signature(file)? {
+            return Err(format!("修订与引入记录的声明不一致：{pkg}"));
+        }
+        if let Some(missing) = initial
+            .dependencies
+            .iter()
+            .find(|dep| *dep == pkg || !current.contains_key(*dep))
+        {
+            return Err(format!("引入记录的依赖不符：{pkg} → {missing}"));
+        }
+    }
+    Ok(())
+}
+
+fn clause(name: &str) -> (&str, usize) {
+    name.rsplit_once('@')
+        .and_then(|(base, n)| Some((base, n.parse::<usize>().ok()?.checked_sub(1)?)))
+        .unwrap_or((name, 0))
+}
+
+fn same_body(left: &Block, right: &Block) -> Check<bool> {
+    fn plain(tree: &mut Value) {
+        match tree {
+            Value::Object(fields) => {
+                fields.remove("id");
+                fields.remove("pos");
+                fields.values_mut().for_each(plain);
+            }
+            Value::Array(items) => items.iter_mut().for_each(plain),
+            _ => {}
+        }
+    }
+    let mut left = serde_json::to_value(left).map_err(|e| e.to_string())?;
+    let mut right = serde_json::to_value(right).map_err(|e| e.to_string())?;
+    plain(&mut left);
+    plain(&mut right);
+    Ok(left == right)
+}
+
+fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
+    let tokens = faux::lexer::lex(&edit.body).map_err(|e| {
+        format!(
+            "{}:{}:{}: {}",
+            edit.revise, e.pos.line, e.pos.col, e.message
+        )
+    })?;
+    let body = faux::parser::parse_body(tokens, file).map_err(|e| {
+        format!(
+            "{}:{}:{}: {}",
+            edit.revise, e.pos.line, e.pos.col, e.message
+        )
+    })?;
+    let (name, number) = clause(&id.name);
+    let previous = file
+        .decls
+        .iter_mut()
+        .find_map(|decl| match &mut decl.kind {
+            DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
+                routine.body.as_mut()
+            }
+            DeclKind::Patch(patch) if patch.name == name => {
+                patch.advice.get_mut(number).and_then(advice_body)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("没有可修订的函数或子句体：{}", edit.revise))?;
+    if same_body(previous, &body)? {
+        return Err(format!("重复修订：{}", edit.revise));
+    }
+    discard_args(previous, &mut file.state_args);
+    *previous = body;
+    Ok(())
+}
+
+impl Release {
+    pub(super) fn revise(
+        &self,
+        files: &mut [Syntax],
+        removed: &BTreeSet<String>,
+        edits: Vec<BodyEdit>,
+    ) -> Check<(Introductions, Targets)> {
+        let mut introductions = self.archive.introductions.clone();
+        introductions.retain(|name, _| !removed.contains(name));
+        let mut targets = Targets::new();
+        if edits.is_empty() {
+            return Ok((introductions, targets));
+        }
+        let mut changed = BTreeSet::new();
+        let mut remember = |pkg: &str| -> Check<usize> {
+            let index = files
+                .iter()
+                .position(|(_, f)| f.module.join(".") == pkg)
+                .ok_or_else(|| format!("找不到要修订的模块：{pkg}"))?;
+            introductions.entry(pkg.into()).or_insert_with(|| {
+                let module = self.modules().iter().find(|m| m.pkg == pkg).unwrap();
+                Introduction {
+                    file: files[index].1.clone(),
+                    dependencies: dependencies(module),
+                }
+            });
+            Ok(index)
+        };
+        let mut prepared = vec![];
+        for edit in &edits {
+            let id = qualified(&edit.revise)?;
+            if self.nodes(&id).is_empty() {
+                return Err(format!("目标没有可修订的体：{}", edit.revise));
+            }
+            if !changed.insert(id.clone()) {
+                return Err(format!("目标重复：{}", edit.revise));
+            }
+            let index = remember(&id.pkg)?;
+            prepared.push((index, id.clone(), edit));
+            for (dependent, anchor) in &edit.targets {
+                let dependent = qualified(dependent)?;
+                let old = self
+                    .patches()
+                    .find(|p| p.id == dependent && p.target.decl == id)
+                    .ok_or_else(|| format!("{} 没有作用于 {}", key(&dependent), edit.revise))?;
+                if old.target.key == "$entry" || anchor.is_empty() || anchor == "$entry" {
+                    return Err("内部位置的对应不能改变为声明边界".into());
+                }
+                remember(&dependent.pkg)?;
+                // 一个 patch 中的多个通知共用同一个选择器，必须共同转移。
+                let (name, _) = clause(&dependent.name);
+                for peer in self
+                    .patches()
+                    .filter(|p| p.id.pkg == dependent.pkg && clause(&p.id.name).0 == name)
+                {
+                    if let Some(existing) = targets.insert(peer.id.clone(), anchor.clone())
+                        && existing != *anchor
+                    {
+                        return Err(format!(
+                            "子句组对应有歧义：{} → {existing}, {anchor}",
+                            key(&dependent)
+                        ));
+                    }
+                }
+            }
+        }
+        for (index, id, edit) in prepared {
+            replace(&mut files[index].1, &id, edit)?;
+        }
+        for (id, anchor) in &targets {
+            let file = &mut files
+                .iter_mut()
+                .find(|(_, f)| f.module.join(".") == id.pkg)
+                .unwrap()
+                .1;
+            let (name, _) = clause(&id.name);
+            let patch = file
+                .decls
+                .iter_mut()
+                .find_map(|decl| match &mut decl.kind {
+                    DeclKind::Patch(patch) if patch.name == name => Some(patch),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("子句来源丢失：{}", key(id)))?;
+            let (label, whole) = anchor
+                .strip_suffix("$expr")
+                .map_or((anchor.as_str(), false), |s| (s, true));
+            patch.site = Site::Anchor {
+                name: label.into(),
+                whole,
+            };
+        }
+        Ok((introductions, targets))
+    }
+
+    pub(super) fn check_targets(
+        &self,
+        next: &Release,
+        removed: &BTreeSet<String>,
+        targets: &Targets,
+    ) -> Check<()> {
+        for old in self.patches().filter(|p| !removed.contains(&p.id.pkg)) {
+            let now = next
+                .patches()
+                .find(|p| p.id == old.id)
+                .ok_or_else(|| format!("子句丢失：{}", key(&old.id)))?;
+            let expected = targets.get(&old.id).unwrap_or(&old.target.key);
+            // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
+            let same_operation = || {
+                let old_node = self
+                    .nodes(&old.target.decl)
+                    .into_iter()
+                    .find(|node| node.key == old.target.key);
+                let new_node = next
+                    .nodes(&now.target.decl)
+                    .into_iter()
+                    .find(|node| node.key == now.target.key);
+                old_node.zip(new_node).is_some_and(|(a, b)| {
+                    a.op == b.op && a.ty == b.ty && a.access == b.access && a.tick == b.tick
+                })
+            };
+            if now.target.decl != old.target.decl
+                || now.target.key != *expected
+                || old.target.key != "$entry" && !targets.contains_key(&old.id) && !same_operation()
+            {
+                return Err(format!(
+                    "{} 的对应未确认：原位置 {} @ {}，预期 {}，候选 {} @ {}",
+                    key(&old.id),
+                    key(&old.target.decl),
+                    old.target.key,
+                    expected,
+                    key(&now.target.decl),
+                    now.target.key
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+// 修改函数体可以增删匿名函数。源声明和子句排在派生体前面，序号不因此移动。
+pub(super) fn definition_order(module: &Artifact) -> impl Iterator<Item = &Id> {
+    let decls = module.decls.iter().map(|decl| &decl.id);
+    decls
+        .clone()
+        .filter(|id| id.derivation().is_none())
+        .chain(module.patches.iter().map(|patch| &patch.id))
+        .chain(decls.filter(|id| id.derivation().is_some()))
+}
