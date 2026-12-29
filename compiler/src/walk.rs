@@ -59,6 +59,11 @@ pub fn expr<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut
     expr_in(expr, on_stmt, on_expr, true);
 }
 
+/// 遍历单个表达式，跳过各自拥有声明身份的匿名函数体。
+pub fn expression_scope<'t>(expr: &'t Expr, on_expr: &mut dyn FnMut(&'t Expr)) {
+    expr_in(expr, &mut |_| {}, on_expr, false);
+}
+
 pub(crate) fn expr_in<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     on_expr(expr);
     let mut e = |e: &'t Expr| expr_in(e, on_stmt, on_expr, lambdas);

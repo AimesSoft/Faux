@@ -771,3 +771,46 @@ fn optional_form_edits_cannot_hide_invalid_paths_or_lose_the_contributor() {
     }
     assert_eq!(removed.version(),base.version());
 }
+
+#[test]
+fn an_optional_probe_inside_a_form_argument_or_default_keeps_its_binding() {
+    let base = restore(Release::compile(&[SourceFile {
+        path: "orders.fx".into(), is_mod: false,
+        text: "module orders : sim
+            struct Item { cost:i32 }
+            registry Items:Item
+            form item for Items { fee:cost }
+            item order fee if let key = #probe Items.other? { 1 } else { 0 }
+            fn price(n:i32=if let k = #check Items.other? { 10 } else { 0 })->i32 {
+                Items[Items.order].cost+n
+            }
+            fn count()->i32 { price() }".into(),
+    }]).unwrap());
+    let watched = restore(base.edit(&json!([{"add":"module watch : sim
+        patch read on orders.Items.order at #probe { around() { next() } }
+        patch verify on orders.price at #check { around() { next() } }"}])).unwrap());
+    let installed = restore(watched.edit(&json!([{"add":"module offer : sim
+        define orders.Items.other = orders.Item { cost:4 }"}])).unwrap());
+    let removed = restore(installed.remove(&["offer"]).unwrap());
+    for (program, expected) in [(&watched, 0), (&installed, 11), (&removed, 0)] {
+        assert_eq!(run(program, "orders::count", &[]), expected);
+        let table = program.inspect("orders::Items").unwrap();
+        let checks = table["registryChecks"].as_array().unwrap();
+        assert_eq!(checks.len(), 2);
+        for item in checks {
+            assert_eq!(item["entry"], "other");
+            assert_eq!(item["present"], expected > 0);
+        }
+    }
+    for (mut edit, patch, label) in [
+        (json!({"revise":"orders::$Items.order","formArgument":0}), "watch::read", "probe"),
+        (json!({"revise":"orders::price","parameter":"n"}), "watch::verify", "check"),
+    ] {
+        edit["body"] = json!(format!("{{ if let k = #{label} Items.moved? {{ 2 }} else {{ 0 }} }}"));
+        assert!(watched.edit(&json!([edit])).err().unwrap().contains("对应未确认"));
+        edit["targets"] = json!({patch:label});
+        let edited = restore(watched.edit(&json!([edit])).unwrap());
+        let query = edited.inspect(edit["revise"].as_str().unwrap()).unwrap();
+        assert_eq!(query["registryChecks"][0]["entry"], "moved");
+    }
+}

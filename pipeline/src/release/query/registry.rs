@@ -49,10 +49,24 @@ impl Release {
                 result = Some((key(id), name.clone(), present));
             }
         };
-        if let Some(body) = self.body(file, owner) {
+        // 默认参数和登记实参也能写 R.key?。只看本声明的词法范围，
+        // 避免内层匿名函数中同名的标签遮住外层的探测。
+        if let Some(i) = self.form_index(owner) {
+            let app = &file.applications[i].1;
+            for (_, args) in &app.clauses {
+                for (_, expr) in args {
+                    faux::walk::expression_scope(expr, &mut visit);
+                }
+            }
+        } else if let Some(body) = self.body(file, owner) {
+            if let Some(routine) = syntax::routine(file, owner) {
+                for expr in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+                    faux::walk::expression_scope(expr, &mut visit);
+                }
+            }
             faux::walk::scope(body, &mut |_| {}, &mut visit);
         } else {
-            faux::walk::expr(self.value_expression(file, owner)?, &mut |_| {}, &mut visit);
+            faux::walk::expression_scope(self.value_expression(file, owner)?, &mut visit);
         }
         let (_, entry, _) = result.as_ref()?;
         if present {
