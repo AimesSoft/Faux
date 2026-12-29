@@ -184,7 +184,7 @@ impl Instance<'_> {
     }
 
     pub fn deliver(&mut self, entry: &Registration, args: &[Value]) -> Result<Value, Error> {
-        self.accepting()?;
+        self.admit()?;
         let name = entry.resolve(
             &self.owner,
             self.generation,

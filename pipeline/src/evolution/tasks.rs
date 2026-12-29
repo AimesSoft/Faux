@@ -186,6 +186,15 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
         }))
     }
 
+    /// 宿主在同一旧工作中重入。调度器进入的子任务已有所属子树，沿用该归属。
+    pub fn enter(&self, work: &Work<V>) {
+        self.0
+            .lock()
+            .unwrap()
+            .segment
+            .get_or_insert_with(|| work.group());
+    }
+
     /// 一个调度步可同时推进多个旧工作，各段启动的子树独立结束。
     pub fn segment_children(&self) -> Children {
         let group = self.0.lock().unwrap().segment.take();

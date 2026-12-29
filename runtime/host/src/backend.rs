@@ -107,7 +107,7 @@ impl Backend {
         }
     }
 
-    pub fn bind(&self, entry: &str) -> Result<Callback, Error> {
+    pub fn bind(&mut self, entry: &str) -> Result<Callback, Error> {
         match self {
             Self::Reference(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
             #[cfg(feature = "native")]

@@ -618,7 +618,7 @@ impl<'p> Instance<'p> {
 
     /// 普通根工作只允许按值传入参数。执行入口和结果均使用执行布局。
     pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
-        self.accepting()?;
+        self.admit()?;
         self.execute(entry, args, None)
     }
 
@@ -635,7 +635,7 @@ impl<'p> Instance<'p> {
 
     /// 异步根也在接纳时选版。挂起后返回 None，旧版恢复栈由 drain_once 推进。
     pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
-        self.accepting()?;
+        self.admit()?;
         self.run_work(entry, args, None, true)
     }
 
@@ -663,6 +663,9 @@ impl<'p> Instance<'p> {
         let decoded = self
             .closures
             .arguments(self.revision.loaded(), entry, args)?;
+        if let Some(scope) = &work {
+            self.tasks.enter(scope);
+        }
         let observed = std::cell::Cell::new(false);
         let prior = self.session.host_requests.len();
         let mut result = self

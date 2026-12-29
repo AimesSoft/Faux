@@ -354,3 +354,76 @@ fn recover() { divisor = 2 }"}]))
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn a_request_from_a_host_scope_waits_for_its_final_continuation() {
+    let cache = std::env::temp_dir().join(format!("faux-host-scope-{}", std::process::id()));
+    macro_rules! exercise {
+        ($instance:expr) => {{
+            let i = &mut *$instance;
+            let root = i.begin("host batch").unwrap();
+            let sibling = root.child("pending input").unwrap();
+            let callback = sibling.continuation("batches::add").unwrap();
+            i.resume(&root, "batches::revise_only", &[]).unwrap();
+            assert_eq!(i.invoke("batches::status", &[]).unwrap(), "Pending");
+            drop(root);
+            let first = callback.resume(i, &[json!(2)]).unwrap();
+            assert_eq!(first, 2);
+            assert_eq!(i.invoke("batches::status", &[]).unwrap(), "Pending");
+            drop(sibling);
+            assert_eq!(i.invoke("batches::add", &[json!(2)]).unwrap(), 8);
+            assert_eq!(i.invoke("batches::status", &[]).unwrap(), "Adopted");
+            assert_eq!(i.generation(), 1);
+        }};
+    }
+    for r in &mut runners(&release(), &cache) {
+        match r {
+            Runner::Reference(i) => exercise!(i),
+            Runner::Native(i) => exercise!(i),
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn delayed_host_requests_do_not_survive_a_new_generation_of_the_same_release() {
+    let cache = std::env::temp_dir().join(format!("faux-work-aba-{}", std::process::id()));
+    let base = release();
+    let revision = Revision::from_release(&base).unwrap();
+    let extended = base
+        .edit(&json!([{"add":"module separate : sim\nfn answer()->i32 { 42 }"}]))
+        .unwrap();
+    let extra = revision.derive_release(&extended).unwrap();
+    macro_rules! request {
+        ($instance:expr) => {{
+            let i = &mut *$instance;
+            let work = i.begin("user session").unwrap();
+            i.resume(&work, "batches::revise_only", &[]).unwrap();
+            assert_eq!(i.invoke("batches::status", &[]).unwrap(), "Pending");
+            std::thread::spawn(move || drop(work)).join().unwrap();
+        }};
+    }
+    for mut r in runners(&base, &cache) {
+        match &mut r {
+            Runner::Reference(i) => {
+                let plan = i.prepare(&extra).unwrap();
+                request!(i);
+                i.adopt(&plan).unwrap();
+                let back = i.prepare_rollback(&revision, Default::default()).unwrap();
+                i.adopt(&back).unwrap();
+                assert_eq!(i.generation(), 2);
+            }
+            Runner::Native(i) => {
+                let plan = i.prepare(extended.clone(), Default::default()).unwrap();
+                request!(i);
+                i.adopt(&plan).unwrap();
+                let back = i.prepare(base.clone(), Default::default()).unwrap();
+                i.adopt(back).unwrap();
+                assert_eq!(i.generation(), 2);
+            }
+        }
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Stale");
+        assert_eq!(r.invoke("add", &[json!(5)]).unwrap(), 5);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

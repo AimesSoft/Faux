@@ -436,7 +436,7 @@ impl Instance {
     }
 
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
-        self.accepting()?;
+        self.admit()?;
         self.execute(name, args, None)
     }
 
@@ -451,6 +451,9 @@ impl Instance {
             .checked_add(1)
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
         let decoded = self.closures.arguments(self.loaded(), name, args)?;
+        if let Some(scope) = &work {
+            self.tasks.enter(scope);
+        }
         // 取消点包括每次外部进入和事务提交。已发出的外部操作仍需宿主对账。
         let restore = work.as_ref().map(|work| {
             let previous = self.bind_host(&self.bound, self.handler.clone());
@@ -514,10 +517,11 @@ impl Instance {
 
     /// 同步宿主入口。挂起任务用 work 接纳，以 drain_once 恢复。
     pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.admit().map_err(|e| e.to_string())?;
         if self.bound.suspending.contains(name) {
             self.loaded().check_synchronous(name)?;
         }
-        self.work(name, args)
+        self.execute(name, args, None)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "工作挂起".into())
     }

@@ -42,6 +42,8 @@ struct Request {
     migration: Option<String>,
     #[serde(skip)]
     waiting: Waiting,
+    #[serde(skip)]
+    generation: u64,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -227,8 +229,8 @@ pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {
     }))
 }
 
-fn request(instance: &mut impl LiveProgram, base: u64, request: Request) -> Result<(), Error> {
-    if instance.generation() != base {
+fn request(instance: &mut impl LiveProgram, request: Request) -> Result<(), Error> {
+    if instance.generation() != request.generation {
         return Err(Error::Stale);
     }
     let change = decode::<Change>(&request.change).map_err(Error::Conflict)?;
@@ -336,6 +338,9 @@ pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progre
                 }
             }
         }
+        for item in &mut pending {
+            item.generation = instance.generation();
+        }
         mail.deferred.append(&mut pending);
         (mail.take_ready(), forget)
     };
@@ -361,15 +366,20 @@ impl Mail {
 
 /// 子任务退出后再次检查其根工作的完成条件。这里没有再次执行或提交业务工作。
 pub fn finish_deferred(instance: &mut impl LiveProgram) {
-    let requests = instance.inbox().mail().take_ready();
+    let requests = {
+        let mut mail = instance.inbox().mail();
+        if mail.deferred.is_empty() {
+            return;
+        }
+        mail.take_ready()
+    };
     respond(instance, requests, Vec::new());
 }
 
 fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>, forget: Vec<u64>) {
-    let base = instance.generation();
     for item in requests {
         let id = item.id;
-        let result = request(instance, base, item);
+        let result = request(instance, item);
         let status = match &result {
             Ok(()) => "Adopted",
             Err(Error::Stale) => "Stale",

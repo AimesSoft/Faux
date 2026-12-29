@@ -23,6 +23,8 @@ struct Scope<V> {
     lease: Lease,
     parent: Option<Work<V>>,
     cancelled: AtomicBool,
+    // 整个宿主工作及其子任务、回调共有。最后一份租约解除后才结束。
+    group: Arc<()>,
 }
 
 impl AsRef<Loaded> for Revision {
@@ -64,6 +66,7 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
             activity,
             lease,
             parent: None,
+            group: Arc::new(()),
             cancelled: AtomicBool::new(false),
         }))
     }
@@ -79,6 +82,10 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
             return Err(Error::Cancelled);
         }
         Ok(())
+    }
+
+    pub(super) fn group(&self) -> Arc<()> {
+        self.0.group.clone()
     }
 
     pub fn revision(&self) -> &V {
@@ -115,6 +122,7 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
             activity: self.0.activity.clone(),
             lease: self.0.activity.hold(kind, origin),
             parent: Some(self.clone()),
+            group: self.0.group.clone(),
             cancelled: AtomicBool::new(false),
         })))
     }
@@ -185,8 +193,8 @@ impl WorkHost<Revision> for Instance<'_> {
 
 impl Instance<'_> {
     /// 逻辑入口在接纳新工作时按当前版本解析。
-    pub fn begin(&self, name: &str) -> Result<Work, Error> {
-        self.accepting()?;
+    pub fn begin(&mut self, name: &str) -> Result<Work, Error> {
+        self.admit()?;
         Ok(Work::bind(
             self.owner.clone(),
             self.generation,
@@ -194,6 +202,13 @@ impl Instance<'_> {
             self.activity.clone(),
             name,
         ))
+    }
+
+    // 最后一份宿主工作可能在另一线程释放。接纳下一项工作前先结算它的请求。
+    pub(super) fn admit(&mut self) -> Result<(), Error> {
+        self.accepting()?;
+        crate::program::finish_deferred(self);
+        Ok(())
     }
 
     pub(super) fn accepting(&self) -> Result<(), Error> {

@@ -20,6 +20,13 @@ impl WorkHost<Arc<Loaded>> for Instance {
 }
 
 impl Instance {
+    // 最后一份宿主工作可能在另一线程释放。接纳下一项工作前先结算它的请求。
+    pub(super) fn admit(&mut self) -> Result<(), Error> {
+        self.accepting()?;
+        faux_pipeline::program::finish_deferred(self);
+        Ok(())
+    }
+
     pub(super) fn accepting(&self) -> Result<(), Error> {
         if self.draining {
             return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
@@ -27,8 +34,8 @@ impl Instance {
         Ok(())
     }
 
-    pub fn begin(&self, name: &str) -> Result<Work, Error> {
-        self.accepting()?;
+    pub fn begin(&mut self, name: &str) -> Result<Work, Error> {
+        self.admit()?;
         Ok(Work::bind(
             self.owner.clone(),
             self.generation,
