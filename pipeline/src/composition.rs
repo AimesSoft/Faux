@@ -150,6 +150,15 @@ fn disjoint(nodes: &[Node], node: &Node, children: impl IntoIterator<Item=usize>
     Ok(())
 }
 
+fn signature<'a>(nodes: &'a [Node], call: &Node) -> Check<&'a FunctionType> {
+    let callee = &call.edges.first().ok_or("函数值调用缺目标")?.child;
+    let Ty::Fn(signature) = &crate::stage::node(nodes, callee)?.ty else { return Err("调用目标不是函数值".into()) };
+    if signature.params.len() + 1 != call.edges.len() || *signature.result != call.ty {
+        return Err("函数值调用签名不符".into());
+    }
+    Ok(signature)
+}
+
 fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
     for node in nodes {
         valid_type(&node.ty)?;
@@ -174,6 +183,11 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
                     _ => return Err("施用的子节点数量不符".into()),
                 };
                 if crate::stage::node(nodes, &edge.child)?.ty != pack(linked, plan)? { return Err("施用的实参包类型不符".into()); }
+            }
+            Op::CallFn => {
+                let signature = signature(nodes, node)?;
+                disjoint(nodes, node, signature.params.iter().enumerate()
+                    .filter_map(|(i, param)| (param.mode == Mode::Inout).then_some(i + 1)))?;
             }
             Op::Bind { slot: item } | Op::Alias { slot: item } => slot(item)?,
             Op::AdvanceRow { pattern, slots } => { names(pattern, &mut BTreeSet::new())?; slots.iter().try_for_each(slot)?; }
@@ -381,6 +395,9 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 return Err("绑定整句锚点只接受前后通知或恰好执行一次 `next()` 的包围通知".into());
             }
         } else if patch.api.result != anchor.ty { return Err("补丁结果与锚点类型不同".into()); }
+        if anchor.op == Op::CallFn && patch.api.params != signature(nodes, anchor)?.call_slots() {
+            return Err("补丁参数与函数值调用签名不同".into());
+        }
         if let Advice::Replace = patch.advice {
             let body = patch.body.as_ref().ok_or("替换缺少补丁体")?;
             if crate::stage::node(&body.nodes, &body.root)?.ty != anchor.ty { return Err("替换体与锚点类型不同".into()); }

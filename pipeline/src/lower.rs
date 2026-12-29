@@ -959,8 +959,27 @@ struct NodeAdvice {
     node: String,
     scope: Env,
     layers: Vec<c::Id>,
-    call: Option<(c::Plan, Names<String>)>,
+    call: Option<CallWindow>,
     binding: Option<String>,
+}
+
+// next 只能换实参。被调函数值和捕获在进入通知之前已经确定。
+#[derive(Clone)]
+enum CallTarget {
+    Direct(c::Plan),
+    Closure { value: String, place: String, cases: Names<String> },
+}
+
+#[derive(Clone)]
+struct CallWindow {
+    target: CallTarget,
+    args: Names<String>,
+    inouts: Vec<String>,
+}
+impl CallWindow {
+    fn exclusive(&self) -> Vec<String> {
+        self.inouts.iter().map(|name| self.args[name].clone()).collect()
+    }
 }
 impl Builder<'_> {
     fn closure_cases(&mut self, ty: &c::Ty) -> Check<(String, Names<String>)> {
@@ -997,8 +1016,9 @@ impl Builder<'_> {
         let value = self.expr(nodes, &callee.key, env)?;
         let place = self.temp(Ty::ReadOnly(fn_layout));
         self.emit(id, Op::ReadOnlyLocal(place.clone(), value.clone()));
-        let mut args = Vec::new();
-        for (edge, param) in call.edges[1..].iter().zip(&signature.params) {
+        let mut args = Names::new();
+        let params = signature.call_slots();
+        for (edge, param) in call.edges[1..].iter().zip(&params) {
             let arg = self.expr(nodes, &edge.child, env)?;
             let layout = layout(&param.ty)?;
             let arg = if param.mode == c::Mode::Ref && self.slot(&arg)? == Ty::Inout(layout.clone()) {
@@ -1006,26 +1026,43 @@ impl Builder<'_> {
                 self.emit(id, Op::BorrowRead(read.clone(), arg));
                 read
             } else { arg };
-            args.push(arg);
+            args.insert(param.key.clone(), arg);
         }
+        self.call_layers(nodes, id, env, CallTarget::Closure { value, place, cases }, args, &params)
+    }
+    fn call_layers(&mut self, nodes: &[c::Node], id: &str, env: &Env, target: CallTarget, args: Names<String>, params: &[c::Slot]) -> Check<String> {
+        let patches = self.linked.patches.iter()
+            .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == id)
+            .collect::<Vec<_>>();
+        let inouts = params.iter().filter(|slot| slot.mode == c::Mode::Inout)
+            .map(|slot| slot.key.clone()).collect();
+        let call = CallWindow { target, args, inouts };
+        if call.inouts.len() > 1 && patches.iter().any(|patch| !patch.advice.is_adjustment()) {
+            self.emit(id, Op::GuardInout(call.exclusive(), false));
+        }
+        self.woven(nodes, id, env, &patches, Some(&call), None)
+    }
+    fn invoke_closure(&mut self, call: &c::Node, value: &str, place: &str, cases: &Names<String>, args: &Names<String>) -> Check<String> {
+        let id = &call.key;
         let result_kind = Ty::Value(add_layout(&call.ty, &mut self.pool.layouts)?);
         let result = self.temp(result_kind.clone());
         let mut jumps = Vec::new();
         let count = cases.len();
-        for (index, (target, captures_layout)) in cases.into_iter().enumerate() {
+        for (index, (target, captures_layout)) in cases.iter().enumerate() {
             let branch = if index + 1 < count {
                 let flag = self.temp(Ty::Value("bool".into()));
-                self.emit(id, Op::IsCase(flag.clone(), value.clone(), target.clone()));
+                self.emit(id, Op::IsCase(flag.clone(), value.into(), target.clone()));
                 let branch = self.region.steps.len();
                 self.emit(id, Op::Branch(flag.clone(), String::new(), String::new()));
                 Some((branch, flag))
             } else { None };
-            let (decl, actuals) = &self.linked.closures[&target];
+            let (decl, actuals) = &self.linked.closures[target];
             let api = closure_api(self.linked, &self.linked.decls[&key(decl)], actuals)?;
-            let mut window = api.params.iter().zip(&args).map(|(slot, arg)| (slot.key.clone(), arg.clone())).collect::<Names<_>>();
+            let mut window = api.params.iter().enumerate()
+                .map(|(index, slot)| (slot.key.clone(), args[&c::FunctionType::argument(index)].clone())).collect::<Names<_>>();
             if !api.captures.is_empty() {
-                let captures = self.temp(Ty::ReadOnly(captures_layout));
-                self.emit(id, Op::Case(captures.clone(), place.clone(), target.clone()));
+                let captures = self.temp(Ty::ReadOnly(captures_layout.clone()));
+                self.emit(id, Op::Case(captures.clone(), place.into(), target.clone()));
                 for slot in &api.captures {
                     let layout = layout(&slot.ty)?;
                     let field = self.temp(Ty::ReadOnly(layout.clone()));
@@ -1035,7 +1072,7 @@ impl Builder<'_> {
                     window.insert(slot.key.clone(), read);
                 }
             }
-            self.emit(&format!("{id}$callFn:{index}"), Op::Call(result.clone(), target, window));
+            self.emit(&format!("{id}$callFn:{index}"), Op::Call(result.clone(), target.clone(), window));
             if let Some((branch, flag)) = branch {
                 jumps.push(self.region.steps.len());
                 self.emit(id, Op::Jump(String::new()));
@@ -1549,7 +1586,7 @@ impl Builder<'_> {
                     _ => {}
                 }
             }
-            return if matches!(op, c::Op::Apply { .. })
+            return if matches!(op, c::Op::Apply { .. } | c::Op::CallFn)
                 || patches.is_empty()
             {
                 self.base(nodes, id, current_env)
@@ -1564,15 +1601,17 @@ impl Builder<'_> {
         id: &str,
         env: &Env,
         patches: &[&c::Patch],
-        call: Option<(&c::Plan, &Names<String>)>,
+        call: Option<&CallWindow>,
         binding: Option<&str>,
     ) -> Check<String> {
         let Some(index) = patches.iter().position(|patch| !patch.advice.is_adjustment()) else {
             let value =
-                if let Some((plan, window)) = call {
+                if let Some(CallWindow { target: CallTarget::Closure { value, place, cases }, args, .. }) = call {
+                    self.invoke_closure(node(nodes, id)?, value, place, cases, args)?
+                } else if let Some(CallWindow { target: CallTarget::Direct(plan), args: window, .. }) = call {
                     let result = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
                     let dst = self.temp(Ty::Value(result));
-                    let (target, actuals) = self.linked.call_target(&plan)?;
+                    let (target, actuals) = self.linked.call_target(plan)?;
                     if target.body.is_none()
                         && !self.linked.patches.iter().any(|patch| {
                             patch.target.decl == target.id && patch.target.key == "$entry"
@@ -1635,9 +1674,19 @@ impl Builder<'_> {
             .copied()
             .collect::<Vec<_>>();
         let mut scope = Env::new();
-        if let Some((_, window)) = call {
-            for (name, src) in window {
-                scope.insert(name.clone(), (src.clone(), self.slot(src)?));
+        if let Some(call) = call && matches!(patch.advice, c::Advice::Around | c::Advice::Replace) {
+            for param in &patch.api.params {
+                let src = call.args.get(&param.key).ok_or("调用位点缺少形参")?;
+                // 调用位点的 own 形参是通知自己的可写槽，可以移交给 next。
+                let local = match self.slot(src)? {
+                    Ty::Value(ty) if param.mode == c::Mode::Own => {
+                        let place = self.temp(Ty::Inout(ty.clone()));
+                        self.emit(id, Op::Local(place.clone(), src.clone()));
+                        (place, Ty::Inout(ty))
+                    }
+                    kind => (src.clone(), kind),
+                };
+                scope.insert(param.key.clone(), local);
             }
         }
         // 顺序通知在本层入口判定。即使通知体在下层之后执行，也要保留本次入口的值。
@@ -1653,7 +1702,7 @@ impl Builder<'_> {
                     node: id.into(),
                     scope: env.clone(),
                     layers: tail.iter().map(|layer| layer.id.clone()).collect(),
-                    call: call.map(|(plan, window)| (plan.clone(), window.clone())),
+                    call: call.cloned(),
                     binding: binding.map(str::to_owned),
                 });
             }
@@ -2433,8 +2482,14 @@ impl Builder<'_> {
             C::Local { slot } | C::LocalPos { slot } => {
                 let (src, kind) = local(slot)?;
                 if matches!(n.op, C::LocalPos { .. }) {
-                    if matches!(kind, Ty::Value(_)) {
-                        return Err(format!("{} / {id}：值槽 {slot} 没有地址", self.source));
+                    if let Ty::Value(layout) = kind {
+                        // 只在显式借用时为不可变值建立只读位置，普通转发仍直接使用值槽。
+                        if n.access != c::Access::Read {
+                            return Err(format!("{} / {id}：值槽 {slot} 没有可写地址", self.source));
+                        }
+                        let place = self.temp(Ty::ReadOnly(layout));
+                        self.emit(id, Op::ReadOnlyLocal(place.clone(), src));
+                        return Ok(place);
                     }
                     Ok(src)
                 } else if matches!(kind, Ty::Inout(_) | Ty::ReadOnly(_)) {
@@ -2745,23 +2800,7 @@ impl Builder<'_> {
                     self.emit(id, Op::Schedule(called, window, delay));
                     return self.unit(id);
                 }
-                let patches = self
-                    .linked
-                    .patches
-                    .iter()
-                    .filter(|patch| {
-                        key(&patch.target.decl) == self.source && patch.target.key == id
-                    })
-                    .collect::<Vec<_>>();
-                if patches.iter().any(|patch| !patch.advice.is_adjustment()) {
-                    let exclusive = target.api.params.iter()
-                        .filter(|slot| slot.mode == c::Mode::Inout)
-                        .map(|slot| window[&slot.key].clone()).collect::<Vec<_>>();
-                    if exclusive.len() > 1 {
-                        self.emit(id, Op::GuardInout(exclusive, false));
-                    }
-                }
-                self.woven(nodes, id, env, &patches, Some((plan, &window)), None)
+                self.call_layers(nodes, id, env, CallTarget::Direct(plan.clone()), window, &target.api.params)
             }
             C::Emit => {
                 let event = node(nodes, get(0)?)?;
@@ -2811,16 +2850,12 @@ impl Builder<'_> {
                 }
                 if let Some(mut downstream) = self.downstream.pop() {
                     if !window.is_empty() {
-                        let (_, args) = downstream.call.as_mut().ok_or("节点下层没有参数窗口")?;
+                        let args = &mut downstream.call.as_mut().ok_or("节点下层没有参数窗口")?.args;
                         for (key, value) in window {
                             *args.get_mut(&key).ok_or("下层没有替换参数")? = value;
                         }
                     }
-                    let exclusive = if let Some((plan, args)) = &downstream.call {
-                        Some(self.linked.call_target(plan)?.0.api.params.iter()
-                            .filter(|slot| slot.mode == c::Mode::Inout)
-                            .map(|slot| args[&slot.key].clone()).collect::<Vec<_>>())
-                    } else { None };
+                    let exclusive = downstream.call.as_ref().map(CallWindow::exclusive);
                     self.emit(id, match exclusive {
                         Some(slots) if slots.len() > 1 => Op::GuardInout(slots, true),
                         _ => Op::ChargeNext,
@@ -2843,10 +2878,7 @@ impl Builder<'_> {
                         &downstream.node,
                         &downstream.scope,
                         &layers,
-                        downstream
-                            .call
-                            .as_ref()
-                            .map(|(plan, window)| (plan, window)),
+                        downstream.call.as_ref(),
                         downstream.binding.as_deref(),
                     );
                     std::mem::swap(&mut self.source, &mut downstream.source);

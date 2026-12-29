@@ -680,7 +680,7 @@ impl Linked {
         let mut world_writes = Names::new();
         let mut yields = Names::new();
         let mut callbacks = BTreeSet::new();
-        let mut pure_callbacks = BTreeSet::new();
+        let mut callback_limits = Names::<Vec<Effects>>::new();
         let parts = self.effect_parts()?;
         let scopes: BTreeMap<_, _> = parts.iter().map(|part| (part.id.as_str(), PlaceScope::new(part))).collect();
         let hosts = parts.iter().flat_map(|part| part.layers.iter().map(|id| (id.as_str(), part.id.as_str()))).collect();
@@ -758,8 +758,9 @@ impl Linked {
                         }
                         Op::MakeFn { target } | Op::MakeFnInstance { target, .. } => {
                             callbacks.insert(key(target));
-                            if let Ty::Fn(signature) = &node.ty && !signature.permits_external() {
-                                pure_callbacks.insert(key(target));
+                            if let Ty::Fn(signature) = &node.ty {
+                                let limit = Effects { external: Some(signature.permits_external()), ..signature.effects.clone() };
+                                callback_limits.entry(key(target)).or_default().push(limit);
                             }
                         }
                         Op::CallFn => {
@@ -784,7 +785,11 @@ impl Linked {
                                 }));
                             }
                         }
-                        Op::Next { .. } => node.edges.iter().filter(|edge| edge.r#use == Use::Forward).for_each(|edge| lend(Some(edge))),
+                        Op::Next { replace } => {
+                            for (name, edge) in replace.iter().zip(&node.edges) {
+                                if part.params.iter().any(|p| &p.key == name && p.mode == Mode::Inout) { lend(Some(edge)); }
+                            }
+                        }
                         Op::Yield => {
                             fx.suspend = true;
                             yields.entry(id.clone()).or_insert_with(|| node.key.clone());
@@ -915,10 +920,19 @@ impl Linked {
                 }
                 return Err(format!("让出到达不可挂起入口：{id} → 未知间接调用"));
             }
-            if pure_callbacks.contains(id) && fx.external == Some(true) {
-                return Err(format!("普通函数值超出外调效果上限：{id}"));
+            // 写入调用者给出的可写位置不等于写世界。每个取得此函数值的地方都要
+            // 复核自己的效果上限，后装的通知也不能把具名函数变成有世界效果的回调。
+            let mut actual = fx.clone();
+            actual.write &= world_writes[id];
+            for limit in callback_limits.get(id).into_iter().flatten() {
+                if limit.external == Some(false) && actual.external == Some(true) {
+                    return Err(format!("普通函数值超出外调效果上限：{id}"));
+                }
+                if !limit.permits(&actual) {
+                    return Err(format!("函数值超出效果上限：{id}"));
+                }
             }
-            if d.id.derivation().is_some() && d.kind == Kind::Function && !d.effects.permits(fx) {
+            if d.id.derivation().is_some() && d.kind == Kind::Function && !d.effects.permits(&actual) {
                 return Err(format!("派生函数超出效果上限：{id}"));
             }
             if staged && (fx.read || fx.write && world_writes[id] || fx.external == Some(true)) {

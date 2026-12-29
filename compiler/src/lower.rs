@@ -1999,9 +1999,16 @@ impl<'a> Lower<'a> {
             }).collect();
             self.pos = call.pos;
             self.disjoint(&slots, &params.iter().map(|(mode, _)| *mode).collect::<Vec<_>>());
-            let dst = self.slot();
-            self.emit(Instr::CallFn { callee, args: slots, dst });
-            return dst;
+            let mut invoke = |l: &mut Self, slots: &[Slot]| {
+                let dst = l.slot();
+                l.pos = call.pos;
+                l.emit(Instr::CallFn { callee, args: slots.to_vec(), dst });
+                dst
+            };
+            return match self.host_of(call) {
+                Some(host) => self.weave(host, Some(call.id), Some(false), false, slots, None, &mut invoke),
+                None => invoke(self, &slots),
+            };
         }
         match self.target(callee) {
             Some(Target::Variant(owner, variant)) => {

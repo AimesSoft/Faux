@@ -278,6 +278,8 @@ fn evaluate(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
     let n = node(&scope.body.nodes, id)?;
     if let Op::Apply { plan } = &n.op {
         apply(scope, n, plan, &layers, locals)
+    } else if n.op == Op::CallFn {
+        apply_fn(scope, n, &layers, locals)
     } else if let Op::Bind { slot } | Op::Alias { slot } = &n.op {
         binding(scope, n, &slot.key, &layers, locals)
     } else if layers.is_empty() {
@@ -476,6 +478,44 @@ fn apply(scope: Scope<'_>, n: &Node, plan: &Plan, layers: &[&Patch], locals: &mu
     check_inout(&target.api, &window)?;
     if layers.is_empty() { return call(callee, target, window, &n.ty, locals); }
     layered(scope, layers, locals, Some(&window), &|locals, window| call(callee, target, window, &n.ty, locals))
+}
+// 目标和实参只求一次。子句只看到按位置命名的参数，进入实际目标时才绑定其形参和捕获。
+fn apply_fn(scope: Scope<'_>, n: &Node, layers: &[&Patch], locals: &mut Locals) -> Flow<Value> {
+    let Scope { linked, body, .. } = scope;
+    let (callee, args) = n.edges.split_first().ok_or("函数值调用缺目标")?;
+    let Ty::Fn(signature) = &node(&body.nodes, &callee.child)?.ty else { return Err("调用目标不是函数值".into()) };
+    let function = evaluate(scope, &callee.child, locals)?;
+    let illegal = |_| "数据阶段里的函数值不合法".to_owned();
+    let mut id = function["target"].clone();
+    let types = id.as_object_mut().and_then(|id| id.remove("path"));
+    let types: Vec<Ty> = types.map_or(Ok(vec![]), |path| serde_json::from_value(path[0]["types"].clone())).map_err(illegal)?;
+    let id: Id = serde_json::from_value(id).map_err(illegal)?;
+    let target = linked.decls.get(&key(&id)).ok_or("函数值的目标不存在")?;
+    let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
+    let target = written.as_ref().map_or(target, |instance| &instance.decl);
+    let mut captures = Names::new();
+    for (name, value) in function["captures"].as_object().into_iter().flatten() {
+        captures.insert(name.clone(), locals.data(value.clone()));
+    }
+    let api = Interface { params: signature.call_slots(), result: n.ty.clone(), captures: vec![] };
+    let mut window = Names::new();
+    for (param, edge) in api.params.iter().zip(args) {
+        let slot = if matches!(param.mode, Mode::Ref | Mode::Inout) {
+            position(scope, &edge.child, locals)?
+        } else {
+            let value = evaluate(scope, &edge.child, locals)?;
+            locals.data(value)
+        };
+        window.insert(param.key.clone(), slot);
+    }
+    check_inout(&api, &window)?;
+    layered(scope, layers, locals, Some(&window), &|locals, args| {
+        let mut slots = captures.clone();
+        for (actual, param) in target.api.params.iter().zip(&api.params) {
+            slots.insert(actual.key.clone(), args[&param.key].clone());
+        }
+        call(Scope { instance: written.as_deref(), ..scope }, target, slots, &n.ty, locals)
+    })
 }
 /// 绑定节点的第二个子项是余下语句。绑定上的通知在初值算出后即结束。
 fn binding(scope: Scope<'_>, n: &Node, name: &str, layers: &[&Patch], locals: &mut Locals) -> Flow<Value> {
@@ -704,25 +744,6 @@ fn evaluate_node(scope: Scope<'_>, n: &Node, locals: &mut Locals) -> Flow<Value>
             let names = linked.decls.get(&key(target)).map(|decl| &decl.api.captures).ok_or("函数值的目标不存在")?;
             let captures: serde_json::Map<_, _> = names.iter().map(|slot| slot.key.clone()).zip(captured.iter().cloned()).collect();
             Ok(json!({"target":target.function_target(types),"captures":captures}))
-        }
-        (Op::CallFn, [function, args @ ..]) => {
-            let illegal = |_| "数据阶段里的函数值不合法".to_owned();
-            let mut id = function["target"].clone();
-            let types = id.as_object_mut().and_then(|id| id.remove("path"));
-            let types: Vec<Ty> = types.map_or(Ok(vec![]), |path| serde_json::from_value(path[0]["types"].clone())).map_err(illegal)?;
-            let id: Id = serde_json::from_value(id).map_err(illegal)?;
-            let target = linked.decls.get(&key(&id)).ok_or("函数值的目标不存在")?;
-            let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
-            let target = written.as_ref().map_or(target, |instance| &instance.decl);
-            let mut captures = Names::new();
-            for (name, value) in function["captures"].as_object().into_iter().flatten() {
-                let slot = locals.data(value.clone());
-                captures.insert(name.clone(), slot);
-            }
-            for (param, value) in target.api.params.iter().zip(args) {
-                captures.insert(param.key.clone(), locals.data(value.clone()));
-            }
-            call(Scope { instance: written.as_deref(), ..scope }, target, captures, &n.ty, locals)
         }
         (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
         (Op::Binary { name }, [left, right]) => Ok(binary(name, &node(&body.nodes, child(0)?)?.ty, &n.ty, left, right)?),

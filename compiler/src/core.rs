@@ -139,6 +139,15 @@ pub struct FunctionType {
 }
 
 impl FunctionType {
+    /// 函数值没有形参名。调用位点按位置命名，实际目标的形参名只在分派时可见。
+    pub fn argument(index: usize) -> String { format!("arg{index}") }
+
+    pub fn call_slots(&self) -> Vec<Slot> {
+        self.params.iter().enumerate().map(|(index, param)| Slot {
+            key: Self::argument(index), ty: param.ty.clone(), mode: param.mode.clone(), default_root: None,
+        }).collect()
+    }
+
     /// 格式 1 的函数类型只有普通和 sim 两种效果上限。省略外调位时沿用该上限。
     pub fn permits_external(&self) -> bool {
         self.effects.external.unwrap_or(self.effects.read && self.effects.write)

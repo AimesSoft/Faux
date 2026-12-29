@@ -1202,7 +1202,7 @@ impl Tree<'_> {
                 self.nodes[child].key = label.clone();
                 self.nodes[child].named = true;
                 ctx.keys.borrow_mut().insert((self.file, inner.id, false), (label.clone(), self.clause.clone()));
-                if matches!(self.nodes[child].op, Op::Apply { .. }) {
+                if matches!(self.nodes[child].op, Op::Apply { .. } | Op::CallFn) {
                     let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
                     self.nodes[outer].key = format!("{label}$expr");
                     self.nodes[outer].named = true;
@@ -1645,7 +1645,7 @@ impl Tree<'_> {
 
     fn binding_init(&mut self, value: &ast::Expr, alias: bool) -> Result<usize, String> {
         let child = self.expr(value, alias)?;
-        if !matches!(self.nodes[child].op, Op::Apply { .. }) {
+        if !matches!(self.nodes[child].op, Op::Apply { .. } | Op::CallFn) {
             return Ok(child);
         }
         let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
@@ -2512,15 +2512,13 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         } else {
             interface(ctx.ty(&binding.result))
         };
-        if let Some(node) = binding.node
-            && !binding.whole
-            && let Some(plan) = checked.calls.get(&(host.file, node))
-        {
-            for (param, slot) in plan.names.iter().zip(&plan.slots) {
+        if let Some(node) = binding.node && binding.call {
+            let names = checked.calls.get(&(host.file, node)).map(|plan| &plan.names);
+            for (index, (ty, passing)) in binding.params.iter().enumerate() {
                 api.params.push(Slot {
-                    key: param.clone(),
-                    ty: ctx.ty(&slot.ty),
-                    mode: mode(slot.mode),
+                    key: names.map_or_else(|| FunctionType::argument(index), |names| names[index].clone()),
+                    ty: ctx.ty(ty),
+                    mode: mode(*passing),
                     default_root: None,
                 });
             }

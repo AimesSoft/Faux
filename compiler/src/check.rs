@@ -64,6 +64,8 @@ pub struct Binding {
     pub node: Option<NodeId>,
     /// 包住的是整个表达式（`next()` 重新求值它），而不是参数求好之后的那一步。
     pub whole: bool,
+    /// 声明调用和函数值调用都在求完实参后进入这一层。
+    pub call: bool,
     /// 节点处可见的宿主变量，内层的在后。
     pub captures: Vec<(Name, LocalId)>,
     /// 节点收到的各个参数和它交出的类型。
@@ -284,6 +286,7 @@ enum Item {
 struct Interface {
     node: Option<NodeId>,
     whole: bool,
+    call: bool,
     params: Vec<(Ty, Mode)>,
     result: Ty,
     /// 节点处可见的宿主变量，内层的在后。
@@ -2518,6 +2521,7 @@ impl<'a> Checker<'a> {
             target,
             node: interface.node,
             whole: interface.whole,
+            call: interface.call,
             captures: interface.slots.clone(),
             params: interface.params.clone(),
             result: interface.result.clone(),
@@ -2576,6 +2580,7 @@ impl<'a> Checker<'a> {
         let base = Interface {
             node: None,
             whole: false,
+            call: false,
             params: vec![],
             result: Ty::Unit,
             slots: vec![],
@@ -2789,9 +2794,15 @@ impl<'a> Checker<'a> {
         };
 
         // 节点收到什么：一次调用（不是取整个表达式时）收到被调函数的各个参数；其余什么也不收。
-        let params = match self.calls.get(&(host, expr.id)) {
-            Some(plan) if !whole => plan.slots.iter().map(|slot| (self.resolve(&slot.ty), slot.mode)).collect(),
-            _ => vec![],
+        let call = if whole {
+            None
+        } else if let Some(plan) = self.calls.get(&(host, expr.id)) {
+            Some(plan.slots.iter().map(|slot| (self.resolve(&slot.ty), slot.mode)).collect())
+        } else if let ExprKind::Call { callee, .. } = &expr.kind
+            && let Some(Ty::Function { params, .. }) = self.types.get(&(host, callee.id)).map(|ty| self.resolve(ty)) {
+            Some(params.into_iter().map(|(mode, ty)| (ty, mode)).collect())
+        } else {
+            None
         };
         let matched = match &expr.kind {
             ExprKind::Match { scrutinee, arms } => self.types.get(&(host, scrutinee.id)).map(|ty| {
@@ -2800,14 +2811,15 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         // 补丁交回的是一个值。节点原本是个被写入或被取位置的东西时，值顶替不了它。
-        if self.placed.contains(&(host, expr.id)) && params.is_empty() {
+        if self.placed.contains(&(host, expr.id)) && call.is_none() {
             self.error(pos, "选中的是一个位置，目前只能给产生值的节点打补丁");
             return None;
         }
         Some(Interface {
             node: Some(expr.id),
             whole,
-            params,
+            call: call.is_some(),
+            params: call.unwrap_or_default(),
             result: self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)),
             slots: res.visible.get(&(host, at)).cloned().unwrap_or_default(),
             matched,

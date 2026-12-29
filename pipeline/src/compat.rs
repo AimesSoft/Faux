@@ -297,7 +297,11 @@ fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) ->
         Ty::Prim { name: "unit".into() }
     } else { node.ty.clone() };
     let mut params = vec![];
-    if let Op::Apply { plan } = &node.op
+    if let Op::CallFn = &node.op {
+        let callee = &node.edges.first()?.child;
+        let Ty::Fn(signature) = &decl.nodes().find(|child| child.key == *callee)?.ty else { return None };
+        params = signature.call_slots();
+    } else if let Op::Apply { plan } = &node.op
         && let Some(arguments) = decl.nodes().find(|child| child.key == node.edges[0].child)
         && let Ty::Args { slots } = &arguments.ty {
         let target = match &plan.target {

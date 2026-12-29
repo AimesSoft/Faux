@@ -248,7 +248,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 DeclKind::Patch(patch) => {
                     let Some(binding) = checked.bindings.iter().find(|binding| binding.patch == sym()) else { continue };
                     let host = res.symbols[binding.target.0].file;
-                    let key = if let Some(node) = binding.node && !binding.whole && checked.calls.contains_key(&(host, node)) {
+                    let key = if let Some(node) = binding.node && binding.call {
                         analysis.wrapped_calls.insert((host, node));
                         Key::Call(host, node)
                     } else if let Some(lambda) = binding.node.and_then(|node| res.lambda_sites.get(&(host, node))) {
@@ -342,7 +342,17 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
     for &(file, node) in &analysis.wrapped_calls {
         if analysis.queued.contains(&(file, node)) { continue; }
-        let plan = &checked.calls[&(file, node)];
+        let Some(plan) = checked.calls.get(&(file, node)) else {
+            // 函数值的实际目标由分派决定。把可能的写归给本次调用的参数，
+            // 才能沿每次 next 的新实参追到它实际借用的位置。
+            let ExprKind::Call { callee, .. } = &analysis.expressions[&(file, node)].kind else { unreachable!() };
+            let Ty::Function { params, .. } = &checked.types[&(file, callee.id)] else { unreachable!() };
+            let direct = &mut graph.entry(Key::Call(file, node)).or_default().direct;
+            for (index, (mode, _)) in params.iter().enumerate() {
+                if *mode == Mode::Inout { direct.writes.insert(Parameter::Call(file, node, index)); }
+            }
+            continue;
+        };
         for target in analysis.call_targets(plan) {
             let (owner, DeclKind::Routine(routine)) = analysis.declaration(target) else { unreachable!() };
             let args = routine.params.iter().enumerate().map(|(index, param)| {
@@ -532,22 +542,19 @@ impl<'src> Analysis<'src> {
         }
     }
 
-    fn call_expr(&self, binding: &Binding) -> Option<(usize, &'src Expr, &'src CallPlan)> {
+    fn call_expr(&self, binding: &Binding) -> Option<(usize, NodeId)> {
         let file = self.res.symbols[binding.target.0].file;
-        let id = binding.node?;
-        if binding.whole { return None; }
-        let plan = self.checked.calls.get(&(file, id))?;
-        Some((file, self.expressions[&(file, id)], plan))
+        binding.call.then_some((file, binding.node?))
     }
 
     fn bind_patch(&mut self, binding: &Binding) {
         let (file, DeclKind::Patch(patch)) = self.declaration(binding.patch) else { unreachable!() };
         for advice in &patch.advice {
             let (Advice::Around { params, .. } | Advice::Replace { params, .. }) = advice else { continue };
-            if let Some((host_file, call, plan)) = self.call_expr(binding) {
-                for (index, (param, slot)) in params.iter().zip(&plan.slots).enumerate() {
-                    if matches!(slot.mode, Mode::Ref | Mode::Inout) {
-                        let origin = Alias::Parameter(Parameter::Call(host_file, call.id, index));
+            if let Some((host_file, call)) = self.call_expr(binding) {
+                for (index, (param, (_, mode))) in params.iter().zip(&binding.params).enumerate() {
+                    if matches!(mode, Mode::Ref | Mode::Inout) {
+                        let origin = Alias::Parameter(Parameter::Call(host_file, call, index));
                         self.aliases.insert(self.binder(file, param), origin);
                     }
                 }
@@ -616,18 +623,25 @@ impl<'src> Analysis<'src> {
                     part.direct.world.writes_world |= *sim;
                     part.direct.world.external |= *sim;
                     if *sim && let Some(roots) = accesses { roots.record(None); }
-                    for (arg, (mode, _)) in args.iter().zip(params) {
-                        if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
-                            part.direct.write(location);
+                    if self.wrapped_calls.contains(&key) {
+                        let positions = args.iter().enumerate().filter_map(|(index, arg)| {
+                            self.place(file, &arg.value).map(|place| (Parameter::Call(file, expr.id, index), place))
+                        }).collect();
+                        part.edges.push(Edge { key: Key::Call(file, expr.id), args: Some(positions) });
+                    } else {
+                        for (arg, (mode, _)) in args.iter().zip(params) {
+                            if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
+                                part.direct.write(location);
+                            }
                         }
                     }
                 } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {
                     if !args.is_empty() && let Some(binding) = binding {
-                        if let Some((host, call, _)) = self.call_expr(binding) {
+                        if let Some((host, call)) = self.call_expr(binding) {
                             let positions = args.iter().enumerate().filter_map(|(index, arg)| {
-                                self.place(file, &arg.value).map(|place| (Parameter::Call(host, call.id, index), place))
+                                self.place(file, &arg.value).map(|place| (Parameter::Call(host, call, index), place))
                             }).collect();
-                            part.edges.push(Edge { key: Key::Call(host, call.id), args: Some(positions) });
+                            part.edges.push(Edge { key: Key::Call(host, call), args: Some(positions) });
                         } else if binding.node.is_none() {
                             let (owner, DeclKind::Routine(routine)) = self.declaration(binding.target) else { return };
                             let positions = routine.params.iter().zip(args).filter_map(|(param, arg)| {
