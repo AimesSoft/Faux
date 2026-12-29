@@ -20,6 +20,17 @@ pub(crate) struct RootTemplate {
     pub declaration: Id,
     pub argument: Ty,
     pub result: Ty,
+    pub projections: Vec<RootProjection>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RootProjection {
+    pub iface: Id,
+    pub receiver: Ty,
+    pub item: String,
+    pub implementation: Id,
+    pub requires_no_exact: bool,
 }
 
 pub struct Linked {
@@ -48,21 +59,25 @@ pub(crate) fn has_variables(ty: &Ty) -> bool {
 }
 impl Linked {
     pub(crate) fn project(&self, ty: &mut Ty) -> Check<()> {
+        self.project_with(ty, &mut |_, _, _| {})
+    }
+    fn project_with(&self, ty: &mut Ty, selected: &mut impl FnMut(usize, &Ty, &str)) -> Check<()> {
         match ty {
-            Ty::App { head, arg } => { self.project(head)?; self.project(arg)?; }
-            Ty::Args { slots } => for slot in slots { self.project(&mut slot.ty)?; },
+            Ty::App { head, arg } => { self.project_with(head, selected)?; self.project_with(arg, selected)?; }
+            Ty::Args { slots } => for slot in slots { self.project_with(&mut slot.ty, selected)?; },
             Ty::Fn(function) => {
-                for param in &mut function.params { self.project(&mut param.ty)?; }
-                self.project(&mut function.result)?;
+                for param in &mut function.params { self.project_with(&mut param.ty, selected)?; }
+                self.project_with(&mut function.result, selected)?;
             }
             Ty::Assoc { of, iface, name } => {
-                self.project(of)?;
+                self.project_with(of, selected)?;
                 if has_variables(of) { return Ok(()); }
-                let (rule, bindings) = self.implementation(iface, of)?;
-                let item = rule.1.assoc.get(name)
+                let (index, bindings) = self.implementation(iface, of)?;
+                let item = self.rules[index].1.assoc.get(name)
                     .ok_or_else(|| format!("接口 `{}` 缺少关联类型 `{name}` 的实现", key(iface)))?;
+                selected(index, of, name);
                 *ty = faux::instances::instantiate(item, &bindings);
-                self.project(ty)?;
+                self.project_with(ty, selected)?;
             }
             _ => (),
         }
@@ -79,9 +94,9 @@ impl Linked {
         Ok(api)
     }
 
-    fn implementation(&self, iface: &Id, ty: &Ty) -> Check<(&faux::instances::Rule, faux::instances::Bindings)> {
-        let mut matches = self.rules.iter().filter(|rule| &rule.1.iface == iface)
-            .filter_map(|rule| Some((rule, faux::instances::matches(rule, ty, &[], &self.rules)?)));
+    fn implementation(&self, iface: &Id, ty: &Ty) -> Check<(usize, faux::instances::Bindings)> {
+        let mut matches = self.rules.iter().enumerate().filter(|(_, rule)| &rule.1.iface == iface)
+            .filter_map(|(index, rule)| Some((index, faux::instances::matches(rule, ty, &[], &self.rules)?)));
         let selected = matches.next().ok_or_else(|| format!("接口 `{}` 缺少目标类型的实现", key(iface)))?;
         if matches.next().is_some() { return Err(format!("接口 `{}` 的目标类型实现不唯一", key(iface))); }
         Ok(selected)
@@ -91,7 +106,8 @@ impl Linked {
         let (id, types) = match &plan.target {
             PlanTarget::Decl(id) => (id, plan.types.clone()),
             PlanTarget::Method { method } => {
-                let (rule, bindings) = self.implementation(&method.iface, &method.self_type)?;
+                let (index, bindings) = self.implementation(&method.iface, &method.self_type)?;
+                let rule = &self.rules[index];
                 let id = rule.1.methods.get(&method.name).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?;
                 (id, rule.0.iter().map(|param| bindings[param.name()].clone()).collect())
             }
@@ -320,6 +336,7 @@ pub fn link_modules(
         }
     }
     let mut rules = vec![];
+    let mut rule_ids = vec![];
     for decl in decls.values() {
         let Some(implementation) = &decl.implementation else { continue; };
         let interface_id = key(&implementation.iface);
@@ -328,6 +345,7 @@ pub fn link_modules(
         let rule = (decl.generics.clone(), implementation.clone());
         faux::instances::validate(&rule).map_err(|error| format!("{}：{error}", decl.id.pkg))?;
         rules.push(rule);
+        rule_ids.push(decl.id.clone());
         let assoc = interface.assoc.as_ref().unwrap();
         if assoc.len() != implementation.assoc.len()
             || !assoc.iter().all(|name| implementation.assoc.contains_key(name)) || interface.members.len() != implementation.methods.len()
@@ -509,11 +527,22 @@ pub fn link_modules(
         let param = root.generics.remove(0);
         let bindings = Names::from([(param.name().into(), argument.clone())]);
         crate::lower::instantiate(&mut root.api.result, &bindings);
-        linked.project(&mut root.api.result)?;
+        // 记录每一级关联类型的实际实现。后续新增特化会同时改变布局和受影响的使用者。
+        let mut projections = vec![];
+        linked.project_with(&mut root.api.result, &mut |index, receiver, item| {
+            let (params, rule) = &linked.rules[index];
+            projections.push(RootProjection {
+                iface: rule.iface.clone(),
+                receiver: receiver.clone(),
+                item: item.into(),
+                implementation: rule_ids[index].clone(),
+                requires_no_exact: !params.is_empty(),
+            });
+        })?;
         root.id = declaration.specialized(&argument);
         let name = key(&root.id);
         linked.root_templates.insert(name.clone(), RootTemplate {
-            declaration, argument, result: root.api.result.clone(),
+            declaration, argument, result: root.api.result.clone(), projections,
         });
         linked.decls.insert(name, root);
     }

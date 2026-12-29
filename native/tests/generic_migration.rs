@@ -118,6 +118,88 @@ fn charge(n:i32)->i32 { total<Slot>+=n; total<Slot> }
 }
 
 #[test]
+fn an_exact_rule_reselects_the_state_type_and_invalidates_its_generic_users() {
+    let host = r#"module labels : sim
+interface Key { type Out }
+impl<T> Key for T as General { type Out=i32 }
+struct Slot {}
+var table<T:Key>:Map<i32,T.Out> = Map()
+fn size<T:Key>(s:T)->i32 { table<T>.len() }
+fn sample()->i32 { size(Slot{}) }
+"#;
+    let addon = r#"module exact : sim
+use labels.*
+impl Key for Slot as Local { type Out=bool }
+fn seed() { table<Slot>[0]=true }
+"#;
+    let root = "labels::table<labels.Slot>";
+    let base = reopen(Release::compile(&faux::library::complete(vec![source(host)])).unwrap());
+    let changed = reopen(base.edit(&json!([{"add":addon}])).unwrap());
+    for (before, after, choice, generic) in [
+        (&base, &changed, "exact::Local", false),
+        (&changed, &base, "labels::General", true),
+    ] {
+        let table = after.inspect("labels::table").unwrap();
+        let selected = &table["stateRoots"][0];
+        assert_eq!(selected["name"], root);
+        assert_eq!(selected["projections"][0]["requiresNoExact"], generic);
+        assert_eq!(selected["projections"][0]["item"], "Out");
+        for name in [choice, "labels::Key", "labels::Slot"] {
+            assert_eq!(after.inspect(name).unwrap()["stateRoots"][0], *selected);
+        }
+        let affected = before.impact(after)["affected"].as_array().unwrap().clone();
+        for name in ["labels::table", "labels::size", "labels::sample"] {
+            assert!(affected.contains(&json!(name)), "{name} in {affected:?}");
+        }
+        let trace = before.revision_diff(after).unwrap().paths("labels::sample");
+        assert!(
+            trace.contains(&vec![
+                "labels::sample".to_owned(),
+                "labels::size".to_owned(),
+                "labels::table".to_owned(),
+                "exact::Local".to_owned(),
+            ]),
+            "{trace:?}"
+        );
+    }
+    let dir = std::env::temp_dir().join(format!("faux-assoc-change-{}", std::process::id()));
+    let fresh =
+        Executable::build_program(changed.clone(), Default::default(), &dir, Profile::Jit).unwrap();
+    let mut oracle = Instance::new(fresh).unwrap();
+    oracle.invoke("exact::seed", &[]).unwrap();
+    assert_eq!(oracle.invoke("labels::sample", &[]).unwrap(), 1);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        assert_eq!(live.invoke("labels::sample", &[]).unwrap(), 0);
+        let plan = live.prepare(changed.clone(), Migration::default()).unwrap();
+        blocked(live.adopt(plan), root, "map<bool>");
+        assert_eq!(live.generation(), 0);
+        let reset = Migration::default().initialize(root);
+        live.adopt(live.prepare(changed.clone(), reset.clone()).unwrap())
+            .unwrap();
+        let report = live.executable().report();
+        let path = &report.revision_paths["labels::size"];
+        assert_eq!(path[0], ["labels::size", "labels::table", "exact::Local"]);
+        let frames = live.executable().frames("labels::sample").unwrap();
+        let trace = &frames["invalidation"]["paths"]["labels::size"][0];
+        assert_eq!(trace["revision"], "exact::Local");
+        assert_eq!(trace["links"][2]["sites"][0]["kind"], "stateType");
+        assert_eq!(trace["links"][2]["sites"][0]["key"], root);
+        live.invoke("exact::seed", &[]).unwrap();
+        assert_eq!(live.invoke("labels::sample", &[]).unwrap(), 1);
+        assert_eq!(live.snapshot().resources, oracle.snapshot().resources);
+        let plan = live.prepare(base.clone(), Migration::default()).unwrap();
+        blocked(live.adopt(plan), root, "map<i32>");
+        live.adopt(live.prepare(base.clone(), reset).unwrap())
+            .unwrap();
+        assert_eq!(live.invoke("labels::sample", &[]).unwrap(), 0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn replacing_an_argument_requires_a_mapping_only_for_its_concrete_roots() {
     let base = reopen(Release::compile(&[source(STORAGE), source(ENTRY), source(STABLE)]).unwrap());
     let change = base

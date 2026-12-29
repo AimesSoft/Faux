@@ -5,36 +5,51 @@ mod diff;
 mod registry;
 pub use diff::RevisionDiff;
 
+fn named(ty: &Ty, output: &mut BTreeSet<String>) {
+    match ty {
+        Ty::Named { id } => {
+            output.insert(key(id));
+        }
+        Ty::App { head, arg } => {
+            named(head, output);
+            named(arg, output);
+        }
+        Ty::Args { slots } => {
+            for slot in slots {
+                named(&slot.ty, output)
+            }
+        }
+        Ty::Fn(f) => {
+            for p in &f.params {
+                named(&p.ty, output)
+            }
+            named(&f.result, output);
+        }
+        Ty::Assoc { of, iface, .. } => {
+            output.insert(key(iface));
+            named(of, output);
+        }
+        _ => (),
+    }
+}
+
+impl crate::link::RootTemplate {
+    fn references(&self) -> BTreeSet<String> {
+        let mut result = BTreeSet::new();
+        named(&self.argument, &mut result);
+        named(&self.result, &mut result);
+        for choice in &self.projections {
+            result.insert(key(&choice.iface));
+            result.insert(key(&choice.implementation));
+            named(&choice.receiver, &mut result);
+        }
+        result
+    }
+}
+
 pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     let mut output = BTreeSet::new();
     let mut unknown = None;
-    fn named(ty: &Ty, output: &mut BTreeSet<String>) {
-        match ty {
-            Ty::Named { id } => {
-                output.insert(key(id));
-            }
-            Ty::App { head, arg } => {
-                named(head, output);
-                named(arg, output);
-            }
-            Ty::Args { slots } => {
-                for slot in slots {
-                    named(&slot.ty, output)
-                }
-            }
-            Ty::Fn(f) => {
-                for p in &f.params {
-                    named(&p.ty, output)
-                }
-                named(&f.result, output);
-            }
-            Ty::Assoc { of, iface, .. } => {
-                output.insert(key(iface));
-                named(of, output);
-            }
-            _ => (),
-        }
-    }
     named(&node.ty, &mut output);
     match &node.op {
         Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } => match &plan.target {
@@ -251,6 +266,14 @@ impl Release {
                     .insert(key(&choice.site.decl));
             }
         }
+        // 同一模板可能有多份状态，每份分别指向实际选中的关联类型实现。
+        for (root, template) in self.root_templates.iter() {
+            let owner = key(&template.declaration);
+            for target in template.references() {
+                at(&owner, &target, "stateType", root, None);
+                users.entry(target).or_default().insert(owner.clone());
+            }
+        }
         for (name, field) in self.fields() {
             let nodes = self.member_nodes(&field);
             for node in &nodes {
@@ -408,6 +431,13 @@ impl Release {
                     || &choice.method == id
             })
             .collect::<Vec<_>>();
+        let roots = self.root_templates.iter()
+            .filter(|(_, t)| &t.declaration == id || t.references().contains(name))
+            .map(|(root, t)| json!({
+                "name":root,"declaration":key(&t.declaration),"argument":t.argument,
+                "result":t.result,"projections":t.projections
+            }))
+            .collect::<Vec<_>>();
         let mut layers = Vec::new();
         for patch_id in &self.order {
             let patch = self.patches().find(|p| &p.id == patch_id).unwrap();
@@ -443,7 +473,8 @@ impl Release {
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.inspect_condition(file,id)?,"order":order,"active":active,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
-            "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
+            "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,
+            "stateRoots":roots,"unknown":unknown}),
         )
     }
 
