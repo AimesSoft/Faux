@@ -176,6 +176,9 @@ impl Release {
                     match self.edit(&batch) {
                         Ok(next) => {
                             item["valid"] = json!(true);
+                            if let Some(patch) = next.patches().find(|p| &p.id == id) {
+                                item["captures"] = json!(patch.api.captures);
+                            }
                             let selected = Anchor {
                                 decl: anchor.decl.clone(),
                                 key: proposed,
@@ -193,10 +196,14 @@ impl Release {
                     candidates.push(item);
                 }
             }
+            let captures = self
+                .patches()
+                .find(|p| &p.id == id)
+                .map(|p| &p.api.captures);
             selectors.push(
                 json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
                 "target":key(&anchor.decl),"targetOrigin":self.origins[&key(&anchor.decl)],
-                "key":anchor.key,"node":old,"candidates":candidates}),
+                "key":anchor.key,"node":old,"captures":captures,"candidates":candidates}),
             );
         }
         Ok(selectors)

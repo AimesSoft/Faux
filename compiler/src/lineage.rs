@@ -24,7 +24,7 @@ pub struct Revision {
 
 #[path = "lineage_bindings.rs"]
 mod bindings;
-pub use bindings::visible_slots;
+pub use bindings::{visible_patch_slots, visible_slots};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingId {
@@ -242,6 +242,30 @@ fn renumber(artifact: &mut Artifact, prior: &Artifact, history: &[Revision], ste
 #[path = "lineage_diff.rs"]
 mod diff;
 
+/// case 的负载在进入通知前由模式绑定。编号会随文件里的其他声明移动，
+/// 自动对应要求标签、嵌套位置、字面模式和作者写的名字均相同。
+fn case_payload<'a>(old: &'a Patch, new: &'a Patch) -> Option<Vec<(&'a str, &'a str)>> {
+    use crate::core::{Advice, Pattern};
+    fn visit<'a>(a: &'a Pattern, b: &'a Pattern, slots: &mut Vec<(&'a str, &'a str)>) -> bool {
+        match (a, b) {
+            (Pattern::Bind { slot: a }, Pattern::Bind { slot: b }) if name_of_slot(a) == name_of_slot(b) => {
+                slots.push((a, b));
+                true
+            }
+            (Pattern::Tag { name: a, .. }, Pattern::Tag { name: b, .. }) if a != b => false,
+            (Pattern::Tag { payload: a, .. }, Pattern::Tag { payload: b, .. })
+            | (Pattern::Tuple { items: a }, Pattern::Tuple { items: b }) =>
+                a.len() == b.len() && a.iter().zip(b).all(|(left, right)| visit(left, right, slots)),
+            _ => a == b,
+        }
+    }
+    let (Advice::ExtraCase { pattern: a }, Advice::ExtraCase { pattern: b }) = (&old.advice, &new.advice) else {
+        return None;
+    };
+    let mut slots = vec![];
+    visit(a, b, &mut slots).then_some(slots)
+}
+
 fn map_clauses(old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], step: &mut Revision) -> Result<(), String> {
     for before in &old.patches {
         let explicit = manual.iter().filter(|entry| entry.from.decl == before.id)
@@ -255,7 +279,8 @@ fn map_clauses(old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], step: &m
         for after in &new.patches {
             let same = if !explicit.is_empty() {
                 explicit.contains(&after.id)
-            } else if before.id == after.id && before.target == after.target && before.advice == after.advice {
+            } else if before.id == after.id && before.target == after.target && before.linear == after.linear
+                && (before.advice == after.advice || case_payload(before, after).is_some()) {
                 match (&before.body, &after.body) {
                     (Some(a), Some(b)) => diff::same_tree((old, &before.id, &a.nodes, &a.root), (new, &after.id, &b.nodes, &b.root))?
                         && match (&before.when, &after.when) {
@@ -283,6 +308,16 @@ fn map_clauses(old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], step: &m
             .then(|| BindingId { owner: patch.id.clone(), slot: "$result".into() });
         if let Some(from) = result(before) {
             step.bindings.push(Move { from, to: candidates.iter().filter_map(|patch| result(patch)).collect() });
+        }
+        if let Some(slots) = case_payload(before, before) {
+            for (slot, _) in slots {
+                let from = BindingId { owner: before.id.clone(), slot: slot.to_owned() };
+                let to = candidates.iter().filter_map(|after| {
+                    let (_, slot) = case_payload(before, after)?.into_iter().find(|(key, _)| *key == slot)?;
+                    Some(BindingId { owner: after.id.clone(), slot: slot.to_owned() })
+                }).collect();
+                step.bindings.push(Move { from, to });
+            }
         }
         let mut matched = next.and_then(|patch| patch.body.as_ref().map(|later| (patch, later)))
             .map(|(patch, later)| diff::compare((old, &before.id, &body.nodes, &body.root),
@@ -327,6 +362,26 @@ fn unchanged_nodes<'a>(old: &'a Decl, new: &'a Decl, before_artifact: &'a Artifa
 
 pub fn revision(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> Result<Revision, String> {
     if old.pkg != new.pkg || old.base == new.base { return Err("身份账需要同一模块的两个不同版本".into()); }
+    correspondence(old, new, manual)
+}
+
+/// 修订已绑定的锚点时，只确认该位置本身。其捕获的局部仍须能由两份类型图
+/// 唯一对应。不能按 host 后的名字在新作用域里另找一个同名槽。
+pub fn same_captures(old: &Artifact, new: &Artifact, anchor: &Anchor, before: &[Slot], after: &[Slot]) -> bool {
+    if before == after { return true; }
+    if before.len() != after.len() || old.pkg != new.pkg { return false; }
+    let chosen = Move { from: anchor.clone(), to: vec![anchor.clone()] };
+    let Ok(step) = correspondence(old, new, vec![chosen]) else { return false };
+    before.iter().zip(after).all(|(a, b)| {
+        if a.ty != b.ty || a.mode != b.mode { return false; }
+        if a.key == b.key { return true; }
+        let binding = |slot: &Slot| BindingId { owner: anchor.decl.clone(), slot: slot.key.clone() };
+        let from = binding(a);
+        step.bindings.iter().any(|m| m.from == from && m.to == [binding(b)])
+    })
+}
+
+fn correspondence(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> Result<Revision, String> {
     let mut step = Revision { prior: old.base.clone(), later: new.base.clone(), declarations: vec![], anchors: vec![], fields: vec![], bindings: vec![] };
     let mut aliases = BTreeMap::<Id, Vec<&Decl>>::new();
     for after in &new.decls {

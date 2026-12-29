@@ -235,12 +235,22 @@ fn api_issues(old: &Interface, new: &Interface) -> Vec<String> {
 
 fn capture_issues(hosts: &[Publication], decl: Scope<'_>, anchor: &str, required: &[Slot]) -> Vec<String> {
     if required.is_empty() { return vec![]; }
-    let mut visible = lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id));
-    if let Some(parent) = hosts.iter().flat_map(|host| &host.artifact.patches)
-        .find(|patch| &patch.id == decl.id)
-        && matches!(parent.advice, Advice::Map | Advice::After) {
-        visible.push(Slot { key: "$result".into(), ty: parent.api.result.clone(), mode: Mode::Ref, default_root: None });
-    }
+    let visible = if let Some(parent) = hosts.iter().flat_map(|host| &host.artifact.patches)
+        .find(|patch| &patch.id == decl.id) {
+        let subject = find_scope(hosts, &parent.target.decl).and_then(|scope| {
+            let selection = scope.nodes().find(|node| node.key == parent.target.key)?;
+            let value = &selection.edges.first()?.child;
+            scope.nodes().find(|node| node.key == *value).map(|node| &node.ty)
+        });
+        lineage::visible_patch_slots(parent, anchor, subject, |id, name| {
+            let added = hosts.iter().flat_map(|host| &host.artifact.extensions)
+                .filter(|extension| &extension.target == id).flat_map(|extension| &extension.members);
+            find_decl(hosts, id).into_iter().flat_map(|decl| &decl.members)
+                .chain(added).find(|member| member.name == name).map(|member| &member.ty)
+        })
+    } else {
+        lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id))
+    };
     required.iter().filter_map(|slot| match visible.iter().find(|current| current.key == slot.key) {
         None => Some(format!("捕获 `{}` 在此锚点不可见", slot.key)),
         Some(current) if current.ty != slot.ty => Some(format!("捕获 `{}` 的类型改变", slot.key)),

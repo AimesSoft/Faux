@@ -522,6 +522,19 @@ impl Release {
                 .find(|(other, _)| *other == id)
                 .ok_or_else(|| format!("子句丢失：{}", key(id)))?;
             let expected = targets.get(id).unwrap_or(&old.key);
+            let same_captures = || {
+                let Some(before) = self.patches().find(|p| &p.id == id) else { return false };
+                let Some(after) = next.patches().find(|p| &p.id == id) else { return false };
+                if before.api.captures.is_empty() || before.api.captures == after.api.captures {
+                    return true;
+                }
+                let pkg = &old.decl.pkg;
+                let Some(left) = self.definitions_by_module().find(|m| &m.pkg == pkg) else { return false };
+                let Some(right) = next.definitions_by_module().find(|m| &m.pkg == pkg) else { return false };
+                // 只修订通知体时允许作者主动改变捕获。修改了宿主时，须复核局部对应。
+                self.nodes(&old.decl) == next.nodes(&now.decl)
+                    || faux::lineage::same_captures(left, right, old, &before.api.captures, &after.api.captures)
+            };
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
                 if self.parameter(old) != next.parameter(now) {
@@ -559,6 +572,9 @@ impl Release {
                     key(&now.decl),
                     now.key
                 ));
+            }
+            if old.key != "$entry" && !targets.contains_key(id) && !same_captures() {
+                return Err(format!("{} 的捕获对应未确认：{} @ {}", key(id), key(&old.decl), old.key));
             }
         }
         Ok(())
