@@ -134,11 +134,15 @@ fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
 
 impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
     pub fn bind(&self, loaded: Arc<Loaded>) -> Option<ExternHandler> {
-        if !loaded.linked.decls.contains_key("std.tasks::start_child") {
+        let methods = crate::program::task_methods(&loaded);
+        if methods.is_empty() {
             return None;
         }
         let tasks = self.clone();
         Some(Arc::new(move |entry, args| {
+            if !methods.contains(entry) {
+                return None;
+            }
             let name = entry.strip_prefix("std.tasks::")?;
             let mut state = tasks.0.lock().unwrap();
             let value = match (name, args) {

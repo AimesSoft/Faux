@@ -172,7 +172,9 @@ impl Backend {
     pub fn synchronize(&mut self, release: &mut Release) {
         match self {
             Self::Reference(i, _) => {
-                *release = i.current_release().expect("宿主持有完整发布物").clone()
+                *release = i.current_release().expect("宿主持有完整发布物").clone();
+                // 重建当前版本的外调绑定。派发本次命令的临时回调此时已撤下。
+                self.set_extern_handler(None);
             }
             #[cfg(feature = "native")]
             Self::Native(i, codec) => {
@@ -262,9 +264,12 @@ impl Backend {
         match self {
             Self::Reference(i, io) => {
                 let io = io.clone();
+                let methods = faux_pipeline::program::io_methods(i.revision().loaded());
                 i.set_typed_handler(Some(Arc::new(move |site, args| {
-                    io.invoke_in_segment(site.name, args)
-                        .or_else(|| handler.as_ref().and_then(|host| host(site, args)))
+                    if methods.contains(site.name) {
+                        return io.invoke_in_segment(site.name, args);
+                    }
+                    handler.as_ref().and_then(|host| host(site, args))
                 })));
             }
             #[cfg(feature = "native")]

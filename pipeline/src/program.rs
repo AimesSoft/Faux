@@ -1,5 +1,8 @@
 //! std.program 只能读取本工作绑定的定义。回调把意图写入当前事务，绝不借用活实例。
 mod observe;
+mod services;
+pub use services::io_methods;
+pub(crate) use services::task_methods;
 use crate::{
     evolution::{Children, Error, Migration},
     release::{Change, Release},
@@ -172,13 +175,23 @@ pub fn bind_with_queries(
     frames: impl Fn(&Release, &str) -> Result<Json, String> + Send + Sync + 'static,
     annotate: impl Fn(Json) -> Json + Send + Sync + 'static,
 ) -> Option<ExternHandler> {
-    if !program.modules().iter().any(|m| m.pkg == "std.program") {
+    let module = program.modules().iter().find(|m| m.pkg == "std.program")?;
+    let methods = module
+        .decls
+        .iter()
+        .filter(|d| services::result_type(d).is_some())
+        .map(|d| d.id.name.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    if methods.is_empty() {
         return None;
     }
     let program = program.clone();
     let mailbox = mailbox.0.clone();
     Some(Arc::new(move |name, args| {
         let op = name.strip_prefix("std.program::")?;
+        if !methods.contains(op) {
+            return None;
+        }
         let value = match (op, args) {
             ("current_program", []) => Text(program.version().into()),
             ("inspect_definition", [Text(id)]) => report(

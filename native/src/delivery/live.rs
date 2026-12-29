@@ -175,7 +175,10 @@ impl Instance {
             move |info| report.annotate_layouts(&loaded, info),
         );
         let tasks = self.tasks.bind(exe.loaded.clone());
-        let io = self.io.clone().filter(|_| target.uses_io);
+        let io = self.io.clone().filter(|_| target.uses_io).and_then(|service| {
+            let methods = faux_pipeline::program::io_methods(exe.loaded());
+            (!methods.is_empty()).then_some((service, methods))
+        });
         if program.is_none() && io.is_none() && tasks.is_none() {
             return host;
         }
@@ -183,14 +186,16 @@ impl Instance {
             &exe.loaded().program,
             target.session.runtime_ids(),
         ));
-        let dispatch = codec.handler(Arc::new(move |name, args| {
+        let dispatch = codec.typed_handler(Arc::new(move |site, args| {
+            let name = site.name;
             program
                 .as_ref()
                 .and_then(|service| service(name, args))
                 .or_else(|| tasks.as_ref().and_then(|service| service(name, args)))
                 .or_else(|| {
                     io.as_ref()
-                        .and_then(|service| service.invoke_in_segment(name, args))
+                        .filter(|(_, methods)| methods.contains(name))
+                        .and_then(|(service, _)| service.invoke_in_segment(name, args))
                 })
         }));
         Some(Arc::new(move |site, args| {
@@ -198,7 +203,7 @@ impl Instance {
             if (name.starts_with("std.io::")
                 || name.starts_with("std.program::")
                 || name.starts_with("std.tasks::"))
-                && let Some(result) = dispatch(name, args)
+                && let Some(result) = dispatch(site, args)
             {
                 return Some(result);
             }
