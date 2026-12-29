@@ -3,6 +3,7 @@ use faux::SourceFile;
 use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Trial};
 use faux_pipeline::{
     evolution::{Error, Migration, Replay},
+    program::LiveProgram,
     release::{Change, Release},
 };
 use serde::Deserialize;
@@ -13,7 +14,7 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命令
@@ -115,6 +116,10 @@ enum Action {
         name: String,
     },
     Adopt,
+    DrainAndAdopt {
+        #[serde(rename = "timeoutMs")]
+        timeout_ms: u64,
+    },
     Drain {
         #[serde(default)]
         sample: bool,
@@ -333,6 +338,25 @@ impl Live {
             }
             Action::Adopt => {
                 instance.adopt(self.plan.get()?)?;
+                self.plan = HeldPlan::Empty;
+                ("Adopted", Value::Null)
+            }
+            Action::DrainAndAdopt { timeout_ms } => {
+                let plan = self.plan.get()?;
+                let end = Instant::now()
+                    .checked_add(Duration::from_millis(timeout_ms))
+                    .ok_or_else(|| Error::Failed("排空期限超出范围".into()))?;
+                let mut last = instance.state_revision();
+                instance.drain_and_adopt(plan, end, |old| {
+                    // 有旧工作提交时立即推进下一步。只剩宿主持有的引用时避免忙等。
+                    let current = old.state_revision();
+                    if current == last {
+                        std::thread::sleep(end.saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(1)));
+                    }
+                    last = current;
+                    Ok(())
+                })?;
                 self.plan = HeldPlan::Empty;
                 ("Adopted", Value::Null)
             }

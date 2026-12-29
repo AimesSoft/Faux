@@ -1095,6 +1095,15 @@ fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbac
         let id = call(host, prepare.clone()).unwrap();
         assert_eq!(call(host, start(&id, 100)).unwrap()["draining"], id);
         std::thread::sleep(Duration::from_millis(120));
+        let expired = call(host, json!({"drain_plan":{"id":id}})).unwrap_err();
+        let Error::Blocked(reasons) = expired else {
+            panic!("应报告原计划超时")
+        };
+        assert!(reasons[0].contains("超时"));
+        assert!(reasons.iter().any(|path| path.contains("calc::step") && path.contains("Callback")), "{reasons:?}");
+        assert_eq!(call(host, step.clone()).unwrap(), 2);
+        assert_eq!(call(host, start(&id, 100)).unwrap()["draining"], id);
+        std::thread::sleep(Duration::from_millis(120));
         assert_eq!(call(host, step.clone()).unwrap(), 2);
         assert_eq!(
             call(host, json!({"drain_plan":{"id":id}})),

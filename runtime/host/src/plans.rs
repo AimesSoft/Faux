@@ -105,9 +105,10 @@ impl Plans {
             return Ok(());
         };
         if end <= Instant::now() {
-            self.draining = None;
-            if matches!(command,Command::DrainPlan{id: token,..} if *token == id) {
-                return Err(Error::Blocked(vec!["排空超时".to_owned()]));
+            // 对原计划的轮询仍交给 poll_drain。它按原期限检查当前引用和事件路径，
+            // 在超时的情况下不会继续执行旧工作或迁移。
+            if !matches!(command,Command::DrainPlan{id: token,..} if *token == id) {
+                self.draining = None;
             }
             return Ok(());
         }
@@ -197,6 +198,7 @@ impl Plans {
                 )]));
             }
             (Some((_, end)), None) => end,
+            (Some((_, end)), Some(_)) if end <= Instant::now() => end,
             (Some(_), Some(_)) => return Err(Error::Failed("排空期间不能重设期限".into())),
         };
         // 即使本步恢复时故障、取消或程序自行换版，也要重新开放接纳。
@@ -204,7 +206,9 @@ impl Plans {
         if !plan.publish(instance, Some(end))? {
             plan.check(instance)?;
             if Instant::now() >= end {
-                return Err(Error::Blocked(vec!["排空超时".to_owned()]));
+                let mut reasons = vec!["排空超时".to_owned()];
+                reasons.extend(instance.blockers());
+                return Err(Error::Blocked(reasons));
             }
             self.draining = Some((id, end));
         }

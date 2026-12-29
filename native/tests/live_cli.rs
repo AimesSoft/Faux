@@ -1101,3 +1101,58 @@ fn program_and_tool_inspect_the_same_candidate_before_either_prepares_code() {
         assert_eq!(next[4]["result"], 4);
     }
 }
+
+#[test]
+fn timed_drain_resumes_with_the_old_version_and_converts_only_committed_progress() {
+    let app = App::from_source(
+        "deadline",
+        "module counter : sim
+var n:i32=0
+var divisor:i32=0
+fn tick() { n+=1 }
+fn repair() { divisor=2 }
+task wait() { tick(); yield; tick(); yield; tick(); n+=8/divisor }",
+    );
+    let prepare = json!({"op":"prepare","change":[
+        {"revise":"counter::tick","body":"{ n+=100 }"},
+        {"add":"module units : sim\nfn tenths(n:i32)->i32 { n*10 }"}
+    ],"migration":[{"convert":["counter::n","counter::n","units::tenths"]}]});
+    let drain = json!({"op":"drainAndAdopt","timeoutMs":30000});
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"call","entry":"counter::wait"}),
+                prepare.clone(),
+                json!({"op":"drainAndAdopt","timeoutMs":0}),
+                json!({"op":"snapshot"}),
+                drain.clone(),
+                json!({"op":"snapshot"}),
+                json!({"op":"call","entry":"counter::repair"}),
+                drain.clone(),
+                json!({"op":"snapshot"}),
+                json!({"op":"call","entry":"counter::tick"}),
+                json!({"op":"snapshot"}),
+            ],
+            false,
+        );
+        assert_eq!(rows[0]["status"], "Suspended");
+        assert_eq!(rows[2]["status"], "Blocked");
+        assert!(rows[2]["blockers"].as_array().unwrap().len() >= 2);
+        assert_eq!(rows[3]["result"]["resources"]["counter::n"], 1);
+        assert_eq!(rows[4]["status"], "Fault");
+        assert_eq!(rows[4]["fault"]["kind"], "DivideZero");
+        assert_eq!(rows[5]["result"]["resources"]["counter::n"], 2);
+        assert_eq!(rows[6]["status"], "Returned");
+        assert!(
+            rows[..7]
+                .iter()
+                .all(|r| r["generation"] == 0 && r["version"] == rows[0]["version"])
+        );
+        assert_eq!(rows[7]["status"], "Adopted");
+        assert_eq!(rows[7]["generation"], 1);
+        assert_eq!(rows[8]["result"]["resources"]["counter::n"], 70);
+        assert_eq!(rows[10]["result"]["resources"]["counter::n"], 170);
+    }
+}
