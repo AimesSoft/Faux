@@ -71,6 +71,8 @@ task inserted(n: i32) {
 }
 fn launch(n: i32) { start inserted(n) }
 fn request(n: i32) -> i32 { record(n) + record(n+1) }
+action deliver(n: i32) { total += n }
+fn arm(n: i32) { schedule(deliver(sample(n) / (n-1)), frames:sample(2)-3) }
 "#;
 
 #[derive(Clone, Copy, Debug)]
@@ -308,6 +310,15 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
             ],
         ),
         (
+            "timer argument order",
+            &[
+                Call("update::arm", Some(1)),
+                Call("update::arm", Some(3)),
+                STEP,
+                STEP,
+            ],
+        ),
+        (
             "timers",
             &[
                 Call("stream::schedule_alarm", None),
@@ -332,6 +343,16 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
     let mut diffs = Vec::new();
     for &(scenario, work) in scenarios {
         let expected = reference(&after, work);
+        if scenario == "timer argument order" {
+            assert_eq!(
+                expected[0].outcome.as_ref().unwrap_err().kind,
+                Fault::DivideZero
+            );
+            assert_eq!(expected[0].issued, vec![json!(1)]);
+            assert_eq!(expected[1].issued, vec![json!(3), json!(2)]);
+            assert_eq!(expected[2].roots["stream::total"], 0);
+            assert_eq!(expected[3].roots["stream::total"], 2);
+        }
         if scenario == "faults" {
             assert_eq!(
                 expected[1].outcome.as_ref().unwrap_err().kind,

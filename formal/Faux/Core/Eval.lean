@@ -514,9 +514,10 @@ private def instantiateBody (types : List (String × Ty)) (b : Body) : Body :=
 
 def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor) (n : Node) : Eval Datum := do
   let child := fun (i : Nat) => ev c ((n.edges[i]?.map Edge.child).getD "")
-  let children := fun (_ : Unit) => n.edges.mapM fun e => do
+  let evalEdge := fun (e : Edge) => do
     let v ← ev c e.child
     if e.use == .consume then transferValue c.owner n v else pure v
+  let children := fun (_ : Unit) => n.edges.mapM evalEdge
   let checked {α : Type} (result : Check α) := checkedAt c.owner n result
   let operandTy := fun (idx : Nat) => do
     let edge ← checked (need n.edges[idx]? "缺少操作数")
@@ -842,7 +843,13 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     tick
     (← checked (need c.downstream "next outside layer")) args paid
   | .start p | .schedule p =>
-    let xs ← children ()
+    -- 定时动作的编码先存延迟。按源码次序先求动作实参，故障时不再求延迟。
+    let xs ← match n.op, n.edges with
+      | .schedule _, [delay, args] => do
+        let packed ← evalEdge args
+        let frames ← evalEdge delay
+        pure [frames, packed]
+      | _, _ => children ()
     let d ← checked (resolveTarget prog.ds p c.types (callerAssumptions prog c))
     let job := Launch.mk d.id (← checked (← checked (need xs.getLast? "缺少实参包")).bundle) paid
     if n.tick == some .start then

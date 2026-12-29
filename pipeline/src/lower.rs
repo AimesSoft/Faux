@@ -2520,12 +2520,14 @@ impl Builder<'_> {
                 Ok(format!("$args:{index}"))
             }
             C::Apply { plan } | C::Start { plan } | C::Schedule { plan } => {
-                let delay = if matches!(n.op, C::Schedule { .. }) {
+                // Schedule 按 [延迟，实参包] 编码。表层先写动作，须先求其实参再求延迟。
+                let scheduled = matches!(n.op, C::Schedule { .. });
+                let pack = self.expr(nodes, get(usize::from(scheduled))?, env)?;
+                let delay = if scheduled {
                     Some(self.expr(nodes, get(0)?, env)?)
                 } else {
                     None
                 };
-                let pack = self.expr(nodes, get(usize::from(delay.is_some()))?, env)?;
                 let index = pack.strip_prefix("$args:").and_then(|key| key.parse::<usize>().ok()).ok_or("施用缺少实参包")?;
                 let window = self.windows[index].clone();
                 let (target, actuals) = self.linked.call_target(plan)?;
