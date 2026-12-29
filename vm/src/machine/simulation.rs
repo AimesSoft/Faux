@@ -460,13 +460,12 @@ impl<'a> Simulation<'a> {
         self.driver.world.expire_events();
         self.driver.inputs = group_inputs(inputs);
         let mut queue = std::mem::take(&mut self.driver.ready);
-        let code = &self.driver.code;
-        let world = &mut self.driver.world;
+        let driver = &mut self.driver;
         let restored = self
             .sleeping
             .iter()
             .cloned()
-            .map(|saved| code.resume(saved, world).unwrap())
+            .map(|saved| driver.code.resume_into(saved, &mut driver.world, driver.task_stacks.pop().unwrap_or_default()).unwrap())
             .collect::<Vec<_>>();
         if let Some(activation) = restored.iter().map(Stack::max_activation).max() {
             self.driver.serial = self.driver.serial.max(activation);
@@ -481,7 +480,7 @@ impl<'a> Simulation<'a> {
         }
         self.driver.dropped_tasks = self.sleeping.len();
         let mut due = timers.iter().filter(|(due, _)| *due <= frame);
-        while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch))
+        while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch.target, launch))
             .or_else(|| roots
             .pop_front()
             .map(|launch| self.driver.launch(launch)))

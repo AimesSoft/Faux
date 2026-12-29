@@ -21,6 +21,8 @@ use std::{cell::Cell, collections::BTreeMap};
 mod location;
 pub use location::MixedLocation;
 mod reenter;
+#[cfg(test)]
+mod retention;
 mod words;
 pub use reenter::{MixedCode, MixedCodeArg, MixedReturn};
 pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
@@ -75,6 +77,25 @@ pub(super) enum VmStack {
     Canonical(Saved),
     Parked(Rc<[Parked]>),
     Runtime(Stack),
+}
+
+impl Driver<'_> {
+    /// 无论从哪种续体重试，返回时都会归还工作栈，恢复时先借用空闲容器。
+    fn resume_mixed(&mut self, saved: &VmStack) -> Result<Stack, String> {
+        let stack = match saved {
+            VmStack::Canonical(saved) => self.code.resume_into(
+                saved.clone(), &mut self.world, self.task_stacks.pop().unwrap_or_default(),
+            )?,
+            VmStack::Parked(parked) => self.unpark(parked),
+            VmStack::Runtime(stack) => {
+                let mut frames = self.task_stacks.pop().unwrap_or_default();
+                frames.clone_from(&stack.frames);
+                Stack { head: stack.head.clone(), frames }
+            }
+        };
+        self.serial = self.serial.max(stack.max_activation());
+        Ok(stack)
+    }
 }
 
 fn save_stack(code: &Code, stack: Stack, world: &World) -> VmStack {
@@ -563,14 +584,7 @@ impl MixedNativeContext<'_, '_> {
         if !continuation.committed.get() || continuation.frame >= self.driver.frame {
             return Err("原生所持的 VM 续体尚未提交或不在后续帧".into());
         }
-        let stack = match &continuation.saved {
-            VmStack::Canonical(saved) => {
-                self.driver.code.resume(saved.clone(), &mut self.driver.world)?
-            }
-            VmStack::Parked(parked) => self.driver.unpark(parked),
-            VmStack::Runtime(stack) => stack.clone(),
-        };
-        self.driver.serial = self.driver.serial.max(stack.max_activation());
+        let stack = self.driver.resume_mixed(&continuation.saved)?;
         Ok(self.execute(stack))
     }
 
@@ -633,8 +647,9 @@ fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEnt
     Ok(frame)
 }
 
-fn arguments(driver: &Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, disjoint: bool) -> Result<Result<Vec<Slot>, ()>, String> {
-    let mut slots = Vec::with_capacity(args.len());
+fn arguments(driver: &mut Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, disjoint: bool) -> Result<Result<Vec<Slot>, ()>, String> {
+    let mut slots = if args.is_empty() { vec![] } else { driver.launch_windows.pop().unwrap_or_default() };
+    slots.reserve_exact(args.len());
     Ok(arguments_into::<false>(driver, entry, args.into_iter(), disjoint, &mut slots)?.map(|()| slots))
 }
 
@@ -1328,11 +1343,7 @@ impl MixedFrame<'_, '_> {
             |route| resolve_route(Some(route), launch.target),
         );
         let driver = &mut self.session.driver;
-        let stack = if target == launch.target {
-            driver.launch_borrowed(launch)
-        } else {
-            driver.launch(Launch { target, owner: launch.owner, args: launch.args.clone() })
-        };
+        let stack = driver.launch_borrowed(target, launch);
         Ok(self.execute_boundary(stack, native))
     }
 
@@ -1346,12 +1357,7 @@ impl MixedFrame<'_, '_> {
         if !continuation.committed.get() || continuation.frame >= driver.frame {
             return Err("续体尚未提交或不在后续帧".into());
         }
-        let stack = match &continuation.saved {
-            VmStack::Canonical(saved) => driver.code.resume(saved.clone(), &mut driver.world)?,
-            VmStack::Parked(parked) => driver.unpark(parked),
-            VmStack::Runtime(stack) => stack.clone(),
-        };
-        driver.serial = driver.serial.max(stack.max_activation());
+        let stack = driver.resume_mixed(&continuation.saved)?;
         Ok(self.execute(stack))
     }
 
@@ -1466,7 +1472,7 @@ impl MixedFrame<'_, '_> {
         -> Result<Result<Launch, Failure>, String>
     {
         self.check_entry(entry)?;
-        match arguments(&self.session.driver, entry, args, disjoint.is_some())? {
+        match arguments(&mut self.session.driver, entry, args, disjoint.is_some())? {
             Ok(args) => Ok(Ok(Launch { target: entry.target, owner, args })),
             Err(()) => match disjoint {
                 Some(site) => Ok(Err(self.fail(Fault::OverlappingInout, site.clone()))),

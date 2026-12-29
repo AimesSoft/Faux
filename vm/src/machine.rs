@@ -1023,8 +1023,11 @@ impl Code {
         parked
     }
     fn resume(&self, saved: Saved, world: &mut World) -> Result<Stack, String> {
+        self.resume_into(saved, world, Vec::new())
+    }
+    fn resume_into(&self, saved: Saved, world: &mut World, mut frames: Vec<Frame>) -> Result<Stack, String> {
         let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
-        let mut frames: Vec<Frame> = Vec::with_capacity(task.segments.len());
+        frames.reserve(task.segments.len());
         for (index, segment) in task.segments.into_iter().enumerate() {
             let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             frames.push(Frame::from_segment(self, world, segment, parent)?);
@@ -1074,6 +1077,8 @@ struct Driver<'a> {
     started: Vec<Stack>,
     ready: std::collections::VecDeque<Stack>,
     suspended: Vec<Stack>,
+    /// 同一函数只留一个空闲帧。按编号找到它，不在恢复深调用栈时反复扫描。
+    task_frame_index: Vec<Option<usize>>,
     task_frames: Vec<Frame>,
     /// 原生入口的帧用的空寄存器组。
     bare: Registers,
@@ -1303,11 +1308,15 @@ impl Driver<'_> {
     }
     fn reuse_frame(&mut self, target: usize, activation: u64, owner: Option<usize>, layer: bool) -> Frame {
         let func = &self.code.funcs[target];
-        // 优先取同一个函数用过的帧：寄存器组大小相同，不必重新分配。
-        let known = self.task_frames.iter().rposition(|frame| Rc::ptr_eq(&frame.regs.layout, &func.registers));
-        let mut frame = known.map(|index| self.task_frames.swap_remove(index)).unwrap_or_else(|| Frame::new(
-            self.code, target, activation, None, None, layer, vec![],
-        ));
+        let mut frame = if let Some(index) = self.task_frame_index[target].take() {
+            let frame = self.task_frames.swap_remove(index);
+            if let Some(moved) = self.task_frames.get(index) {
+                self.task_frame_index[moved.func] = Some(index);
+            }
+            frame
+        } else {
+            Frame::new(self.code, target, activation, None, None, layer, vec![])
+        };
         frame.func = target;
         frame.pc = 0;
         frame.activation = activation;
@@ -1325,6 +1334,24 @@ impl Driver<'_> {
         frame.regs.reset(func);
         frame
     }
+    // 取消挂起子树或从同一续体重试时，可能归还没有从池里取过的帧。
+    fn recycle_frame(&mut self, mut frame: Frame) {
+        let RegisterStorage::Active(banks) = &mut frame.regs.storage else { return };
+        if self.task_frame_index[frame.func].is_some() { return; }
+        // 只留容量。参数窗口可能与停放的续体共享，不能清空续体里的值。
+        banks.side.clear();
+        frame.regs.query_places.clear();
+        frame.blocks.clear();
+        if let Some(window) = &mut frame.window {
+            if let Some(slots) = Rc::get_mut(window) {
+                slots.clear();
+            } else {
+                frame.window = None;
+            }
+        }
+        self.task_frame_index[frame.func] = Some(self.task_frames.len());
+        self.task_frames.push(frame);
+    }
     /// 任务在混合会话里挂起。游标的候选按世界当时的索引取，跨帧须换成规范形。
     fn sleep(&mut self, mut stack: Stack) -> mixed::VmStack {
         if stack.has_native() { return mixed::VmStack::Runtime(stack); }
@@ -1333,7 +1360,7 @@ impl Driver<'_> {
         if parked.iter().any(|frame| frame.slots.iter().any(|(_, slot)| cursor(slot))) {
             return mixed::VmStack::Canonical(self.code.suspend(stack, &self.world));
         }
-        self.task_frames.append(&mut stack.frames);
+        for frame in stack.frames.drain(..) { self.recycle_frame(frame); }
         self.task_stacks.push(stack.frames);
         mixed::VmStack::Parked(parked.into())
     }
@@ -1372,9 +1399,9 @@ impl Driver<'_> {
             regs: self.bare.clone(), blocks: vec![], native: Some(native) };
         self.stack_with(frame)
     }
-    fn launch_borrowed(&mut self, launch: &Launch) -> Stack {
+    fn launch_borrowed(&mut self, target: usize, launch: &Launch) -> Stack {
         self.serial += 1;
-        let mut frame = self.reuse_frame(launch.target, self.serial, launch.owner, false);
+        let mut frame = self.reuse_frame(target, self.serial, launch.owner, false);
         if let Some(window) = &mut frame.window {
             Rc::make_mut(window).clone_from(&launch.args);
         }
@@ -1536,7 +1563,7 @@ impl Driver<'_> {
                     }
                     continue;
                 }
-                self.task_frames.push(exited);
+                self.recycle_frame(exited);
                 return Ok(SegmentExit::Native(value.value()));
             }
             if let Some(native) = frame.native.take() {
@@ -1612,8 +1639,8 @@ impl Driver<'_> {
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {
-                            if FAST && !TRACE && exited.regs.len() != 0 && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
-                                self.task_frames.push(exited);
+                            if FAST && !TRACE && exited.regs.len() != 0 {
+                                self.recycle_frame(exited);
                             }
                             return Ok(SegmentExit::Native(value));
                         };
@@ -3362,6 +3389,9 @@ impl Driver<'_> {
                         parent.regs.set(dst, value);
                     } else {
                         native_result = Some(value.value(&func.types[src]));
+                        // defer_call 与独立入口同样使用 reuse_frame，没有从 call_slots 借寄存器。
+                        self.recycle_frame(exited);
+                        continue;
                     }
                     if FAST && !TRACE && !exited.layer && exited.window.is_none() {
                         if let RegisterStorage::Active(mut slots) = exited.regs.storage {
@@ -3371,9 +3401,7 @@ impl Driver<'_> {
                     }
                 } else {
                     let status = SegmentExit::Returned(value, exited.func, src);
-                    if FAST && !TRACE && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
-                        self.task_frames.push(exited);
-                    }
+                    if FAST && !TRACE { self.recycle_frame(exited); }
                     return Ok(status);
                 }
             } else if let Some(child) = enter {
@@ -3480,6 +3508,7 @@ impl Code {
             started: vec![],
             ready: std::collections::VecDeque::new(),
             suspended: vec![],
+            task_frame_index: vec![None; self.funcs.len()],
             task_frames: vec![],
             bare: Registers { layout: Rc::new(RegisterLayout { entries: vec![], words: 0, sides: 0 }),
                 storage: RegisterStorage::Active(Banks::default()), copied: 0, query_places: vec![] },
