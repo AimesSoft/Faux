@@ -41,7 +41,7 @@ def check_samples(rows):
 
 def attach_counts(timed, measured):
     """Attach counters only when both builds selected the same program and implementations."""
-    fields = ("version", "edit", "prepare", "restart", "reused", "compiled", "bytecode",
+    fields = ("version", "edit", "prepare", "restart", "reused", "inlined", "compiled", "bytecode",
               "rejected", "entry", "input", "result", "rounds", "repeat", "warmup")
     for a, b in zip(timed, measured, strict=True):
         for key in fields:

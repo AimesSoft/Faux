@@ -138,7 +138,7 @@ fn prepare(base: &Rc<Executable>, next: &Release) -> Result<Rc<Executable>, Stri
             "prepare":report.profile,"version":report.version,"before":before,"after":after,"adopt_ns":pause,
             "wall_ns":wall,"select_ns":report.prepare_ns,"compile_ns":report.compile_ns,
             "rejected":report.rejected.iter().map(|r|(&r.entry.region, &r.symbol, &r.fact)).collect::<Vec<_>>(),
-            "reused":report.aot, "compiled":report.compiled,"bytecode":report.bytecode,
+            "reused":report.aot, "inlined":report.aot_inlines, "compiled":report.compiled,"bytecode":report.bytecode,
         })
     );
     Ok(exe)
