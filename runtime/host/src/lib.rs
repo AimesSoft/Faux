@@ -338,7 +338,7 @@ impl Host {
         command: Command,
         callback: Option<TypedHandler<Value>>,
     ) -> Result<Value, Error> {
-        self.plans.admit(&command)?;
+        self.admit(&command)?;
         let generation = self.instance.generation();
         let installed = callback.is_some();
         if installed {
@@ -498,17 +498,7 @@ impl Host {
                 self.instance.drain_once()?;
                 Ok(Value::Null)
             }
-            Command::Trial {
-                generation,
-                change,
-                migration,
-                replay,
-            } => {
-                if generation != self.instance.generation()
-                    || change.base() != self.release.version()
-                {
-                    return Err(Error::Stale);
-                }
+            Command::Trial { change, migration, replay, .. } => {
                 let trial = Branch::new(&self.instance, &self.release, &change, migration, replay)?;
                 let id = reference_id()?;
                 self.trials.insert(id, trial);
@@ -545,10 +535,7 @@ impl Host {
                 .get(&id)
                 .ok_or(Error::Stale)?
                 .promote(&mut self.instance),
-            Command::Prepare { generation, change, migration } => {
-                if generation != self.instance.generation() || change.base() != self.release.version() {
-                    return Err(Error::Stale);
-                }
+            Command::Prepare { change, migration, .. } => {
                 self.plans.prepare(&self.instance, &self.release, &change, migration)
             }
             Command::Plan { id } => self.plans.report(id),
@@ -558,18 +545,7 @@ impl Host {
                 self.plans.drain(&mut self.instance, id, timeout_ms)
             }
             Command::Adopt(change) => self.adopt(change, Migration::default()),
-            Command::Migrate {
-                generation,
-                change,
-                migration,
-            } => {
-                if generation != self.instance.generation()
-                    || change.base() != self.release.version()
-                {
-                    return Err(Error::Stale);
-                }
-                self.adopt(change, migration)
-            }
+            Command::Migrate { change, migration, .. } => self.adopt(change, migration),
             Command::Export => {
                 let blockers = self.instance.blockers();
                 if !blockers.is_empty() {

@@ -1068,6 +1068,81 @@ task late(n:i32) { total+=n; yield; total+=n }
 }
 
 #[test]
+fn competing_publications_check_their_base_before_drain_blockers() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "counter.fx".into(),
+        text: "module counter : sim
+use std.program.*
+fn step()->i32 { 2 }
+fn revise(change:Text)->i64 { request_adoption(change) }"
+            .into(),
+        is_mod: false,
+    }]);
+    let base = Release::compile(&files).unwrap();
+    let (forward, next) = base
+        .preview(&json!([{"add":"module bonus : sim\nfn extra()->i32 { 7 }"}]))
+        .unwrap();
+    let back = next.change(&json!([{"remove":"bonus"}])).unwrap();
+    let prepare = |generation| json!({"prepare":{"generation":generation,"change":forward}});
+    let trial = |generation| json!({"trial":{"generation":generation,"change":forward}});
+    let mut other = Host::open(base.clone()).unwrap();
+    let foreign = call(&mut other, prepare(0)).unwrap();
+    profiles(&base, |host| {
+        let old = call(host, trial(0)).unwrap();
+        call(host, json!({"adopt":forward})).unwrap();
+        let restored = call(host, json!({"adopt":back})).unwrap();
+        assert_eq!(restored["version"], base.version());
+        assert_eq!(restored["generation"], 2);
+        let current = call(host, trial(2)).unwrap();
+        let revised = call(host, trial(2)).unwrap();
+        let plan = call(host, prepare(2)).unwrap();
+        let callback = call(host, json!({"begin":{"entry":"counter::step"}})).unwrap();
+        let start = json!({"drain_plan":{"id":plan,"timeout_ms":30000}});
+        let waiting = call(host, start).unwrap();
+        assert_eq!(waiting["draining"], plan);
+        let rollback = serde_json::to_string(&back).unwrap();
+        let edit = json!({"trial_work":{"id":revised,"entry":"counter::revise","args":[rollback]}});
+        call(host, edit).unwrap();
+        let changed = call(host, json!({"trial_status":{"id":revised}})).unwrap();
+        assert_eq!(changed["generation"], 1);
+        assert_eq!(changed["version"], base.version());
+        assert_eq!(
+            call(host, json!({"adopt_plan":{"id":foreign}})),
+            Err(Error::Invalid)
+        );
+        for stale in [
+            json!({"migrate":{"generation":0,"change":forward,"migration":[]}}),
+            json!({"migrate":{"generation":2,"change":back,"migration":[]}}),
+            json!({"promote":{"id":old}}),
+            json!({"promote":{"id":revised}}),
+            json!({"promote":{"id":0}}),
+        ] {
+            assert_eq!(call(host, stale), Err(Error::Stale));
+        }
+        assert!(matches!(
+            call(host, json!({"adopt":back})),
+            Err(Error::Conflict(_))
+        ));
+        for live in [
+            json!({"migrate":{"generation":2,"change":forward,"migration":[]}}),
+            json!({"promote":{"id":current}}),
+            json!({"adopt":forward}),
+        ] {
+            assert!(matches!(
+                call(host, live),
+                Err(Error::Blocked(paths)) if paths[0].contains(&plan.to_string())
+            ));
+        }
+        assert_eq!(call(host, json!("status")).unwrap(), waiting);
+        let complete = json!({"complete":{"id":callback,"args":[]}});
+        assert_eq!(call(host, complete).unwrap(), 2);
+        let published = call(host, json!({"drain_plan":{"id":plan}})).unwrap();
+        assert_eq!(published["generation"], 3);
+        assert_eq!(published["version"], next.version());
+    });
+}
+
+#[test]
 fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbacks() {
     use std::time::Duration;
     let base = Release::compile(&[SourceFile {

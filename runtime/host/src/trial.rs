@@ -153,6 +153,18 @@ impl Branch {
         }
     }
 
+    pub fn check_generation(&self, live: u64) -> Result<(), Error> {
+        let generation = match &self.engine {
+            Engine::Reference(t) => t.generation(),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => t.generation(),
+        };
+        if live != self.base_generation || generation != 0 {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
     pub fn promote(&self, backend: &mut Backend) -> Result<Value, Error> {
         match (&self.engine, backend) {
             (Engine::Reference(t), Backend::Reference(i, _)) => i.promote(t)?,

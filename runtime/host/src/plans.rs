@@ -63,6 +63,38 @@ pub(super) struct Plans {
     draining: Option<(u64, Instant)>,
 }
 
+impl super::Host {
+    /// 排空只阻塞仍可采用的候选。失效的计划、分支和变更保持原有错误类别。
+    pub(super) fn admit(&mut self, command: &Command) -> Result<(), Error> {
+        match command {
+            Command::Prepare {
+                generation, change, ..
+            }
+            | Command::Trial {
+                generation, change, ..
+            }
+            | Command::Migrate {
+                generation, change, ..
+            } if *generation != self.instance.generation()
+                || change.base() != self.release.version() =>
+            {
+                return Err(Error::Stale);
+            }
+            Command::Promote { id } => self
+                .trials
+                .get(id)
+                .ok_or(Error::Stale)?
+                .check_generation(self.instance.generation())?,
+            // adopt 接收的是定义变更，基础版本不符仍是派生冲突。
+            Command::Adopt(change) if change.base() != self.release.version() => {
+                return Err(Error::Conflict("变更预期的基础版本不符".into()));
+            }
+            _ => {}
+        }
+        self.plans.admit(command)
+    }
+}
+
 impl Plans {
     pub fn ids(&self) -> Vec<u64> {
         self.ready.keys().copied().collect()
@@ -88,7 +120,7 @@ impl Plans {
         }
     }
 
-    pub fn admit(&mut self, command: &Command) -> Result<(), Error> {
+    fn admit(&mut self, command: &Command) -> Result<(), Error> {
         if let Command::AdoptPlan { id }
         | Command::DrainPlan { id, .. }
         | Command::Preview { id }
