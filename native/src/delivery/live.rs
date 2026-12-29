@@ -152,7 +152,11 @@ impl Instance {
     fn bind_host(&self, target: &Bound, host: Option<ExternHandler>) -> Option<ExternHandler> {
         let exe = &target.executable;
         let release = exe.release();
-        let program = faux_pipeline::program::bind(release, &self.mail);
+        let report = exe.report.clone();
+        let loaded = exe.loaded.clone();
+        let program = faux_pipeline::program::bind_with_frames(release, &self.mail, move |program, region| {
+            report.frames(program, &loaded, region)
+        });
         let tasks = self.tasks.bind(exe.loaded.clone());
         let io = self
             .io

@@ -321,6 +321,8 @@ fn panel_observes_committed_inputs_and_the_same_inline_map_as_the_cli() {
     assert_eq!(window["segments"][1]["writes"], json!([]));
     assert_eq!(rows[4]["result"]["version"], window["version"]);
     assert_eq!(rows[4]["result"]["frames"][0]["region"], "panel::edit");
+    assert_eq!(rows[4]["result"]["backend"], "aot");
+    assert_eq!(rows[4]["result"]["flavor"], "selected");
     assert!(rows[6]["result"]["writers"]["observed"].is_null());
 }
 

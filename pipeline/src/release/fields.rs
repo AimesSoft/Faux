@@ -203,11 +203,15 @@ impl Release {
 
     /// 在初始状态运行一次独立的参考工作。只记录已提交的持久根写入。
     pub fn observe(&self, entry: &str, args: &[Value]) -> Check<Observation> {
-        let loaded = self.analysis_program()?;
+        let loaded = Arc::new(self.analysis_program()?);
         let config = &loaded.program.config;
         let mut session = Session::new(&loaded.program)?;
         // 独立执行只观察本次工作，结束后丢弃它发出的采用请求。
-        session.set_extern_handler(crate::program::bind(self, &Default::default()));
+        session.set_extern_handler(crate::program::bind_reference(
+            self,
+            &Default::default(),
+            loaded.clone(),
+        ));
         let meter = FrameMeter {
             budget: config.budget,
             fuel: config.fuel,

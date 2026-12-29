@@ -65,9 +65,9 @@ impl Instance<'_> {
     }
 
     pub(super) fn bind_host(&mut self) {
-        let builtin = self
-            .current_release()
-            .and_then(|program| program::bind(program, &self.mail));
+        let builtin = self.current_release().and_then(|program| {
+            program::bind_reference(program, &self.mail, self.revision.loaded.clone())
+        });
         let builtin = match (builtin, self.tasks.bind(self.revision.loaded.clone())) {
             (Some(program), Some(tasks)) => Some(Arc::new(move |name: &str, args: &[Value]| {
                 tasks(name, args).or_else(|| program(name, args))

@@ -71,6 +71,8 @@ pub struct Report {
     pub aot: BTreeSet<String>,
     /// 选中的区域实现，以及实际在其中展开的函数。这里没有运行次数。
     pub aot_inlines: Names<BTreeSet<String>>,
+    #[serde(skip)]
+    frames: Names<Vec<faux_mid::ir::InlineFrame>>,
     pub compiled: BTreeSet<String>,
     pub reused_jit: BTreeSet<String>,
     pub bytecode: Names<usize>,
@@ -108,7 +110,7 @@ pub struct Executable {
     library: Rc<Library>,
     code: Code,
     generated: Names<Rc<Machine>>,
-    report: Report,
+    report: Arc<Report>,
 }
 
 impl Executable {
@@ -240,7 +242,8 @@ impl Executable {
             }
         }
         let library = Library::overlay(base.library.clone(), generated.clone());
-        let code = interpreter_code(&loaded.program, &image, loaded.backend_plan().unwrap())?;
+        let (code, trace) = interpreter_code(&loaded.program, &image, loaded.backend_plan().unwrap())?;
+        report.frames.extend(trace.frames);
         report.bytecode = code
             .bytecode_entries()
             .map(|(name, n)| (name.to_owned(), n))
@@ -256,7 +259,7 @@ impl Executable {
             library,
             code,
             generated,
-            report,
+            report: Arc::new(report),
         };
         // 验证动态符号、双向参数和位置窗口、调用槽以及恢复点，失败不能污染旧入口。
         drop(executable.session(None)?);
@@ -265,7 +268,7 @@ impl Executable {
             live.retain(|weak| weak.strong_count() > 0);
             live.push(Rc::downgrade(&batch));
         }
-        executable.report.prepare_ns += start.elapsed().as_nanos();
+        Arc::get_mut(&mut executable.report).unwrap().prepare_ns += start.elapsed().as_nanos();
         Ok(executable)
     }
 
@@ -274,6 +277,10 @@ impl Executable {
     }
     pub fn report(&self) -> &Report {
         &self.report
+    }
+    /// 当前入口所选实现的展开树。只读选版元数据，不运行被查询函数。
+    pub fn frames(&self, region: &str) -> Result<serde_json::Value, String> {
+        self.report.frames(&self.release, &self.loaded, region)
     }
     pub fn loaded(&self) -> &Loaded {
         &self.loaded
@@ -386,6 +393,7 @@ impl Selection {
             profile,
             aot: image.symbols.keys().cloned().collect(),
             aot_inlines: Names::new(),
+            frames: Names::new(),
             compiled: BTreeSet::new(),
             reused_jit: BTreeSet::new(),
             bytecode: Names::new(),
@@ -483,9 +491,7 @@ impl Selection {
                 }
             }
         }
-        for (caller, callee) in image.hosted_inlines() {
-            report.aot_inlines.entry(caller.into()).or_default().insert(callee.into());
-        }
+        report.frames = image.selected_frames(&mut report.aot_inlines)?;
         report.prepare_ns = start.elapsed().as_nanos();
         Ok(Selected {
             loaded,

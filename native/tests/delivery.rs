@@ -63,6 +63,19 @@ fn separate_implementations_preserve_nested_clause_and_reuse() {
             assert!(exe.report().aot.contains("counter::independent"));
         }
         assert_eq!(invoke(&b, "growth::scale", 2), 4);
+        let selected = b.frames("counter::step").unwrap();
+        let frames = selected["frames"].as_array().unwrap();
+        if profile == Profile::Interpreter {
+            let scale = frames.iter().find(|frame| frame["region"] == "growth::scale")
+                .unwrap_or_else(|| panic!("{selected}"));
+            let source = &scale["caller"]["source"];
+            assert_eq!(source["owner"], "growth::wrap");
+            assert_eq!(source["layers"][0]["id"], "bonus::tip");
+            assert_eq!(source["clause"]["target"]["decl"]["name"], "step");
+        } else {
+            assert_eq!(frames.len(), 1);
+            assert_eq!(b.frames("growth::scale").unwrap()["backend"], "jit");
+        }
         if profile == Profile::Jit {
             assert!(!a.report().compiled.is_empty());
             assert!(!b.report().compiled.is_empty());
@@ -492,7 +505,52 @@ patch extra on rates.price { around(x) { next(x)+9 } }"}]))
             assert!(delta.report().aot.contains(name));
             let inlines = delta.report().aot_inlines.get(name);
             assert!(!inlines.is_some_and(|set| set.contains("rates::unit")));
+            let map = delta.frames(name).unwrap();
+            let frames = map["frames"].as_array().unwrap();
+            assert_eq!(map["backend"], "aot");
+            assert_eq!(map["executionId"], delta.report().execution_id);
+            assert_eq!(map["version"], release.version());
+            assert_eq!(frames[0]["region"], name);
+            assert!(!frames.iter().any(|frame| frame["region"] == "rates::unit"));
             if i == 0 {
+                let mut parents = vec![];
+                for price in frames
+                    .iter()
+                    .filter(|frame| frame["region"] == "rates::price")
+                {
+                    let caller = &price["caller"];
+                    let parent = &frames[caller["frame"].as_u64().unwrap() as usize]["region"];
+                    assert_eq!(&caller["source"]["owner"], parent);
+                    assert!(!caller["source"]["location"].is_null());
+                    parents.push(parent.as_str().unwrap());
+                }
+                parents.sort();
+                assert_eq!(parents, ["rates::left", "rates::right"]);
+                let unit = delta.frames("rates::unit").unwrap();
+                assert_eq!(
+                    unit["backend"],
+                    if delta.report().profile == Profile::Jit {
+                        "jit"
+                    } else {
+                        "interpreter"
+                    }
+                );
+                assert!(
+                    unit["frames"][0]["sites"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|site| site["owner"] == "update::changed"
+                            && !site["clause"].is_null()
+                            && !site["origin"].is_null()
+                            && !site["location"].is_null()),
+                    "{unit}"
+                );
+                let package = cache.join("saved");
+                delta.export(&package).unwrap();
+                let reopened = Executable::load(&package, delta.report().profile).unwrap();
+                assert_eq!(reopened.frames(name).unwrap(), map);
+                assert_eq!(reopened.frames("rates::unit").unwrap(), unit);
                 for dependency in ["rates::left", "rates::right", "rates::price"] {
                     assert!(inlines.unwrap().contains(dependency), "{inlines:?}");
                 }

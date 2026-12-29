@@ -62,7 +62,7 @@ out=$(mktemp -d)
 
 Rust 的 `Release::instantiate` 和 `Revision::from_release` 保留完整定义图。追加和撤销会核对原有语法、类型图和引入记录。只有类型化模块的 `Revision::from_modules` 没有可编辑发布物，不自动绑定 `std.program`。参考执行示例与反例见 [program.rs](tests/program.rs)，三种执行的相同工作历史见 [self_edit.rs](../runtime/host/tests/self_edit.rs)。
 
-`frames` 展示全速中端内联后的帧、原始子句、调用点及生效层。帧号仅适用于此版本的指定函数，不表示运行时机器地址。
+`frames` 展示全速中端内联后的帧、原始子句、调用点及生效层。帧号仅适用于此版本的指定函数，不表示运行时机器地址。活实例可用 [faux-live 或 std.program](../examples/evolving/self_edit.md) 查询选定实现及其展开树。
 
 `inspect` 省略名称时列出定义。指定名称时返回来源、修订、使用位置、位置引用的目标、按组合顺序排列的子句及未知范围。下面的结构化编辑给一个函数结果加 1。
 

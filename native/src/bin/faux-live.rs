@@ -162,7 +162,7 @@ impl Live {
             ),
             Action::Frames { region } => (
                 "Frames",
-                release.inline_map(&region).map_err(Error::Failed)?,
+                instance.executable().frames(&region).map_err(Error::Failed)?,
             ),
             Action::Closures => ("Closures", json!(instance.closures().ids())),
             Action::ReleaseClosure { id } => {

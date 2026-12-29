@@ -34,16 +34,7 @@ impl LiveProgram for Instance {
         (plan.execution_id.clone(), json!(plan.profile))
     }
     fn backend(&self, entry: &str) -> &'static str {
-        let plan = self.executable().report();
-        if plan.aot.contains(entry) {
-            "aot"
-        } else if plan.compiled.contains(entry) || plan.reused_jit.contains(entry) {
-            "jit"
-        } else if plan.bytecode.contains_key(entry) {
-            "interpreter"
-        } else {
-            "unknown"
-        }
+        self.executable().report().backend(entry)
     }
     fn publish(&mut self, _: &Change, next: Release, migration: Migration) -> Result<(), Error> {
         let plan = self.prepare(next, migration)?;
@@ -58,5 +49,35 @@ impl Instance {
 
     pub fn inspect(&self, id: &str) -> Result<Value, String> {
         program::inspect(self, id)
+    }
+}
+
+impl super::Report {
+    fn backend(&self, entry: &str) -> &'static str {
+        let plan = self;
+        if plan.aot.contains(entry) {
+            "aot"
+        } else if plan.compiled.contains(entry) || plan.reused_jit.contains(entry) {
+            "jit"
+        } else if plan.bytecode.contains_key(entry) {
+            "interpreter"
+        } else {
+            "unknown"
+        }
+    }
+
+    pub(in crate::delivery) fn frames(
+        &self,
+        program: &Release,
+        loaded: &faux_pipeline::Loaded,
+        region: &str,
+    ) -> Result<Value, String> {
+        program.selected_frames(
+            loaded,
+            region,
+            self.backend(region),
+            &self.execution_id,
+            self.frames.get(region).map(Vec::as_slice),
+        )
     }
 }

@@ -161,6 +161,9 @@ pub(super) struct Lowering {
     pub inputs: Option<String>,
     /// 展开进本入口的同步被调者；共享世界里它们都须仍是本体全速版或读表版，入口才可用。
     pub inlined: BTreeSet<String>,
+    /// 保存实际展开的每一次调用。相同的被调函数可以有不同调用者与来源位点。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<faux_mid::ir::InlineFrame>,
     /// 读表版：常量、字面量和冻结表都从 `data` 的字表取，不烘进代码。
     pub tabled: bool,
     pub data: Vec<Datum>,
@@ -202,7 +205,7 @@ struct Emitter<'a> {
     site_base: usize,
     sites: Vec<Site>,
     serial: usize,
-    stack: Vec<String>,
+    stack: Vec<(String, faux_mid::ir::FrameId)>,
     /// 正在降级的位点，拒绝时随原因一起报出。
     site: String,
     /// 按平铺字宽用过的布局；字宽、字段偏移和分支形状都按它们连同成员一起烘进代码。
@@ -272,7 +275,7 @@ impl Lowering {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], accesses: vec![], array_ops: vec![], spans: vec![], installs: vec![],
                 formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
-                inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
+                inlined: BTreeSet::new(), frames: vec![], tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
             },
@@ -303,7 +306,7 @@ impl Lowering {
             emitter.image.params.push(layout.clone());
         }
         emitter.image.result_words = emitter.width(&region.header.signature.result)?;
-        emitter.function(&mut body, target, slots, "call->result").map_err(|error| {
+        emitter.function(&mut body, target, slots, "call->result", None).map_err(|error| {
             let params = if borrowed.is_empty() { String::new() } else { format!("（借用参数 {}）", borrowed.join(", ")) };
             format!("{} {error}{params}", emitter.site)
         })?;
@@ -679,13 +682,20 @@ impl<'a> Emitter<'a> {
         writeln!(body, "N6_HOST({operation}, {index}, {}, {}, 0, 0, {words}, {site}, {ordinal});", place.entity, place.install).unwrap();
     }
 
-    fn function(&mut self, out: &mut String, name: &str, mut slots: BTreeMap<String, Slot>, result: &str) -> Lowered<()> {
-        if self.stack.iter().any(|active| active == name) { return Err("同步展开不支持递归".into()); }
+    fn function(&mut self, out: &mut String, name: &str, mut slots: BTreeMap<String, Slot>, result: &str, site: Option<&Site>) -> Lowered<()> {
+        if self.stack.iter().any(|(active, _)| active == name) { return Err("同步展开不支持递归".into()); }
         let region = self.program.regions.get(name).ok_or("没有被调执行形")?;
         if region.header.owner.is_some() || region.header.lower.is_some() { return Err("区域不支持织入边界".into()); }
         if !self.stack.is_empty() && !self.guarded { self.image.inlined.insert(name.into()); }
         if self.handles && self.facts(name).stale_case { return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into()); }
-        self.stack.push(name.into());
+        let caller = site.map(|site| faux_mid::ir::Caller {
+            frame: self.stack.last().unwrap().1, site: site.clone(),
+        });
+        let id = faux_mid::ir::FrameId(self.image.frames.len() as u32);
+        self.image.frames.push(faux_mid::ir::InlineFrame {
+            region: name.into(), caller, layer: false, owner: None,
+        });
+        self.stack.push((name.into(), id));
         // 操作模式里的 name 常是字段或资源名，函数名另存。
         let function = name;
         let label = self.fresh("body");
@@ -774,7 +784,7 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "goto {label}_end;").unwrap();
                 }
                 Call(dst, callee, args) if self.enters(callee) => {
-                    if optimized::reaches(self.program, callee, &self.image.target) || self.stack.iter().any(|active| active == callee) {
+                    if optimized::reaches(self.program, callee, &self.image.target) || self.stack.iter().any(|(active, _)| active == callee) {
                         return Err(format!("递归调用 {callee} 不走区域内直接调用"));
                     }
                     self.charge(body, &step.site, 1, 0);
@@ -855,10 +865,10 @@ impl<'a> Emitter<'a> {
                             self.image.guards.truncate(known);
                             self.image.inlined.insert(callee.clone());
                         }
-                        self.function(body, callee, bindings, &val(&slots, dst)?)?;
+                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&step.site))?;
                         if lent { writeln!(body, "}}").unwrap(); }
                     } else {
-                        self.function(body, callee, bindings, &val(&slots, dst)?)?;
+                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&step.site))?;
                     }
                 }
                 Int(dst, _) if self.image.tabled => {

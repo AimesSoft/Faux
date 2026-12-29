@@ -176,6 +176,7 @@ impl Lowering {
         emitter.phys.enabled = physical;
         emitter.callees = callees;
         // 展开进本入口的被调者：会话选版要求它们的执行形没被改过。
+        emitter.legacy.image.frames.clone_from(&emitter.function.frames);
         emitter.legacy.image.inlined = emitter.function.frames.iter().skip(1).map(|frame| frame.region.clone()).collect();
         if physical {
             emitter.phys.plan(emitter.function, &probe_physical);
@@ -266,6 +267,7 @@ impl<'a> OptimizedEmitter<'a> {
                 buffers: vec![],
                 inputs: None,
                 inlined: BTreeSet::new(),
+                frames: vec![],
                 tabled,
                 data: vec![],
                 optional_tags: None,

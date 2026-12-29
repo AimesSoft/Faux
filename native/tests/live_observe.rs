@@ -33,6 +33,18 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
     let dir = std::env::temp_dir().join(format!("observe-live-{}", std::process::id()));
     let field = "service::Totals.value";
     let sibling = "service::Totals.other";
+    let revision = faux_pipeline::evolution::Revision::from_release(&release).unwrap();
+    let mut reference = faux_pipeline::evolution::Instance::new(&revision).unwrap();
+    let value = reference
+        .invoke("service::frames", &[json!("service::update")])
+        .unwrap();
+    let map: Value = serde_json::from_str(value.as_str().unwrap()).unwrap();
+    assert_eq!(map["backend"], "reference");
+    assert_eq!(map["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        release.inline_map("service::update").unwrap()["flavor"],
+        "full"
+    );
     for profile in [Profile::Interpreter, Profile::Jit] {
         let executable =
             Executable::build_program(release.clone(), Default::default(), &dir, profile).unwrap();
@@ -78,13 +90,31 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
                 .any(|item| item["kind"] == "commitBoundary")
         );
         let frames = read(&mut i, "service::frames", &[json!("service::update")]);
-        assert_eq!(frames, release.inline_map("service::update").unwrap());
+        assert_eq!(frames, i.executable().frames("service::update").unwrap());
+        assert_eq!(frames["flavor"], "selected");
+        assert_eq!(frames["backend"], "aot");
+        assert_eq!(frames["executionId"], i.executable().report().execution_id);
+        assert_eq!(frames["siteScope"], "semanticRegion");
+        assert!(i.executable().frames("service::absent").is_err());
         let next = release
             .edit(&json!([{"revise":"service::update","body":"{ adjust(n * 2) }"}]))
             .unwrap();
         i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
             .unwrap();
         assert!(i.inspect(field).unwrap()["writers"]["observed"].is_null());
+        let updated = read(&mut i, "service::frames", &[json!("service::update")]);
+        assert_eq!(updated, i.executable().frames("service::update").unwrap());
+        assert_eq!(
+            updated["backend"],
+            if profile == Profile::Jit {
+                "jit"
+            } else {
+                "interpreter"
+            }
+        );
+        assert_ne!(updated["executionId"], frames["executionId"]);
+        assert_eq!(updated["version"], next.version());
+        assert_eq!(updated["frames"].as_array().unwrap().len(), 1);
         assert!(i.observe_field(field, 257).is_err());
         i.observe_field(field, 3).unwrap();
         i.invoke("service::update", &[json!(2)]).unwrap();

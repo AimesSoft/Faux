@@ -312,7 +312,13 @@ pub struct AotModule {
 fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, String)], unavailable: &Names<String>) {
     if std::env::var_os("FAUX_AOT_REPORT").is_none() { return; }
     for name in image.hosted_entries() { eprintln!("{name}：独立原生区域入口"); }
-    for (caller, callee) in image.hosted_inlines() { eprintln!("{caller}：原生内联 {callee}"); }
+    let mut inlines = Names::new();
+    match image.selected_frames(&mut inlines) {
+        Ok(_) => for (caller, callees) in inlines {
+            for callee in callees { eprintln!("{caller}：原生内联 {callee}"); }
+        }
+        Err(reason) => eprintln!("无法核对展开帧：{reason}"),
+    }
     let native = native_regions(plan);
     for (name, reason) in rejected {
         let route = if native.contains(name) { "原生桥" } else { "VM" };
@@ -322,13 +328,13 @@ fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, Stri
 }
 
 /// 共享世界的签名和布局始终存在。只给计划中的解释入口生成指令。
-pub(crate) fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
+pub(crate) fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<(faux_vm::Code, faux_vm::Report), String> {
     let native = native_regions(plan);
-    let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
+    let (mut code, report) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
     if let Some(base) = image.base_ids() {
         code.set_base_ids(base.clone());
     }
-    Ok(code)
+    Ok((code, report))
 }
 
 impl AotModule {
@@ -397,7 +403,7 @@ impl AotModule {
         report_selection(&image, &plan, &rejected, &Names::new());
         let exports: Vec<usize> = image.symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let code = interpreter_code(program, &image, &plan)?;
+        let (code, _) = interpreter_code(program, &image, &plan)?;
         Ok(Self {
             program: program.clone(),
             image,
@@ -445,7 +451,7 @@ impl AotModule {
         image.append_table(table.image);
         report_selection(&image, &audit.plan, &rejected, &audit.unavailable);
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let code = interpreter_code(&current.program, &image, &audit.plan)?;
+        let (code, _) = interpreter_code(&current.program, &image, &audit.plan)?;
         Ok((
             Self {
                 program: current.program.clone(),

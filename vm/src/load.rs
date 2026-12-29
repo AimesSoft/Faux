@@ -62,6 +62,9 @@ impl Default for Budget {
 pub struct Report {
     /// 换成优化代码的函数。
     pub optimized: Vec<String>,
+    /// 只记录最终采用的字节码所展开的调用栈。没有展开的入口只有自身。
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    pub frames: Names<Vec<faux_mid::ir::InlineFrame>>,
     /// 保留执行形降级的函数及原因。
     pub kept: Names<String>,
     /// 会话的优化形指令数（优化前）。
@@ -208,6 +211,10 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
                 #[cfg(feature = "portable")]
                 if let Some(slot) = code.whole.get_mut(index) {
                     *slot = None;
+                }
+                let frames = &module.functions[name].frames;
+                if frames.len() > 1 {
+                    report.frames.insert(name.clone(), frames.clone());
                 }
                 report.optimized.push(name.clone());
             }
