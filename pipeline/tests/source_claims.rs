@@ -186,3 +186,58 @@ fn only_omitted_arguments_inherit_default_services_including_queued_calls() {
         .unwrap();
     assert!(why.contains("效果上限"), "{why}");
 }
+
+#[test]
+fn an_external_operation_added_to_one_default_only_affects_its_users() {
+    use faux_exec::abi::Fact;
+    let host = source(
+        "price",
+        "
+        extern fn clock()->i32
+        fn value(n:i32=#cost 4)->i32 { n }
+        fn fixed()->i32 { value(2) }
+        fn variable()->i32 { value() }
+        fn call(cb:fn()->i32)->i32 { cb() }
+        fn run()->i32 { call(fixed) }",
+        false,
+    );
+    let patch = source(
+        "update",
+        "
+        patch sample on price.value at #cost { around() { next()+price.clock() } }",
+        true,
+    );
+    let base = Release::compile(std::slice::from_ref(&host)).unwrap();
+    let changed = base.append(std::slice::from_ref(&patch)).unwrap();
+    let mut instance = changed.instantiate().unwrap();
+    assert_eq!(instance.invoke("price::run", &[]).unwrap(), 2);
+    for (name, expected) in [("value", false), ("fixed", false), ("variable", true)] {
+        let info = changed.inspect(&format!("price::{name}")).unwrap();
+        assert_eq!(
+            info["definition"]["effects"]["external"] == true,
+            expected,
+            "{name}"
+        );
+    }
+    let mut modules = base.modules().to_vec();
+    modules.push(changed.modules()[1].clone());
+    let linked = faux_pipeline::link::link(modules, None).unwrap();
+    let effects = linked
+        .changes
+        .iter()
+        .filter_map(|change| {
+            if let Fact::Effects(id) = &change.key
+                && change.after.contains("external")
+            {
+                Some((id.as_str(), change.patch.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(effects, [("price::variable", "update::sample")]);
+    let mut unsafe_host = host;
+    unsafe_host.text = unsafe_host.text.replace("call(fixed)", "call(variable)");
+    let error = Release::compile(&[unsafe_host, patch]).err().unwrap();
+    assert!(error.contains("效果上限"), "{error}");
+}

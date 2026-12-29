@@ -239,6 +239,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         Key::Call(host, node)
                     } else if let Some(lambda) = binding.node.and_then(|node| res.lambda_sites.get(&(host, node))) {
                         Key::Expr(host, *lambda)
+                    } else if let Some(default) = binding.node.and_then(|node| analysis.default_owner(binding.target, node)) {
+                        default
                     } else {
                         Key::Decl(binding.target)
                     };
@@ -452,6 +454,17 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
 }
 
 impl<'src> Analysis<'src> {
+    /// 默认表达式的节点属于声明，但只有省略了该实参的调用才会执行其补丁。
+    fn default_owner(&self, owner: SymId, node: NodeId) -> Option<Key> {
+        let (file, DeclKind::Routine(routine)) = self.declaration(owner) else { return None };
+        for default in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+            let mut found = false;
+            walk::expr_in(default, &mut |_| {}, &mut |expr| found |= expr.id == node, false);
+            if found { return Some(Key::Expr(file, default.id)); }
+        }
+        None
+    }
+
     fn declaration(&self, id: SymId) -> (usize, &'src DeclKind) {
         let symbol = &self.res.symbols[id.0];
         (symbol.file, &self.program.files[symbol.file].1.decls[symbol.decl].kind)
