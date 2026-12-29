@@ -7,6 +7,8 @@ use crate::types::Ty;
 use crate::walk;
 use std::collections::{HashMap, HashSet};
 
+mod claims;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effect {
     pub reads_world: bool,
@@ -156,6 +158,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         captures: HashMap::new(), wrapped_calls: HashSet::new(), queued: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
     };
     let mut graph = HashMap::<Key, Fragment>::new();
+    let mut woven = vec![];
     let mut parts = Vec::new();
     let mut consts = Vec::new();
     let mut guards = Vec::new();
@@ -235,7 +238,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         Key::Decl(binding.target)
                     };
                     // 以补丁声明为词法宿主的节点变更也必须向外传播。
-                    let host_part = graph.entry(key).or_default();
+                    graph.entry(key).or_default();
                     let enabled = patch.when.as_ref().and_then(|expr| {
                         condition(program, res, file, expr).unwrap_or_else(|id| {
                             guard_diagnostics.push(Diagnostic { file, pos: expr.pos,
@@ -244,13 +247,13 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         })
                     });
                     if enabled != Some(false) {
-                        host_part.edges.push(Edge { key: Key::Decl(sym()), args: None });
+                        woven.push((key, Key::Decl(sym())));
                     }
                     graph.entry(Key::Decl(sym())).or_default();
                     if let Some(when) = &patch.when {
                         synchronous.push((expr(when), file, when.pos, "补丁的 `when`"));
                         guards.push((expr(when), file, when.pos));
-                        graph.entry(key).or_default().edges.push(Edge { key: expr(when), args: None });
+                        woven.push((key, expr(when)));
                         parts.push((expr(when), file, Part::Expr(when), None));
                     }
                     for advice in &patch.advice {
@@ -327,6 +330,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             graph.entry(Key::Call(file, node)).or_default().edges.push(Edge { key: Key::Decl(target), args: Some(args) });
         }
     }
+    let verify = res.claims.keys().any(|&id| matches!(analysis.declaration(SymId(id)).1,
+        DeclKind::Routine(r) if r.body.is_some()));
+    let mut accesses = HashMap::<Key, claims::Accesses>::new();
     for (key, file, part, binding) in parts {
         let fragment = graph.entry(key).or_default();
         part.walk(&mut |stmt| match &stmt.kind {
@@ -340,9 +346,17 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             }
             _ => {}
         }, &mut |_| {}, false);
-        part.walk(&mut |_| {}, &mut |expr| analysis.expression(fragment, file, expr, binding), false);
+        let mut access = verify.then(|| accesses.entry(key).or_default());
+        part.walk(&mut |_| {}, &mut |expr| {
+            analysis.expression(fragment, file, expr, binding);
+            if let Some(roots) = &mut access { roots.visit(&analysis, file, expr); }
+        }, false);
     }
 
+    let claim_diagnostics = claims::check(&analysis, &graph, &accesses);
+    for (from, key) in woven {
+        graph.get_mut(&from).unwrap().edges.push(Edge { key, args: None });
+    }
     let mut summaries: HashMap<_, _> = graph.iter().map(|(&key, part)| (key, part.direct.clone())).collect();
     loop {
         let mut changed = false;
@@ -406,6 +420,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     checked.diagnostics.extend(guard_diagnostics);
     checked.diagnostics.extend(suspension_diagnostics);
     checked.diagnostics.extend(function_diagnostics);
+    checked.diagnostics.extend(claim_diagnostics);
     for (key, file, pos) in pure_lambdas {
         let effect = summaries[&key].world;
         if effect.reads_world || effect.writes_world {

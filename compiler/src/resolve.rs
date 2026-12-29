@@ -91,6 +91,7 @@ pub struct Diagnostic {
 #[derive(Default)]
 pub struct Resolution {
     pub(crate) runner: crate::framework::Bindings,
+    pub(crate) claims: std::collections::BTreeMap<usize, SourceClaim>,
     pub symbols: Vec<Symbol>,
     /// （文件，声明序号）对应的声明。
     pub decl_syms: HashMap<(usize, usize), SymId>,
@@ -118,6 +119,12 @@ pub struct Resolution {
     /// 每个系统（文件，位置）所在的阶段。
     pub phases: HashMap<(usize, Pos), SymId>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Default)]
+pub(crate) struct SourceClaim {
+    pub pure: bool,
+    pub touches: Option<Vec<SymId>>,
 }
 
 impl Resolution {
@@ -709,6 +716,25 @@ impl<'a> Resolver<'a> {
     }
 
     fn routine(&mut self, ctx: &mut Ctx, routine: &Routine, pos: Pos) {
+        let mut assertion = SourceClaim::default();
+        for claim in &routine.claims {
+            match claim {
+                Claim::Pure => assertion.pure = true,
+                Claim::Touches(paths) => {
+                    let roots = assertion.touches.get_or_insert_with(Vec::new);
+                    for path in paths {
+                        match self.lookup_path(ctx, path) {
+                            Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::State | SymKind::Record) => roots.push(id),
+                            _ => self.error(ctx.file, pos, format!("`touches` 找不到状态 `{}`", path.join("."))),
+                        }
+                    }
+                }
+                Claim::NoSuspend => (),
+            }
+        }
+        if assertion.pure || assertion.touches.is_some() {
+            self.out.claims.insert(ctx.owner_sym.unwrap().0, assertion);
+        }
         ctx.implementation = routine.implementation.as_ref().map(|name| self.modules[&self.module_name(ctx.file)][name]);
         self.generic_params(ctx, &routine.generics, &routine.const_generics, &routine.bounds, routine.name_pos);
         ctx.has_self = routine.name.len() > 1;
