@@ -104,3 +104,66 @@ fn the_service_rechecks_its_own_rebinding_against_the_reviewed_version() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_compare_and_apply_joint_choices_without_partially_rebinding_one_selector() {
+    let files = [
+        r#"module counter : sim
+use std.program.*
+var ticket:i64=0
+fn cost(n:i32)->i32 {n+1}
+fn step(n:i32)->i32 {#a cost(n)*10+#b cost(n*2)}
+fn options(edits:Text)->Text {preview_edits(edits,"counter::step")}
+fn pick(report:Text, choice:i32)->i32 {
+    let change=read_property(report,"/combinations/"+format(choice)+"/change")
+    ticket=request_adoption(change)
+    step(1)
+}
+fn status()->Text {read_property(adoption_result(ticket),"/status")}"#,
+        "module rules : sim\npatch large on counter.step at #a {replace(x){7}}\npatch small on counter.step at #b {replace(x){4}}",
+    ].into_iter().enumerate().map(|(i,text)|SourceFile{path:format!("absent/{i}.fx"), text:text.into(),is_mod:i>0}).collect::<Vec<_>>();
+    let base = Release::compile(&files).unwrap();
+    let edits = json!([{"revise":"counter::step","body":"{#first cost(n)*100+#last cost(n+1)}"}]);
+    let report = base.preview_report(&edits, "counter::step").unwrap_err();
+    let cache = std::env::temp_dir().join(format!("faux-combinations-{}", std::process::id()));
+    let build = |release, profile| {
+        let exe = Executable::build_program(release, Default::default(), &cache, profile).unwrap();
+        assert!(exe.report().bytecode.is_empty() && exe.report().compiled.is_empty());
+        Instance::new(exe).unwrap()
+    };
+    let cases = report["combinations"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    let mut results = Vec::new();
+    for (at, case) in cases.iter().enumerate() {
+        let next = base
+            .derive(&serde_json::from_value(case["change"].clone()).unwrap())
+            .unwrap();
+        let mut full = build(next.clone(), Profile::default());
+        let expected = full.invoke("counter::step", &[json!(1)]).unwrap();
+        results.push(expected.as_i64().unwrap());
+        let mut reference = base.instantiate().unwrap();
+        let exercise = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+            let received = call("counter::options", &[json!(edits.to_string())]);
+            assert_eq!(
+                serde_json::from_str::<Value>(received.as_str().unwrap()).unwrap(),
+                report
+            );
+            assert_eq!(call("counter::step", &[json!(1)]), 74);
+            assert_eq!(call("counter::pick", &[received.clone(), json!(at)]), 74);
+            assert_eq!(call("counter::status", &[]), "Adopted");
+            assert_eq!(call("counter::step", &[json!(1)]), expected);
+            assert_eq!(call("counter::pick", &[received, json!(1 - at)]), expected);
+            assert_eq!(call("counter::status", &[]), "Stale");
+        };
+        exercise(&mut |entry, args| reference.invoke(entry, args).unwrap());
+        for profile in [Profile::Jit, Profile::Interpreter] {
+            let mut instance = build(base.clone(), profile);
+            exercise(&mut |entry, args| instance.invoke(entry, args).unwrap());
+            assert_eq!(instance.current_release().version(), case["target"]);
+            assert_eq!(instance.generation(), 1);
+        }
+    }
+    results.sort();
+    assert_eq!(results, [407, 704]);
+    fs::remove_dir_all(cache).unwrap();
+}

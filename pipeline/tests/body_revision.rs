@@ -776,3 +776,139 @@ fn step(n:i32)->i32 { #old bump(n) }"]);
         assert_eq!(call(&restore(patched.edit(&update).unwrap())), expected);
     }
 }
+
+#[test]
+fn two_replacements_need_joint_rebinding_and_cannot_occupy_the_same_call() {
+    let base = release(&[
+        "module counter : sim
+fn cost(n:i32)->i32 {n+1}
+fn step(n:i32)->i32 {#a cost(n)*10+#b cost(n*2)}",
+        "module rules : sim
+patch large on counter.step at #a {replace(x){7}}
+patch small on counter.step at #b {replace(x){4}}",
+    ]);
+    assert_eq!(call(&base), 74);
+    let edits = json!([{"revise":"counter::step","body":"{#first cost(n)*100+#last cost(n+1)}"}]);
+    let conflict = base.preview_with_conflicts(&edits).err().unwrap();
+    let selectors = conflict["selectors"].as_array().unwrap();
+    assert_eq!(selectors.len(), 2);
+    for selector in selectors {
+        assert!(
+            selector["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["valid"] == false)
+        );
+    }
+    let combined = conflict["combinations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{conflict}"));
+    assert_eq!(combined.len(), 2, "{conflict}");
+    assert_eq!(conflict["combinationSearch"]["checked"], 4);
+    assert_eq!(conflict["combinationSearch"]["truncated"], false);
+    let mut outcomes = vec![];
+    for case in combined {
+        assert_eq!(case["change"]["base"], base.version());
+        let change = serde_json::from_value(case["change"].clone()).unwrap();
+        let next = restore(base.derive(&change).unwrap());
+        assert_eq!(case["target"], next.version());
+        let choices = case["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0]["key"], choices[1]["key"]);
+        for choice in choices {
+            let target = next.inspect(choice["clause"].as_str().unwrap()).unwrap();
+            assert_eq!(target["editableTarget"]["key"], choice["key"]);
+            assert_eq!(choice["references"], json!(["counter::cost"]));
+        }
+        outcomes.push(call(&next).as_i64().unwrap());
+        assert!(next.derive(&change).is_err());
+    }
+    outcomes.sort();
+    assert_eq!(outcomes, [407, 704]);
+    assert_eq!(call(&base), 74);
+}
+
+#[test]
+fn joint_choices_cover_separate_revisions_without_overwriting_supplied_bindings() {
+    let base = release(&[
+        "module counter : sim
+fn inc(n:i32)->i32{n+1}
+fn part(n:i32)->i32{#here inc(n)}
+fn step(n:i32)->i32{#left inc(n)+#right part(n)}",
+        "module rules : sim
+patch first on counter.part at #here {map(v){v*2}}
+patch second on counter.step at #left {map(v){v+3}}
+patch fixed on counter.step at #right {map(v){v+10}}",
+    ]);
+    let edits = json!([
+        {"revise":"counter::part","body":"{#a inc(n)+#b inc(n+2)}"},
+        {"revise":"counter::step","body":"{#c inc(n)+#d part(n)}","targets":{"rules::fixed":"d"}}
+    ]);
+    let conflict = base.preview_with_conflicts(&edits).err().unwrap();
+    let combined = conflict["combinations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{conflict}"));
+    assert_eq!(combined.len(), 4, "{conflict}");
+    for item in combined {
+        let edits = &item["change"]["edits"];
+        assert_eq!(edits[1]["targets"]["rules::fixed"], "d");
+        assert!(edits[0]["targets"]["rules::first"].is_string());
+        assert!(edits[1]["targets"]["rules::second"].is_string());
+        assert_eq!(item["choices"].as_array().unwrap().len(), 2);
+        let change = serde_json::from_value(item["change"].clone()).unwrap();
+        let next = restore(base.derive(&change).unwrap());
+        assert!(matches!(call(&next).as_i64().unwrap(), 23 | 25));
+    }
+}
+
+#[test]
+fn automatic_search_prefers_keeping_unrelated_sites_and_reports_partial_results() {
+    let base = release(&[
+        "module counter : sim
+fn cost(n:i32)->i32 {n+1}
+fn step(n:i32)->i32 {#a cost(n)*10+#b cost(n*2)+#fixed cost(0)}",
+        "module rules : sim
+patch large on counter.step at #a {replace(x){7}}
+patch small on counter.step at #b {replace(x){4}}
+patch fee on counter.step at #fixed {map(v){v+5}}",
+    ]);
+    let two = json!([{"revise":"counter::step","body":"{#first cost(n)*100+#last cost(n+1)+#fixed cost(0)}"}]);
+    let conflict = base.preview_with_conflicts(&two).err().unwrap();
+    let choices = conflict["combinations"].as_array().unwrap();
+    assert!(!choices.is_empty());
+    for case in choices {
+        let targets = &case["change"]["edits"][0]["targets"];
+        assert_eq!(targets.as_object().unwrap().len(), 2);
+        assert!(targets.get("rules::fee").is_none());
+    }
+    let body = (0..8)
+        .map(|i| format!("#p{i} cost({i})"))
+        .collect::<Vec<_>>()
+        .join("+");
+    let mut many = json!([{"revise":"counter::step","body":format!("{{{body}+#fixed cost(0)}}")}]);
+    let conflict = base.preview_with_conflicts(&many).err().unwrap();
+    assert_eq!(
+        conflict["combinationSearch"],
+        json!({"checked":64, "truncated":true})
+    );
+    many[0]["targets"] = json!({"rules::large":"p7"});
+    let conflict = base.preview_with_conflicts(&many).err().unwrap();
+    assert!(conflict.get("combinations").is_none());
+    let pending = conflict["selectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["clause"] == "rules::small")
+        .unwrap();
+    let option = pending["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["key"] == "p6")
+        .unwrap();
+    assert_eq!(option["valid"], true);
+    many[0]["targets"] = option["targets"].clone();
+    let next = restore(base.edit(&many).unwrap());
+    assert_eq!(call(&next), 38);
+}

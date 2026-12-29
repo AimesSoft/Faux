@@ -432,3 +432,55 @@ patch pair when #spot rate(1)==2 on counter.step {map(v){v*2},map(v){v+3}}"}]))
     assert_eq!(instance.current_release().unwrap().version(), a.version());
     client.finish();
 }
+
+#[test]
+fn simultaneous_conflicts_surface_the_same_reviewable_choices_in_each_tool() {
+    let base = release("module counter : sim
+use std.program.*
+fn step(n:i32)->i32{#low cost(n)*10+#high cost(1)}
+fn cost(n:i32)->i32{n+1}
+fn preview(edits:Text)->Text{build_change(edits)}")
+        .edit(&json!([{"add":"module rules : sim\npatch large on counter.step at #low {replace(x){7}}\npatch small on counter.step at #high {replace(x){4}}"}])).unwrap();
+    let edits = json!([{"revise":"counter::step","body":"{#first cost(n)*100+#last cost(n+1)}"}]);
+    let mut client = Client::connect(&base, "joint");
+    let response = client.command(
+        "faux.preview",
+        json!([{"version":base.version(),"edits":edits}]),
+    );
+    let data = &response["error"]["data"];
+    let from_program = base
+        .instantiate()
+        .unwrap()
+        .invoke("counter::preview", &[json!(edits.to_string())])
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(from_program.as_str().unwrap()).unwrap(),
+        *data
+    );
+    let root = client.path.parent().unwrap();
+    fs::write(root.join("edits"), edits.to_string()).unwrap();
+    let tool = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+        .current_dir(root)
+        .args(["release", "preview", "当前.release", "edits"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&tool.stdout).unwrap(),
+        *data
+    );
+    let mut results = vec![];
+    for case in data["combinations"].as_array().unwrap() {
+        let revised = &case["change"]["edits"];
+        let ready = client.command(
+            "faux.preview",
+            json!([{"version":base.version(),"edits":revised}]),
+        );
+        assert_eq!(ready["result"]["change"], case["change"]);
+        let change: Change = serde_json::from_value(case["change"].clone()).unwrap();
+        results.push(step(&base.derive(&change).unwrap()).as_i64().unwrap());
+    }
+    results.sort();
+    assert_eq!(results, [407, 704]);
+    assert_eq!(step(&base), 74);
+    client.finish();
+}

@@ -1,5 +1,5 @@
-//! 只读预检失败时列出可显式指定的对应位置。每次只改一组选择器，
-//! 在原始版本上重新检查整批编辑。报告不能代替变更或自动选择位置。
+//! 只读预检失败时列出可显式指定的对应位置。单独改一组无解时，
+//! 也在原始版本上试验多组同时对应。只交回检查通过的组合，不自动采用。
 use super::*;
 use ast::{Expr, ExprKind};
 
@@ -84,8 +84,10 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
             .map_or_else(|| format!("e{}", expr.id.0), |s| s.to_string());
         if whole {
             key.push_str("$expr");
-        } else if matches!(op, Op::Field { .. } | Op::Resource { .. } | Op::Component { .. })
-            && !labels.contains_key(&expr.id)
+        } else if matches!(
+            op,
+            Op::Field { .. } | Op::Resource { .. } | Op::Component { .. }
+        ) && !labels.contains_key(&expr.id)
         {
             // 值的投影直接在表达式上求值，位置投影另有一个读取节点。
             result.push((format!("{key}$read"), expr.pos));
@@ -95,16 +97,47 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
     result
 }
 
+struct Alternatives<'a> {
+    edit: usize,
+    clause: &'a Id,
+    // 原键仍存在时也可保留原选择器，不把有效位置强行改成手工对应。
+    keys: Vec<Option<String>>,
+}
+
+fn describe(next: &Release, id: &Id, item: &mut Value) {
+    if let Some(patch) = next.patches().find(|p| &p.id == id) {
+        item["captures"] = json!(patch.api.captures);
+        if let Some(node) = operation(next, &patch.target) {
+            item["node"] = json!(node);
+            let mut refs = query::references(node).0;
+            refs.extend(fields::projected(node, &next.nodes(&patch.target.decl)));
+            item["references"] = json!(refs);
+        }
+    }
+}
+
 impl Release {
     /// 有冲突时带回实际来源和重绑目标。简易接口 preview 仍只返回错误文字。
     pub fn preview_with_conflicts(&self, edits: &Value) -> Result<(Change, Self), Value> {
         self.preview(edits).map_err(|error| {
-            let selectors = self.choices(edits).unwrap_or_default();
-            json!({"error":error,"version":self.version(),"selectors":selectors})
+            let mut report = json!({"error":error,"version":self.version(),"selectors":[]});
+            if let Ok((selectors, groups)) = self.choices(edits) {
+                if groups.len() > 1 {
+                    self.combinations(edits, groups, &mut report);
+                }
+                report["selectors"] = Value::Array(selectors);
+            }
+            report
         })
     }
 
-    fn choices(&self, edits: &Value) -> Check<Vec<Value>> {
+    fn check_choice(&self, batch: &Value) -> Check<(Change, Self)> {
+        let (change, next) = self.preview(batch)?;
+        crate::evolution::Revision::from_release(&next).map_err(|e| e.to_string())?;
+        Ok((change, next))
+    }
+
+    fn choices(&self, edits: &Value) -> Check<(Vec<Value>, Vec<Alternatives<'_>>)> {
         let fields = self.fields();
         let mut positions = BTreeMap::new();
         let mut revisions = Vec::new();
@@ -127,7 +160,7 @@ impl Release {
             }
         }
         if revisions.is_empty() {
-            return Ok(vec![]);
+            return Ok((vec![], vec![]));
         }
         let mut files = self
             .syntax()
@@ -135,8 +168,10 @@ impl Release {
             .filter(|(_, file)| !removed.contains(&file.module.join(".")))
             .cloned()
             .collect::<Vec<_>>();
-        self.revise(&mut files, &removed, &[], revisions)?;
+        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions)?;
         let mut selectors = vec![];
+        let mut groups = vec![];
+        let mut solved = false;
         for (id, anchor) in self.selectors() {
             let parameter = self.parameter(anchor);
             let condition = self.in_condition(anchor);
@@ -163,6 +198,7 @@ impl Release {
                 .values()
                 .find(|f| f.body_owner() == Some(&anchor.decl));
             let mut candidates = vec![];
+            let mut keys = Vec::new();
             // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
             for (_, dest, _) in positions
                 .keys()
@@ -183,6 +219,7 @@ impl Release {
                     },
                 };
                 for (proposed, pos) in alternatives(&body.block, &old.op, whole) {
+                    keys.push(Some(proposed.clone()));
                     let mut batch = edits.clone();
                     let targets = &mut batch[at]["targets"];
                     for (related, _) in self
@@ -195,22 +232,11 @@ impl Release {
                     }
                     let mut item =
                         json!({"key":proposed,"position":pos,"parameter":dest,"targets":targets});
-                    match self.edit(&batch) {
-                        Ok(next) => {
+                    match self.check_choice(&batch) {
+                        Ok((_, next)) => {
+                            solved |= !supplied.contains_key(id);
                             item["valid"] = json!(true);
-                            if let Some(patch) = next.patches().find(|p| &p.id == id) {
-                                item["captures"] = json!(patch.api.captures);
-                            }
-                            let selected = Anchor {
-                                decl: anchor.decl.clone(),
-                                key: proposed,
-                            };
-                            if let Some(node) = operation(&next, &selected) {
-                                item["node"] = json!(node);
-                                let mut refs = query::references(node).0;
-                                refs.extend(fields::projected(node, &next.nodes(&selected.decl)));
-                                item["references"] = json!(refs);
-                            }
+                            describe(&next, id, &mut item);
                         }
                         Err(reason) => {
                             item["valid"] = json!(false);
@@ -219,6 +245,17 @@ impl Release {
                     }
                     candidates.push(item);
                 }
+            }
+            // 保持本次输入已经确认的对应。只对未决选择器搜索共同解。
+            if !supplied.contains_key(id) && !keys.is_empty() {
+                if keys.iter().any(|k| k.as_ref() == Some(&anchor.key)) {
+                    keys.insert(0, None);
+                }
+                groups.push(Alternatives {
+                    edit: at,
+                    clause: id,
+                    keys,
+                });
             }
             let captures = self
                 .patches()
@@ -232,6 +269,74 @@ impl Release {
                 "key":anchor.key,"node":old,"captures":captures,"candidates":candidates}),
             );
         }
-        Ok(selectors)
+        if solved {
+            groups.clear();
+        }
+        Ok((selectors, groups))
+    }
+
+    fn combinations(&self, edits: &Value, mut groups: Vec<Alternatives<'_>>, report: &mut Value) {
+        // 只限制自动建议的工作量。作者可先明确某些对应后继续预检，
+        // 也可直接提交完整 targets，正常派生没有这个枚举上限。
+        const LIMIT: usize = 64;
+        // 优先保留原键还在的选择器。只列出已检查的方案中需要最少确认的那些。
+        groups.sort_by_key(|g| g.keys[0].is_some());
+        let required = groups.iter().filter(|g| g.keys[0].is_some()).count();
+        let mut best = groups.len();
+        let mut indices = vec![0; groups.len()];
+        let mut choices = vec![];
+        let mut checked = 0;
+        let truncated = loop {
+            let selections = groups
+                .iter()
+                .zip(&indices)
+                .filter_map(|(g, &i)| Some((g, g.keys[i].as_ref()?)))
+                .collect::<Vec<_>>();
+            if selections.len() > 1 {
+                if best == required && selections.len() > best {
+                    break false;
+                }
+                if checked == LIMIT {
+                    break true;
+                }
+                checked += 1;
+                let mut batch = edits.clone();
+                for (g, anchor) in &selections {
+                    batch[g.edit]["targets"][key(g.clause)] = json!(anchor);
+                }
+                if let Ok((change, next)) = self.check_choice(&batch)
+                    && selections.len() <= best
+                {
+                    if selections.len() < best {
+                        best = selections.len();
+                        choices.clear();
+                    }
+                    let selected = selections
+                        .into_iter()
+                        .map(|(g, anchor)| {
+                            let mut item =
+                                json!({"edit":g.edit,"clause":key(g.clause),"key":anchor});
+                            describe(&next, g.clause, &mut item);
+                            item
+                        })
+                        .collect::<Vec<_>>();
+                    choices
+                        .push(json!({"target":next.version(),"change":change,"choices":selected}));
+                }
+            }
+            // 迭代推进位置组合，不预先分配整个笛卡尔积。
+            if !indices.iter_mut().zip(&groups).rev().any(|(i, g)| {
+                *i += 1;
+                if *i < g.keys.len() {
+                    return true;
+                }
+                *i = 0;
+                false
+            }) {
+                break false;
+            }
+        };
+        report["combinations"] = Value::Array(choices);
+        report["combinationSearch"] = json!({"checked":checked,"truncated":truncated});
     }
 }
