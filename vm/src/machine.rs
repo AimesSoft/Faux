@@ -1579,7 +1579,7 @@ impl Driver<'_> {
                         return Ok(SegmentExit::Suspended);
                     }
                     MixedNativeOutcome::Returned(value) => {
-                        if !context.driver.fits.value(&value, &func.result) { return Err(invalid()); }
+                        if !context.driver.fits.internal(&value, &func.result, context.driver.snapshots.len()) { return Err(invalid()); }
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {

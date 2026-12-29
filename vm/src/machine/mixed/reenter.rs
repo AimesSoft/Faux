@@ -212,7 +212,7 @@ impl Driver<'_> {
                     Slot::Flat(Rc::new(Flat { words: words.into(), shape: shape.clone(), value: Default::default() })),
                 (MixedCodeArg::Value(value), Carry::Value) => {
                     let Ty::Value(layout) = &func.types[reg] else { return Err(invalid()) };
-                    if !self.fits.value(&value, layout) { return Err(invalid()); }
+                    if !self.fits.internal(&value, layout, self.snapshots.len()) { return Err(invalid()); }
                     Slot::data(value, &func.types[reg])
                 }
                 (MixedCodeArg::Place(place), Carry::Place(_)) => Slot::Location(place),

@@ -611,7 +611,9 @@ fn arguments_into<const INTERNAL: bool>(driver: &Driver<'_>, entry: &MixedEntry,
             // 已校验的原生调用者可以移动本帧签发的票据。外壳入口仍不能用文本构造票据。
             (Ty::Value(layout), MixedArgument::Value(value)) if INTERNAL && value.is_string()
                 && driver.code.cfg.layouts[layout] == Layout::SaveTicket => Slot::data(value, ty),
-            (Ty::Value(layout), MixedArgument::Value(value)) if crate::verify::fits(&value, layout, &driver.code.cfg.layouts) => Slot::data(value, ty),
+            (Ty::Value(layout), MixedArgument::Value(value)) if driver.fits.internal(
+                &value, layout, if INTERNAL { driver.snapshots.len() } else { 0 },
+            ) => Slot::data(value, ty),
             (Ty::Inout(_) | Ty::ReadOnly(_), MixedArgument::Place(place)) => {
                 if driver.world.native_read().check_place_shape(&place, entry.places[index].as_ref().unwrap()).is_err() {
                     return Err("区域位置布局不符".into());
@@ -632,8 +634,7 @@ fn native_local(driver: &mut Driver<'_>, activation: u64, layout: &str, value: &
     let cfg = &driver.code.cfg;
     let fits = match cfg.layouts.get(layout) {
         Some(faux_exec::abi::Layout::SaveTicket) => value.is_string(),
-        Some(faux_exec::abi::Layout::Snapshot) => value.is_u64(),
-        _ => crate::verify::fits(value, layout, &cfg.layouts),
+        _ => driver.fits.internal(value, layout, driver.snapshots.len()),
     };
     if !fits {
         return Err("原生局部值不合布局".into());
@@ -1189,7 +1190,9 @@ impl MixedFrame<'_, '_> {
 
     /// 仅为实际取位置的原生局部值创建格。没有取位置的值留在原生栈帧。
     pub fn local(&mut self, activation: u64, layout: &str, value: &Value) -> Result<Place, String> {
-        native_local(&mut self.session.driver, activation, layout, value)
+        let driver = &mut self.session.driver;
+        if !driver.fits.value(value, layout) { return Err("外壳局部值不合布局".into()); }
+        Ok(driver.world.local(activation, layout, value, &driver.code.cfg))
     }
 
     /// 原生栈帧正常返回后释放自己的格；故障则由整个帧回滚。

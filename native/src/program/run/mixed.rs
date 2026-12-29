@@ -1048,7 +1048,10 @@ impl Linked {
         MixedNativeOutcome::Suspended(Rc::new(move |context| {
             let returned = if let Some(child) = &child {
                 let Parked::Word(next) = saved[linked.params.len()] else { unreachable!() };
-                match context.resume(child).expect("续体属于同一会话的前一提交")? {
+                let outcome = context.resume(child).map_err(|_| {
+                    context.failure(Fault::HostError, linked.step_sites[next as usize - 1].clone())
+                })?;
+                match outcome? {
                     MixedVmOutcome::Returned(value) => Some((next as usize - 1, value)),
                     MixedVmOutcome::Suspended(again) => {
                         return Ok(linked.suspended(saved.clone(), Some(again), dispatch.clone()));
@@ -1399,6 +1402,21 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
     }
 }
 
+// 虚拟机在参数全部核对后才会发布任务。桥接错误同样经原生状态码
+// 退回当前调用点，由外层撤销本段的写入、排队和效果。
+fn enqueue(
+    context: &mut MixedNativeContext<'_, '_>,
+    entry: &MixedEntry,
+    args: Vec<MixedArgument>,
+    delay: Option<i32>,
+) -> u32 {
+    match context.enqueue(entry, args, delay) {
+        Ok(Ok(())) => 0,
+        Ok(Err(fault)) => bridge_fault(fault),
+        Err(_) => super::super::HOST_ERROR,
+    }
+}
+
 unsafe extern "C" fn bridge(
     context: *mut c_void,
     region: u64,
@@ -1523,10 +1541,11 @@ unsafe extern "C" fn bridge(
                 }
                 _ => {
                     let args = linked.params.iter().zip(window).map(|(ty, word)| ty.decode(*word, call)).collect();
-                    match call.context.enter(linked.itself.get().unwrap(), args).expect("已链接的混合入口参数不符") {
-                        Ok(MixedVmOutcome::Returned(value)) => Ok(call.encode(&linked.result, &value)),
-                        Ok(MixedVmOutcome::Suspended(_)) => unreachable!("同步调用入口不可让出"),
-                        Err(failure) => Err(failure),
+                    match call.context.enter(linked.itself.get().unwrap(), args) {
+                        Ok(Ok(MixedVmOutcome::Returned(value))) => Ok(call.encode(&linked.result, &value)),
+                        Ok(Err(failure)) => Err(failure),
+                        Err(_) | Ok(Ok(MixedVmOutcome::Suspended(_))) =>
+                            Err(call.context.failure(Fault::HostError, linked.step_sites[0].clone())),
                     }
                 }
             };
@@ -1575,7 +1594,7 @@ unsafe extern "C" fn bridge(
             } else {
                 call.context.enter(entry, args)
             }
-            .expect("已链接的混合入口参数不符");
+            .unwrap_or_else(|_| Err(call.context.failure(Fault::HostError, linked.step_sites[left as usize].clone())));
             let (budget, fuel) = call.context.meter();
             *meter = [*budget, *fuel];
             return match outcome {
@@ -1828,8 +1847,7 @@ unsafe extern "C" fn bridge(
                 operand.decode(unsafe { extra.add(index).read() }, call)
             }).collect();
             let entry = linked.callees.get().unwrap()[pc as usize].as_ref().unwrap();
-            return call.context.enqueue(entry, args, delayed.then_some(left as i32))
-                .expect("排队参数与执行形不符").err().map_or(0, bridge_fault);
+            return enqueue(call.context, entry, args, delayed.then_some(left as i32));
         }
         StepPlan::Emit(layout, operand) => {
             let MixedArgument::Value(value) = operand.decode(left, call) else { unreachable!() };
@@ -2074,10 +2092,9 @@ unsafe extern "C" fn bridge(
             let MixedArgument::Value(value) = input.decode(left, call) else {
                 unreachable!("局部位置初始值不是值")
             };
-            let place = call
-                .context
-                .local_place(layout, &value)
-                .expect("局部值不合布局");
+            let Ok(place) = call.context.local_place(layout, &value) else {
+                return super::super::HOST_ERROR;
+            };
             call.place(place)
         }
         StepPlan::PackRecord(fields) => {
@@ -2175,3 +2192,6 @@ unsafe extern "C" fn bridge(
     unsafe { out.write(value) };
     0
 }
+
+#[cfg(test)]
+mod tests;
