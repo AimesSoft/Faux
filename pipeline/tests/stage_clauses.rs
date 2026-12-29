@@ -205,3 +205,132 @@ patch collide on calc.compute at call bump {
         assert!(failure.contains("位置重叠"), "{failure}");
     }
 }
+
+#[test]
+fn binding_clauses_finish_before_the_following_statements() {
+    let root = base(
+        "module fees : sim
+fn amount()->i32 {
+    var base=1
+    #charge: let due = base + 1
+    due*10 + base
+}
+const stored:i32=amount()
+fn frozen()->i32 { stored }",
+    );
+    for (clause, expected) in [
+        ("after { host.base += 4 }", 25),
+        ("around { host.base+=1; next(); host.base+=4 }", 36),
+    ] {
+        let patch =
+            format!("module tax : sim\npatch bump on fees.amount at #charge {{ {clause} }}");
+        let revised = edited(&root, json!([{"add":patch}]));
+        assert_eq!(run(&revised, "fees::amount"), expected);
+        assert_eq!(run(&revised, "fees::frozen"), expected);
+    }
+}
+
+#[test]
+fn extended_variants_use_the_explicit_case_before_the_payload_fallback() {
+    let root = base(
+        "module fees : sim
+enum Price { Free, Paid(i32) }
+fn charge(n:i32)->Price { Price.Paid(n) }
+fn total(value:Price)->i32 { match value { Price.Free=>0, Price.Paid(n)=>n } }
+fn amount()->i32 { total(charge(1))+total(charge(0)) }
+const stored:i32=amount()
+fn frozen()->i32 { stored }",
+    );
+    let extend = "module tax : sim
+use fees.*
+extend Price { Pair(x:i32,y:i32) else if x==0 { Price.Free } else { Price.Paid(x+y) } }
+patch pair on fees.charge { replace(n) { Price.Pair(n,3) } }";
+    let first = edited(&root, json!([{"add":extend}]));
+    let branch = "module chargeback : sim
+use fees.*
+fn extra(x:i32)->i32 { x+5 }
+patch pair on fees.total at match Price { case Price.Pair(x,y) { extra(x+y) } }";
+    let second = edited(&first, json!([{"add":branch}]));
+    let third = edited(
+        &second,
+        json!([{"add":"module bonus : sim
+patch twice on chargeback.pair at call extra { around(n) { next(n)*2 } }"}]),
+    );
+    for (version, expected) in [(&root, 1), (&first, 4), (&second, 17), (&third, 34)] {
+        assert_eq!(run(version, "fees::amount"), expected);
+        assert_eq!(run(version, "fees::frozen"), expected);
+    }
+}
+
+#[test]
+fn value_clauses_can_surround_a_match_while_cases_extend_the_selection() {
+    let root = base(
+        "module fees : sim
+enum Price { Free, Paid(i32) }
+fn charge(n:i32)->Price { Price.Paid(n) }
+fn total(value:Price)->i32 { #cost match value { Price.Free=>0, Price.Paid(n)=>n } }
+fn amount()->i32 { total(charge(4)) }
+const stored:i32=amount()
+fn frozen()->i32 { stored }",
+    );
+    let branch = "module tax : sim
+use fees.*
+extend Price { Pair(x:i32,y:i32) else Price.Free }
+patch pair on fees.charge { replace(n) { Price.Pair(n,3) } }
+patch cases on fees.total at match Price { case Price.Pair(x,y) { x+y } }";
+    let first = edited(&root, json!([{"add":branch}]));
+    let second = edited(
+        &first,
+        json!([{"add":"module bonus : sim
+patch cost on fees.total at #cost { around { next()*2 } }"}]),
+    );
+    for (version, expected) in [(&root, 4), (&first, 7), (&second, 14)] {
+        assert_eq!(run(version, "fees::amount"), expected);
+        assert_eq!(run(version, "fees::frozen"), expected);
+    }
+}
+
+#[test]
+fn case_return_leaves_just_the_new_arm_and_preserves_lexical_captures() {
+    let root = base(
+        "module fees : sim
+enum Price { Free, Paid(i32) }
+fn charge(n:i32)->Price { Price.Paid(n) }
+fn total(value:Price)->i32 {
+    let fee=9
+    let result = #cost match value { Price.Free=>0, Price.Paid(n)=>n }
+    result+1
+}
+fn amount()->i32 { total(charge(4)) }
+const stored:i32=amount()
+fn frozen()->i32 { stored }",
+    );
+    let branch = "module tax : sim
+use fees.*
+extend Price { Pair(x:i32,y:i32) else Price.Free }
+patch pair on fees.charge { replace(n) { Price.Pair(n,3) } }
+patch cases on fees.total at match Price { case Price.Pair(x,y) { return x+y+host.fee } }
+patch cost on fees.total at #cost { around { next()*2 } }";
+    let version = edited(&root, json!([{"add":branch}]));
+    assert_eq!(run(&version, "fees::amount"), 33);
+    assert_eq!(run(&version, "fees::frozen"), 33);
+}
+
+#[test]
+fn downstream_returns_keep_their_lexical_destination() {
+    let root = base(
+        "module fees : sim
+fn total(n:i32)->i32 {
+    let cost = #cost if n<0 { return 7 } else { n }
+    cost+1
+}
+fn amount()->i32 { total(-1)*10 + total(2) }
+const stored:i32=amount()
+fn frozen()->i32 { stored }",
+    );
+    let branch = "module tax : sim
+patch cost on fees.total at #cost { around { let original = next(); return original*2 } }";
+    let version = edited(&root, json!([{"add":branch}]));
+    assert_eq!(run(&version, "fees::frozen"), 75);
+    assert_eq!(run(&version, "fees::amount"), 75);
+}

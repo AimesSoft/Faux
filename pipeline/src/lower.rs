@@ -901,6 +901,7 @@ struct Builder<'a> {
     node_exits: Vec<NodeExit>,
 }
 struct NodeExit {
+    owner: String,
     result: String,
     cleanups: usize,
     jumps: Vec<usize>,
@@ -1425,7 +1426,8 @@ impl Builder<'_> {
                 .linked
                 .patches
                 .iter()
-                .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == id)
+                .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == id
+                    && !matches!(patch.advice, c::Advice::ExtraCase { .. }))
                 .collect::<Vec<_>>();
             let n = node(nodes, id)?;
             let op = &n.op;
@@ -1493,7 +1495,7 @@ impl Builder<'_> {
                     _ => {}
                 }
             }
-            return if matches!(op, c::Op::Apply { .. } | c::Op::MatchOn { .. })
+            return if matches!(op, c::Op::Apply { .. })
                 || patches.is_empty()
             {
                 self.base(nodes, id, current_env)
@@ -1572,12 +1574,7 @@ impl Builder<'_> {
             .chain(&patches[index + 1..])
             .copied()
             .collect::<Vec<_>>();
-        let mut body = patch.body.clone().unwrap();
-        instantiate_nodes(self.linked, &mut body.nodes, self.types)?;
         let mut scope = Env::new();
-        for (name, value) in env {
-            scope.insert(format!("host.{name}"), value.clone());
-        }
         if let Some((_, window)) = call {
             for (name, src) in window {
                 scope.insert(name.clone(), (src.clone(), self.slot(src)?));
@@ -1597,38 +1594,13 @@ impl Builder<'_> {
                     binding: binding.map(str::to_owned),
                 });
             }
-            let owner = std::mem::replace(&mut builder.source, key(&patch.id));
-            builder
-                .path
-                .push(json!({"patch":patch.id,"layer":builder.linked.patches.iter().filter(|item|item.target==patch.target).position(|item|item.id==patch.id).unwrap()}));
-            let value = builder.expr(&body.nodes, &body.root, scope);
-            builder.path.pop();
-            builder.source = owner;
+            let value = builder.node_clause(patch, env, scope.clone());
             if around {
                 builder.downstream.pop();
             }
             value
         };
-        // 节点通知体里的 `return v` 交回节点结果，而不是离开当前区域：先给节点开一个汇合出口，
-        // C::Ret 把 v 写进结果槽再跳到这个出口。没有 return 的通知体保持原样，不增加指令。
-        let exits = matches!(
-            patch.advice,
-            c::Advice::Around | c::Advice::Replace | c::Advice::Map
-        ) && body.nodes.iter().any(|node| node.op == c::Op::Ret);
-        let result = if exits {
-            let ty = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
-            Some(self.temp(Ty::Value(ty)))
-        } else {
-            None
-        };
-        if let Some(result) = &result {
-            self.node_exits.push(NodeExit {
-                result: result.clone(),
-                cleanups: self.cleanups.len(),
-                jumps: vec![],
-            });
-        }
-        let produced = match patch.advice {
+        match patch.advice {
             c::Advice::Around | c::Advice::Replace => advice_body(self, &scope),
             c::Advice::Before => {
                 let value = advice_body(self, &scope)?;
@@ -1657,8 +1629,35 @@ impl Builder<'_> {
                 })
             }
             _ => Err("未支持节点通知种类".into()),
-        };
-        let Some(_) = result else { return produced };
+        }
+    }
+    // 新增分支与普通节点子句具有相同的词法作用域和独立的返回出口。
+    fn node_clause(&mut self, patch: &c::Patch, host: &Env, mut scope: Env) -> Check<String> {
+        let mut body = patch.body.clone().ok_or("节点子句没有体")?;
+        instantiate_nodes(self.linked, &mut body.nodes, self.types)?;
+        for (name, value) in host {
+            scope.insert(format!("host.{name}"), value.clone());
+        }
+        let exits = body.nodes.iter().any(|node| node.op == c::Op::Ret);
+        if exits {
+            if matches!(patch.advice, c::Advice::Before | c::Advice::After) {
+                return Err("前后通知不能 return".into());
+            }
+            let ty = add_layout(&node(&body.nodes, &body.root)?.ty, &mut self.pool.layouts)?;
+            let result = self.temp(Ty::Value(ty));
+            self.node_exits.push(NodeExit {
+                owner: key(&patch.id), result, cleanups: self.cleanups.len(), jumps: vec![],
+            });
+        }
+        let layer = self.linked.patches.iter().filter(|item| item.target == patch.target)
+            .position(|item| item.id == patch.id).ok_or("节点子句不在有效链中")?;
+        let original = std::mem::replace(&mut self.source, key(&patch.id));
+        self.path.push(json!({"patch":patch.id,"layer":layer}));
+        let produced = self.expr(&body.nodes, &body.root, &scope);
+        self.path.pop();
+        self.source = original;
+        if !exits { return produced; }
+        let id = &patch.target.key;
         let exit = self.node_exits.pop().unwrap();
         let produced = produced?;
         let mut jumps = exit.jumps;
@@ -2682,14 +2681,15 @@ impl Builder<'_> {
                 } else {
                     self.expr(nodes, get(0)?, env)?
                 };
-                // 节点通知体里的 return 交回节点结果，不进区域的返回调整。
-                if let Some(exit) = self.node_exits.last() {
+                // next 正在展开的宿主可以提前返回。它只使用自身词法所属的出口。
+                if let Some(index) = self.node_exits.iter().rposition(|exit| exit.owner == self.source) {
+                    let exit = &self.node_exits[index];
                     let (result, depth) = (exit.result.clone(), exit.cleanups);
                     self.run_cleanups(depth, c::Exit::Returned, id)?;
                     self.emit(id, Op::Copy(result.clone(), value));
                     let jump = self.region.steps.len();
                     self.emit(id, Op::Jump(String::new()));
-                    self.node_exits.last_mut().unwrap().jumps.push(jump);
+                    self.node_exits[index].jumps.push(jump);
                     return Ok(result);
                 }
                 self.run_cleanups(0, c::Exit::Returned, id)?;
@@ -2933,15 +2933,14 @@ impl Builder<'_> {
             .linked
             .patches
             .iter()
-            .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == *anchor)
+            .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == *anchor
+                && matches!(patch.advice, c::Advice::ExtraCase { .. }))
             .collect::<Vec<_>>();
-        if patches
-            .iter()
-            .any(|patch| !matches!(patch.advice, c::Advice::ExtraCase { .. }))
-        {
-            return Err("未支持匹配外的顺序层".into());
-        }
-        let refutable_payload = patterns.iter().any(|pattern| {
+        let added = patches.iter().filter_map(|patch| match &patch.advice {
+            c::Advice::ExtraCase { pattern } => Some(pattern),
+            _ => None,
+        });
+        let refutable_payload = patterns.iter().chain(added).any(|pattern| {
             matches!(pattern, c::Pattern::Tag { payload, .. } if !payload.iter().all(irrefutable))
         });
         let ordered_total = patches.is_empty() && patterns.last().is_some_and(irrefutable);
@@ -3146,14 +3145,11 @@ impl Builder<'_> {
                 self.expr(nodes, &edge.child, &bound)?
             } else {
                 let patch = patches[arm - patterns.len()];
-                let body = patch.body.as_ref().ok_or("新增分支没有体")?;
-                let owner = std::mem::replace(&mut self.source, key(&patch.id));
-                self.path
-                    .push(json!({"patch":patch.id,"layer":arm-patterns.len()}));
-                let result = self.expr(&body.nodes, &body.root, env)?;
-                self.path.pop();
-                self.source = owner;
-                result
+                let mut bound = Env::new();
+                if let c::Advice::ExtraCase { pattern: c::Pattern::Bind { slot } } = &patch.advice {
+                    bound.insert(slot.clone(), (value.clone(), self.slot(&value)?));
+                }
+                self.node_clause(patch, env, bound)?
             };
             if self.region.steps.len() == start || !self.returned() {
                 self.emit(anchor, Op::Copy(dst.clone(), result));
@@ -3207,21 +3203,16 @@ impl Builder<'_> {
         let mut exhausted = true;
         for index in 0..patterns.len() + patches.len() {
             self.pattern_target(anchor, &mut misses);
-            let mut scope = env.clone();
             let output = if let Some(pattern) = patterns.get(index) {
+                let mut scope = env.clone();
                 self.match_pattern(anchor, pattern, input, &subject, &mut scope, &mut misses)?;
                 self.expr(nodes, &selection.edges[index + 1].child, &scope)?
             } else {
                 let patch = patches[index - patterns.len()];
                 let c::Advice::ExtraCase { pattern } = &patch.advice else { unreachable!() };
+                let mut scope = Env::new();
                 self.match_pattern(anchor, pattern, input, &subject, &mut scope, &mut misses)?;
-                let body = patch.body.as_ref().ok_or("新增分支没有体")?;
-                let original = std::mem::replace(&mut self.source, key(&patch.id));
-                self.path.push(json!({"patch":patch.id,"layer":index-patterns.len()}));
-                let output = self.expr(&body.nodes, &body.root, &scope)?;
-                self.path.pop();
-                self.source = original;
-                output
+                self.node_clause(patch, env, scope)?
             };
             if !self.returned() {
                 self.emit(anchor, Op::Copy(result.clone(), output));
@@ -3400,7 +3391,7 @@ impl Builder<'_> {
             for (jump, _) in branches.iter().filter(|(_, target)| *target == arm) {
                 self.region.steps[*jump].op = Op::Jump(self.label(start));
             }
-            let mut bound = env.clone();
+            let mut bound = if arm < patterns.len() { env.clone() } else { Env::new() };
             match pattern_at(arm) {
                 Pattern::Bind { slot } => self.bind_tuple(
                     anchor,
@@ -3440,14 +3431,7 @@ impl Builder<'_> {
                 )?
             } else {
                 let patch = patches[arm - patterns.len()];
-                let body = patch.body.as_ref().ok_or("新增分支没有体")?;
-                let original = std::mem::replace(&mut self.source, key(&patch.id));
-                self.path
-                    .push(json!({"patch":patch.id,"layer":arm-patterns.len()}));
-                let output = self.expr(&body.nodes, &body.root, &bound)?;
-                self.path.pop();
-                self.source = original;
-                output
+                self.node_clause(patch, env, bound)?
             };
             if !self.returned() {
                 self.emit(anchor, Op::Copy(result.clone(), output));
