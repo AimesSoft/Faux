@@ -1058,8 +1058,23 @@ pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Ima
 /// 编号用本体的；能降级的同步函数另发 `_hosted` 桩，本体原生调用者直接调桩，由会话按发布结果
 /// 进区域入口，或经冻结入口表回退；原函数体照常生成。会话装载时只挑选，不再生成代码。
 pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
+    lower_hosted_versions(program, roots, patchable, &optimized_modules(program)?)
+}
+
+/// 固定程序无需为未来的替换保留读表、守卫或部分内联候选。沿用相同的宿主调用约定，
+/// 包括逻辑调用帧和已有包装的计费语义，只生成封闭优化形及其原生桥。
+pub(crate) fn lower_fixed_hosted(program: &Program, roots: &[String]) -> Result<Image, String> {
+    lower_hosted_versions(program, roots, false, &[optimized_module(program, false)?])
+}
+
+fn lower_hosted_versions(
+    program: &Program,
+    roots: &[String],
+    patchable: bool,
+    modules: &[faux_mid::ir::Module],
+) -> Result<Image, String> {
     let ids = runtime_ids(program);
-    let modules = optimized_modules(program)?;
+    let replaceable = modules.len() > 1;
     let sleeping = sleepers(program);
     let mut hosted = Vec::new();
     let mut hosted_data = hosted::StaticData::default();
@@ -1072,10 +1087,10 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             continue;
         }
         let mut pair = [None; 3];
-        for tabled in [false, true] {
+        for (slot, module) in modules.iter().enumerate() {
+            let tabled = slot != 0;
             let strings = hosted_data.strings.len();
             let sites = hosted_data.sites.len();
-            let module = &modules[usize::from(tabled)];
             let compiled = match hosted::Lowering::compile_optimized(program, module, &ids, name, hosted.len(), false, tabled, None, &mut hosted_data) {
                 Ok(entry) => Ok(entry),
                 Err(reason) => {
@@ -1098,7 +1113,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             }
         }
         // 展开了带位置参数的调用时，再编一份调用处带检查的：被改的只有这些被调者时，本函数仍走原生。
-        if program.regions[name].steps.iter().any(|step| matches!(&step.op, Op::Call(..))) {
+        if replaceable && program.regions[name].steps.iter().any(|step| matches!(&step.op, Op::Call(..))) {
             let (strings, sites) = (hosted_data.strings.len(), hosted_data.sites.len());
             match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, true, true, true, &mut hosted_data) {
                 Ok(entry) if !entry.guards.is_empty() => {
@@ -1116,7 +1131,11 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             versions.insert(name.clone(), pair);
         }
     }
-    let partial = partial::compile(program, &ids, &versions, &mut hosted, &mut hosted_data)?;
+    let partial = if replaceable {
+        partial::compile(program, &ids, &versions, &mut hosted, &mut hosted_data)?
+    } else {
+        BTreeMap::new()
+    };
     let calls = versions.keys().filter(|name| !roots.contains(name))
         .enumerate().map(|(index, name)| (name.clone(), index)).collect();
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls, Scope::Shared)?;
@@ -1231,7 +1250,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             .regions
             .values()
             .any(|region| region.header.lower.is_some());
-    let has_owner = patchable
+    // 共享世界能恢复由先前程序排队的计量动作。即使当前程序没有包装层，
+    // 也要接受随动作传入的燃料归属。
+    let has_owner = scope == Scope::Shared || patchable
         || program
             .regions
             .values()

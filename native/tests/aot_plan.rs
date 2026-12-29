@@ -154,3 +154,108 @@ main:2 - Return "x""#)
     assert_eq!(count::take().ops, 0);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fixed_program_keeps_closed_optimizations_without_compiling_edit_candidates() {
+    use faux_pipeline::release::Release;
+    let release = Release::compile(&[SourceFile {
+        path: "scalar.fx".into(),
+        is_mod: false,
+        text: "module scalar : sim
+fn step(n:i32)->i32 { n+1 }
+fn run(n:i32)->i32 { 2*step(n) }"
+            .into(),
+    }])
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-fixed-{}", std::process::id()));
+    let base = release.load_program(Default::default()).unwrap();
+    let (catalog, _) = StaticBundle::build(&base, None, &Default::default()).unwrap();
+    let editable = json!(catalog);
+    assert!(!editable["table"].as_object().unwrap().is_empty());
+    assert!(
+        editable["image"]["hosted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["tabled"] == true)
+    );
+    let module = AotModule::compile_fixed(&base.program, &[], &[], &dir).unwrap();
+    let file = module.export_bundle(&dir, &BundleMeta::default()).unwrap();
+    let fixed: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let entries = fixed["image"]["hosted"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["tabled"] == false && entry["guards"] == json!([]))
+    );
+    let caller = entries
+        .iter()
+        .find(|entry| entry["target"] == "scalar::run")
+        .unwrap();
+    assert_eq!(caller["inlined"], json!(["scalar::step"]));
+    let (app, _) = AotModule::load_bundle(&dir).unwrap();
+    assert!(app.bytecode_entries().is_empty());
+    assert!(app.hosted_entries().contains(&"scalar::run"));
+    let mut session = app.session(None).unwrap();
+    count::start();
+    let value = session
+        .invoke("scalar::run", &[json!(3)], meter())
+        .unwrap()
+        .unwrap();
+    let stats = count::take();
+    assert_eq!(value, Some(json!(8)));
+    assert_eq!(stats.ops, 0);
+    assert!(!count::ENABLED || stats.native_calls > 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn import_preserves_timer_metering_even_without_current_patches() {
+    use faux_pipeline::release::Release;
+    let release = Release::compile(&[SourceFile {
+        path: "meters.fx".into(),
+        is_mod: false,
+        text: "module meters : sim
+var total:i32=0
+task mark() { total += 1 }
+action tick() { start mark() }
+fn queue() { schedule(tick(), frames:1) }"
+            .into(),
+    }])
+    .unwrap();
+    let base = release.load_program(Default::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-meter-store-{}", std::process::id()));
+    let wrapped = release
+        .edit(&json!([{"add":"module modded : sim
+patch log on meters.queue { around() { next() } }"}]))
+        .unwrap();
+    let old = wrapped.load_program(Default::default()).unwrap();
+    let previous = AotModule::compile_program(&old.program, &[], &[], &dir).unwrap();
+    let mut origin = previous.session(None).unwrap();
+    origin
+        .step(&["meters::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let saved = origin.export_save().unwrap();
+    assert!(saved.timers[0].metered);
+
+    let module = AotModule::compile_fixed(&base.program, &[], &[], &dir).unwrap();
+    let mut session = module.session(None).unwrap();
+    session.import_save(&saved).unwrap();
+    let failure = session
+        .step(
+            &[],
+            vec![],
+            FrameMeter {
+                budget: 1000,
+                fuel: 0,
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.kind, faux_exec::model::Fault::FuelExhausted);
+    assert_eq!(session.snapshot().resources["meters::total"], 0);
+    session.step(&[], vec![], meter()).unwrap().unwrap();
+    assert_eq!(session.snapshot().resources["meters::total"], 1);
+    fs::remove_dir_all(dir).unwrap();
+}

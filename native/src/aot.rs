@@ -8,7 +8,7 @@ pub use crate::bundle::{
     BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta,
 };
 use crate::program::{
-    Image, lower_shared_hosted, native_regions,
+    Image, lower_fixed_hosted, lower_shared_hosted, native_regions,
     publication::{Audit, audit_session_tables_with_regions, verify_full_aot, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable},
 };
@@ -347,7 +347,30 @@ impl AotModule {
         cache_dir: &Path,
     ) -> Result<Self, String> {
         program.check()?;
-        let mut image = lower_shared_hosted(program, roots, true)?;
+        let image = lower_shared_hosted(program, roots, true)?;
+        Self::finish_program(program, roots, views, cache_dir, image)
+    }
+
+    /// 固定程序只构建封闭优化形。用于在相同运行 ABI 上测量保留换版能力的代价。
+    /// 不发射替代候选。封闭优化形不能表达的操作仍由同一份程序的原生桥执行。
+    pub fn compile_fixed(
+        program: &Program,
+        roots: &[String],
+        views: &[String],
+        cache_dir: &Path,
+    ) -> Result<Self, String> {
+        program.check()?;
+        let image = lower_fixed_hosted(program, roots)?;
+        Self::finish_program(program, roots, views, cache_dir, image)
+    }
+
+    fn finish_program(
+        program: &Program,
+        roots: &[String],
+        views: &[String],
+        cache_dir: &Path,
+        mut image: Image,
+    ) -> Result<Self, String> {
         image.attach_region_fields();
 
         let view_set: BTreeSet<&str> = views.iter().map(String::as_str).collect();
