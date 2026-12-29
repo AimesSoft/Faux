@@ -115,6 +115,24 @@ JSON
 
 第一次试图把返回文本的函数体给整数函数，得到 `2` 和 `"Conflict"`。第二次移植 `alternate` 的函数体，发起工作依旧返回 `2`，随后读到 `"Adopted"`，新评分为 `11`。
 
+## 有限次观察现场字段
+
+```sh
+faux_live build "$work/panel" "$faux_root/examples/evolving/panel.fx"
+faux_live --profile interpreter run "$work/panel" <<'JSON'
+{"op":"observe","field":"panel::State.input","limit":2}
+{"op":"call","entry":"panel::edit","args":["abc"]}
+{"op":"call","entry":"panel::edit","args":["abc"]}
+{"op":"inspect","id":"panel::State.input"}
+{"op":"frames","region":"panel::edit"}
+{"op":"observe","field":"panel::State.input","limit":0}
+JSON
+```
+
+`inspect` 的 `writers.observed` 记录版本、代次、执行配置和状态修订区间。第一段在 `resources/panel::panel/input` 观察到空串变成 `abc`，第二段没有净变化。每段记录入口、输入、入口后端和该段提交时的字段变化。排空时只标出 `drain`。故障或取消不占用采样次数。工作中间的写入、同值覆盖、实际执行赋值的内层函数仍属 `unknown`。静态可能写入者另列于 `possible`。这项观察会额外读取实例快照，默认关闭。
+
+每个实例可以观察一个字段的 1 至 256 次提交，每次最多取 1024 个位置，超出时报告 `truncated`。开启新观察、设置次数为 0、成功采用新版本或从检查点重启都会清除原记录。程序可用 `std.program.observe_field(id, limit)` 申请同样的观察，成功提交后生效，用 `inspect_definition` 读取。布局依赖见 `implementations`。`frames` 和 `inspect_frames` 对应全速中端内联形，可沿调用点查回原子句，不能用它推断实际机器地址。
+
 ## 试算、拒绝和迁移
 
 - `prepare` 可接收上述带版本的变更，或直接接收相对于当前程序的编辑数组。它替换会话内待采用的计划，返回影响、执行方案和当前阻塞者。`preview` 在隔离视图中执行迁移。预演后若有普通工作提交，原计划将返回 `Stale`，必须重新准备。

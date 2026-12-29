@@ -36,6 +36,13 @@ enum Action {
         #[serde(default)]
         id: String,
     },
+    Observe {
+        field: String,
+        limit: usize,
+    },
+    Frames {
+        region: String,
+    },
     Report,
     Prepare {
         change: Value,
@@ -93,7 +100,17 @@ impl Live {
                 Some(value) => ("Returned", value),
                 None => ("Suspended", Value::Null),
             },
-            Action::Inspect { id } => ("Inspected", release.inspect(&id).map_err(Error::Failed)?),
+            Action::Inspect { id } => ("Inspected", instance.inspect(&id).map_err(Error::Failed)?),
+            Action::Observe { field, limit } => (
+                "Observed",
+                instance
+                    .observe_field(&field, limit)
+                    .map_err(Error::Failed)?,
+            ),
+            Action::Frames { region } => (
+                "Frames",
+                release.inline_map(&region).map_err(Error::Failed)?,
+            ),
             Action::Report => ("Report", json!(instance.executable().report())),
             Action::Prepare {
                 change,

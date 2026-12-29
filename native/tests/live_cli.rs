@@ -285,3 +285,30 @@ fn advance()->i32 { total += step(); total }",
         }
     }
 }
+
+#[test]
+fn panel_observes_committed_inputs_and_the_same_inline_map_as_the_cli() {
+    let app = App::from_source("observe", include_str!("../../examples/evolving/panel.fx"));
+    let field = "panel::State.input";
+    let inspect = json!({"op":"inspect","id":field});
+    let rows = app.run(
+        "interpreter",
+        "base",
+        &[
+            json!({"op":"observe","field":field,"limit":2}),
+            json!({"op":"call","entry":"panel::edit","args":["abc"]}),
+            json!({"op":"call","entry":"panel::edit","args":["abc"]}),
+            inspect.clone(),
+            json!({"op":"frames","region":"panel::edit"}),
+            json!({"op":"observe","field":field,"limit":0}),
+            inspect,
+        ],
+        true,
+    );
+    let window = &rows[3]["result"]["writers"]["observed"];
+    assert_eq!(window["segments"][0]["writes"][0]["after"], "abc");
+    assert_eq!(window["segments"][1]["writes"], json!([]));
+    assert_eq!(rows[4]["result"]["version"], window["version"]);
+    assert_eq!(rows[4]["result"]["frames"][0]["region"], "panel::edit");
+    assert!(rows[6]["result"]["writers"]["observed"].is_null());
+}
