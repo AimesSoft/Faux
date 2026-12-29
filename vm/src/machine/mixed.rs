@@ -86,7 +86,7 @@ pub enum MixedVmOutcome {
 #[derive(Clone)]
 pub(super) enum NativeState {
     Enter(MixedNative),
-    Resume(MixedNativeResume),
+    Resume(MixedNativeResume, Option<Rc<SuspendedPath>>),
 }
 
 #[derive(Clone)]
@@ -350,6 +350,7 @@ pub struct MixedNativeContext<'frame, 'code> {
     pub(super) activation: u64,
     pub(super) owner: Option<usize>,
     pub(super) target: usize,
+    pub(super) suspended: Option<Rc<SuspendedPath>>,
 }
 
 impl<'code> MixedNativeContext<'_, 'code> {
@@ -556,12 +557,16 @@ impl MixedNativeContext<'_, '_> {
                 if stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
                 Ok(MixedVmOutcome::Returned(status.value(self.driver.code)))
             }
-            SegmentExit::Suspended => Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
-                session: self.driver.mixed_identity.as_ref().unwrap().clone(),
-                committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
-                frame: if self.driver.visible_events.is_some() { self.driver.frame - 1 } else { self.driver.frame },
-                saved: save_stack(self.driver.code, stack, &self.driver.world),
-            })),
+            SegmentExit::Suspended => {
+                // 原生调用者只暴露恢复函数。在回到调用者之前记录它正在等待的子栈。
+                self.suspended = Some(Rc::new(SuspendedPath::capture(&stack)));
+                Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
+                    session: self.driver.mixed_identity.as_ref().unwrap().clone(),
+                    committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
+                    frame: if self.driver.visible_events.is_some() { self.driver.frame - 1 } else { self.driver.frame },
+                    saved: save_stack(self.driver.code, stack, &self.driver.world),
+                }))
+            }
         }
     }
 }
@@ -641,9 +646,29 @@ pub struct MixedCall<'a> {
     pub meter_owner: Option<&'a MixedEntry>,
 }
 
+/// 仅记录函数和激活号。各段共享已经记录的子路径，不复制参数、寄存器或世界。
+#[derive(Clone)]
+pub(super) struct SuspendedPath {
+    calls: Vec<(usize, u64)>,
+    child: Option<Rc<SuspendedPath>>,
+}
+
+impl SuspendedPath {
+    fn capture(stack: &Stack) -> Self {
+        let frames = stack.all();
+        let child = frames.last().and_then(|frame| match &frame.native {
+            Some(NativeState::Resume(_, path)) => path.clone(),
+            _ => None,
+        });
+        let calls = frames.iter().map(|frame| (frame.func, frame.activation)).collect();
+        Self { calls, child }
+    }
+}
+
 /// VM 的逻辑栈、层窗口和活值保存在这个不透明句柄中。
 #[derive(Clone)]
 pub struct MixedContinuation {
+    path: SuspendedPath,
     session: Rc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
@@ -949,6 +974,22 @@ impl<'code> MixedSession<'code> {
         driver.serial = old.driver.serial;
         driver.save_meta = old.driver.save_meta.clone();
         Ok(())
+    }
+
+    /// 只在查询阻塞者时将函数号解析为所属版本的名称。
+    pub fn continuation_path(&self, continuation: &MixedContinuation) -> Result<String, String> {
+        if !Rc::ptr_eq(&self.identity, &continuation.session) {
+            return Err("续体不属于此会话".into());
+        }
+        let mut calls = Vec::new();
+        let mut tail = Some(&continuation.path);
+        while let Some(path) = tail {
+            for &(func, activation) in &path.calls {
+                calls.push(format!("{}#{activation}", self.driver.code.funcs[func].name));
+            }
+            tail = path.child.as_deref();
+        }
+        Ok(calls.join(" → "))
     }
 
     pub fn launch_name(&self, launch: &MixedLaunch) -> Result<&str, String> {
@@ -1315,6 +1356,7 @@ impl MixedFrame<'_, '_> {
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
+                path: SuspendedPath::capture(&stack),
                 saved: driver.sleep(stack),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }

@@ -1523,20 +1523,20 @@ impl Driver<'_> {
                             _ => unreachable!(),
                         }
                     }).collect()),
-                    mixed::NativeState::Resume(_) => None,
+                    mixed::NativeState::Resume(..) => None,
                 };
-                let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func };
+                let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func, suspended: None };
                 crate::count::native_call();
                 let previous = crate::count::switch(crate::count::Owner::Native);
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
-                    mixed::NativeState::Resume(resume) => resume(&mut context),
+                    mixed::NativeState::Resume(resume, _) => resume(&mut context),
                 };
                 crate::count::switch(previous);
                 let result = result?;
                 match result {
                     MixedNativeOutcome::Suspended(resume) => {
-                        frame.native = Some(mixed::NativeState::Resume(resume));
+                        frame.native = Some(mixed::NativeState::Resume(resume, context.suspended));
                         return Ok(SegmentExit::Suspended);
                     }
                     MixedNativeOutcome::Returned(value) => {

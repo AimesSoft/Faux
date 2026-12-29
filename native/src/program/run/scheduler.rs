@@ -97,7 +97,10 @@ impl<'code> MixedScheduler<'code> {
             .iter()
             .enumerate()
             .map(|(i, item)| match item {
-                Queued::Resume(_) => format!("工作 {} → 挂起续体 {i}", self.frame),
+                Queued::Resume(cont) => format!(
+                    "工作 {} → 挂起续体 {i} → {}",
+                    self.frame, self.session.continuation_path(cont).unwrap()
+                ),
                 Queued::Start(task) => describe(task),
             })
             .collect();

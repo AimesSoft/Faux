@@ -298,3 +298,49 @@ fn concurrent_preparations_keep_the_original_owner_and_generation() {
         assert_eq!(x.invoke("other::score", &[]).unwrap(), 13);
     });
 }
+
+#[test]
+fn a_suspended_blocker_names_each_waiting_caller_and_its_active_child() {
+    both(
+        "suspended-chain",
+        "module jobs : sim
+var progress:i32 = 0
+fn pause(){ yield; yield; progress += 1 }
+fn relay(){ pause() }
+task request(){ relay() }",
+        |app| {
+            let mut instance = Instance::shared(app.clone()).unwrap();
+            let edited = change(
+                app.release(),
+                "module slow : sim
+patch deeper on jobs.relay { around() { next() } }",
+            );
+            for release in [app.release(), &edited] {
+                if instance.current_release().version() != release.version() {
+                    instance
+                        .adopt(
+                            instance
+                                .prepare(release.clone(), Default::default())
+                                .unwrap(),
+                        )
+                        .unwrap();
+                }
+                assert!(instance.work("jobs::request", &[]).unwrap().is_none());
+                for _ in 0..2 {
+                    let blockers = instance.blockers();
+                    assert_eq!(blockers.len(), 1);
+                    let mut path = blockers[0].as_str();
+                    for name in ["jobs::request", "jobs::relay", "jobs::pause"] {
+                        path = path
+                            .split_once(name)
+                            .unwrap_or_else(|| panic!("missing {name} in {blockers:?}"))
+                            .1;
+                    }
+                    instance.drain_once().unwrap();
+                }
+                assert!(instance.blockers().is_empty());
+            }
+            assert_eq!(instance.snapshot().resources["jobs::progress"], 2);
+        },
+    );
+}
