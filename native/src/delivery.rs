@@ -34,6 +34,9 @@ use std::{
     time::Instant,
 };
 
+/// 静态交付不编入动态库装载器及 LLVM ORC。宿主可据此省略不可用的调用入口。
+pub const DYNAMIC_LOADING: bool = !cfg!(faux_static_runtime);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Profile {
     Jit,
@@ -43,12 +46,14 @@ pub enum Profile {
 impl Default for Profile {
     fn default() -> Self {
         // 没有明确启用运行时代码生成的平台（含游戏主机）使用解释策略。
-        if cfg!(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "windows",
-            target_os = "android"
-        )) {
+        if DYNAMIC_LOADING
+            && cfg!(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "android"
+            ))
+        {
             Self::Jit
         } else {
             Self::Interpreter

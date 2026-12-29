@@ -40,6 +40,7 @@ typedef struct {
     void (*close)(FauxHost *instance);
     void (*release)(FauxBuffer out);
     /* Native feature only. When absent the two functions below are NULL.
+       Static-only targets expose open_linked and leave open_package NULL.
        Directory is a UTF-8 path to a trusted application package. */
     uint32_t (*open_package)(FauxSpan directory, uint32_t profile, FauxHost **instance, FauxBuffer *out);
     /* Supply release, catalog and symbols from one trusted build. The resolver is

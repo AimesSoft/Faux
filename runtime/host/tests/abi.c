@@ -130,7 +130,12 @@ int main(int argc, char **argv) {
     exercise();
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 7 && api->open_linked && api->open_package);
+    assert(argc == 7 && api->open_linked);
+#ifdef FAUX_LINKED_ONLY
+    assert(!api->open_package);
+#else
+    assert(api->open_package);
+#endif
     FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
     FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
     assert(api->open(view(program),&host,&result)==FAUX_OK);
@@ -144,6 +149,7 @@ int main(int argc, char **argv) {
     api->release(result);
     migrate(fail, scale);
     free(catalog.data);
+#ifndef FAUX_LINKED_ONLY
     for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
@@ -153,6 +159,7 @@ int main(int argc, char **argv) {
         api->release(result);
         migrate(fail, scale);
     }
+#endif
     free(change.data);
     free(fail.data);
     free(scale.data);

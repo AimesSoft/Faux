@@ -8,9 +8,12 @@
 cargo test --locked --offline --manifest-path runtime/host/Cargo.toml
 CC=clang sh runtime/host/test-c.sh
 CC=clang sh runtime/host/test-native.sh
+CC=clang sh runtime/host/test-native.sh static
 ```
 
 C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二项还编译静态符号表和可装载的应用目录，在 Linux 上检验静态入口和两种增量配置。Rust 集成测试用临时文件和本机 TCP 环回验证实际 I/O、失败值和完成事件。
+
+在 iOS 等 Apple 移动目标、已识别的受限主机目标和缺少 Unix 或 Windows 动态加载接口的平台，构建时移除 ORC 和原生动态加载器。只保留 `open_linked`，`open_package` 为空。开发机上可用 `FAUX_STATIC_RUNTIME=1` 为目标静态库选择相同策略。`test-native.sh static` 先用构建机生成原生代码和符号表，再单独生成关闭内嵌游戏库的静态宿主。脚本检查缺少 ORC 装载符号和动态库引用，并重跑 C 客户端的原生入口、增量解释、失败迁移和成功迁移。此检查未使用真机。
 
 ## 调用
 

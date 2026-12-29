@@ -20,7 +20,26 @@ target=${CARGO_TARGET_DIR:-runtime/host/target}/debug
 "$target/examples/link" "$tmp/program.json" "$tmp"
 "${CC:-clang}" -O3 -Wno-override-module -c "$tmp/program.ll" -o "$tmp/program.o"
 "${CC:-clang}" -O3 -c "$tmp/hosted.c" -o "$tmp/hosted.o"
-"${CC:-clang}" -std=c11 -Wall -Wextra -Werror -DFAUX_NATIVE -I runtime/include \
+linked_only=
+if [ "${1:-}" = static ]; then
+    # 构建机先生成原生对象，受限目标只接收已链接的符号。
+    static_target=${CARGO_TARGET_DIR:-runtime/host/target}/static
+    FAUX_STATIC_RUNTIME=1 CARGO_TARGET_DIR="$static_target" cargo build --locked --offline \
+        --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib
+    target=$static_target/debug
+    linked_only=-DFAUX_LINKED_ONLY
+    if grep -a -q 'LLVMOrcCreateLLJIT' "$target/libfaux_host.a"; then
+        echo "静态宿主仍包含 LLVM ORC 装载器" >&2
+        exit 1
+    fi
+    nm -Au "$target/libfaux_host.a" >"$tmp/imports" 2>"$tmp/nm-errors"
+    grep -q ':faux_native-' "$tmp/imports"
+    if grep -E ':faux_native-.*[[:space:]]_?(dlopen|dlclose|dlsym)$' "$tmp/imports"; then
+        echo "静态原生库仍引用动态加载函数" >&2
+        exit 1
+    fi
+fi
+"${CC:-clang}" -std=c11 -Wall -Wextra -Werror -DFAUX_NATIVE $linked_only -I runtime/include \
     runtime/host/tests/abi.c "$tmp/symbols.c" "$tmp/program.o" "$tmp/hosted.o" \
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
 "$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale"

@@ -55,7 +55,11 @@ static API: Api = Api {
     close,
     release,
     #[cfg(feature = "native")]
-    open_package: Some(open_package),
+    open_package: if faux_native::delivery::DYNAMIC_LOADING {
+        Some(open_package)
+    } else {
+        None
+    },
     #[cfg(not(feature = "native"))]
     open_package: None,
     #[cfg(feature = "native")]

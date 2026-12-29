@@ -1,23 +1,29 @@
 //! 设备上按需加载 LLVM C API。每批变更独占一个 ORC 执行会话，只有最后一个
 //! 引用释放后才解除映射。原始发布物、缓存目录和进程全局符号均不写入。
-use crate::program::{Image, run::Library};
+use crate::program::Image;
+#[cfg(not(faux_static_runtime))]
+use crate::program::run::Library;
 use faux_exec::{
     abi::{Names, Version},
     ir::Site,
 };
+use std::{collections::BTreeMap, ffi::c_void, rc::Rc};
+#[cfg(not(faux_static_runtime))]
 use std::{
-    collections::BTreeMap,
-    ffi::{CStr, CString, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int},
     path::Path,
     ptr,
-    rc::Rc,
 };
 
 type Handle = *mut c_void;
+#[cfg(not(faux_static_runtime))]
 type Text = *const c_char;
+#[cfg(not(faux_static_runtime))]
 type Message = *mut c_char;
+#[cfg(not(faux_static_runtime))]
 type Error = Handle;
 
+#[cfg(not(faux_static_runtime))]
 macro_rules! llvm {
     ($($name:ident ($($ty:ty),*) $(-> $result:ty)?;)+) => {
         #[allow(non_snake_case)]
@@ -41,6 +47,7 @@ macro_rules! llvm {
     };
 }
 
+#[cfg(not(faux_static_runtime))]
 llvm! {
     LLVMOrcCreateLLJIT(*mut Handle, Handle) -> Error;
     LLVMOrcDisposeLLJIT(Handle) -> Error;
@@ -69,6 +76,7 @@ llvm! {
     LLVMDisposeErrorMessage(Message);
 }
 
+#[cfg(not(faux_static_runtime))]
 impl Api {
     fn open() -> Result<Self, String> {
         // LLVM 的目标注册表是进程全局的。不同候选可并行优化，注册阶段串行。
@@ -143,8 +151,12 @@ pub(crate) struct Machine {
 
 /// 物化后尚未交给任何执行会话，所有 LLVM 对象均为独占。
 pub(crate) struct Batch {
+    #[cfg(not(faux_static_runtime))]
     api: Api,
+    #[cfg(not(faux_static_runtime))]
     jit: Handle,
+    #[cfg(faux_static_runtime)]
+    _disabled: std::convert::Infallible,
     sites: Vec<Site>,
     scalar_entries: std::collections::BTreeSet<usize>,
     addresses: BTreeMap<String, Handle>,
@@ -166,6 +178,7 @@ impl Batch {
     }
 }
 
+#[cfg(not(faux_static_runtime))]
 impl Drop for Batch {
     fn drop(&mut self) {
         let _ = self
@@ -179,6 +192,12 @@ impl Machine {
         self.batch.addresses.get(symbol).copied()
     }
 
+    #[cfg(faux_static_runtime)]
+    pub(crate) fn compile(_: Image) -> Result<Batch, String> {
+        Err("此目标不支持 JIT".into())
+    }
+
+    #[cfg(not(faux_static_runtime))]
     pub(crate) fn compile(image: Image) -> Result<Batch, String> {
         let api = Api::open()?;
         let mut jit = ptr::null_mut();

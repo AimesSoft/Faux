@@ -21,7 +21,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    ffi::{CString, c_void},
+    ffi::c_void,
     path::Path,
     ptr,
     rc::Rc,
@@ -70,7 +70,10 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-#[cfg(unix)]
+#[cfg(not(faux_static_runtime))]
+use std::ffi::CString;
+
+#[cfg(all(unix, not(faux_static_runtime)))]
 unsafe extern "C" {
     fn dlopen(file: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
@@ -78,7 +81,7 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> std::ffi::c_int;
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(faux_static_runtime)))]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryW(path: *const u16) -> *mut c_void;
@@ -177,6 +180,7 @@ pub struct Library(Symbols);
 
 enum Symbols {
     Overlay(Rc<Library>, Names<Rc<crate::jit::Machine>>),
+    #[cfg(not(faux_static_runtime))]
     Dynamic(*mut c_void),
     Linked(fn(&str) -> Option<*mut c_void>),
     Table(Names<*mut c_void>),
@@ -210,10 +214,8 @@ impl Library {
 
     /// # Safety
     /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
+    #[cfg(not(faux_static_runtime))]
     pub unsafe fn open(path: &Path) -> Result<Self, String> {
-        if cfg!(target_os = "ios") {
-            return Err("iOS 不装载原生动态镜像".into());
-        }
         #[cfg(unix)]
         let handle = {
             let path =
@@ -235,55 +237,55 @@ impl Library {
         }
         Ok(Self(Symbols::Dynamic(handle)))
     }
+    #[cfg(faux_static_runtime)]
+    pub unsafe fn open(_: &Path) -> Result<Self, String> {
+        Err("此目标只接受随宿主静态链接的原生入口".into())
+    }
+
     fn entry(&self, index: usize) -> Result<Entry, String> {
         let target = self.symbol(&format!("region{index}"))?;
         Ok(unsafe { std::mem::transmute::<*mut c_void, Entry>(target) })
     }
     pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
-        let handle = match self.0 {
-            Symbols::Overlay(ref base, ref machines) => return match machines.get(name) {
+        match &self.0 {
+            Symbols::Overlay(base, machines) => match machines.get(name) {
                 Some(machine) => machine.address(name).ok_or_else(|| format!("JIT 缺入口 {name}")),
                 None => base.symbol(name),
             },
-            Symbols::Linked(resolve) => {
-                return resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}"));
-            }
-            Symbols::Table(ref entries) => return entries.get(name).copied()
+            Symbols::Linked(resolve) => resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}")),
+            Symbols::Table(entries) => entries.get(name).copied()
                 .filter(|p| !p.is_null()).ok_or_else(||format!("静态镜像缺少入口 {name}")),
-            Symbols::Dynamic(handle) => handle,
-        };
-        if cfg!(target_os = "ios") {
-            unreachable!("iOS 只有静态入口表");
+            #[cfg(not(faux_static_runtime))]
+            Symbols::Dynamic(handle) => {
+                let name = CString::new(name).map_err(|_| "符号含空字节")?;
+                #[cfg(unix)]
+                let target = unsafe { dlsym(*handle, name.as_ptr()) };
+                #[cfg(windows)]
+                let target = unsafe { GetProcAddress(*handle, name.as_ptr()) };
+                if target.is_null() {
+                    return Err(dl_error());
+                }
+                Ok(target)
+            }
         }
-        let name = CString::new(name).map_err(|_| "符号含空字节")?;
-        #[cfg(unix)]
-        let target = unsafe { dlsym(handle, name.as_ptr()) };
-        #[cfg(windows)]
-        let target = unsafe { GetProcAddress(handle, name.as_ptr()) };
-        if target.is_null() {
-            return Err(dl_error());
-        }
-        Ok(target)
     }
 }
-#[cfg(unix)]
+#[cfg(all(unix, not(faux_static_runtime)))]
 fn dl_error() -> String {
-    unsafe {
-        std::ffi::CStr::from_ptr(dlerror())
-            .to_string_lossy()
-            .into_owned()
+    let message = unsafe { dlerror() };
+    if message.is_null() {
+        return "动态镜像没有提供有效地址".into();
     }
+    unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy().into_owned()
 }
-#[cfg(windows)]
+#[cfg(all(windows, not(faux_static_runtime)))]
 fn dl_error() -> String {
     std::io::Error::last_os_error().to_string()
 }
+#[cfg(not(faux_static_runtime))]
 impl Drop for Library {
     fn drop(&mut self) {
         let Symbols::Dynamic(handle) = self.0 else { return };
-        if cfg!(target_os = "ios") {
-            unreachable!("iOS 只有静态入口表");
-        }
         unsafe {
             #[cfg(unix)]
             dlclose(handle);
