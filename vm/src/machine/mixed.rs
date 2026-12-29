@@ -779,6 +779,9 @@ impl Code {
                     let region = session.target(name)?;
                     let (source, dest) = (&self.funcs[target], &self.funcs[region]);
                     if dest.ops.is_empty() { return Err(format!("解释入口缺少字节码：{name}")); }
+                    if !source.suspendable && dest.suspendable {
+                        return Err(format!("同步入口 {} 不能转到可挂起的解释入口 {name}", key.region));
+                    }
                     if source.params != dest.params || source.types[..source.params] != dest.types[..dest.params]
                         || source.result != dest.result || source.owner != dest.owner || source.lower != dest.lower
                     { return Err(format!("解释入口与发布签名或层契约不符：{}", key.region)); }

@@ -1541,13 +1541,21 @@ impl Driver<'_> {
                 };
                 crate::count::switch(previous);
                 let result = result?;
+                // 同步入口的调用方没有恢复点。宿主若违反已发布的返回契约，此次工作须回滚。
+                let invalid = || Failure {
+                    kind: Fault::HostError,
+                    frame: context.driver.frame - 1,
+                    segment: context.driver.segment,
+                    site: func.sites.first().cloned().unwrap_or_else(|| Site { node: func.name.clone(), ordinal: 0 }),
+                };
                 match result {
                     MixedNativeOutcome::Suspended(resume) => {
+                        if !func.suspendable { return Err(invalid()); }
                         frame.native = Some(mixed::NativeState::Resume(resume, context.suspended));
                         return Ok(SegmentExit::Suspended);
                     }
                     MixedNativeOutcome::Returned(value) => {
-                        assert!(self.fits.value(&value, &func.result), "原生入口返回值不合布局");
+                        if !context.driver.fits.value(&value, &func.result) { return Err(invalid()); }
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {

@@ -770,3 +770,51 @@ fn native_charge_attributes_fuel_exhaustion_after_budget() {
     assert_eq!((failure.kind, failure.frame, failure.segment, failure.site), (Fault::FuelExhausted, 7, 0, site("native.echo:1")));
     assert_eq!(frame.meter().budget, 0);
 }
+
+#[test]
+fn a_synchronous_slot_cannot_redirect_to_a_suspending_body() {
+    let program = format!("{}\n{}", include_str!("../../exec/samples/default.exec"), r#"
+region pause {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+pause:0 - Yield
+pause:1 - Int ["v",42]
+pause:2 - Return "v"
+"#);
+    let code = compile_text(&program).unwrap();
+    for meter in [Meter::Base, Meter::Inherited] {
+        for domain in [Domain::Sim, Domain::View] {
+            let slot = EntryKey { domain, ..key("effect", meter.clone()) };
+            let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+                (slot, Binding::CheckedCode("pause".into())),
+            ] };
+            let error = code.mixed_session_with_backend(&plan, |_| None).err().expect("同步计划不能接受可挂起目标");
+            assert!(error.contains("effect") && error.contains("pause"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_native_return_contract_faults_and_rolls_back_before_publishing() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for suspend in [true, false] {
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(Rc::new(move |ctx, _| {
+            let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+            ctx.world().store_place_word(&count, 19).unwrap();
+            Ok(if suspend {
+                MixedNativeOutcome::Suspended(Rc::new(|_| panic!("同步调用不能恢复")))
+            } else {
+                MixedNativeOutcome::Returned(json!(true))
+            })
+        }))).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        let Err(fault) = frame.enter_root(&entry).unwrap() else { panic!("错误的宿主返回没有中止工作") };
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("effect:0")));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}
