@@ -4,17 +4,30 @@ use faux::SourceFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-fn origins(release: &Release) -> Result<BTreeMap<&str, String>, String> {
-    Ok(release
-        .modules()
-        .iter()
-        .map(|m| m.pkg.as_str())
-        .zip(release.source_identities()?)
-        .collect())
+// 文件移动不改变模块名，重新引入可以保留原文。路径、模块名和引入身份
+// 需要分别比较，不能拿其中一个推断另外两个。
+struct Side<'a> {
+    release: &'a Release,
+    paths: BTreeMap<&'a str, &'a str>,
+    files: BTreeMap<&'a str, &'a SourceFile>,
+    origins: BTreeMap<&'a str, String>,
 }
 
-/// 先按文件比较，再核对草稿实际编辑的声明和引用。删除后原样重建的
-/// 源码可能分毫未变，不能仅凭路径和字节把旧修订施加到另一份声明上。
+impl<'a> Side<'a> {
+    fn new(release: &'a Release, files: &'a [SourceFile]) -> Result<Self, String> {
+        // derive 按清单排列模块，新补齐的隐式依赖在清单末尾，只有来源、没有草稿文件。
+        let names = || release.modules().iter().map(|m| m.pkg.as_str());
+        Ok(Self {
+            release,
+            paths: files.iter().map(|f| f.path.as_str()).zip(names()).collect(),
+            files: names().zip(files).collect(),
+            origins: names().zip(release.source_identities()?).collect(),
+        })
+    }
+}
+
+/// 先按文件比较，再按两边各自在基础上产生的定义检查。发布先后不能决定
+/// 一处修改落到哪条声明。只有两侧核对完后才允许按当前版本重新派生。
 pub(super) fn merge_project(
     base: &Release,
     current: &Release,
@@ -26,93 +39,34 @@ pub(super) fn merge_project(
     if base.project_revision() == current.project_revision() {
         return Ok(candidate);
     }
-    let old: BTreeMap<_, _> = original.iter().map(|f| (f.path.as_str(), f)).collect();
-    let incoming: BTreeMap<_, _> = draft.iter().map(|f| (f.path.as_str(), f)).collect();
-    // P 相同也可能已互换文件名。旧位置上的正文修改不能跟随路径改到邻居里。
-    let paths: BTreeMap<_, _> = latest
-        .iter()
-        .zip(current.modules())
-        .map(|(f, m)| (f.path.as_str(), m.pkg.as_str()))
-        .collect();
-    let locations: BTreeMap<_, _> = paths.iter().map(|(&path, &name)| (name, path)).collect();
-    for (file, module) in original.iter().zip(base.modules()) {
-        let path = file.path.as_str();
-        if incoming.get(path) == Some(&file) {
-            continue;
-        }
-        if let Some(&other) = paths.get(path)
-            && other != module.pkg
-        {
-            return Err(format!(
-                "{path} 合并冲突：文件原属模块 {}，现在属于 {other}，请确认修改位置",
-                module.pkg
-            ));
-        }
-        if let Some(&moved) = locations.get(module.pkg.as_str())
-            && moved != path
-            && !incoming.contains_key(moved)
-        {
-            return Err(format!(
-                "{path} 合并冲突：文件已移动到 {moved}，请确认删除或移动"
-            ));
-        }
-    }
-    if base.version() == current.version() {
-        return Ok(candidate);
-    }
 
-    let before = origins(base)?;
-    let now = origins(current)?;
+    let before = Side::new(base, &original)?;
+    let now = Side::new(current, &latest)?;
     let revision = base.snapshot()?.revision.as_str();
     if current.project_parent() != Some((base.version(), revision))
-        && !before.iter().any(|(name, id)| now.get(name) == Some(id))
+        && !before
+            .origins
+            .iter()
+            .any(|(name, id)| now.origins.get(name) == Some(id))
     {
         return Err("工程合并冲突：没有可核对的共同来源，请确认签出基础".into());
     }
-    let changed = |name: &str| before.contains_key(name) && before.get(name) != now.get(name);
-    let reordered: BTreeSet<_> = original
-        .iter()
-        .filter(|f| incoming.contains_key(f.path.as_str()))
-        .zip(draft.iter().filter(|f| old.contains_key(f.path.as_str())))
-        .filter(|(a, b)| a.path != b.path)
-        .map(|(f, _)| f.path.as_str())
-        .collect();
-    for (file, module) in original.iter().zip(base.modules()) {
-        let path = file.path.as_str();
-        if changed(&module.pkg)
-            && now.contains_key(module.pkg.as_str())
-            && (incoming.get(path) != Some(&file) || reordered.contains(path))
-        {
-            return Err(format!(
-                "{path} 合并冲突：模块 {} 已重新引入，基础来源 {}，当前来源 {}，请重新确认修改",
-                module.pkg,
-                before[module.pkg.as_str()],
-                now[module.pkg.as_str()]
-            ));
+    if draft == original || draft == latest {
+        return Ok(candidate);
+    }
+    // 当前仅改动了草稿没有编辑的文件原文，声明和位置归属均未变。
+    // 这时允许草稿留待调用者连同按当前工程确认的重绑一起检查。
+    if base.version() == current.version() && before.paths == now.paths {
+        let inputs: BTreeMap<_, _> = draft.iter().map(|f| (f.path.as_str(), f)).collect();
+        if before.files.iter().all(|(name, file)| {
+            now.files.get(name) == Some(file) || inputs.get(file.path.as_str()) == Some(file)
+        }) {
+            return Ok(candidate);
         }
     }
 
-    // 还可能在相同来源内明确移动了选择器。修改通知体须确认新的调用点。
-    let targets: BTreeMap<_, _> = current.selectors().collect();
-    let rebound: BTreeSet<_> = base
-        .selectors()
-        .filter_map(|(id, anchor)| (targets.get(id) != Some(&anchor)).then_some(id))
-        .collect();
-    if before == now && rebound.is_empty() {
-        return Ok(candidate);
-    }
-    // 草稿新增加的调用在基础定义的依赖表里还不存在。先在旧环境核实引用，
-    // 不能直接在新环境按名字解析。
-    let mut edited = BTreeMap::new();
-    for file in draft {
-        if old.get(file.path.as_str()) != Some(&file) {
-            let pkg = super::read(file)?.module.join(".");
-            edited.insert(pkg, &file.path);
-        }
-    }
-    if edited.is_empty() {
-        return Ok(candidate);
-    }
+    // 在原基础上识别草稿引入的模块和引用。若先用合并后的正文检查，
+    // 同签名的邻居可能已接收了别人的修改，类型检查仍会通过。
     let checked = super::delta::derive(
         base,
         &original,
@@ -122,42 +76,113 @@ pub(super) fn merge_project(
         revision,
     )
     .map_err(|e| format!("工程合并冲突：请先核对草稿在签出版本的引用：{e}"))?;
-    for patch in checked.patches() {
-        if rebound.contains(&patch.id)
-            && let Some(path) = edited.get(&patch.id.pkg)
-            && base.patches().any(|old| old.id == patch.id && old != patch)
+    let incoming = Side::new(&checked, draft)?;
+    check_side(&before, &now, &incoming)?;
+    check_side(&before, &incoming, &now)?;
+    Ok(candidate)
+}
+
+// 核对 edits 中发生的修改能否应用到 other。两个方向都要检查，特别是
+// 一方移动或重新引入，另一方修改、撤下或调整顺序的情形。
+fn check_side(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(), String> {
+    let different_origin = |name: &str| {
+        let target = other.origins.get(name);
+        target != base.origins.get(name) && target != edits.origins.get(name)
+    };
+    let reordered: BTreeSet<_> = base
+        .release
+        .modules()
+        .iter()
+        .filter(|m| edits.files.contains_key(m.pkg.as_str()))
+        .zip(
+            edits
+                .release
+                .modules()
+                .iter()
+                .filter(|m| base.files.contains_key(m.pkg.as_str())),
+        )
+        .filter(|(a, b)| a.pkg != b.pkg)
+        .map(|(m, _)| m.pkg.as_str())
+        .collect();
+    for (&name, &original) in &base.files {
+        let path = original.path.as_str();
+        let edited = edits.files.get(name).copied();
+        if edited == Some(original) && !reordered.contains(name) {
+            continue;
+        }
+        if let Some(&owner) = other.paths.get(path)
+            && owner != name
+            && edits.paths.get(path) != Some(&owner)
         {
             return Err(format!(
-                "{path} 合并冲突：{}::{} 的目标已变，请确认绑定",
-                patch.id.pkg, patch.id.name
+                "{path} 合并冲突：文件原属模块 {name}，另一侧属于 {owner}，请确认修改位置"
+            ));
+        }
+        if let Some(moved) = other.files.get(name)
+            && moved.path != path
+            && edited.is_none_or(|f| f.path != moved.path)
+        {
+            return Err(format!(
+                "{path} 合并冲突：文件已移动到 {}，请确认删除或移动",
+                moved.path
+            ));
+        }
+        if different_origin(name)
+            && let Some(source) = other.origins.get(name)
+        {
+            return Err(format!(
+                "{path} 合并冲突：模块 {name} 已重新引入，基础来源 {}，另一侧来源 {source}，请重新确认修改",
+                base.origins[name]
             ));
         }
     }
-    let from_draft = origins(&checked)?;
-    for module in checked.modules() {
+
+    // 还可能在相同来源内明确移动了选择器。修改通知体须确认新的调用点。
+    let targets: BTreeMap<_, _> = other.release.selectors().collect();
+    let rebound: BTreeMap<_, _> = base
+        .release
+        .patches()
+        .filter(|p| targets.get(&p.id).copied() != Some(&p.target))
+        .map(|p| (&p.id, p))
+        .collect();
+    for patch in edits.release.patches() {
+        if let Some(&old) = rebound.get(&patch.id)
+            && old != patch
+            && targets.get(&patch.id).copied() != Some(&patch.target)
+            && let Some(file) = edits.files.get(patch.id.pkg.as_str())
+        {
+            return Err(format!(
+                "{} 合并冲突：{}::{} 的目标已变，请确认绑定",
+                file.path, patch.id.pkg, patch.id.name
+            ));
+        }
+    }
+    if base.origins == other.origins {
+        return Ok(());
+    }
+    for module in edits.release.modules() {
         let name = module.pkg.as_str();
-        let Some(path) = edited.get(name) else {
+        let Some(&file) = edits.files.get(name) else {
             continue;
         };
-        if !before.contains_key(name) && now.get(name).is_some_and(|id| from_draft[name] != *id) {
+        if base.files.get(name) == Some(&file) {
+            continue;
+        }
+        let path = &file.path;
+        if !base.origins.contains_key(name) && different_origin(name) {
             return Err(format!(
                 "{path} 合并冲突：新增的同名模块 {name} 在两份工程中来源不同"
             ));
         }
-        for target in revision::dependencies(&checked, module) {
-            if changed(&target)
-                || (!before.contains_key(target.as_str())
-                    && now
-                        .get(target.as_str())
-                        .is_some_and(|id| from_draft.get(target.as_str()) != Some(id)))
-            {
+        for target in revision::dependencies(edits.release, module) {
+            if different_origin(&target) {
                 return Err(format!(
-                    "{path} 合并冲突：草稿中 {name} 引用的模块 {target} 已撤下或来源已变，请确认绑定"
+                    "{path} 合并冲突：{name} 引用的模块 {target} 已撤下或来源已变，请确认绑定"
                 ));
             }
         }
     }
-    Ok(candidate)
+    Ok(())
 }
 
 fn merge(
@@ -649,6 +674,7 @@ mod tests {
             .unwrap();
         assert_eq!(base.version(), current.version());
         assert_ne!(base.project_revision(), current.project_revision());
+        assert_eq!(current.merge_project(&base, &swapped).unwrap(), swapped);
         let mut draft = files.clone();
         draft[1].text = draft[1].text.replace("{ 2 }", "{ 4 }");
         let unchecked = merge(&files, &swapped, &draft).unwrap();
@@ -682,6 +708,148 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_path_in_a_stale_draft_does_not_transfer_a_published_edit() {
+        let files = [
+            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+        ];
+        let base = Release::compile_project(&files).unwrap();
+        let mut edited = files.clone();
+        edited[1].text = edited[1].text.replace("{ 2 }", "{ 4 }");
+        let current = base
+            .with_project_files(&edited, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let mut swapped = files.clone();
+        swapped[1].path = "tax.fx".into();
+        swapped[2].path = "rate.fx".into();
+        let unchecked = merge(&files, &edited, &swapped).unwrap();
+        let wrong = current
+            .with_project_files(&unchecked, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let mut instance = wrong.instantiate().unwrap();
+        assert_eq!(instance.invoke("rate::scale", &[]).unwrap(), 2);
+        assert_eq!(instance.invoke("tax::scale", &[]).unwrap(), 4);
+        let error = current.merge_project(&base, &swapped).unwrap_err();
+        assert!(
+            error.contains("rate.fx") && error.contains("tax"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn moving_a_withdrawn_module_in_a_stale_draft_cannot_revive_it() {
+        let files = [
+            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
+            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+        ];
+        let base = Release::compile_project(&files).unwrap();
+        let current = base
+            .with_project_files(&files[..1], &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let mut moved = files.clone();
+        moved[1].path = "lib/tax.fx".into();
+        assert_eq!(merge(&files, &files[..1], &moved).unwrap(), moved);
+        let error = current.merge_project(&base, &moved).unwrap_err();
+        assert!(
+            error.contains("lib/tax.fx") && error.contains("tax.fx"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn reordering_declarations_cannot_transfer_a_body_change_to_a_neighbor() {
+        let files = [file(
+            "main.fx",
+            "module main : sim\nfn a()->i32 { 2 }\nfn b()->i32 { 2 }",
+        )];
+        let base = Release::compile_project(&files).unwrap();
+        let mut edited = files.clone();
+        edited[0].text = edited[0].text.replacen("{ 2 }", "{ 4 }", 1);
+        let swapped = [file(
+            "main.fx",
+            "module main : sim\nfn b()->i32 { 2 }\nfn a()->i32 { 2 }",
+        )];
+        let unchecked = merge(&files, &edited, &swapped).unwrap();
+        let wrong = base
+            .with_project_files(&unchecked, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let mut instance = wrong.instantiate().unwrap();
+        assert_eq!(instance.invoke("main::a", &[]).unwrap(), 2);
+        assert_eq!(instance.invoke("main::b", &[]).unwrap(), 4);
+        for (left, right) in [(&edited, &swapped), (&swapped, &edited)] {
+            let current = base
+                .with_project_files(left, &BTreeMap::new(), &serde_json::json!([]))
+                .unwrap();
+            let error = current.merge_project(&base, right).unwrap_err();
+            assert!(
+                error.contains("main.fx") && error.contains("来源"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reintroducing_the_same_name_with_swapped_parameters_requires_confirmation() {
+        let source = |args: &str, body: &str| {
+            [file(
+                "main.fx",
+                &format!("module main : sim\nfn scale({args})->i32 {{ {body} }}"),
+            )]
+        };
+        let files = source("x:i32,y:i32", "x");
+        let base = Release::compile_project(&files).unwrap();
+        let edited = source("x:i32,y:i32", "y");
+        let swapped = source("y:i32,x:i32", "x");
+        let evaluate = |r: &Release| {
+            r.instantiate()
+                .unwrap()
+                .invoke("main::scale", &[2.into(), 7.into()])
+                .unwrap()
+        };
+        let apply = |contents: &[SourceFile]| {
+            base.with_project_files(contents, &BTreeMap::new(), &serde_json::json!([]))
+                .unwrap()
+        };
+        let unchecked = merge(&files, &edited, &swapped).unwrap();
+        assert_eq!(evaluate(&apply(&unchecked)), 2);
+        for (left, right) in [(&edited, &swapped), (&swapped, &edited)] {
+            let current = apply(left);
+            assert_eq!(evaluate(&current), 7);
+            let error = current.merge_project(&base, right).unwrap_err();
+            assert!(
+                error.contains("main.fx") && error.contains("来源"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn disjoint_body_edits_keep_the_same_source_in_both_directions() {
+        let source = |a: i32, b: i32| {
+            [file(
+                "main.fx",
+                &format!("module main : sim\nfn a()->i32 {{ {a} }}\nfn b()->i32 {{ {b} }}"),
+            )]
+        };
+        let base = Release::compile_project(&source(2, 2)).unwrap();
+        let (first, second) = (source(4, 2), source(2, 7));
+        for (left, right) in [(&first, &second), (&second, &first)] {
+            let current = base
+                .with_project_files(left, &BTreeMap::new(), &serde_json::json!([]))
+                .unwrap();
+            let files = current.merge_project(&base, right).unwrap();
+            assert_eq!(files, source(4, 7));
+            let next = current
+                .with_project_files(&files, &BTreeMap::new(), &serde_json::json!([]))
+                .unwrap();
+            for name in ["main::a", "main::b"] {
+                assert_eq!(base.definition_origin(name), next.definition_origin(name));
+            }
+        }
+    }
+
+    #[test]
     fn editing_advice_needs_confirmation_after_its_target_is_rebound() {
         let files = [
             file(
@@ -706,6 +874,33 @@ mod tests {
         split[1].text = files[1].text.replace(
             "{ weight(1) } else",
             r#"{ #two weight(1) } else if message == "four" { #four weight(2) } else"#,
+        );
+        // 另一侧只改了无关文件的注释。合并先交出文件，让作者在当前版明确选择调用点。
+        let mut commented = files.clone();
+        commented[0].text.insert_str(0, "// 保留批注\r\n");
+        let current = base
+            .with_project_files(&commented, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let merged = current.merge_project(&base, &split).unwrap();
+        assert_eq!(merged[0], commented[0]);
+        assert_eq!(merged[1], split[1]);
+        assert!(
+            current
+                .with_project_files(&merged, &BTreeMap::new(), &serde_json::json!([]))
+                .is_err()
+        );
+        let confirmed = current
+            .with_project_files(
+                &merged,
+                &BTreeMap::new(),
+                &serde_json::json!([
+                    {"retarget":premium,"target":"rule::double","key":"four"}
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            confirmed.inspect(premium).unwrap()["editableTarget"]["key"],
+            "four"
         );
         for (source, extra) in [
             (
