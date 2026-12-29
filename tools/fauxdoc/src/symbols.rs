@@ -960,6 +960,11 @@ impl<'a> LinkContext<'a> {
     }
 
     pub fn link_edit_target(&self, path: &[String]) -> String {
+        if let [module @ .., name] = path
+            && name.starts_with('$')
+        {
+            return inline_code(&format!("{}.#generated.{name:?}", module.join(".")));
+        }
         if self.resolve_path(path).is_none() {
             for split in (1..path.len()).rev() {
                 if let Some(module) = self.index.by_module.get(&path[..split].join("."))

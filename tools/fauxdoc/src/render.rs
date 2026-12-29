@@ -189,8 +189,8 @@ fn render_site(site: &Site, ctx: &LinkContext) -> String {
             inline_code(&text)
         }
         Site::Node { id, whole } => {
-            let kind = if *whole { "expr" } else { "call" };
-            inline_code(&format!("{kind} node {}", id.0))
+            let prefix = if *whole { "expr " } else { "" };
+            inline_code(&format!("{prefix}node {}", id.0))
         }
         Site::Position(pos) => inline_code(&format!("@{}:{}", pos.line, pos.col)),
     }
@@ -1042,4 +1042,18 @@ fn structured_clause_sites_use_the_public_one_based_ordinal() {
     let index = SymbolIndex::build(&[]);
     let ctx = LinkContext::new(&index, "host", &[]);
     assert_eq!(render_site(&Site::Clause(1), &ctx), "第 2 个子句入口");
+}
+
+#[test]
+fn generated_and_numbered_addresses_keep_their_source_spelling() {
+    let index = SymbolIndex::build(&[]);
+    let ctx = LinkContext::new(&index, "host", &[]);
+    let id = faux::ast::NodeId(42);
+    for (whole, text) in [(false, "node 42"), (true, "expr node 42")] {
+        assert_eq!(render_site(&Site::Node { id, whole }, &ctx), inline_code(text));
+    }
+    assert_eq!(
+        ctx.link_edit_target(&["quote".into(), "$Stock.item".into()]),
+        inline_code(r#"quote.#generated."$Stock.item""#)
+    );
 }
