@@ -1,11 +1,18 @@
 //! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
+mod activity;
+mod migration;
+pub use activity::{Activity, Hold, Lease};
+pub use migration::Migration;
 
 use crate::{Loaded, Script, load_modules};
 use faux::{
     SourceFile,
     core::{Artifact, Kind},
 };
-use faux_exec::reference::{ExecutionFault, FrameMeter, Session};
+use faux_exec::{
+    model::{Place, Projection, Root, World},
+    reference::{ExecutionFault, FrameMeter, Session},
+};
 use serde_json::Value;
 use std::rc::Rc;
 
@@ -175,12 +182,14 @@ impl Revision {
     }
 }
 
-/// 计划只记住实例、发布代次和目标版本。普通调用不会使它失效。
+/// 默认在采用时读取最新状态。只有显式预演才固定读到的状态修订。
 pub struct Plan<'p> {
     owner: Rc<()>,
     generation: u64,
     next: &'p Revision,
     blockers: Vec<String>,
+    migration: Migration,
+    preview: Option<(u64, World)>,
 }
 
 impl Plan<'_> {
@@ -190,12 +199,22 @@ impl Plan<'_> {
     }
 }
 
+/// 受检位置保存实例、根见证及路径见证。句柄可复制，不持有内部地址。
+#[derive(Clone)]
+pub struct Handle {
+    owner: Rc<()>,
+    root_stamp: u64,
+    place: Place,
+}
+
 /// 持有同一个参考会话。调用方负责让使用中的版本比实例活得更久。
 pub struct Instance<'p> {
     owner: Rc<()>,
     generation: u64,
     revision: &'p Revision,
     session: Session<'p>,
+    activity: Activity,
+    state_revision: u64,
 }
 
 impl<'p> Instance<'p> {
@@ -205,6 +224,8 @@ impl<'p> Instance<'p> {
             generation: 0,
             revision,
             session: Session::new(&revision.loaded.program).map_err(Error::Failed)?,
+            activity: Activity::default(),
+            state_revision: 0,
         })
     }
 
@@ -216,39 +237,172 @@ impl<'p> Instance<'p> {
         self.generation
     }
 
-    /// 只接受当前版本的直接后继。计划不冻结实例状态，可以在准备后继续处理调用。
+    /// 新工作或外部借用通过当前实例注册，最后一个持有者退出后解除阻塞。
+    pub fn hold(&self, kind: Hold, origin: impl Into<String>) -> Lease {
+        self.activity.hold(kind, origin)
+    }
+
+    pub fn blockers(&self) -> Vec<String> {
+        let mut blockers = self.session.rebind_blockers();
+        blockers.extend(self.activity.blockers());
+        blockers
+    }
+
+    pub fn handle(&mut self, name: &str, path: &[Projection]) -> Result<Handle, Error> {
+        let mut place = Place {
+            root: Root::Resource(name.into()),
+            path: Vec::new(),
+        };
+        let world = &mut self.session.world;
+        let root_stamp = world
+            .cell(&place)
+            .map_err(|_| Error::Failed(format!("未知根 {name}")))?
+            .stamp();
+        for step in path {
+            place = world
+                .project(place, step.clone())
+                .map_err(|_| Error::Failed(format!("无效的位置 {name}.{step:?}")))?;
+        }
+        Ok(Handle {
+            owner: self.owner.clone(),
+            root_stamp,
+            place,
+        })
+    }
+
+    pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
+        if !Rc::ptr_eq(&self.owner, &handle.owner) {
+            return Err(Error::Invalid);
+        }
+        let world = &mut self.session.world;
+        let root = Place {
+            root: handle.place.root.clone(),
+            path: Vec::new(),
+        };
+        if !world
+            .cell(&root)
+            .is_ok_and(|cell| cell.stamp() == handle.root_stamp)
+        {
+            return Err(Error::Stale);
+        }
+        world.read(&handle.place).map_err(|_| Error::Stale)
+    }
+
     pub fn prepare(&self, next: &'p Revision) -> Result<Plan<'p>, Error> {
+        self.prepare_with(next, Migration::default())
+    }
+
+    pub fn prepare_with(
+        &self,
+        next: &'p Revision,
+        migration: Migration,
+    ) -> Result<Plan<'p>, Error> {
         if next.parent_len != self.revision.modules().len()
             || !next.definition.extends(&self.revision.definition)
         {
             return Err(Error::Conflict("目标必须从当前版本直接派生".into()));
         }
-        Ok(Plan {
+        Ok(self.plan(next, migration))
+    }
+
+    /// 显式撤销后缀变更。仍按当前数据准备迁移，成功后代次继续推进。
+    pub fn prepare_rollback(
+        &self,
+        next: &'p Revision,
+        migration: Migration,
+    ) -> Result<Plan<'p>, Error> {
+        if !self.revision.definition.extends(&next.definition) {
+            return Err(Error::Conflict("撤销目标不是当前制品的精确前缀".into()));
+        }
+        Ok(self.plan(next, migration))
+    }
+
+    fn plan(&self, next: &'p Revision, migration: Migration) -> Plan<'p> {
+        let mut blockers = self.blockers();
+        blockers.extend(migration.closure_blockers(
+            &self.revision.loaded,
+            &self.session.world.resource_snapshot(),
+        ));
+        Plan {
             owner: self.owner.clone(),
             generation: self.generation,
             next,
-            blockers: self.session.rebind_blockers(),
-        })
+            blockers,
+            migration,
+            preview: None,
+        }
+    }
+
+    fn candidate(&self, plan: &Plan<'p>) -> Result<World, Error> {
+        if !Rc::ptr_eq(&self.owner, &plan.owner) {
+            return Err(Error::Invalid);
+        }
+        if self.generation != plan.generation
+            || plan
+                .preview
+                .as_ref()
+                .is_some_and(|(state, _)| self.state_revision != *state)
+        {
+            return Err(Error::Stale);
+        }
+        let blockers = self.blockers();
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
+        if let Some((_, world)) = &plan.preview {
+            return Ok(world.clone());
+        }
+        let world = &self.session.world;
+        let old = &self.revision.loaded;
+        let next = &plan.next.loaded;
+        let migration = &plan.migration;
+        let values = migration.migrate(old, next, &world.resource_snapshot())?;
+        let mut components = world.entity_snapshot();
+        for (object, parts) in &mut components {
+            for (name, item) in parts {
+                let path = format!("{object}.{name}");
+                let target = next
+                    .program
+                    .config
+                    .components
+                    .get(name)
+                    .ok_or_else(|| Error::Blocked(vec![format!("对象 {path} 仍在使用")]))?;
+                *item = migration.transfer(
+                    old,
+                    next,
+                    &old.program.config.components[name],
+                    target,
+                    item,
+                    &path,
+                )?;
+            }
+        }
+        world
+            .migrated(
+                &next.program.config,
+                &values,
+                &components,
+                &migration.replaced(),
+            )
+            .map_err(Error::Failed)
+    }
+
+    /// 显式预演读取完整托管图。其后发生的工作会使预演失效。
+    pub fn preview(&self, plan: &mut Plan<'p>) -> Result<(), Error> {
+        let world = self.candidate(plan)?;
+        plan.preview = Some((self.state_revision, world));
+        Ok(())
     }
 
     /// 一次尝试。阻塞可在排空旧工作后重试，过期计划必须重新准备。
     pub fn adopt(&mut self, plan: &Plan<'p>) -> Result<(), Error> {
-        if !Rc::ptr_eq(&self.owner, &plan.owner) {
-            return Err(Error::Invalid);
-        }
-        if self.generation != plan.generation {
-            return Err(Error::Stale);
-        }
-        let blockers = self.session.rebind_blockers();
-        if !blockers.is_empty() {
-            return Err(Error::Blocked(blockers));
-        }
+        let world = self.candidate(plan)?;
         let next_generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
         self.session
-            .rebind_quiescent(&plan.next.loaded.program)
+            .publish_migrated(&plan.next.loaded.program, world)
             .map_err(Error::Failed)?;
         self.revision = plan.next;
         self.generation = next_generation;
@@ -280,19 +434,31 @@ impl<'p> Instance<'p> {
         {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
-        self.session
+        let state = self.next_state()?;
+        let result = self
+            .session
             .root_values(entry, args, 0, false, self.meter())
             .map_err(Error::Failed)?
             .map_err(Error::Fault)?
-            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
+            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))?;
+        self.state_revision = state;
+        Ok(result)
+    }
+
+    fn next_state(&self) -> Result<u64, Error> {
+        self.state_revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Failed("工作修订耗尽".into()))
     }
 
     /// 仅推进当前版本的延迟工作，不启动框架系统。
     pub fn drain_once(&mut self) -> Result<(), Error> {
+        let state = self.next_state()?;
         self.session
             .step(&[], Vec::new(), self.meter())
             .map_err(Error::Failed)?
             .map_err(Error::Fault)?;
+        self.state_revision = state;
         Ok(())
     }
 

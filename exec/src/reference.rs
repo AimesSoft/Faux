@@ -257,6 +257,32 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// 检查迁移后的完整根，最后一次性替换执行形、寻址表和状态。
+    /// 只在已核对版本、实例、资源和外部引用的发布区间内调用。
+    pub fn publish_migrated(
+        &mut self,
+        program: &'a Program,
+        world: World,
+    ) -> Result<(), String> {
+        let blockers = self.rebind_blockers();
+        if !blockers.is_empty() { return Err(blockers.join("、")); }
+        program.check()?;
+        let cfg = &program.config;
+        let values = world.resource_snapshot();
+        if !values.keys().eq(cfg.resources.keys()) || values.iter().any(|(name,value)| {
+            !crate::check::fits(value, &cfg.resources[name].0, &cfg.layouts)
+        }) || world.entity_snapshot().values().any(|parts| parts.iter().any(|(name,value)| {
+            !cfg.components.get(name).is_some_and(|ty| crate::check::fits(value, ty, &cfg.layouts))
+        })) || world.roots().any(|(root,_)| matches!(root, Root::Local(..))) {
+            return Err("迁移结果和目标执行布局不符".into());
+        }
+        let next_addresses = Arc::new(addresses(program));
+        self.program = program;
+        self.addresses = next_addresses;
+        self.world = world;
+        Ok(())
+    }
+
     pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
         Arc::make_mut(&mut self.externs).insert(name.into(), handler);
     }

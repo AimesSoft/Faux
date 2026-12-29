@@ -140,6 +140,29 @@ impl Cell {
             ),
         }
     }
+    // 同源且沿用身份的格子沿用其见证。新成员、显式替换的根使用全新见证。
+    fn preserve_stamps(&mut self, prior: &Cell) {
+        self.stamp = prior.stamp;
+        match (&mut self.body, &prior.body) {
+            (Body::Record(fields), Body::Record(old)) | (Body::Map(fields), Body::Map(old)) => {
+                for (k, child) in fields {
+                    if let Some(item) = old.get(k) {
+                        child.preserve_stamps(item);
+                    }
+                }
+            }
+            (Body::Sum(tag, payload), Body::Sum(old_tag, old)) if tag == old_tag => {
+                payload.preserve_stamps(old);
+            }
+            (Body::Array(items), Body::Array(old)) => {
+                for (child, item) in items.iter_mut().zip(old) {
+                    child.preserve_stamps(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn assign(&mut self, new: Cell) {
         match (&mut self.body, new.body) {
             (Body::Record(fields), Body::Record(rhs)) => {
@@ -214,6 +237,59 @@ impl World {
         }
         world
     }
+    /// 仅在静止边界构造候选。先固定对象身份，再为每个根建立新布局。
+    /// 调用者已按声明身份匹配成员，显式重建的资源必须列在 replaced 中。
+    pub fn migrated(
+        &self,
+        config: &Config,
+        resources: &Names<Value>,
+        components: &BTreeMap<u64, Names<Value>>,
+        replaced: &BTreeSet<Id>,
+    ) -> Result<Self, String> {
+        if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities.iter()) {
+            return Err("迁移后的根集合不一致".into());
+        }
+        let mut next = Self {
+            roots: BTreeMap::new(),
+            clock: self.clock,
+            entities: self.entities.clone(),
+            born: self.born,
+        };
+        let mut fill = |root: Root, ty: &str, value: &Value, preserve: bool| -> Result<(), String> {
+            if !crate::check::fits(value, ty, &config.layouts) {
+                return Err(format!("迁移值不合布局：{root:?} → {ty}"));
+            }
+            let old = self.roots.get(&root).filter(|_| preserve);
+            let cell = if let Some(old) = old && old.value() == *value {
+                old.clone()
+            } else {
+                let mut fresh = Cell::make(value, ty, &config.layouts, &mut next.clock);
+                if let Some(prior) = old { fresh.preserve_stamps(prior); }
+                fresh
+            };
+            next.roots.insert(root, cell);
+            Ok(())
+        };
+        for (name, value) in resources {
+            fill(Root::Resource(name.clone()), &config.resources[name].0, value, !replaced.contains(name))?;
+        }
+        for root in self.roots.keys() {
+            match root {
+                Root::Component(id, name, _) => {
+                    let layout = config.components.get(name).ok_or_else(|| format!("缺少布局 {name}"))?;
+                    let value = components[id].get(name).ok_or_else(||format!("缺少对象 {id}.{name}"))?;
+                    fill(root.clone(), layout, value, true)?;
+                }
+                Root::Local(..) => return Err("活跃局部位置不可迁移".into()),
+                Root::Resource(_) => {}
+            }
+        }
+        if next.roots.len() != resources.len() + components.values().map(Names::len).sum::<usize>() {
+            return Err("未匹配的对象身份".into());
+        }
+        Ok(next)
+    }
+
     pub fn spawn(&mut self) -> Outcome<u64> {
         self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
         self.entities.insert(self.born);

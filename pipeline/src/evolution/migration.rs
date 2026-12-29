@@ -1,0 +1,358 @@
+//! 迁移输入是旧执行布局。读取值和构造结果均在发布边界内的独立视图上完成。
+use super::{Error, Loaded};
+use faux::core::Kind;
+use faux_exec::{
+    abi::{Layout, Names, Ty},
+    check::fits,
+    ir::{Builtin, Op},
+    reference::{FrameMeter, Session},
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 保留同源状态，为已声明的新字段取纯默认值。删除和语义变换需要明确说明。
+/// 只在旧、新制品已核对来源后使用。本接口和执行器共用 JSON 执行布局。
+#[derive(Default, Clone, Debug)]
+pub struct Migration {
+    discard: BTreeSet<String>,
+    drop_fields: BTreeSet<(String, String)>,
+    initialize: BTreeSet<String>,
+    transforms: Vec<(String, String, Option<String>)>,
+}
+
+fn blocked(why: String) -> Error {
+    Error::Blocked(vec![why])
+}
+
+impl Migration {
+    /// 确认丢弃一个即将卸载的持久根。
+    pub fn discard(mut self, root: impl Into<String>) -> Self {
+        self.discard.insert(root.into());
+        self
+    }
+
+    /// 明确从目标版本给出的初值开始，不把它当成旧历史的统计结果。
+    pub fn initialize(mut self, root: impl Into<String>) -> Self {
+        self.initialize.insert(root.into());
+        self
+    }
+
+    pub fn discard_field(mut self, layout: impl Into<String>, field: impl Into<String>) -> Self {
+        self.drop_fields.insert((layout.into(), field.into()));
+        self
+    }
+
+    /// 指定根的唯一旧身份。新旧类型一致时递归迁移其内容。
+    pub fn relocate(mut self, old: &str, next: &str) -> Self {
+        self.transforms.push((old.into(), next.into(), None));
+        self
+    }
+
+    /// 在隔离会话中调用候选版本的一元纯 Faux 函数。形参按旧布局读，结果按新布局验。
+    pub fn convert(mut self, old: &str, next: &str, entry: &str) -> Self {
+        self.transforms
+            .push((old.into(), next.into(), Some(entry.into())));
+        self
+    }
+
+    pub fn migrate(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+    ) -> Result<Names<Value>, Error> {
+        let before = &old.program.config;
+        let after = &next.program.config;
+        if !resources.keys().eq(before.resources.keys()) {
+            return Err(Error::Failed("旧状态的持久根集合不完整".into()));
+        }
+        for (name, value) in resources {
+            if !fits(value, &before.resources[name].0, &before.layouts) {
+                return Err(Error::Failed(format!("旧状态 {name} 的值不合布局")));
+            }
+        }
+        let mut mappings = BTreeMap::new();
+        for (source, target, entry) in &self.transforms {
+            if !resources.contains_key(source)
+                || !after.resources.contains_key(target)
+                || self.initialize.contains(target)
+                || self.discard.contains(source)
+                || mappings.insert(target, (source, entry)).is_some()
+            {
+                return Err(blocked(format!("迁移映射无效或歧义：{source} → {target}")));
+            }
+        }
+        for root in &self.discard {
+            if !resources.contains_key(root) || after.resources.contains_key(root) {
+                return Err(blocked(format!("待删除的根无效：{root}")));
+            }
+        }
+        for root in &self.initialize {
+            if !after.resources.contains_key(root) {
+                return Err(blocked(format!("待初始化的根不存在：{root}")));
+            }
+        }
+        for (layout, field) in &self.drop_fields {
+            if !matches!(before.layouts.get(layout), Some(Layout::Record(fields)) if fields.contains_key(field))
+                || matches!(after.layouts.get(layout), Some(Layout::Record(fields)) if fields.contains_key(field))
+            {
+                return Err(blocked(format!("待删除的成员无效：{layout}.{field}")));
+            }
+        }
+        let mut output = Names::new();
+        let mut consumed = self.discard.clone();
+        for (target, (ty, initial)) in &after.resources {
+            let (source, entry) = mappings
+                .get(target)
+                .map_or((target, None), |(name, entry)| (*name, entry.as_deref()));
+            let value = if let Some(value) = resources.get(source) {
+                if !consumed.insert(source.clone()) {
+                    return Err(blocked(format!("根 {source} 有多个迁移目标")));
+                }
+                if self.initialize.contains(target) {
+                    initial.clone()
+                } else {
+                    let old_ty = &before.resources[source].0;
+                    if let Some(entry) = entry {
+                        self.ensure_no_closure(old, old_ty, value, source)?;
+                        convert(next, entry, old_ty, ty, value)?
+                    } else {
+                        self.transfer(old, next, old_ty, ty, value, source)?
+                    }
+                }
+            } else {
+                initial.clone()
+            };
+            if !fits(&value, ty, &after.layouts) {
+                return Err(Error::Failed(format!("新状态 {target} 的值不合布局 {ty}")));
+            }
+            output.insert(target.clone(), value);
+        }
+        if let Some(name) = resources.keys().find(|key| !consumed.contains(*key)) {
+            return Err(blocked(format!("删除 {name} 需要迁往新根或明确丢弃")));
+        }
+        Ok(output)
+    }
+
+    pub(super) fn replaced(&self) -> BTreeSet<String> {
+        self.initialize
+            .iter()
+            .cloned()
+            .chain(self.transforms.iter().map(|(_, target, _)| target.clone()))
+            .collect()
+    }
+
+    pub(super) fn closure_blockers(&self, old: &Loaded, resources: &Names<Value>) -> Vec<String> {
+        let mut blockers = Vec::new();
+        for (name, value) in resources {
+            if self.initialize.contains(name) || self.discard.contains(name) {
+                continue;
+            }
+            let ty = &old.program.config.resources[name].0;
+            if let Err(Error::Blocked(reasons)) = self.ensure_no_closure(old, ty, value, name) {
+                blockers.extend(reasons);
+            }
+        }
+        blockers
+    }
+
+    fn ensure_no_closure(
+        &self,
+        old: &Loaded,
+        ty: &str,
+        value: &Value,
+        path: &str,
+    ) -> Result<(), Error> {
+        self.transfer(old, old, ty, ty, value, path).map(drop)
+    }
+
+    /// 只沿实际存在的分支递归。None 和空集合不会因为元素类型含函数而阻塞。
+    pub(super) fn transfer(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        from: &str,
+        to: &str,
+        value: &Value,
+        path: &str,
+    ) -> Result<Value, Error> {
+        if from.starts_with("$fn:") {
+            return Err(blocked(format!(
+                "{path} → 旧闭包 {}，需先解除或重建",
+                value
+                    .as_object()
+                    .and_then(|map| map.keys().next())
+                    .map_or("?", String::as_str)
+            )));
+        }
+        if from != to {
+            return Err(blocked(format!("{path} 从 {from} 变为 {to} 需要显式迁移")));
+        }
+        let before = &old.program.config;
+        let after = &next.program.config;
+        let child = |a: &str, b: &str, key: &str, item: &Value| {
+            self.transfer(old, next, a, b, item, &format!("{path}.{key}"))
+        };
+        match (&before.layouts[from], &after.layouts[to]) {
+            (Layout::Record(a), Layout::Record(b)) => {
+                let mut record = serde_json::Map::new();
+                for name in a.keys() {
+                    if !b.contains_key(name)
+                        && !self.drop_fields.contains(&(from.into(), name.clone()))
+                    {
+                        return Err(blocked(format!("删除 {path}.{name} 需要明确处置")));
+                    }
+                }
+                for (name, ty) in b.iter() {
+                    let field = if let Some(old_ty) = a.get(name) {
+                        child(old_ty, ty, name, &value[name])?
+                    } else {
+                        let member = next
+                            .linked
+                            .decls
+                            .get(to)
+                            .and_then(|decl| decl.members.iter().find(|m| &m.name == name))
+                            .ok_or_else(|| blocked(format!("缺少成员定义 {path}.{name}")))?;
+                        let initial = member
+                            .initial
+                            .as_ref()
+                            .filter(|i| i.from.is_none())
+                            .ok_or_else(|| blocked(format!("缺少纯默认值 {path}.{name}")))?;
+                        crate::lower::transform(
+                            &next.linked,
+                            &next.tables,
+                            &member.ty,
+                            &initial.value,
+                            None,
+                        )
+                        .map_err(Error::Failed)?
+                    };
+                    record.insert(name.clone(), field);
+                }
+                Ok(Value::Object(record))
+            }
+            (Layout::Sum(a), Layout::Sum(b)) => {
+                let (name, item) = value.as_object().unwrap().iter().next().unwrap();
+                let ty = b
+                    .get(name)
+                    .ok_or_else(|| blocked(format!("活跃分支 {path}.{name} 已删除")))?;
+                let payload = child(&a[name], ty, name, item)?;
+                Ok(serde_json::json!({name:payload}))
+            }
+            (Layout::Array(a), Layout::Array(b))
+            | (Layout::FixedArray(a, _), Layout::FixedArray(b, _)) => value
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, item)| child(a, b, &i.to_string(), item))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            (Layout::Map(key, a), Layout::Map(target_key, b))
+                if key == target_key && before.layouts[key] == after.layouts[key] =>
+            {
+                value
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, item)| Ok((k.clone(), child(a, b, k, item)?)))
+                    .collect::<Result<serde_json::Map<_, _>, Error>>()
+                    .map(Value::Object)
+            }
+            (Layout::Map(..), _) => Err(blocked(format!("{path} 的键布局已变更"))),
+            (a, b) if a == b => Ok(value.clone()),
+            _ => Err(blocked(format!("{path} 的表示变化需要显式迁移"))),
+        }
+    }
+}
+
+fn convert(
+    next: &Loaded,
+    entry: &str,
+    from: &str,
+    to: &str,
+    value: &Value,
+) -> Result<Value, Error> {
+    let program = &next.program;
+    let signature = next
+        .linked
+        .decls
+        .get(entry)
+        .filter(|d| d.kind == Kind::Function && d.api.captures.is_empty())
+        .and_then(|_| program.regions.get(entry))
+        .map(|region| &region.header.signature)
+        .ok_or_else(|| blocked(format!("迁移函数 {entry} 不存在")))?;
+    if !matches!(&signature.params[..], [(_, Ty::Value(ty))] if ty == from)
+        || signature.result != to
+    {
+        return Err(blocked(format!("迁移函数 {entry} 需要 {from} → {to}")));
+    }
+    // 按实际织入的同步调用图审查，包括包装层与函数值分派。
+    let mut pending = vec![entry];
+    let mut seen = BTreeSet::new();
+    while let Some(target) = pending.pop() {
+        if !seen.insert(target) {
+            continue;
+        }
+        let region = &program.regions[target];
+        for step in &region.steps {
+            match &step.op {
+                Op::Call(_, id, _) => pending.push(id),
+                Op::Next(..) => pending.push(region.header.lower.as_ref().unwrap()),
+                Op::ExternCall(..)
+                | Op::Resource(..)
+                | Op::Component(..)
+                | Op::Yield
+                | Op::Start(..)
+                | Op::Schedule(..)
+                | Op::Emit(..)
+                | Op::Events(..)
+                | Op::OpenInputs(..)
+                | Op::Snapshot(..)
+                | Op::Spawn(..)
+                | Op::Destroy(..)
+                | Op::Attach(..)
+                | Op::Install(..)
+                | Op::Detach(..)
+                | Op::DetachEntity(..)
+                | Op::EntityComponent(..)
+                | Op::Open(..)
+                | Op::OpenQuery(..)
+                | Op::OpenEntities(..)
+                | Op::ProbeComponent(..)
+                | Op::ProbeComponentPlace(..)
+                | Op::Builtin(
+                    _,
+                    Builtin::Print
+                    | Builtin::SaveSlot
+                    | Builtin::IssueTicket
+                    | Builtin::WriteSave
+                    | Builtin::FillCell
+                    | Builtin::PanelText,
+                    ..,
+                ) => {
+                    return Err(blocked(format!(
+                        "迁移禁止执行 {target}@{} 的外部或状态操作",
+                        step.site
+                    )));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut isolated = Session::new(program).map_err(Error::Failed)?;
+    let meter = FrameMeter {
+        budget: program.config.budget,
+        fuel: program.config.fuel,
+    };
+    isolated
+        .root_values(entry, std::slice::from_ref(value), 0, false, meter)
+        .map_err(Error::Failed)?
+        .map_err(|fault| {
+            Error::Failed(format!(
+                "迁移 {entry} 在 {} 故障：{:?}",
+                fault.site, fault.kind
+            ))
+        })?
+        .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+}

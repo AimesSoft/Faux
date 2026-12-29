@@ -293,8 +293,18 @@ fn incompatible_state_cannot_be_silently_reinitialized() {
     // 版本本身合法。实例必须保留 counter 的值，并明确处理新模块的同名状态。
     let next = p0.derive(&change).unwrap();
     let plan = instance.prepare(&next).unwrap();
-    assert!(matches!(instance.adopt(&plan), Err(Error::Failed(_))));
-    check(&instance, &p0, 0, 1);
+    instance.adopt(&plan).unwrap();
+    check(&instance, &next, 1, 1);
+    assert_eq!(instance.value("another::count"), Some(serde_json::json!(4)));
+    let remove = instance.prepare_rollback(&p0, Default::default()).unwrap();
+    assert!(matches!(instance.adopt(&remove), Err(Error::Blocked(_))));
+    check(&instance, &next, 1, 1);
+    let migration = faux_pipeline::evolution::Migration::default().discard("another::count");
+    let remove = instance.prepare_rollback(&p0, migration).unwrap();
+    instance.adopt(&remove).unwrap();
+    check(&instance, &p0, 2, 1);
+    assert_eq!(instance.value("another::count"), None);
+    assert_eq!(instance.adopt(&plan), Err(Error::Stale));
 }
 
 #[test]
