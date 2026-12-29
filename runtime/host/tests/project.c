@@ -137,9 +137,51 @@ static void try_project(FauxBuffer query, Publication base, Publication next) {
     fault(NULL, next, 2);
 }
 
+/* Archive selection pins the target and the online state independently. */
+static void select_release(FauxBuffer query, uint32_t code, Publication expected, unsigned generation) {
+    FauxBuffer plan = command(view(query));
+    assert(plan.len > 0 && plan.len <= 20);
+    char request[96];
+    int size = snprintf(request, sizeof(request), "{\"adopt_plan\":{\"id\":%.*s}}",
+                        (int)plan.len, (const char *)plan.data);
+    assert(size > 0 && (size_t)size < sizeof(request));
+    api->release(plan);
+    char *result = response(request, code);
+    if (code == FAUX_FAILED) { assert(strstr(result, "DivideZero")); }
+    free(result);
+    char *status = response("\"status\"", FAUX_OK);
+    identity(status, expected);
+    check_number(field(status, "\"generation\":"), generation);
+    free(status);
+}
+
+static void history(char **paths, Publication base, Publication edited, FauxBuffer latest) {
+    FauxBuffer skipped = read_file(paths[0]), failed = read_file(paths[1]);
+    FauxBuffer jump = read_file(paths[2]), back = read_file(paths[3]), result;
+    FauxBuffer original = command(span("\"export\""));
+    expect(receive, FAUX_OK, "5", NULL);
+    /* Ordinary prepare_project still requires a direct parent. */
+    assert(api->call(host, view(skipped), NULL, NULL, &result) == FAUX_CONFLICT);
+    api->release(result);
+    select_release(failed, FAUX_FAILED, base, 0);
+    same_output("\"export\"", original);
+    select_release(jump, FAUX_OK, edited, 1);
+    same_output("\"export\"", latest);
+    expect(receive, FAUX_OK, "12", NULL);
+    select_release(back, FAUX_OK, base, 2);
+    same_output("\"export\"", original);
+    reject(jump);
+    expect(receive, FAUX_OK, "17", NULL);
+    api->release(original);
+    free(skipped.data);
+    free(failed.data);
+    free(jump.data);
+    free(back.data);
+}
+
 int main(int argc, char **argv) {
     api = faux_host_api(1);
-    assert(argc == 15 && api && api->open_linked && !api->open_package);
+    assert(argc == 19 && api && api->open_linked && !api->open_package);
     FauxBuffer base = read_file(argv[1]), catalog = read_file(argv[2]), bare = read_file(argv[3]), result;
     FauxBuffer comment = read_file(argv[4]), stale = read_file(argv[5]), change = read_file(argv[6]);
     Publication first = {argv[11], argv[7], argv[13]}, notes = {argv[11], argv[8], argv[14]};
@@ -224,6 +266,16 @@ int main(int argc, char **argv) {
     memcpy(revision_in_state, first.source, strlen(first.source));
     open_record(view(base), ",\"resume\":", span(saved), view(catalog), FAUX_STALE);
 
+    assert(api->open(view(base), &host, &result) == FAUX_OK);
+    api->release(result);
+    history(argv + 15, first, edited, reference);
+    api->close(host);
+    assert(api->open_linked(view(base), view(catalog), resolve, &host, &result) == FAUX_OK);
+    api->release(result);
+    history(argv + 15, first, edited, reference);
+    initial_report();
+    api->close(host);
+
     free(saved);
     free(base.data);
     free(catalog.data);
@@ -235,4 +287,5 @@ int main(int argc, char **argv) {
     api->release(annotated);
     api->release(reference);
     puts("source project: reference and linked 5 10 17");
+    puts("archive switch: reference and linked 5 12 17");
 }

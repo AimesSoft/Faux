@@ -17,6 +17,7 @@ for file in service rule correction; do
 done
 # 故障前写入同一持久根，下一次接收消息时也会检查这一段已经回滚。
 printf '\nfn broken(n:i32)->i32 { connection.total += 100; 14/n }\n' >> "$tmp/input/service.fx"
+printf 'fn reject(old:Connection)->Connection { Connection {accepted:old.accepted,total:1/(old.total-5)} }\n' >> "$tmp/input/service.fx"
 project build "$tmp/input" service.fx --mods rule.fx correction.fx > /dev/null
 project export "$tmp/base" > "$tmp/base.id"
 project checkout "$tmp/draft" > /dev/null
@@ -48,6 +49,17 @@ printf '{"version":"%s"}\n' "$(field version notes)" > "$tmp/bare.id"
 prepare 0 bare notes > "$tmp/attach"
 prepare 1 base edited > "$tmp/stale"
 prepare 1 notes edited > "$tmp/change"
+select_release() {
+    printf '{"prepare_release":{"generation":%s,"targetVersion":"%s","targetProjectRevision":"%s","current":"%s","migration":%s,' \
+        "$1" "$(field version "$3")" "$(field projectRevision "$3")" \
+        "$(sed 's/\\/\\\\/g; s/"/\\"/g' "$tmp/$3")" "$4"
+    sed 's/^{//' "$tmp/$2.id"
+    printf '}'
+}
+prepare 0 base edited > "$tmp/skipped"
+select_release 0 base edited '[{"convert":["service::connection","service::connection","service::reject"]}]' > "$tmp/failed"
+select_release 0 base edited '[]' > "$tmp/jump"
+select_release 1 edited base '[]' > "$tmp/back"
 # 故障所在行只有 ASCII。用原文字节单独计算行、列和起始字节。
 location() {
     LC_ALL=C awk 'index($0, "14/n") {col = index($0, "14/n"); print NR ":" col ":" bytes + col - 1; exit}
@@ -71,4 +83,5 @@ mkdir "$tmp/away"
 mv "$tmp/input" "$tmp/store" "$tmp/draft" "$tmp/later" "$tmp/away/"
 PATH=/missing "$tmp/app" "$tmp/base" "$tmp/catalog.json" "$tmp/detached" "$tmp/comment" "$tmp/stale" "$tmp/change" \
     "$(field projectRevision base)" "$(field projectRevision notes)" "$(field projectRevision edited)" "$tmp/attach" \
-    "$(field version base)" "$(field version edited)" "$original" "$annotated"
+    "$(field version base)" "$(field version edited)" "$original" "$annotated" \
+    "$tmp/skipped" "$tmp/failed" "$tmp/jump" "$tmp/back"
