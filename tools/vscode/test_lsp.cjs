@@ -15,10 +15,10 @@ const REPO_ROOT = path.resolve(VSCODE_DIR, '../..');
 
 function resolveFauxcPath() {
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const candidates = [
-    path.join(REPO_ROOT, `compiler/target/release/fauxc${exe}`),
-    path.join(REPO_ROOT, `compiler/target/debug/fauxc${exe}`),
-  ];
+  const roots = [path.join(REPO_ROOT, 'compiler/target')];
+  if (process.env.CARGO_TARGET_DIR) roots.unshift(path.resolve(process.env.CARGO_TARGET_DIR));
+  const candidates = roots.flatMap(root => ['release', 'debug'].map(profile =>
+    path.join(root, profile, `fauxc${exe}`)));
   if (exe) {
     candidates.push(path.join(REPO_ROOT, 'compiler/target/release/fauxc'));
   }
@@ -245,6 +245,75 @@ function testPrivateNames() {
   }
 }
 
+function testOptionalFramework() {
+  const index = new WorkspaceIndex();
+  const app = '/client.fx', protocol = '/runner.fx', other = '/other.fx';
+  const runner = [
+    'module std.game : sim',
+    'extern struct Entity',
+    'interface Component {}',
+    'interface Event {}',
+    'extern fn emit<T:Event>(value:T)',
+    'extern fn spawn()->Entity',
+  ].join('\n');
+  const load = (imports, body = '', call = 'spawn') => {
+    const text = ['module client : sim', ...imports, body, `fn run() { ${call}() }`].join('\n');
+    const doc = index.updateDocument(app, text);
+    const line = doc.lines.length - 1;
+    const col = doc.lines[line].lastIndexOf('spawn');
+    return {
+      labels: index.getCompletions(app, line, col).map(i => i.label),
+      hover: index.getHover(app, line, col + 1)?.contents,
+    };
+  };
+  for (const supplied of [false, true]) {
+    if (supplied) index.updateDocument(protocol, runner);
+    const plain = load([]);
+    for (const name of ['spawn', 'Entity', 'query1', 'emit', 'inputs', 'events']) {
+      assert.ok(!plain.labels.includes(name), name);
+    }
+    assert.equal(plain.hover, undefined);
+    const one = load(['use std.game.{Entity}']);
+    assert.ok(one.labels.includes('Entity') && !one.labels.includes('spawn'));
+    assert.equal(one.hover, undefined);
+    const named = load(['use std.game.spawn']);
+    assert.ok(named.labels.includes('spawn') && !named.labels.includes('Entity'));
+    assert.ok(named.hover.includes('extern fn spawn'));
+    const local = 'fn spawn()->i32 { 7 }';
+    const own = load(['use std.game.*'], local);
+    assert.ok(own.hover.includes('fn spawn()->i32'));
+    assert.equal(own.labels.filter(n => n === 'spawn').length, 1);
+    const alias = load(['use std.game'], local, 'game.spawn');
+    assert.ok(alias.hover.includes('extern fn spawn'));
+    assert.ok(alias.labels.includes('spawn'));
+    assert.equal(load(['use std.game']).hover, undefined);
+  }
+
+  const roles = () => index.getDocumentSymbols(app).filter(s => s.kind === 'struct').map(s => s.role);
+  const data = 'struct Sample {}\nimpl Event for Sample {}\nstruct Cell {}\nimpl Component for Cell {}';
+  load(['use std.game.*'], data);
+  assert.deepEqual(roles(), ['event', 'component']);
+  index.updateDocument(protocol, runner.replace('Event {}', 'Event { type Key }')
+    .replace('Component {}', 'Component { fn cost(self)->i32 }'));
+  assert.deepEqual(roles(), [undefined, undefined]);
+  index.updateDocument(protocol, runner.replace('T:Event', 'T:Event + Tagged'));
+  assert.deepEqual(roles(), [undefined, 'component']);
+  index.updateDocument(protocol, 'module std.game : sim\nfn events()->i32 { 5 }');
+  assert.deepEqual(roles(), [undefined, undefined]);
+  assert.equal(load(['use std.game.*'], data).hover, undefined);
+  index.removeDocument(protocol);
+  assert.deepEqual(roles(), ['event', 'component']);
+  index.updateDocument(other, 'module api.game : sim\ninterface Event {}\ninterface Component {}');
+  load(['use std.game.*', 'use api.game.Event'], data);
+  assert.deepEqual(roles(), [undefined, 'component']);
+  load(['use api.game.*', 'use std.game.*'], data);
+  assert.deepEqual(roles(), [undefined, undefined]);
+  load(['use std.game.{Event,Component}'], 'interface Event {}\ninterface Component {}\n' + data);
+  assert.deepEqual(roles(), ['event', 'component']);
+  load(['use std.game', 'use api.game'], data.replaceAll('impl ', 'impl game.'));
+  assert.deepEqual(roles(), [undefined, undefined]);
+}
+
 async function testIndexerFullFeatures() {
   const index = new WorkspaceIndex();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-idx-'));
@@ -313,6 +382,7 @@ async function testIndexerFullFeatures() {
 
     const srcB = [
       'module demo.app : sim',
+      'use std.game.*',
       'use demo.traits.Show',
       'use demo.traits.{Counter, Mode, calc_damage, config}',
       '',
@@ -615,7 +685,7 @@ async function testCheckDiagnosticsAndE2E() {
     fs.rmSync(emptyDir, { recursive: true, force: true });
   }
 
-  // 4. Real E2E with compiler/target/release/fauxc + unsaved dirty buffer
+  // 4. Real E2E with fauxc and an unsaved dirty buffer
   assert.ok(fs.existsSync(FAUXC_PATH), `找不到已编译的 fauxc：${FAUXC_PATH}`);
 
   const projDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-e2e-'));
@@ -738,6 +808,7 @@ async function main() {
   await testIndexerRealFiles();
   console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
   testPrivateNames();
+  testOptionalFramework();
   await testIndexerFullFeatures();
   console.log('✓ 全语法特性索引、大纲、跳转定义、悬停、上下文补全与 providers 桥接校验通过');
   await testCheckDiagnosticsAndE2E();

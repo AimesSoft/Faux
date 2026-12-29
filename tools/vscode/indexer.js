@@ -86,7 +86,6 @@ const BUILTIN_TYPES = new Map([
   ['fix', { sig: 'builtin type fix', doc: '确定性定点数，在模拟域（`sim`）中跨平台逐位一致，适合游戏物理与坐标。' }],
   ['bool', { sig: 'builtin type bool', doc: '布尔类型，取值为 `true`（别名 `vrai`）或 `false`（别名 `faux`）。' }],
   ['Text', { sig: 'builtin type Text', doc: 'UTF-8 不可变文本字符串类型。' }],
-  ['Entity', { sig: 'builtin type Entity', doc: '实体句柄，由标准库 `std.game` 提供。`id[C]?` 读取组件，`id[C] = ...` 安装或覆盖组件，`id.has::<C>()` 与 `id.remove::<C>()` 检查和移除组件。' }],
   ['Array', { sig: 'builtin type Array<T> // 写作 [T]', doc: '动态数组类型，写作 `[T]`；提供 `len`、`first`、`push`、`pop`、`clear`、`contains` 等方法。' }],
   ['Map', { sig: 'builtin type Map<K, V>', doc: '键值映射表类型，支持下标访问 `m[k]?` 与 `has`、`remove`、`len` 方法。' }],
   ['OrderedMap', { sig: 'builtin type OrderedMap<K, V>', doc: '按确定性顺序迭代的键值映射表类型。' }],
@@ -97,7 +96,10 @@ const BUILTIN_TYPES = new Map([
   ['Self', { sig: 'keyword type Self', doc: '在 `interface` 或 `impl` 中指代当前实现类型本身。' }],
 ]);
 
-const BUILTIN_VALUES = new Map([
+// 只在工作区缺少协议源码且当前作用域确实引入了该声明时使用。
+const RUNNER = 'std.game';
+const RUNNER_FALLBACK = new Map([
+  ['Entity', { sig: 'extern struct Entity', doc: '实体句柄，由标准库 `std.game` 提供。`id[C]?` 读取组件，`id[C] = ...` 安装或覆盖组件，`id.has::<C>()` 与 `id.remove::<C>()` 检查和移除组件。' }],
   ['spawn', { sig: 'extern fn spawn(components...) -> Entity', doc: '标准库 `std.game`：创建新实体并挂载给定组件，返回实体句柄 `Entity`。' }],
   ['destroy', { sig: 'extern fn destroy(entity: Entity)', doc: '标准库 `std.game`：销毁指定实体及其全部组件。' }],
   ['emit', { sig: 'extern fn emit<T: Event>(value: T)', doc: '标准库 `std.game`：发出一个事件，本段结束时公开。' }],
@@ -111,6 +113,9 @@ const BUILTIN_VALUES = new Map([
   ['pairs', { sig: 'extern fn pairs(query)', doc: '标准库 `std.game`：遍历一个查询里互异的实体对，例如 `pairs(query1::<Position>())`。' }],
   ['inputs', { sig: 'extern fn inputs<T>() -> [T]', doc: '标准库 `std.game`：读取当前帧送入模拟域的指定类型外部输入，写作 `inputs::<Command>()`。' }],
   ['events', { sig: 'extern fn events<T: Event>() -> [T]', doc: '标准库 `std.game`：读取当前可见的指定类型事件（由 `emit` 发出），写作 `events::<Hit>()`。' }],
+]);
+
+const BUILTIN_VALUES = new Map([
   ['schedule', { sig: 'builtin fn schedule(action_call, frames: i32)', doc: '安排一个 `action` 在指定帧数后自动执行，例如 `schedule(refund(10), frames: 500)`。' }],
   ['host', { sig: 'builtin host', doc: '在 `extend` 或宿主上下文中引用被扩展宿主实例。' }],
   ['next', { sig: 'builtin fn next(args...)', doc: '在补丁 `around` / `linear around` 中调用被拦截的原实现或下一个补丁层。' }],
@@ -478,19 +483,85 @@ const TOP_LEVEL_STARTERS = new Set([
 /** 标准库里标明组件和事件的接口。 */
 const GAME_ROLES = new Map([['Component', 'component'], ['Event', 'event']]);
 
-/** `name` 是否由 `use` 从 `module` 引入。 */
-function importsName(uses, module, name) {
-  return uses.some(u =>
-    (u.kind === 'all' && u.path === module) ||
-    (u.kind === 'some' && u.path === module && u.names.includes(name)) ||
-    (u.kind === 'itself' && u.path === `${module}.${name}`)
-  );
+/** 点名引入优先于本地声明，其次按书写顺序查通配引入，最后是基础库。 */
+function bindings(doc, modules) {
+  const names = new Map();
+  const aliases = new Map();
+  const fallback = !modules.has(RUNNER);
+  const bind = (name, owner) => {
+    aliases.delete(name);
+    names.set(name, owner);
+  };
+  const include = owner => {
+    if (fallback && owner === RUNNER) {
+      for (const name of [...GAME_ROLES.keys(), ...RUNNER_FALLBACK.keys()]) bind(name, owner);
+    }
+    for (const d of modules.get(owner) || []) {
+      for (const decl of d.decls) {
+        if (decl.kind !== 'extend' && (!decl.private || owner === doc.moduleName)) bind(decl.name, owner);
+      }
+    }
+  };
+  include('std.core');
+  for (let i = doc.uses.length - 1; i >= 0; i--) {
+    if (doc.uses[i].kind === 'all') include(doc.uses[i].path);
+  }
+  include(doc.moduleName);
+  for (const u of doc.uses) {
+    if (u.kind === 'some') {
+      for (const name of u.names) bind(name, u.path);
+    } else if (u.kind === 'itself') {
+      const name = u.parts[u.parts.length - 1];
+      if (modules.has(u.path) || u.path === RUNNER) {
+        names.delete(name);
+        aliases.set(name, u.path);
+      } else {
+        bind(name, u.parts.slice(0, -1).join('.'));
+      }
+    }
+  }
+  return { names, aliases, fallback };
+}
+
+function runnerRole(name, modules) {
+  const role = GAME_ROLES.get(name);
+  if (!modules.has(RUNNER)) return role;
+  const runner = modules.get(RUNNER)[0];
+  const scope = bindings(runner, modules);
+  if (scope.names.get(name) !== RUNNER ||
+      !runner.decls.some(d => d.kind === 'interface' && d.name === name && !d.children.length)) return;
+  if (role === 'component') {
+    if (scope.names.get('Entity') === RUNNER &&
+        runner.decls.some(d => d.external && d.kind === 'struct' && d.name === 'Entity')) return role;
+  } else if (runner.decls.some(d => {
+    if (!d.external || d.kind !== 'fn') return false;
+    const signature = d.signature.replace(/\s+/g, '');
+    return /^externfnemit<([^:<>]+):Event>\([^():]+:\1\)$/u.test(signature) ||
+      /^externfnevents<([^:<>]+):Event>\(\)->\[\1\]$/u.test(signature);
+  })) return role;
+}
+
+function classifyRecords(doc, scope, modules) {
+  for (const record of doc.decls) {
+    if (record.kind === 'struct') delete record.role;
+  }
+  for (const impl of doc.decls) {
+    if (impl.kind !== 'impl') continue;
+    const parts = impl.iface.split('.');
+    const name = parts.pop();
+    if (!GAME_ROLES.has(name)) continue;
+    const owner = parts.length === 0 ? scope.names.get(name)
+      : parts.length === 1 ? scope.aliases.get(parts[0]) : parts.join('.');
+    if (owner !== RUNNER || scope.names.get(impl.forType) !== doc.moduleName) continue;
+    const record = doc.decls.find(d => d.kind === 'struct' && d.name === impl.forType);
+    if (record) record.role = runnerRole(name, modules);
+  }
 }
 
 /**
  * 容错解析单个 .fx 文档，提取模块、导入、全部顶层声明、子符号与 #anchor 锚点。
  */
-function parseDocument(filePath, text) {
+function parseDocument(filePath, text, standalone = true) {
   const normalizedPath = filePath ? path.resolve(filePath) : '';
   const { tokens, docComments } = tokenize(text);
   const lines = text.split(/\r?\n/);
@@ -1569,20 +1640,7 @@ function parseDocument(filePath, text) {
     skipToStatementEnd();
   }
 
-  // 组件和事件是实现了标准库标记接口的普通结构
-  for (const impl of decls) {
-    if (impl.kind !== 'impl') continue;
-    const parts = impl.iface.split('.');
-    const role = GAME_ROLES.get(parts[parts.length - 1]);
-    const prefix = parts.slice(0, -1).join('.');
-    const fromGame = prefix
-      ? prefix === 'std.game' || (prefix === 'game' && importsName(uses, 'std', 'game'))
-      : importsName(uses, 'std.game', parts[0]) && !decls.some(d => d.kind === 'interface' && d.name === parts[0]);
-    const record = role && fromGame && decls.find(d => d.kind === 'struct' && d.name === impl.forType);
-    if (record) record.role = role;
-  }
-
-  return {
+  const parsed = {
     filePath: normalizedPath,
     text,
     lines,
@@ -1593,6 +1651,11 @@ function parseDocument(filePath, text) {
     anchors,
     tokens,
   };
+  if (standalone) {
+    const modules = new Map([[moduleName, [parsed]]]);
+    classifyRecords(parsed, bindings(parsed, modules), modules);
+  }
+  return parsed;
 }
 
 function positionInRange(line, character, range) {
@@ -1742,22 +1805,46 @@ function stripTypeName(typeStr) {
 class WorkspaceIndex {
   constructor() {
     this.documents = new Map(); // absPath -> ParsedDoc
+    this.modules = new Map();
+    this.scopes = new Map();
   }
 
   updateDocument(filePath, text) {
     const abs = path.resolve(filePath);
-    const parsed = parseDocument(abs, text);
+    const parsed = parseDocument(abs, text, false);
+    this.removeDocument(abs);
     this.documents.set(abs, parsed);
+    if (!this.modules.has(parsed.moduleName)) this.modules.set(parsed.moduleName, []);
+    this.modules.get(parsed.moduleName).push(parsed);
+    this.scopes.clear();
+    this._scope(parsed);
     return parsed;
   }
 
   removeDocument(filePath) {
     const abs = path.resolve(filePath);
+    const previous = this.documents.get(abs);
+    if (!previous) return false;
+    const files = this.modules.get(previous.moduleName);
+    files.splice(files.indexOf(previous), 1);
+    if (!files.length) this.modules.delete(previous.moduleName);
+    this.scopes.clear();
     return this.documents.delete(abs);
   }
 
   getDocument(filePath) {
-    return this.documents.get(path.resolve(filePath)) || null;
+    const doc = this.documents.get(path.resolve(filePath));
+    if (doc) this._scope(doc);
+    return doc || null;
+  }
+
+  _scope(doc) {
+    if (!this.scopes.has(doc)) {
+      const scope = bindings(doc, this.modules);
+      classifyRecords(doc, scope, this.modules);
+      this.scopes.set(doc, scope);
+    }
+    return this.scopes.get(doc);
   }
 
   scanDirectory(rootDir) {
@@ -1810,11 +1897,7 @@ class WorkspaceIndex {
   }
 
   _docsInModule(moduleName) {
-    const out = [];
-    for (const d of this.documents.values()) {
-      if (d.moduleName === moduleName) out.push(d);
-    }
-    return out;
+    return this.modules.get(moduleName) || [];
   }
 
   _visibleModuleNames(doc) {
@@ -1969,52 +2052,12 @@ class WorkspaceIndex {
   }
 
   _findDeclByName(doc, name) {
-    const results = [];
-    const seen = new Set();
-    const push = item => {
-      const key = `${item.filePath}:${item.selectionRange.start.line}:${item.selectionRange.start.character}:${item.symbol.name}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        results.push(item);
-      }
-    };
-
-    // 1. Same file
-    for (const hit of this._findDeclInDocs(doc, [doc], name)) push(hit);
-    if (results.length) return results;
-
-    // 2. Same module
-    if (doc.moduleName) {
-      for (const hit of this._findDeclInDocs(doc, this._docsInModule(doc.moduleName), name)) push(hit);
-      if (results.length) return results;
-    }
-
-    // 3. Explicit `use a.b.{Name}` or `use a.b.Name`
-    for (const u of doc.uses) {
-      if (u.kind === 'some' && u.names.includes(name)) {
-        for (const hit of this._findDeclInDocs(doc, this._docsInModule(u.path), name)) push(hit);
-      } else if (u.kind === 'itself' && u.parts.length >= 2 && u.parts[u.parts.length - 1] === name) {
-        const mod = u.parts.slice(0, -1).join('.');
-        for (const hit of this._findDeclInDocs(doc, this._docsInModule(mod), name)) push(hit);
-      }
-    }
-    if (results.length) return results;
-
-    // 4. Wildcard `use a.b.*`
-    for (const u of doc.uses) {
-      if (u.kind === 'all') {
-        for (const hit of this._findDeclInDocs(doc, this._docsInModule(u.path), name)) push(hit);
-      }
-    }
-    if (results.length) return results;
-
-    // 5. Auto-imported `std.core`
-    for (const hit of this._findDeclInDocs(doc, this._docsInModule('std.core'), name)) push(hit);
-    if (results.length) return results;
-
-    // 6. Workspace fallback
-    for (const hit of this._findDeclInDocs(doc, Array.from(this.documents.values()), name)) push(hit);
-    return results;
+    const scope = this._scope(doc);
+    if (scope.names.has(name)) return this._findDeclInDocs(doc, this._docsInModule(scope.names.get(name)), name);
+    if (scope.aliases.has(name)) return [];
+    // 不完整文件仍可全工作区搜索，未引入的调度库不充当内建声明。
+    const other = Array.from(this.documents.values()).filter(d => d.moduleName !== RUNNER);
+    return this._findDeclInDocs(doc, other, name);
   }
 
   _findMembersOfType(doc, typeName, memberName = null) {
@@ -2069,6 +2112,10 @@ class WorkspaceIndex {
   _resolveQualifiedPath(doc, parts, edit = false) {
     if (!parts || parts.length === 0) return [];
     const full = parts.join('.');
+    const alias = this._scope(doc).aliases.get(parts[0]);
+    if (alias && parts.length > 1) {
+      return this._findDeclInDocs(doc, this._docsInModule(alias), parts.slice(1).join('.'));
+    }
 
     // 1. Direct dotted declaration in visible/all docs (e.g. `Color.rgb`, `Array.first`, `Items.key`)
     const direct = this._findDeclByName(doc, full);
@@ -2104,22 +2151,7 @@ class WorkspaceIndex {
       }
     }
 
-    // 3. Imported module alias: e.g. `use std.shell` -> `shell.write_save`
-    if (parts.length >= 2) {
-      const alias = parts[0];
-      const rest = parts.slice(1).join('.');
-      for (const u of doc.uses) {
-        if (u.kind === 'itself' && u.parts[u.parts.length - 1] === alias) {
-          const modDocs = this._docsInModule(u.path);
-          if (modDocs.length) {
-            const hits = this._findDeclInDocs(doc, modDocs, rest);
-            if (hits.length) return hits;
-          }
-        }
-      }
-    }
-
-    // 4. `Type.member` (Enum.Variant, Struct.field, Interface.method, impl method)
+    // 3. `Type.member` (Enum.Variant, Struct.field, Interface.method, impl method)
     if (parts.length === 2) {
       const memberHits = this._findMembersOfType(doc, parts[0], parts[1]);
       if (memberHits.length) return memberHits;
@@ -2187,6 +2219,8 @@ class WorkspaceIndex {
     if (prefixChain.length >= 2) {
       const qualified = this._resolveQualifiedPath(doc, prefixChain);
       if (qualified.length) return qualified;
+      const prefix = prefixChain.slice(0, -1).join('.');
+      if (this._scope(doc).aliases.has(prefix) || prefix === RUNNER) return [];
 
       // Try local variable type inference for receiver `prefixChain[0]` or chained fields
       const localTypes = this._collectLocalTypes(doc, line);
@@ -2227,7 +2261,7 @@ class WorkspaceIndex {
       }
     }
 
-    // 4. Single identifier: direct declaration lookup (same file -> same module -> use -> std.core -> workspace)
+    // 4. Single identifier: direct declaration lookup
     const declHits = this._findDeclByName(doc, ctx.word);
     if (declHits.length) return declHits;
 
@@ -2273,6 +2307,14 @@ class WorkspaceIndex {
       return { contents: parts.join('\n\n'), range: ctx.range };
     }
 
+    const scope = this._scope(doc);
+    const qualifier = ctx.chain.slice(0, ctx.segmentIndex);
+    const owner = !isMemberAccess ? scope.names.get(ctx.word)
+      : qualifier.length === 1 ? scope.aliases.get(qualifier[0]) : qualifier.join('.');
+    if (scope.fallback && owner === RUNNER && RUNNER_FALLBACK.has(ctx.word)) {
+      const info = RUNNER_FALLBACK.get(ctx.word);
+      return { contents: `\`\`\`fx\n${info.sig}\n\`\`\`\n\n${info.doc}`, range: ctx.range };
+    }
     if (!isMemberAccess) {
       if (BUILTIN_TYPES.has(ctx.word)) {
         const info = BUILTIN_TYPES.get(ctx.word);
@@ -2302,11 +2344,20 @@ class WorkspaceIndex {
 
     const items = [];
     const seen = new Set();
+    const scope = this._scope(doc);
     const push = item => {
       const key = `${item.kind}:${item.label}`;
       if (!seen.has(key)) {
         seen.add(key);
         items.push(item);
+      }
+    };
+    const suggestRunner = (prefix, qualified) => {
+      if (!scope.fallback) return;
+      for (const [name, info] of RUNNER_FALLBACK) {
+        if (!name.startsWith(prefix) || (!qualified && scope.names.get(name) !== RUNNER)) continue;
+        push({ label: name, kind: name === 'Entity' ? 'type' : 'function',
+          detail: info.sig, documentation: info.doc, insertText: name });
       }
     };
 
@@ -2376,20 +2427,13 @@ class WorkspaceIndex {
       const matchesPrefix = name => !prefix || name.startsWith(prefix);
 
       // 3a. Module prefix or imported module alias (e.g. `shell.` or `stream.data.`)
-      let targetModName = null;
-      if (this._docsInModule(qualifierStr).length > 0) {
-        targetModName = qualifierStr;
-      } else if (qualifierParts.length === 1) {
-        for (const u of doc.uses) {
-          if (u.kind === 'itself' && u.parts[u.parts.length - 1] === qualifierStr) {
-            targetModName = u.path;
-            break;
-          }
-        }
-      }
+      const targetModName = scope.aliases.get(qualifierStr) ||
+        (this._docsInModule(qualifierStr).length || qualifierStr === RUNNER ? qualifierStr : null);
       if (targetModName) {
+        if (targetModName === RUNNER) suggestRunner(prefix, true);
         const editing = targetModName === qualifierStr && /\bon\s+$/.test(before.slice(0, dotMatch.index));
         for (const md of this._docsInModule(targetModName)) {
+          this._scope(md);
           for (const decl of md.decls) {
             if (!editing && decl.private && md.moduleName !== doc.moduleName) continue;
             if (decl.kind === 'extend' || decl.kind === 'impl' || decl.ownerType) continue;
@@ -2467,7 +2511,9 @@ class WorkspaceIndex {
     const visibleMods = this._visibleModuleNames(doc);
     for (const modName of visibleMods) {
       for (const d of this._docsInModule(modName)) {
+        this._scope(d);
         for (const decl of d.decls) {
+          if (scope.names.get(decl.name) !== modName) continue;
           if (decl.private && d.moduleName !== doc.moduleName) continue;
           if (decl.kind === 'extend' || decl.kind === 'impl' || decl.ownerType) continue;
           if (matchesPrefix(decl.name)) {
@@ -2500,20 +2546,18 @@ class WorkspaceIndex {
     }
 
     // Imported module aliases (`use std.shell` -> `shell`)
-    for (const u of doc.uses) {
-      if (u.kind === 'itself' && u.parts.length > 0) {
-        const alias = u.parts[u.parts.length - 1];
-        if (matchesPrefix(alias)) {
-          push({
-            label: alias,
-            kind: 'module',
-            detail: `use ${u.path}`,
-            documentation: `导入模块 ${u.path}`,
-            insertText: alias,
-          });
-        }
+    for (const [alias, moduleName] of scope.aliases) {
+      if (matchesPrefix(alias)) {
+        push({
+          label: alias,
+          kind: 'module',
+          detail: `use ${moduleName}`,
+          documentation: `导入模块 ${moduleName}`,
+          insertText: alias,
+        });
       }
     }
+    suggestRunner(prefix, false);
 
     // Local variables in scope
     for (const [varName, varType] of this._collectLocalTypes(doc, line)) {

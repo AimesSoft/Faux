@@ -6,8 +6,10 @@
 - **未保存实时诊断 + 保存即时检查**：基于 `fauxc` 的全项目诊断；输入时按防抖延迟将未保存的脏缓冲区写入临时隔离目录校验，并将诊断精准映射回真实源文件与 UTF-16 列号（兼容 Unix 与 Windows 路径），自动取消过期进程且不改动磁盘文件；保存时立即触发检查。
 - **文档符号大纲（Outline / Breadcrumbs）**：容错解析全部顶层声明（`struct`/`unique struct`/`enum`/`interface`/`impl`/`registry`/`form`/`stage`/`var`/`define`/`generate`/`const`/`fn`/`task`/`action`/`extend`/`patch`，以及用库的声明形式写的条目）及字段、枚举变体、关联类型、关联位置、方法与 `#anchor` 锚点；实现了 `Component` 或 `Event` 的结构标明是组件还是事件。
 - **跳转定义（Go to Definition）**：支持同模块符号、`use` 导入符号（含 `use a.b.Sym`、`use a.b.{X, Y}`、`use a.b.*`）、限定路径 `a.b.Sym`、`Type.method` / `Enum.Variant`、结构体字段、模块状态及其字段、`patch ... on target` 目标以及 `#anchor` 锚点。
-- **悬停文档（Hover）**：展示 `fx` 代码签名块、所属模块/域、`was` 旧名与 `///` 文档注释，并为 Faux 内建类型（`i32`/`fix`/`Entity`/`Array`/`Map` 等）与常用函数（`spawn`/`destroy`/`emit`/`query1`～`query4`/`pairs`/`inputs`/`events`/`schedule`）提供中文说明。
+- **悬停文档（Hover）** 展示 `fx` 代码签名块、所属模块和域、`was` 旧名与 `///` 文档注释，并为 `i32`、`fix`、`Array` 和 `Map` 等内建类型提供中文说明。
 - **上下文感知补全（Completion）**：`.` 后补全结构体字段、类型方法、枚举变体与模块导出；`#` 后补全锚点；`at ` / `>` 后补全结构选择器步骤；普通位置补全关键字、内建类型/值及同模块与已导入符号。
+
+引入 `std.game` 时，`Entity`、`spawn` 和查询等声明按引入范围参与补全。工作区没有协议源码时提供标准库签名提示。有源码时使用实际声明，组件和事件的标记也随接口、外部操作和引入关系更新。索引器容忍编辑中的不完整代码，最终绑定由编译器确认。
 
 已有发布物可通过 [faux-pipeline 的 LSP 服务](../../pipeline/README.md#编辑器查询与预检) 查询版本、定义、内联帧和字段写入者，或预检变更。此扩展只负责源文件，不自动启动发布物服务。
 
@@ -58,9 +60,10 @@ python3 package.py
 
 ## 开发测试
 
-零依赖核心语言服务与端到端诊断测试（仅使用 Node.js 内置模块与 Python 标准库）：
+构建 `fauxc` 后，在本目录运行语言服务和端到端诊断测试。测试会优先在 `CARGO_TARGET_DIR` 中查找编译器，然后检查 `compiler/target`。工具依赖 Node.js 内置模块与 Python 标准库。
 
 ```sh
+cargo build --locked --offline --manifest-path ../../compiler/Cargo.toml --no-default-features
 node test_lsp.cjs
 ```
 
