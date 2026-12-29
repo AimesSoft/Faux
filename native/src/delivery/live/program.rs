@@ -16,9 +16,6 @@ impl LiveProgram for Instance {
     fn inbox(&self) -> &Inbox {
         &self.mail
     }
-    fn children_pending(&self) -> bool {
-        self.tasks.busy()
-    }
     fn generation(&self) -> u64 {
         self.generation
     }

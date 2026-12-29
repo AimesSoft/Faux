@@ -1,7 +1,7 @@
 //! std.program 只能读取本工作绑定的定义。回调把意图写入当前事务，绝不借用活实例。
 mod observe;
 use crate::{
-    evolution::{Error, Migration},
+    evolution::{Children, Error, Migration},
     release::{Change, Release},
 };
 use faux_exec::{abi::Names, ir::Config, reference::ExternHandler};
@@ -20,7 +20,6 @@ use std::{
 pub trait LiveProgram {
     fn program(&self) -> Option<&Release>;
     fn inbox(&self) -> &Inbox;
-    fn children_pending(&self) -> bool;
     fn generation(&self) -> u64;
     fn state_revision(&self) -> u64;
     fn config(&self) -> &Config;
@@ -41,6 +40,10 @@ struct Request {
     id: u64,
     change: String,
     migration: Option<String>,
+    #[serde(skip)]
+    children: Children,
+    #[serde(skip)]
+    suspended: bool,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -190,6 +193,7 @@ pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {
                     id,
                     change: text.clone(),
                     migration,
+                    ..Default::default()
                 });
                 json!(id)
             }
@@ -250,12 +254,12 @@ pub fn settle(
     committed: bool,
     suspended: bool,
     drained: bool,
+    children: Children,
     root: Option<(&str, &[Json])>,
 ) {
     if instance.program().is_none() {
         return;
     }
-    let children = instance.children_pending();
     let (requests, forget) = {
         let mut mail = instance.inbox().mail();
         mail.monitor.finish(instance, committed, suspended, root);
@@ -264,23 +268,39 @@ pub fn settle(
         if !committed {
             return;
         }
-        // 让出只结束事务段。工作完成前保留请求，此时绝不调用 adopt。
-        if suspended || children {
-            mail.deferred.append(&mut pending);
+        for item in &mut pending {
+            item.children = children.clone();
+            item.suspended = suspended;
         }
-        if drained && !children {
-            let mut earlier = std::mem::take(&mut mail.deferred);
-            earlier.append(&mut pending);
-            pending = earlier;
-        }
-        (pending, forget)
+        mail.deferred.append(&mut pending);
+        (mail.take_ready(drained), forget)
     };
     respond(instance, requests, forget);
 }
 
-/// 最后一个子任务退出后再结算自更新。这里没有再次执行或提交业务工作。
+impl Mail {
+    fn take_ready(&mut self, drained: bool) -> Vec<Request> {
+        // 只等发起者自己的子树。其他工作的子树交由 adopt 检查，Blocked 不重试。
+        let mut ready = Vec::new();
+        let mut waiting = Vec::new();
+        for mut item in std::mem::take(&mut self.deferred) {
+            if drained {
+                item.suspended = false;
+            }
+            if item.suspended || item.children.pending() {
+                waiting.push(item);
+            } else {
+                ready.push(item);
+            }
+        }
+        self.deferred = waiting;
+        ready
+    }
+}
+
+/// 子任务退出后再次检查其根工作的完成条件。这里没有再次执行或提交业务工作。
 pub fn finish_deferred(instance: &mut impl LiveProgram) {
-    let requests = std::mem::take(&mut instance.inbox().mail().deferred);
+    let requests = instance.inbox().mail().take_ready(false);
     respond(instance, requests, Vec::new());
 }
 

@@ -16,6 +16,10 @@ fn fail(n:i32)->i32 { total += 100; submit(); 1 / n }
 fn lose(id:i64,n:i32)->i32 { poll_child(id); 1 / n }
 fn abort_cancel(id:i64,n:i32)->i32 { cancel_child(id); 1 / n }
 fn wait() { yield }
+fn revise_only() {
+    update = request_adoption(patch_integer("policy::new_weight", "batches::weight", "$entry", "add", 4))
+}
+fn update_one() { submit(); revise_only() }
 "#;
     Release::compile(&faux::library::complete(vec![SourceFile {
         path: "tasks.fx".into(),
@@ -250,6 +254,39 @@ task entry() { run() }"}]))
         assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
         assert_eq!(r.invoke("value", &[]).unwrap(), 4);
         assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 9);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn self_update_waits_for_its_own_tree_and_attempts_publication_only_once() {
+    let cache = std::env::temp_dir().join(format!("faux-task-groups-{}", std::process::id()));
+    let base = release();
+    let mut runners = vec![Runner::Reference(
+        evolution::Instance::new(&Revision::from_release(&base).unwrap()).unwrap(),
+    )];
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let app =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        runners.push(Runner::Native(Instance::new(app).unwrap()));
+    }
+    for mut r in runners {
+        r.invoke("submit", &[]).unwrap();
+        r.invoke("revise_only", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Blocked");
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Blocked");
+        r.invoke("update_one", &[]).unwrap();
+        r.invoke("submit", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Blocked");
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Blocked");
+        assert_eq!(r.invoke("value", &[]).unwrap(), 9);
+        r.invoke("revise_only", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 14);
     }
     std::fs::remove_dir_all(cache).unwrap();
 }

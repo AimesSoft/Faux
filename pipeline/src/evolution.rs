@@ -10,7 +10,7 @@ mod work;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
 pub use registration::Registration;
-pub use tasks::{TaskSnapshot, Tasks};
+pub use tasks::{Children, TaskSnapshot, Tasks};
 pub use trial::{Pin, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 
@@ -628,7 +628,7 @@ impl<'p> Instance<'p> {
                     }
                 })
             });
-        self.tasks.commit(result.is_ok(), || {
+        let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(entry))
         });
         // 先释放已消费的回调。还有父任务或其他引用时采用仍会被阻塞。
@@ -641,6 +641,7 @@ impl<'p> Instance<'p> {
             result.is_ok(),
             matches!(result, Ok(None)),
             false,
+            children,
             Some((entry, args)),
         );
         result
@@ -665,9 +666,7 @@ impl<'p> Instance<'p> {
     /// 只推进当前版本的一次子任务或延迟工作，不启动框架系统。
     pub fn drain_once(&mut self) -> Result<(), Error> {
         if self.tasks.clone().advance(self) {
-            if !self.tasks.busy() && self.session.task_count() == 0 {
-                crate::program::finish_deferred(self);
-            }
+            crate::program::finish_deferred(self);
             return Ok(());
         }
         let state = self.next_state()?;
@@ -683,10 +682,11 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.state_revision = state;
         }
-        self.tasks
+        let children = self
+            .tasks
             .commit(result.is_ok(), || self.task_root("queue"));
         let waiting = self.session.task_count() > 0;
-        crate::program::settle(self, result.is_ok(), waiting, !waiting, None);
+        crate::program::settle(self, result.is_ok(), waiting, !waiting, children, None);
         result.map(drop)
     }
 

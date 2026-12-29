@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,7 +40,18 @@ struct Call {
     args: Vec<Value>,
 }
 
+/// 同一根工作提交的直接子任务、孙任务共享一个完成条件。观察方不能延长任务寿命。
+#[derive(Clone, Default)]
+pub struct Children(Weak<()>);
+
+impl Children {
+    pub fn pending(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
 struct Node<V> {
+    group: Arc<()>,
     parent: Option<i64>,
     work: Work<V>,
     call: Option<Call>,
@@ -173,12 +184,13 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
     }
 
     /// 工作失败时丢弃提交、取消和领取，已分配的标识不再使用。
-    pub fn commit(&self, success: bool, parent: impl FnOnce() -> Work<V>) {
+    pub fn commit(&self, success: bool, parent: impl FnOnce() -> Work<V>) -> Children {
         let mut state = self.0.lock().unwrap();
         let actions = std::mem::take(&mut state.actions);
-        if !success || actions.is_empty() {
-            return;
+        if !success {
+            return Children::default();
         }
+        let mut group = state.active.map(|id| state.nodes[&id].group.clone());
         let root = std::cell::LazyCell::new(parent);
         for action in actions {
             match action {
@@ -194,6 +206,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                     state.nodes.insert(
                         id,
                         Node {
+                            group: group.get_or_insert_with(|| Arc::new(())).clone(),
                             parent,
                             work,
                             call: Some(call),
@@ -212,6 +225,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 }
             }
         }
+        Children(group.as_ref().map(Arc::downgrade).unwrap_or_default())
     }
 
     pub fn busy(&self) -> bool {

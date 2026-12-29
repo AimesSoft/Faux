@@ -430,7 +430,7 @@ impl Instance {
         if let Some(handler) = restore {
             self.bound.session.set_extern_handler(handler);
         }
-        self.tasks.commit(result.is_ok(), || {
+        let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(name))
         });
         // 结算自更新意图前先释放已消费的回调，仍有父任务时租约会继续阻塞。
@@ -443,6 +443,7 @@ impl Instance {
             result.is_ok(),
             matches!(result, Ok(None)),
             false,
+            children,
             Some((name, args)),
         );
         result
@@ -474,9 +475,7 @@ impl Instance {
 
     pub fn advance(&mut self) -> Result<u64, Error> {
         if self.tasks.clone().advance(self) {
-            if !self.tasks.busy() && self.bound.session.task_count() == 0 {
-                faux_pipeline::program::finish_deferred(self);
-            }
+            faux_pipeline::program::finish_deferred(self);
             return Ok(1);
         }
         let next = self
@@ -496,9 +495,9 @@ impl Instance {
         if count.is_ok() {
             self.revision = next;
         }
-        self.tasks.commit(count.is_ok(), || self.task_root("queue"));
+        let children = self.tasks.commit(count.is_ok(), || self.task_root("queue"));
         let waiting = self.bound.session.task_count() > 0;
-        faux_pipeline::program::settle(self, count.is_ok(), waiting, !waiting, None);
+        faux_pipeline::program::settle(self, count.is_ok(), waiting, !waiting, children, None);
         count
     }
 }
