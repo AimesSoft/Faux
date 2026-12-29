@@ -119,9 +119,17 @@ static void closures(void) {
     position("release", callback_closure, FAUX_OK, "null");
 }
 
+static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    assert(context == host && json.len != 0);
+    return write(dest, span("{\"$tag\":2}"));
+}
+
 static void exercise(void) {
     closures();
     expect("{}", FAUX_INVALID, NULL, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":1}]}}", FAUX_OK, "20", NULL);
+    expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":-1}]}}", FAUX_FAILED, NULL, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::read_rating\",\"args\":[]}}", FAUX_FAULT, NULL, invalid_rating);
     const char *current = "{\"work\":{\"entry\":\"service::current\",\"args\":[]}}";
     expect("{\"invoke\":{\"entry\":\"service::delayed\",\"args\":[3]}}", FAUX_FAILED, NULL, NULL);
     expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":0}", NULL);

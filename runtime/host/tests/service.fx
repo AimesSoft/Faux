@@ -17,3 +17,8 @@ fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }
 fn apply(f:escaping fn(i32)->i32,x:i32)->i32 { f(x) }
 extern fn reflect(f:escaping fn(i32)->i32)->escaping fn(i32)->i32
 fn roundtrip()->i32 { let f=reflect(make(8)); f(2) }
+
+enum Grade { Base, Plus }
+fn grade(g:Grade)->i32 { match g { Grade.Base => 10, Grade.Plus => 20 } }
+extern fn rating()->Grade
+fn read_rating()->i32 { grade(rating()) }
