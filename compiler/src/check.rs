@@ -1386,7 +1386,7 @@ impl<'a> Checker<'a> {
                 self.mark(base);
                 let (base_ty, access) = self.registry_or(base);
                 if let Some(Target::Sym(root)) = self.target(base)
-                    && crate::framework::component_store(&self.res.symbols[root.0])
+                    && self.res.runner.store == Some(*root)
                     && let Some(Ty::Record(component)) = self.state_args.remove(&(self.file, base.id))
                 {
                     self.columns.insert((self.file, index.id), (component, true));
@@ -1663,7 +1663,7 @@ impl<'a> Checker<'a> {
         if candidates.next().is_some() { return self.bad(pos, "TypeIndex 实现冲突"); }
         let access = self.world(pos);
         let mut store = None;
-        if crate::framework::component_store(&self.res.symbols[path.root.0]) {
+        if self.res.runner.store == Some(path.root) {
             // 实体键映射由列原语实现，保留组件身份作为布局键。
             return match self.component(index) {
                 Some(component) => {

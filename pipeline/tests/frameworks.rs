@@ -107,8 +107,10 @@ fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
             .into(),
     };
     let expected = json!({"Phases":{"start":{"after":7,"before":8}},"Systems":{"run":{"value":9}}});
-    let sources = faux::library::complete(vec![source]);
-    let session = Session::new(build(&sources).unwrap().code, &[]).unwrap();
+    let sources = [source];
+    let built = build(&sources).unwrap();
+    assert_eq!(built.program.files.len(), 1);
+    let session = Session::new(built.code, &[]).unwrap();
     let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
     assert_eq!(snapshot["registries"], expected);
     let encoded = Release::compile(&sources).unwrap().encode().unwrap();

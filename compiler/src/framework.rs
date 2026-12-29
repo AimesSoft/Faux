@@ -1,29 +1,13 @@
 //! 标准运行器对库声明的降级。这里识别的是注册表和接口的完整身份，不是声明关键字。
-use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Symbol, Target}};
+use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Target}};
 
-pub fn column_role(symbol: &Symbol) -> Option<Record> {
-    match (symbol.module.as_str(), symbol.name.as_str()) {
-        ("std.game", "Component") => Some(Record::Component),
-        ("std.game", "Event") => Some(Record::Event),
-        _ => None,
-    }
-}
-
-pub fn component_store(symbol: &Symbol) -> bool {
-    symbol.module == "std.game" && symbol.name == "components"
-}
-
-pub fn runner_primitive(symbol: &Symbol) -> bool {
-    match (symbol.module.as_str(), symbol.name.as_str()) {
-        ("std.game", "Entity" | "spawn" | "destroy" | "emit" | "events" | "inputs" | "pairs")
-        | ("std.shell", "snapshot") => true,
-        ("std.game", name) => query(name).is_some(),
-        _ => false,
-    }
-}
+mod bindings;
+pub(crate) use bindings::Bindings;
 
 pub fn query(name: &str) -> Option<usize> {
-    name.strip_prefix("query")?.parse().ok()
+    let count = name.strip_prefix("query")?;
+    if count.starts_with('0') { return None; }
+    count.parse().ok()
 }
 
 // 外部游标及列操作以类型为参数，执行形用一组带读写方式的列描述。
@@ -47,8 +31,13 @@ pub fn arguments(call: &Expr) -> &[Arg] {
 
 pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
     let supplied = |path: &[String]| files.iter().any(|(_, f)| f.module == path);
-    if !files.iter().any(|(_, f)| f.module == ["std", "game"] ||
-        f.uses.iter().any(|u| crate::library::standard_module(u, supplied) == Some("game"))) { return Ok(()); }
+    if let Some((_, game)) = files.iter().find(|(_, f)| f.module == ["std", "game"]) {
+        // 兼容库的列下标实现依赖基础库的接口，普通替换包不因此获得隐式依赖。
+        if !game.decls.iter().any(|d| matches!(&d.kind, DeclKind::Impl { iface, .. } if iface == &["TypeIndex"])) {
+            return Ok(());
+        }
+    } else if !files.iter().any(|(_, f)| f.uses.iter()
+        .any(|u| crate::library::standard_module(u, supplied) == Some("game"))) { return Ok(()); }
     for name in ["core", "game"] {
         let module = format!("std.{name}");
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }
@@ -227,7 +216,7 @@ pub fn columns(program: &mut Program, res: &Resolution) -> Result<(), Vec<String
     for (&id, (iface, _)) in &res.impls {
         let symbol = &res.symbols[id.0];
         let interface = &res.symbols[iface.0];
-        let Some(role) = column_role(interface) else { continue };
+        let Some(role) = res.runner.columns.get(iface) else { continue };
         let (path, file) = &program.files[symbol.file];
         let decl = &file.decls[symbol.decl];
         let bad = || vec![format!("{path}:{}:{}: 运行器需要普通记录实现 {}", decl.pos.line, decl.pos.col, interface.name)];
@@ -237,7 +226,7 @@ pub fn columns(program: &mut Program, res: &Resolution) -> Result<(), Vec<String
         let message = bad();
         let DeclKind::Record { flavor, .. } = &mut program.files[target.file].1.decls[target.decl].kind else { return Err(message); };
         if *flavor != Record::Struct { return Err(message); }
-        *flavor = role;
+        *flavor = role.clone();
     }
     Ok(())
 }

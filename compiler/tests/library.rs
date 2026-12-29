@@ -346,3 +346,78 @@ fn scheduler_tables_follow_the_resolved_registry_and_record_declarations() {
         .join(" ");
     assert!(error.contains("条目应为 Phase"), "{error}");
 }
+
+#[test]
+fn changing_the_library_protocol_releases_the_old_primitive_names() {
+    use faux::core::{Kind, Op, PlanTarget};
+
+    let files = library::complete(vec![
+        file("std.game", "
+            interface Event {}
+            interface Component {}
+            struct Entity { n:i32 }
+            impl Event for Entity {}
+            impl Component for Entity {}
+            var components<T: Component>: Map<i32, T> = Map()
+            impl<T: Component> TypeIndex<T> for i32 {
+                type Store = Map<i32, T>
+                alias store = components<T>
+            }
+            extern fn spawn(n:i32)->i32
+            extern fn destroy(n:i32)->i32
+            extern fn inputs(n:i32)->i32
+            extern fn emit(n:i32)->i32
+            extern fn events(n:i32)->i32
+            extern fn query1(n:i32)->i32
+            extern fn query0(n:i32)->i32
+            extern fn pairs(n:i32)->i32"),
+        file("std.shell", "extern fn snapshot(n:i32)->i32"),
+        file("app", "
+            use std.game.*
+            use std.shell.snapshot
+            fn read(k:i32)->i32 {
+                k[Entity] = Entity { n:42 }
+                components<Entity>[k].n
+            }
+            fn request()->i32 { snapshot(pairs(query0(query1(events(emit(inputs(destroy(spawn(7))))))))) }"),
+    ]);
+    let built = build(&files).unwrap();
+    let mut session = Session::new(built.code, &[]).unwrap();
+    assert_eq!(
+        session
+            .call("app.read", vec![faux::code::Value::Int(3)])
+            .unwrap(),
+        faux::code::Value::Int(42)
+    );
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let declarations = || modules.iter().flat_map(|module| &module.decls);
+    let entity = declarations()
+        .find(|decl| decl.id.name == "Entity")
+        .unwrap();
+    assert_eq!(entity.kind, Kind::Record);
+    let request = declarations()
+        .find(|decl| decl.id.name == "request")
+        .unwrap();
+    let targets = request
+        .body
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let Op::Apply { plan } = &node.op else {
+                return None;
+            };
+            let PlanTarget::Decl(id) = &plan.target else {
+                return None;
+            };
+            Some(id.name.as_str())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            "spawn", "destroy", "inputs", "emit", "events", "query1", "query0", "pairs", "snapshot"
+        ]
+    );
+}

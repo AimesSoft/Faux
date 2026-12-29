@@ -90,6 +90,7 @@ pub struct Diagnostic {
 
 #[derive(Default)]
 pub struct Resolution {
+    pub(crate) runner: crate::framework::Bindings,
     pub symbols: Vec<Symbol>,
     /// （文件，声明序号）对应的声明。
     pub decl_syms: HashMap<(usize, usize), SymId>,
@@ -165,6 +166,7 @@ fn declarations(program: &Program) -> Resolver<'_> {
         })),
     };
     r.declare();
+    r.out.runner = crate::framework::Bindings::collect(program, &r.out);
     r
 }
 
@@ -437,8 +439,7 @@ impl<'a> Resolver<'a> {
         let imports = self.imports.get(ctx.file);
         if let Some(target) = imports.and_then(|i| i.named.get(name)) {
             if let Target::Sym(id) = target {
-                let sym = &self.out.symbols[id.0];
-                if self.runner(sym) {
+                if self.out.runner.primitives.contains(id) {
                     return Some(Target::Intrinsic);
                 }
             }
@@ -447,8 +448,7 @@ impl<'a> Resolver<'a> {
         let globs = imports.into_iter().flat_map(|i| i.globs.iter().map(String::as_str));
         for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
             if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
-                let sym = &self.out.symbols[id.0];
-                if self.runner(sym) {
+                if self.out.runner.primitives.contains(id) {
                     return Some(Target::Intrinsic);
                 }
                 return Some(Target::Sym(*id));
@@ -456,12 +456,6 @@ impl<'a> Resolver<'a> {
         }
         let intrinsic = INTRINSIC_TYPES.contains(&name) && name != "Entity" || INTRINSIC_VALUES.contains(&name);
         intrinsic.then_some(Target::Intrinsic)
-    }
-
-    /// 由运行器直接执行的库声明，只在引入后可见。
-    fn runner(&self, sym: &Symbol) -> bool {
-        self.program.files[sym.file].1.decls[sym.decl].external
-            && crate::framework::runner_primitive(sym)
     }
 
     /// 名字链 `a.b.c`：先解析开头，再逐段取成员。开头是一个可见的名字，
@@ -1207,7 +1201,7 @@ impl<'a> Resolver<'a> {
         };
         match target {
             Some(Target::Intrinsic) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
-            Some(Target::Sym(id)) if self.runner(&self.out.symbols[id.0]) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
+            Some(Target::Sym(id)) if self.out.runner.primitives.contains(&id) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
             Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);
