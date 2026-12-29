@@ -1,5 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
 mod live;
+mod layouts;
 pub use live::Preparation;
 pub use live::{Checkpoint, Continuation, Handle, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
@@ -74,6 +75,8 @@ pub struct Report {
     pub aot_inlines: Names<BTreeSet<String>>,
     #[serde(skip)]
     frames: Names<Vec<faux_mid::ir::InlineFrame>>,
+    #[serde(skip)]
+    hosted_layouts: Names<BTreeSet<String>>,
     pub compiled: BTreeSet<String>,
     pub reused_jit: BTreeSet<String>,
     pub bytecode: Names<usize>,
@@ -404,6 +407,7 @@ impl Selection {
             aot: image.symbols.keys().cloned().collect(),
             aot_inlines: Names::new(),
             frames: Names::new(),
+            hosted_layouts: Names::new(),
             compiled: BTreeSet::new(),
             reused_jit: BTreeSet::new(),
             bytecode: Names::new(),
@@ -502,6 +506,7 @@ impl Selection {
             }
         }
         report.trace_revisions(&self.original, release, &loaded)?;
+        report.hosted_layouts = image.selected_layouts();
         report.frames = image.selected_frames(&mut report.aot_inlines)?;
         report.prepare_ns = start.elapsed().as_nanos();
         Ok(Selected {

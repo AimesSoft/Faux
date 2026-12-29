@@ -48,12 +48,16 @@ impl Instance {
     }
 
     pub fn inspect(&self, id: &str) -> Result<Value, String> {
-        program::inspect(self, id)
+        program::inspect(self, id).map(|info| {
+            self.executable()
+                .report()
+                .annotate_layouts(self.loaded(), info)
+        })
     }
 }
 
 impl super::Report {
-    fn backend(&self, entry: &str) -> &'static str {
+    pub(in crate::delivery) fn backend(&self, entry: &str) -> &'static str {
         let plan = self;
         if plan.aot.contains(entry) {
             "aot"

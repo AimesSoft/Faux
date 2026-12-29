@@ -160,6 +160,8 @@ JSON
 
 每个实例可以观察一个字段的 1 至 256 次提交，每次最多取 1024 个位置，超出时报告 `truncated`。开启新观察、设置次数为 0、成功采用新版本或从检查点重启都会清除原记录。程序可用 `std.program.observe_field(id, limit)` 申请同样的观察，成功提交后生效，用 `inspect_definition` 读取。布局依赖见 `implementations`。
 
+现场查询还返回 `selectedImplementations`。在上例中，`entries` 里能查到 `panel::edit` 的入口、绑定和后端。每条 `frames` 记录把本体的布局前提对应到当前入口实际展开的帧号。独立调用另列在被调者的入口。若装载器还需核对包含该字段的记录或和类型的整体形状，`hostedShape` 为真。这里报告选版依据，实际写入另查 `writers`。缺少展开记录或无法分析的范围列在 `unknown`。离线查询没有实例的执行计划。
+
 `frames` 和程序内的 `inspect_frames` 查询当前工作所用实现的展开帧。`flavor` 为 `selected`，同时返回版本、执行身份和后端。每帧的 `caller.frame` 指向调用者，`caller.source` 包含调用位置、来源和作用于该位置的子句。相同函数在不同位置展开时各有自己的帧。守卫已经改走独立入口的调用需另外查询该入口。旧发布物没有保留展开树时返回 `missingFrameTable`。
 
 `siteScope` 为 `semanticRegion`，表示帧内列出对应语义区域的位点。可据此追溯来源，实际执行次数需单独测量。离线的 `release frames` 和 LSP `faux.frames` 只展示全速中端内联形，标为 `full`。

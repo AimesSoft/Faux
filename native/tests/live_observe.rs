@@ -10,6 +10,7 @@ struct State { totals:Totals }
 var state:State = default
 fn adjust(n:i32) { state.totals.value += n }
 fn update(n:i32) { adjust(n) }
+fn unpack(t:Totals) -> i32 { t.value }
 fn fail(n:i32) -> i32 { adjust(n); 1/(n-n) }
 fn watch(name:Text,n:i32) -> Text { observe_field(name,n) }
 fn mistaken(name:Text,n:i32)->i32 { observe_field(name,n); 1/(n-n) }
@@ -22,6 +23,52 @@ fn read(instance: &mut Instance, entry: &str, args: &[Value]) -> Value {
     serde_json::from_str(value.as_str().unwrap()).unwrap()
 }
 
+fn check_layouts(i: &mut Instance, expected: &str) {
+    let field = "service::Totals.value";
+    let report = read(i, "service::inspect", &[json!(field)]);
+    assert_eq!(report, i.inspect(field).unwrap());
+    let selected = &report["selectedImplementations"];
+    let exe = i.executable();
+    assert_eq!(selected["executionId"], exe.report().execution_id);
+    assert_eq!(selected["scope"], "framePremises");
+    assert_eq!(selected["unknown"], json!([]));
+    let entries = selected["entries"].as_array().unwrap();
+    let entry = |name: &str| entries.iter().find(|e| e["region"] == name);
+    let adjust = entry("service::adjust").unwrap_or_else(|| panic!("{selected}"));
+    assert_eq!(adjust["backend"], expected);
+    let (key, binding) = exe
+        .plan()
+        .entries
+        .iter()
+        .find(|(key, _)| key.region == "service::adjust")
+        .unwrap();
+    assert_eq!(adjust["entry"], json!(key));
+    assert_eq!(adjust["binding"], json!(binding));
+    assert_eq!(adjust["frames"][0]["frame"], 0);
+    assert_eq!(adjust["frames"][0]["region"], "service::adjust");
+    assert_eq!(
+        entry("service::unpack").unwrap()["hostedShape"],
+        true,
+        "{selected}"
+    );
+    let update = exe.frames("service::update").unwrap();
+    let inlined = update["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["region"] == "service::adjust");
+    let caller = entry("service::update");
+    assert_eq!(caller.is_some(), inlined.is_some(), "{selected}");
+    if let (Some(caller), Some(frame)) = (caller, inlined) {
+        assert_eq!(caller["backend"], update["backend"]);
+        assert_eq!(caller["frames"][0]["frame"], frame["index"]);
+        assert_eq!(
+            caller["frames"][0]["premises"],
+            adjust["frames"][0]["premises"]
+        );
+    }
+}
+
 #[test]
 fn live_sampling_observes_commits_in_the_current_generation_only() {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
@@ -32,6 +79,7 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
     .unwrap();
     let dir = std::env::temp_dir().join(format!("observe-live-{}", std::process::id()));
     let field = "service::Totals.value";
+    assert!(release.inspect(field).unwrap()["selectedImplementations"].is_null());
     let sibling = "service::Totals.other";
     let revision = faux_pipeline::evolution::Revision::from_release(&release).unwrap();
     let mut reference = faux_pipeline::evolution::Instance::new(&revision).unwrap();
@@ -95,6 +143,7 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
         assert_eq!(frames["backend"], "aot");
         assert_eq!(frames["executionId"], i.executable().report().execution_id);
         assert_eq!(frames["siteScope"], "semanticRegion");
+        check_layouts(&mut i, "aot");
         assert!(i.executable().frames("service::absent").is_err());
         let next = release
             .edit(&json!([{"revise":"service::update","body":"{ adjust(n * 2) }"}]))
@@ -115,6 +164,7 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
         assert_ne!(updated["executionId"], frames["executionId"]);
         assert_eq!(updated["version"], next.version());
         assert_eq!(updated["frames"].as_array().unwrap().len(), 1);
+        check_layouts(&mut i, "aot");
         assert!(i.observe_field(field, 257).is_err());
         i.observe_field(field, 3).unwrap();
         i.invoke("service::update", &[json!(2)]).unwrap();
@@ -140,6 +190,17 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
         assert_eq!(segments[2]["writes"][0]["after"], 25);
         i.observe_field(field, 0).unwrap();
         assert!(i.inspect(field).unwrap()["writers"]["observed"].is_null());
+        let last = next
+            .edit(&json!([{"revise":"service::adjust","body":"{ state.totals.value -= n }"}]))
+            .unwrap();
+        i.adopt(i.prepare(last, Migration::default()).unwrap())
+            .unwrap();
+        check_layouts(&mut i, updated["backend"].as_str().unwrap());
+        i.invoke("service::update", &[json!(2)]).unwrap();
+        assert_eq!(
+            i.snapshot().resources["service::state"]["totals"]["value"],
+            21
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

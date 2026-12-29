@@ -141,6 +141,15 @@ pub fn bind_with_frames(
     mailbox: &Inbox,
     frames: impl Fn(&Release, &str) -> Result<Json, String> + Send + Sync + 'static,
 ) -> Option<ExternHandler> {
+    bind_with_queries(program, mailbox, frames, std::convert::identity)
+}
+
+pub fn bind_with_queries(
+    program: &Release,
+    mailbox: &Inbox,
+    frames: impl Fn(&Release, &str) -> Result<Json, String> + Send + Sync + 'static,
+    annotate: impl Fn(Json) -> Json + Send + Sync + 'static,
+) -> Option<ExternHandler> {
     if !program.modules().iter().any(|m| m.pkg == "std.program") {
         return None;
     }
@@ -153,7 +162,8 @@ pub fn bind_with_frames(
             ("inspect_definition", [Text(id)]) => report(
                 program
                     .inspect(id)
-                    .map(|value| mailbox.lock().unwrap().monitor.annotate(id, value)),
+                    .map(|value| mailbox.lock().unwrap().monitor.annotate(id, value))
+                    .map(&annotate),
             ),
             ("inspect_frames", [Text(region)]) => report(frames(&program, region)),
             ("observe_field", [Text(id), Number(limit)]) => report(

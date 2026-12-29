@@ -3,6 +3,27 @@ use super::{BTreeMap, BTreeSet, Image};
 use faux_mid::ir::{FrameId, InlineFrame};
 
 impl Image {
+    pub(crate) fn selected_layouts(&self) -> BTreeMap<String, BTreeSet<String>> {
+        self.shared
+            .iter()
+            .flat_map(|shared| &shared.enabled)
+            .filter_map(|(region, &index)| {
+                let layouts = &self.hosted[index].layouts;
+                let names = layouts
+                    .iter()
+                    .filter(|(_, layout)| {
+                        matches!(
+                            layout,
+                            faux_exec::abi::Layout::Record(_) | faux_exec::abi::Layout::Sum(_)
+                        )
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect::<BTreeSet<_>>();
+                (!names.is_empty()).then(|| (region.clone(), names))
+            })
+            .collect()
+    }
+
     pub(crate) fn selected_frames(
         &self,
         inlines: &mut BTreeMap<String, BTreeSet<String>>,

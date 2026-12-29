@@ -323,6 +323,17 @@ fn panel_observes_committed_inputs_and_the_same_inline_map_as_the_cli() {
     assert_eq!(rows[4]["result"]["frames"][0]["region"], "panel::edit");
     assert_eq!(rows[4]["result"]["backend"], "aot");
     assert_eq!(rows[4]["result"]["flavor"], "selected");
+    let selected = &rows[3]["result"]["selectedImplementations"];
+    assert_eq!(selected["executionId"], rows[4]["result"]["executionId"]);
+    assert!(
+        selected["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["region"] == "panel::edit"
+                && entry["backend"] == "aot"
+                && entry["frames"][0]["region"] == "panel::edit")
+    );
     assert!(rows[6]["result"]["writers"]["observed"].is_null());
 }
 
