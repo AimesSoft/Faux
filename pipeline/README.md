@@ -205,6 +205,10 @@ JSON
 
 对于 `extend Grade { Beta(x:i32) else Grade.Plus(level(x)) }`，可用 `patch tip on inventory.Grade.Beta at call level { around(n) { next(n)+host.x } }` 修改这一次调用。`host.x` 取该变体的负载。回退体中的 `return` 只结束本次回退，匹配继续尝试返回的变体。编译和装载都会复核各层通知的出口与效果，包围出口的通知可以原样交回 `next()`。参见[独立子句的跨版装载](tests/capture_rebinding.rs)。
 
+查询子句时，`editableTarget` 给出目标定义的 `owner` 和 `key`。字段默认值和变体回退里的调用用成员全名表示。全速内联和现场帧的源码位置也能按这个名称查到 `origin`，执行图中的原始键保留在 `site`。在形参的 `defaultArguments` 里，两种成员对该实参的省略都会计入 `uses`。
+
+查询 `stock::Row.qty` 的 `uses` 时，读取 `row.qty` 和读取临时记录的 `fresh().qty` 都返回值表达式的键。对其中一处增加子句只会修改这一次读取。若把 `#rate row.qty` 改为 `#rate row.cost`，即使两个字段类型相同，也要先确认已有子句的新目标。静态关闭的子句仍列在 `uses` 里，`writers.possible` 按当前执行图列出写入者。见[字段查询和重选](tests/field_query.rs)。
+
 `impact.members` 按 `added`、`removed`、`changed` 分列成员变化。默认表达式和回退体的语义位置与反向引用分别见对应定义的 `sites` 和 `uses`。可运行示例见 [发布物编辑测试](tests/member_revision.rs) 和 [原生自修订测试](../native/tests/member_revision.rs)。
 
 `inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。
