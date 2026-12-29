@@ -264,3 +264,37 @@ fn old_versions_and_their_last_jit_batches_follow_debug_pins() {
         check(&i, app.release(), 24, 24);
     });
 }
+
+#[test]
+fn concurrent_preparations_keep_the_original_owner_and_generation() {
+    both("prepare", BASE, |app| {
+        let mut x = Instance::shared(app.clone()).unwrap();
+        let mut y = Instance::shared(app.clone()).unwrap();
+        let a = change(app.release(), A);
+        let first = x.prepare_async(a.clone(), Default::default()).unwrap();
+        let second = x.prepare_async(change(&a, B), Default::default()).unwrap();
+        x.invoke("counter::tick", &[]).unwrap();
+        let next = first.finish().unwrap();
+        assert_eq!(y.adopt(&next), Err(Error::Invalid));
+        x.adopt(next).unwrap();
+        x.invoke("counter::tick", &[]).unwrap();
+        let old = second.finish().unwrap();
+        assert_eq!(x.adopt(old), Err(Error::Stale));
+        check(&x, &a, 1, 3);
+        let extra = change(&a, "module other : sim\nfn score()->i32 { 13 }");
+        let third = x.prepare_async(extra, Default::default()).unwrap();
+        x.invoke("counter::tick", &[]).unwrap();
+        let update = third.finish().unwrap();
+        if app.report().profile == Profile::Jit {
+            assert!(update.report().reused_jit.contains("extra::stride"));
+            assert!(update.report().compiled.contains("other::score"));
+            assert!(update.report().bytecode.is_empty());
+        } else {
+            assert!(!update.report().bytecode.is_empty());
+        }
+        x.adopt(update).unwrap();
+        x.invoke("counter::tick", &[]).unwrap();
+        assert_eq!(x.snapshot().resources["counter::count"], 7);
+        assert_eq!(x.invoke("other::score", &[]).unwrap(), 13);
+    });
+}

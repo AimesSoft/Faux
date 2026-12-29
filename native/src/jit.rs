@@ -68,6 +68,9 @@ llvm! {
 
 impl Api {
     fn open() -> Result<Self, String> {
+        // LLVM 的目标注册表是进程全局的。不同候选可并行优化，注册阶段串行。
+        static REGISTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _register = REGISTER.lock().map_err(|_| "LLVM 初始化失败")?;
         let arch = match std::env::consts::ARCH {
             "aarch64" => "AArch64",
             "x86" | "x86_64" => "X86",
@@ -129,14 +132,36 @@ impl Api {
 }
 
 pub(crate) struct Machine {
-    api: Api,
-    jit: Handle,
+    batch: Batch,
     pub(crate) sites: Rc<[Site]>,
     pub(crate) scalar_entries: std::collections::BTreeSet<usize>,
+}
+
+/// 物化后尚未交给任何执行会话，所有 LLVM 对象均为独占。
+pub(crate) struct Batch {
+    api: Api,
+    jit: Handle,
+    sites: Vec<Site>,
+    scalar_entries: std::collections::BTreeSet<usize>,
     addresses: BTreeMap<String, Handle>,
 }
 
-impl Drop for Machine {
+// SAFETY: Batch 只在下面的编译器内构造。Api 只持有本批次打开的动态库句柄和
+// C 函数地址。独立的 LLJIT 已完全物化，里面没有指向宿主线程的回调或上下文。
+// 可以跨线程整体移交、销毁，激活后本地会话只持有 Rc<Machine>。
+unsafe impl Send for Batch {}
+
+impl Batch {
+    pub(crate) fn activate(mut self) -> Rc<Machine> {
+        Rc::new(Machine {
+            sites: std::mem::take(&mut self.sites).into(),
+            scalar_entries: std::mem::take(&mut self.scalar_entries),
+            batch: self,
+        })
+    }
+}
+
+impl Drop for Batch {
     fn drop(&mut self) {
         let _ = self
             .api
@@ -146,17 +171,17 @@ impl Drop for Machine {
 
 impl Machine {
     pub(crate) fn address(&self, symbol: &str) -> Option<Handle> {
-        self.addresses.get(symbol).copied()
+        self.batch.addresses.get(symbol).copied()
     }
 
-    pub(crate) fn compile(image: Image) -> Result<Rc<Self>, String> {
+    pub(crate) fn compile(image: Image) -> Result<Batch, String> {
         let api = Api::open()?;
         let mut jit = ptr::null_mut();
         api.check(unsafe { (api.LLVMOrcCreateLLJIT)(&mut jit, ptr::null_mut()) })?;
-        let mut machine = Self {
+        let mut machine = Batch {
             api,
             jit,
-            sites: image.sites.into(),
+            sites: image.sites,
             scalar_entries: image.scalar_entries,
             addresses: BTreeMap::new(),
         };
@@ -231,6 +256,6 @@ impl Machine {
                 machine.addresses.insert(symbol, address as Handle);
             }
         }
-        Ok(Rc::new(machine))
+        Ok(machine)
     }
 }

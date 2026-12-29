@@ -1,5 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
 mod live;
+pub use live::Preparation;
 pub use live::{Checkpoint, Continuation, Handle, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
 use crate::{
@@ -184,147 +185,48 @@ impl Executable {
     fn select(
         base: Rc<Baseline>,
         release: Release,
-        mut loaded: Loaded,
+        loaded: Loaded,
         profile: Profile,
         previous: Option<&Self>,
     ) -> Result<Self, String> {
+        let selection = Selection::new(&base, profile, previous);
+        let selected = selection.compute(&release, loaded)?;
+        Self::link(base, release, previous, selected)
+    }
+
+    fn link(
+        base: Rc<Baseline>,
+        release: Release,
+        previous: Option<&Self>,
+        selected: Selected,
+    ) -> Result<Self, String> {
         let start = Instant::now();
-        let domains = infer_domains(&loaded);
-        let (mut image, rejected) =
-            base.catalog
-                .clone()
-                .publish_with(&mut loaded, &domains, &Names::new())?;
-        let todo: Vec<_> = loaded
-            .backend_plan()
-            .unwrap()
-            .entries
-            .iter()
-            .filter_map(|(key, binding)| {
-                matches!(binding, Binding::CheckedCode(_)).then(|| key.region.clone())
-            })
-            .collect();
-        let mut report = Report {
-            version: release.version().into(),
-            execution_id: package::execution_id(&release, base.limits, base.depth),
-            profile,
-            aot: image.symbols.keys().cloned().collect(),
-            compiled: BTreeSet::new(),
-            reused_jit: BTreeSet::new(),
-            bytecode: Names::new(),
-            rejected,
-            compile_ns: 0,
-            prepare_ns: 0,
-        };
-        if release.version() == base.release.version() && !todo.is_empty() {
-            let roots: Vec<_> = loaded
-                .systems()
-                .iter()
-                .chain(loaded.views())
-                .cloned()
-                .collect();
-            let gaps = todo
-                .iter()
-                .map(|name| (name.clone(), "无有效候选".into()))
-                .collect();
-            let details =
-                crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
-            return Err(format!("基础发布物缺少 AOT 入口：{details}"));
-        }
+        let Selected {
+            loaded,
+            image,
+            batch,
+            generated: entries,
+            mut report,
+        } = selected;
+        let batch = batch.map(|b| b.activate());
         let mut generated = Names::new();
-        if profile == Profile::Jit && !todo.is_empty() {
-            let failures = bridge_failures(&loaded.program, todo.iter());
-            if !failures.is_empty() {
-                return Err(format!("JIT 调用边界不匹配：{failures:?}"));
-            }
-            let premises = loaded.version_premises(Flavor::Open)?;
-            let mut required = Vec::new();
-            for name in &todo {
-                let entry = call_entry(name, &domains);
-                let mut requires: Vec<_> = premises[name]
-                    .iter()
-                    .map(|item| item.premise.clone())
-                    .collect();
-                // 增量代码把整数字面量嵌入指令。形状相同而常量不同的版本不能共享该入口。
-                requires.push(Premise::new(
-                    Fact::Region(name.clone()),
-                    faux_exec::resume::region_schema(&loaded.program.regions[name]),
-                ));
-                let old = previous.and_then(|p| p.generated.get(name));
-                if let Some(old) = old.filter(|v| {
-                    v.version.entry == entry
-                        && v.version
-                            .requires
-                            .iter()
-                            .map(|p| (&p.key, &p.expected))
-                            .eq(requires.iter().map(|p| (&p.key, &p.expected)))
-                }) {
-                    report.reused_jit.insert(name.clone());
-                    generated.insert(
-                        name.clone(),
-                        Compiled {
-                            index: old.index,
-                            version: old.version.clone(),
-                            machine: old.machine.clone(),
-                        },
-                    );
-                } else {
-                    required.push((name.clone(), entry, requires));
-                }
-            }
-            if !required.is_empty() {
-                let offset = base
-                    .catalog
-                    .indices()
-                    .into_iter()
-                    .chain(generated.values().map(|v| v.index))
-                    .max()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .ok_or("符号编号溢出")?;
-                let roots: Vec<_> = required.iter().map(|(name, ..)| name.clone()).collect();
-                let begin = Instant::now();
-                let delta = lower_delta(&loaded.program, &roots, offset)?;
-                let symbols = delta.symbols.clone();
-                let machine = Machine::compile(delta)?;
-                report.compile_ns = begin.elapsed().as_nanos();
-                for (name, entry, requires) in required {
-                    let index = symbols[&name];
-                    let version = Version {
-                        symbol: format!("region{index}"),
-                        entry,
-                        requires,
-                        direct_edges: vec![],
-                    };
-                    report.compiled.insert(name.clone());
-                    generated.insert(
-                        name,
-                        Compiled {
-                            index,
-                            version,
-                            machine: machine.clone(),
-                        },
-                    );
-                }
-            }
-            let versions = generated
-                .iter()
-                .map(|(name, v)| (name.clone(), (v.index, v.version.clone())))
-                .collect();
-            let (selected, failures) =
-                base.catalog
-                    .clone()
-                    .publish_with(&mut loaded, &domains, &versions)?;
-            image = selected;
-            for name in &todo {
-                if image.symbols.get(name) != Some(&generated[name].index) {
-                    let symbol = &generated[name].version.symbol;
-                    let facts = failures
-                        .iter()
-                        .filter(|r| &r.symbol == symbol)
-                        .collect::<Vec<_>>();
-                    return Err(format!("新机器码没有通过入口验证：{name} {facts:?}"));
-                }
-            }
+        for (name, (index, version)) in entries {
+            let machine = if report.reused_jit.contains(&name) {
+                &previous
+                    .and_then(|p| p.generated.get(&name))
+                    .ok_or("缺少复用的 JIT 批次")?
+                    .machine
+            } else {
+                batch.as_ref().ok_or("缺少新生成的 JIT 批次")?
+            };
+            generated.insert(
+                name,
+                Compiled {
+                    index,
+                    version,
+                    machine: machine.clone(),
+                },
+            );
         }
         let library = Library::overlay(
             base.library.clone(),
@@ -338,7 +240,7 @@ impl Executable {
             .bytecode_entries()
             .map(|(name, n)| (name.to_owned(), n))
             .collect();
-        if profile == Profile::Jit && !report.bytecode.is_empty() {
+        if report.profile == Profile::Jit && !report.bytecode.is_empty() {
             return Err("JIT 发布仍有未实现入口".into());
         }
         let mut executable = Self {
@@ -353,7 +255,7 @@ impl Executable {
         };
         // 验证动态符号、双向参数和位置窗口、调用槽以及恢复点，失败不能污染旧入口。
         drop(executable.session(None)?);
-        executable.report.prepare_ns = start.elapsed().as_nanos();
+        executable.report.prepare_ns += start.elapsed().as_nanos();
         Ok(executable)
     }
 
@@ -379,5 +281,171 @@ impl Executable {
         let mut session = unsafe { table.session(&self.code, self.plan()) }?;
         session.set_extern_handler(handler);
         Ok(AotSession::from_mixed(session))
+    }
+}
+
+/// 工作线程只取得定义、候选清单与前提。机器码所有权和实例相关对象留在发布线程。
+struct Selection {
+    catalog: StaticBundle,
+    original: String,
+    limits: ExecutionLimits,
+    depth: u64,
+    profile: Profile,
+    prior: Names<(usize, Version)>,
+}
+
+struct Selected {
+    loaded: Loaded,
+    image: Image,
+    batch: Option<crate::jit::Batch>,
+    generated: Names<(usize, Version)>,
+    report: Report,
+}
+
+impl Selection {
+    fn new(base: &Baseline, profile: Profile, previous: Option<&Executable>) -> Self {
+        Self {
+            catalog: base.catalog.clone(),
+            original: base.release.version().into(),
+            limits: base.limits,
+            depth: base.depth,
+            profile,
+            prior: previous
+                .into_iter()
+                .flat_map(|p| p.generated.iter())
+                .map(|(name, v)| (name.clone(), (v.index, v.version.clone())))
+                .collect(),
+        }
+    }
+
+    fn compute(self, release: &Release, mut loaded: Loaded) -> Result<Selected, String> {
+        let start = Instant::now();
+        let profile = self.profile;
+        let domains = infer_domains(&loaded);
+        let (mut image, rejected) =
+            self.catalog
+                .clone()
+                .publish_with(&mut loaded, &domains, &Names::new())?;
+        let todo: Vec<_> = loaded
+            .backend_plan()
+            .unwrap()
+            .entries
+            .iter()
+            .filter_map(|(key, binding)| {
+                matches!(binding, Binding::CheckedCode(_)).then(|| key.region.clone())
+            })
+            .collect();
+        let mut report = Report {
+            version: release.version().into(),
+            execution_id: package::execution_id(&release, self.limits, self.depth),
+            profile,
+            aot: image.symbols.keys().cloned().collect(),
+            compiled: BTreeSet::new(),
+            reused_jit: BTreeSet::new(),
+            bytecode: Names::new(),
+            rejected,
+            compile_ns: 0,
+            prepare_ns: 0,
+        };
+        if release.version() == self.original && !todo.is_empty() {
+            let roots: Vec<_> = loaded
+                .systems()
+                .iter()
+                .chain(loaded.views())
+                .cloned()
+                .collect();
+            let gaps = todo
+                .iter()
+                .map(|name| (name.clone(), "无有效候选".into()))
+                .collect();
+            let details =
+                crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
+            return Err(format!("基础发布物缺少 AOT 入口：{details}"));
+        }
+        let mut generated = Names::new();
+        let mut batch = None;
+        if profile == Profile::Jit && !todo.is_empty() {
+            let failures = bridge_failures(&loaded.program, todo.iter());
+            if !failures.is_empty() {
+                return Err(format!("JIT 调用边界不匹配：{failures:?}"));
+            }
+            let premises = loaded.version_premises(Flavor::Open)?;
+            let mut required = Vec::new();
+            for name in &todo {
+                let entry = call_entry(name, &domains);
+                let mut requires: Vec<_> = premises[name]
+                    .iter()
+                    .map(|item| item.premise.clone())
+                    .collect();
+                // 增量代码把整数字面量嵌入指令。形状相同而常量不同的版本不能共享该入口。
+                requires.push(Premise::new(
+                    Fact::Region(name.clone()),
+                    faux_exec::resume::region_schema(&loaded.program.regions[name]),
+                ));
+                if let Some(old) = self.prior.get(name).filter(|(_, version)| {
+                    version.entry == entry
+                        && version
+                            .requires
+                            .iter()
+                            .map(|p| (&p.key, &p.expected))
+                            .eq(requires.iter().map(|p| (&p.key, &p.expected)))
+                }) {
+                    report.reused_jit.insert(name.clone());
+                    generated.insert(name.clone(), old.clone());
+                } else {
+                    required.push((name.clone(), entry, requires));
+                }
+            }
+            if !required.is_empty() {
+                let offset = self
+                    .catalog
+                    .indices()
+                    .into_iter()
+                    .chain(generated.values().map(|v| v.0))
+                    .max()
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or("符号编号溢出")?;
+                let roots: Vec<_> = required.iter().map(|(name, ..)| name.clone()).collect();
+                let begin = Instant::now();
+                let delta = lower_delta(&loaded.program, &roots, offset)?;
+                let symbols = delta.symbols.clone();
+                batch = Some(Machine::compile(delta)?);
+                report.compile_ns = begin.elapsed().as_nanos();
+                for (name, entry, requires) in required {
+                    let index = symbols[&name];
+                    let version = Version {
+                        symbol: format!("region{index}"),
+                        entry,
+                        requires,
+                        direct_edges: vec![],
+                    };
+                    report.compiled.insert(name.clone());
+                    generated.insert(name, (index, version));
+                }
+            }
+            let (selected, failures) =
+                self.catalog
+                    .publish_with(&mut loaded, &domains, &generated)?;
+            image = selected;
+            for name in &todo {
+                if image.symbols.get(name) != Some(&generated[name].0) {
+                    let symbol = &generated[name].1.symbol;
+                    let facts = failures
+                        .iter()
+                        .filter(|r| &r.symbol == symbol)
+                        .collect::<Vec<_>>();
+                    return Err(format!("新机器码没有通过入口验证：{name} {facts:?}"));
+                }
+            }
+        }
+        report.prepare_ns = start.elapsed().as_nanos();
+        Ok(Selected {
+            loaded,
+            image,
+            batch,
+            generated,
+            report,
+        })
     }
 }

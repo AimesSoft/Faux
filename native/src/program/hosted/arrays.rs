@@ -2,7 +2,7 @@
 //! 元素位置沿持有者逐层现取地址，每次访问都复验下标见证。
 
 use super::*;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// 数组元素里的一个位置。`holder` 是持有数组的位置，本身可以又是一个元素。
 #[derive(Clone, Debug)]
@@ -181,9 +181,9 @@ impl Facts {
 }
 
 impl Emitter<'_> {
-    pub(super) fn facts(&mut self, function: &str) -> Rc<Facts> {
+    pub(super) fn facts(&mut self, function: &str) -> Arc<Facts> {
         let program = self.program;
-        self.facts.borrow_mut().entry(function.to_owned()).or_insert_with(|| Rc::new(Facts::of(&program.regions[function]))).clone()
+        self.facts.lock().unwrap().entry(function.to_owned()).or_insert_with(|| Arc::new(Facts::of(&program.regions[function]))).clone()
     }
 
     pub(super) fn contains_array(&self, layout: &str) -> bool {

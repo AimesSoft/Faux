@@ -89,7 +89,7 @@ pub(super) struct StaticData {
     facts: FactCache,
 }
 
-type FactCache = std::rc::Rc<std::cell::RefCell<BTreeMap<String, std::rc::Rc<arrays::Facts>>>>;
+type FactCache = std::sync::Arc<std::sync::Mutex<BTreeMap<String, std::sync::Arc<arrays::Facts>>>>;
 
 impl Default for StaticData {
     fn default() -> Self {

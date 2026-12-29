@@ -1,6 +1,9 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
 mod checkpoint;
 mod data;
+mod observe;
+mod preparation;
+pub use preparation::Preparation;
 mod program;
 mod trial;
 mod work;
@@ -244,6 +247,7 @@ impl Instance {
         candidate.session.host_requests = self.bound.session.take_host_requests();
         self.bound = candidate;
         self.generation = generation;
+        self.mail.lock().unwrap().monitor = Default::default();
         Ok(())
     }
 
@@ -307,7 +311,7 @@ impl Instance {
         if result.is_ok() {
             self.revision = next;
         }
-        self.settle(result.is_ok(), matches!(result, Ok(None)), false);
+        self.settle(result.is_ok(), matches!(result, Ok(None)), false, Some((name,args)));
         result
     }
 
@@ -340,7 +344,7 @@ impl Instance {
             self.revision = next;
         }
         let waiting = self.bound.session.task_count() > 0;
-        self.settle(count.is_ok(), waiting, !waiting);
+        self.settle(count.is_ok(), waiting, !waiting, None);
         count
     }
 }
