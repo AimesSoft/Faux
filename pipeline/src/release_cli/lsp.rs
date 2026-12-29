@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Write};
 
 const COMMANDS: &[&str] = &[
     "faux.program",
+    "faux.project",
     "faux.inspect",
     "faux.frames",
     "faux.preview",
@@ -29,7 +30,12 @@ fn execute(path: &str, params: &Value) -> Result<Value, Value> {
     };
     let release = open(path).map_err(|e| error(-32803, e))?;
     let version = release.version();
-    let failed = |msg: String| json!({"code":-32803,"message":msg,"data":{"version":version}});
+    let revision = release.project_revision();
+    let mut identity = json!({"version":version});
+    if let Some(source) = revision {
+        identity["projectRevision"] = json!(source);
+    }
+    let failed = |msg: String| json!({"code":-32803,"message":msg,"data":identity});
     if command == "faux.program" && args.is_empty() {
         return release.inspect("").map_err(failed);
     }
@@ -42,11 +48,12 @@ fn execute(path: &str, params: &Value) -> Result<Value, Value> {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| invalid(&format!("需要非空字符串 {key}")))
     };
-    if required("version")? != version {
-        return Err(json!({"code":-32801,"message":"发布物版本已变更","data":{"version":version}}));
+    if required("version")? != version || query["projectRevision"] != identity["projectRevision"] {
+        return Err(json!({"code":-32801,"message":"程序版本或工程修订已变更","data":identity}));
     }
     match command {
         "faux.program" => release.inspect(""),
+        "faux.project" => release.project_info(),
         "faux.inspect" => {
             let name = required("name")?;
             if let Some(record) = query.get("observation") {
@@ -69,7 +76,12 @@ fn execute(path: &str, params: &Value) -> Result<Value, Value> {
             };
             return release
                 .preview_report(&query["edits"], name)
-                .map_err(|data| json!({"code":-32803,"message":data["error"],"data":data}));
+                .map_err(|mut data| {
+                    if let Some(source) = revision {
+                        data["projectRevision"] = json!(source);
+                    }
+                    json!({"code":-32803,"message":data["error"],"data":data})
+                });
         }
         _ => unreachable!(),
     }

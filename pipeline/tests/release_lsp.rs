@@ -40,6 +40,7 @@ impl Client {
             .unwrap();
         for cmd in [
             "faux.program",
+            "faux.project",
             "faux.inspect",
             "faux.frames",
             "faux.preview",
@@ -117,6 +118,67 @@ fn step(base: &Release) -> Value {
         .unwrap()
         .invoke("counter::step", &[json!(1)])
         .unwrap()
+}
+
+#[test]
+fn source_queries_require_the_same_text_revision_and_preview_the_complete_writeback() {
+    let mut file = SourceFile {
+        path: "src/计数器.fx".into(),
+        text: "module counter : sim\r\nfn step(n:i32) -> i32 { n + 1 }\r\n".into(),
+        is_mod: false,
+    };
+    let first = Release::compile_project(std::slice::from_ref(&file)).unwrap();
+    let mut client = Client::connect(&first, "project");
+    let catalog = client.command("faux.program", json!([]));
+    let version = &catalog["result"]["version"];
+    let old = &catalog["result"]["projectRevision"];
+    assert_eq!(old, first.project_revision().unwrap());
+    file.text.insert_str(0, "// 移动后续字节位置\r\n");
+    let current = first
+        .with_project_files(std::slice::from_ref(&file), &Default::default(), &json!([]))
+        .unwrap();
+    assert_eq!(version, current.version());
+    fs::write(&client.path, current.encode().unwrap()).unwrap();
+
+    let source = current.project_revision().unwrap();
+    let edits = json!([{"revise":"counter::step","body":"{ n + 5 }"}]);
+    for query in [
+        json!({"version":version,"edits":edits}),
+        json!({"version":version,"projectRevision":old,"edits":edits}),
+    ] {
+        let stale = client.command("faux.preview", json!([query]));
+        assert_eq!(stale["error"]["code"], -32801);
+        assert_eq!(stale["error"]["data"]["projectRevision"], source);
+    }
+    let project = client.command(
+        "faux.project",
+        json!([{"version":version,"projectRevision":source}]),
+    );
+    assert_eq!(project["result"], current.project_info().unwrap());
+    let preview = client.command(
+        "faux.preview",
+        json!([{
+            "version":version, "projectRevision":source, "edits":edits
+        }]),
+    );
+    let report = &preview["result"];
+    let change: Change = serde_json::from_value(report["change"].clone()).unwrap();
+    let next = current.derive(&change).unwrap();
+    assert_eq!(step(&next), 6);
+    assert_eq!(report["projectRevision"], source);
+    assert_eq!(
+        report["targetProjectRevision"],
+        next.project_revision().unwrap()
+    );
+    let changed = &report["projectDiff"][0];
+    assert_eq!(changed["path"], file.path);
+    assert_eq!(changed["before"], file.text);
+    assert_eq!(changed["after"], file.text.replace("n + 1", "n + 5"));
+    assert_eq!(
+        fs::read_to_string(&client.path).unwrap(),
+        current.encode().unwrap()
+    );
+    client.finish();
 }
 
 #[test]
@@ -298,7 +360,10 @@ fn review(edits:Text)->Text { preview_edits(edits,"") }"#
                 .unwrap()
                 .invoke("counter::review", &[json!(edits.to_string())])
                 .unwrap();
-            assert_eq!(serde_json::from_str::<Value>(review.as_str().unwrap()).unwrap(), ready["result"]);
+            assert_eq!(
+                serde_json::from_str::<Value>(review.as_str().unwrap()).unwrap(),
+                ready["result"]
+            );
             let change: Change = serde_json::from_value(ready["result"]["change"].clone()).unwrap();
             let next = base.derive(&change).unwrap();
             assert_eq!(step(&next), expected);
