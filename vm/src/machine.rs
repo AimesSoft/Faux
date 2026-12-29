@@ -1517,8 +1517,9 @@ impl Driver<'_> {
                 let _span = crossing.then(|| {
                     let parent = stack.frames.iter().rev().nth(1)?;
                     let caller = &self.code.funcs[parent.func];
-                    let site = parent.pc.checked_sub(1).and_then(|pc| caller.sites.get(pc));
-                    Some(crate::count::enter_value(&caller.name, site, &func.name))
+                    let pc = parent.pc.checked_sub(1)?;
+                    let unsplit = matches!(caller.ops.get(pc), Some(Ins::Enter { .. }));
+                    Some(crate::count::enter_value(&caller.name, caller.sites.get(pc), unsplit, &func.name))
                 });
                 #[cfg(feature = "count")]
                 let frame = stack.last_mut().unwrap();

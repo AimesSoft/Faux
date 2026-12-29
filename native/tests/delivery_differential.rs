@@ -381,6 +381,7 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
             assert_eq!(expected[4].roots["stream::total"], 58);
         }
         let mut edges = (0, 0);
+        let mut positions = std::collections::BTreeMap::new();
         for (label, exe) in [
             ("full", &full),
             ("interpreted", &interpreted),
@@ -399,17 +400,25 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
                         .map(|row| row.calls).sum();
                     assert_eq!(by_site, actual, "{label} {scenario} {direction:?} {:?}", counts.bridges);
                 }
+                let mut sites = std::collections::BTreeMap::new();
+                for bridge in &counts.bridges {
+                    let key = &bridge.key;
+                    let entering = matches!(key.direction, NativeToVm | AotToJit);
+                    *sites.entry((entering, key.target.clone(), key.site.clone().unwrap())).or_insert(0u64) += bridge.calls;
+                }
                 let report = exe.report();
                 assert!(counts.regions.keys().all(|name| report.bytecode.contains_key(name)));
                 assert!(counts.jit_regions.keys().all(|name| report.compiled.contains(name)));
                 match label {
                     "interpreted" => {
                         assert!(counts.ops > 0, "{scenario} must run changed code");
+                        positions = sites;
                         edges = (counts.native_to_vm, counts.vm_to_native);
                     }
                     "JIT" => {
                         assert_eq!(counts.ops, 0);
                         assert_eq!((counts.aot_to_jit, counts.jit_to_aot), edges, "{scenario}");
+                        assert_eq!(sites, positions, "{scenario}");
                         assert!(!counts.jit_regions.is_empty(), "{scenario}");
                         if scenario == "recursive and indirect" {
                             // 七次递归中的调用、一次捕获环境中的调用和一次函数值调用。

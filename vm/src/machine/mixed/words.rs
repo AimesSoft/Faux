@@ -152,8 +152,13 @@ impl Call {
             Output::Unit(..) => 0,
             Output::Record(_, shape) => shape.width(),
         };
-        let bridge = crate::count::Bridge::link(&func.name, func.sites.get(pc), &callee.name,
-            crate::count::Direction::VmToNative, Some((width, result_width)));
+        use crate::count::{Bridge, Direction};
+        let words = Some((width, result_width));
+        let bridge = if charge {
+            Bridge::link_call(&func.name, func.sites.get(pc)?, &callee.name, Direction::VmToNative, words)
+        } else {
+            Bridge::link(&func.name, func.sites.get(pc), &callee.name, Direction::VmToNative, words)
+        };
         Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result, bridge })
     }
 }

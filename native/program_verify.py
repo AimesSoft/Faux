@@ -50,18 +50,27 @@ def check_dispatch(row, modes):
         raise ValueError('全量原生与增量的入口覆盖不同')
     if not row['counted']:
         return
+    calls_by_site = {}
     for key in modes:
         plan = row[key]
         stats = plan['counts']
-        by_site = Counter()
+        directions = Counter()
+        calls_by_site[key] = Counter()
         for bridge in stats.get('bridges', []):
-            if not bridge['key']['site'] or bridge['calls'] <= 0:
+            edge = bridge['key']
+            site = edge.get('site') or {}
+            if (not site.get('node') or not isinstance(site.get('ordinal'), int)
+                    or site['ordinal'] < 0 or not edge.get('target') or bridge['calls'] <= 0):
                 raise ValueError(f'{key} 跨界位置缺失或次数无效')
-            by_site[bridge['key']['direction']] += bridge['calls']
+            directions[edge['direction']] += bridge['calls']
+            # 内联可改变物理调用者，按原语义位置和实际目标对照。
+            forward = edge['direction'] in ('aot_to_jit', 'native_to_vm')
+            identity = forward, site['node'], site['ordinal'], edge['target']
+            calls_by_site[key][identity] += bridge['calls']
         expected = Counter({name: stats[name] for name in
                             ('native_to_vm', 'vm_to_native', 'aot_to_jit', 'jit_to_aot')})
-        if by_site != expected:
-            raise ValueError(f'{key} 调用位置与跨界总数不同 {by_site} {expected}')
+        if directions != expected:
+            raise ValueError(f'{key} 调用位置与跨界总数不同 {directions} {expected}')
         if sum(stats['regions'].values()) != stats['ops']:
             raise ValueError(f'{key} 各区域指令数与总数不符')
         missing = stats['regions'].keys() - plan['bytecode'].keys()
@@ -82,6 +91,9 @@ def check_dispatch(row, modes):
         raise ValueError('两种策略中只有一种执行了增量')
     if (left['native_to_vm'], left['vm_to_native']) != (right['aot_to_jit'], right['jit_to_aot']):
         raise ValueError('两种增量的实际双向跨界次数不同')
+    interpreted, generated = calls_by_site['interpreter'], calls_by_site['jit']
+    if interpreted != generated:
+        raise ValueError(f'跨界调用位置或目标不同 {interpreted - generated} {generated - interpreted}')
 
 
 def check_delivery(row, modes, source, expect):

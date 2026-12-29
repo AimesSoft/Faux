@@ -59,6 +59,25 @@ impl Bridge {
         }
     }
 
+    /// 执行形的 Call 和 Next 依次检查互斥、扣费、进入。中端的 Invoke
+    /// 已经指向第三步，只有从原始执行形或未拆分的 Enter 链接时需要偏移。
+    pub fn link_call(
+        caller: &str,
+        site: &Site,
+        target: &str,
+        direction: Direction,
+        words: Option<(usize, usize)>,
+    ) -> Self {
+        let bridge = Self::link(caller, Some(site), target, direction, words);
+        #[cfg(feature = "count")]
+        let bridge = {
+            let mut bridge = bridge;
+            bridge.key.site.as_mut().unwrap().ordinal += 2;
+            bridge
+        };
+        bridge
+    }
+
     pub fn inlined_at(&mut self, _site: &Site) {
         #[cfg(feature = "count")]
         self.key.inlined_at.push(_site.clone());
@@ -163,13 +182,15 @@ mod imp {
     pub(crate) fn enter_value(
         caller: &str,
         site: Option<&faux_exec::ir::Site>,
+        unsplit: bool,
         target: &str,
     ) -> Guard {
         let direction = super::Direction::VmToNative;
+        let position = site.map(|s| (&s.node, s.ordinal + 2 * u32::from(unsplit)));
         record(
             |k| {
                 k.direction == direction
-                    && k.site.as_ref() == site
+                    && k.site.as_ref().map(|s| (&s.node, s.ordinal)) == position
                     && k.caller == caller
                     && k.target == target
                     && k.words.is_none()
@@ -177,7 +198,7 @@ mod imp {
             },
             || BridgeKey {
                 caller: caller.into(),
-                site: site.cloned(),
+                site: position.map(|(node, ordinal)| faux_exec::ir::Site { node: node.clone(), ordinal }),
                 inlined_at: vec![],
                 target: target.into(),
                 direction,

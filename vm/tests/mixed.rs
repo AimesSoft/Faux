@@ -308,7 +308,15 @@ child:1 - Return "v"
     let entry = session.link("main").unwrap();
     let mut meter = FrameMeter { budget: 8, fuel: 8 };
     let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    faux_vm::count::start();
     assert!(matches!(frame.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 43));
+    let stats = faux_vm::count::take();
+    if faux_vm::count::ENABLED {
+        assert_eq!(stats.bridges.len(), 1);
+        let edge = &stats.bridges[0];
+        assert_eq!((edge.calls, edge.key.words), (1, None));
+        assert_eq!(edge.key.site, Some(site("main:2")));
+    }
     frame.commit().unwrap();
     assert_eq!((meter.budget, meter.fuel), (7, 7));
 }
@@ -357,6 +365,7 @@ child:0 - Return "a"
         ] {
             let mut meter = FrameMeter { budget, fuel };
             let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+            faux_vm::count::start();
             match (frame.enter_root(&main).unwrap(), expected) {
                 (Err(err), Some((kind, at))) => {
                     assert_eq!((err.kind, err.frame, err.site), (kind, 7, site(at)));
@@ -369,6 +378,18 @@ child:0 - Return "a"
                     assert_eq!(session.snapshot().resources["total"], 3);
                 }
                 _ => panic!("调用结果与账本边界不符"),
+            }
+            let stats = faux_vm::count::take();
+            if faux_vm::count::ENABLED {
+                // 未拆分的 Enter 与优化后的 Invoke 都指向实际进入阶段。
+                let entered = budget > 0 && fuel > 0;
+                assert_eq!(stats.vm_to_native, u64::from(entered));
+                assert_eq!(stats.bridges.len(), usize::from(entered));
+                if entered {
+                    let edge = &stats.bridges[0];
+                    assert_eq!((edge.calls, edge.key.words), (1, Some((2, 1))));
+                    assert_eq!(edge.key.site, Some(site("main:4")));
+                }
             }
             assert_eq!((meter.budget, meter.fuel), (budget.saturating_sub(1), 0));
         }

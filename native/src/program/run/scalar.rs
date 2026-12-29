@@ -145,7 +145,7 @@ impl Bridge {
             targets.resize_with(pc + 1, || None);
             // 复制只读描述符，不持有尚在填表的 entries 的别名。
             let site = &program.regions[name].steps[pc].site;
-            let profile = Profile::link(name, Some(site), target, Direction::JitToAot,
+            let profile = Profile::link_call(name, site, target, Direction::JitToAot,
                 Some((callee.lowering.param_words, callee.lowering.result_words)));
             targets[pc] = Some((callee.code, callee.data, profile));
         }

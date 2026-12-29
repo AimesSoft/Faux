@@ -539,7 +539,7 @@ impl MixedTable<'_> {
                 None => return None,
             };
             let site = &self.program.regions[name].steps[pc].site;
-            Some((destination, Bridge::link(name, Some(site), callee, direction, None)))
+            Some((destination, Bridge::link_call(name, site, callee, direction, None)))
         }).collect();
         Ok(Linked {
             entry: self.library.entry(index)?,
