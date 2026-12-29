@@ -72,7 +72,7 @@ static uint32_t scalar(void *context, FauxSpan json, FauxWrite write, void *dest
     char text[256] = {0};
     assert(context == host && json.len < sizeof(text));
     memcpy(text, json.data, json.len);
-    assert(strstr(text, "service::reflect"));
+    assert(strstr(text, "service::reflect") && !strstr(text, "\"layout\""));
     const char *start = strchr(text, '[');
     char *end = strrchr(text, ']');
     assert(start && end && end > start + 1);
@@ -81,7 +81,9 @@ static uint32_t scalar(void *context, FauxSpan json, FauxWrite write, void *dest
 }
 
 /* The JSON input 1 is identical at the two call sites. */
+static _Thread_local int on_caller;
 static uint32_t by_layout(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    assert(on_caller);
     char text[256] = {0};
     assert(context == host && json.len < sizeof(text));
     memcpy(text, json.data, json.len);
@@ -97,7 +99,9 @@ static uint32_t by_layout(void *context, FauxSpan json, FauxWrite write, void *d
 
 static void number_by_layout(const char *query, const char *expected) {
     FauxBuffer result;
+    on_caller = 1;
     assert(api->call_typed(host, span(query), by_layout, host, &result) == FAUX_OK);
+    on_caller = 0;
     assert(equal(result, expected));
     api->release(result);
 }

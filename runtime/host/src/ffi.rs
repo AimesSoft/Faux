@@ -1,13 +1,13 @@
 //! 输入借用至当前函数返回，输出交给调用方且只能由同一函数表释放。
 //! 回调同步执行，借用的上下文和写入器不进入等待队列。
+use super::worker::Format;
 use super::{Command, Error, Host, Release};
-use faux_exec::external::TypedHandler;
 use serde_json::{Value, json};
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr, slice,
-    sync::{Arc, Mutex, TryLockError},
+    sync::{Mutex, TryLockError},
 };
 
 #[repr(C)]
@@ -295,32 +295,21 @@ unsafe extern "C" fn write(destination: *mut c_void, value: Span) -> u32 {
     0
 }
 
-unsafe fn callback<const TYPED: bool>(handler: Callback, context: *mut c_void) -> TypedHandler<Value> {
-    let address = context as usize;
-    Arc::new(move |site, args| {
-        let mut request = json!({"entry":site.name,"args":args});
-        if TYPED {
-            request["layout"] = json!({"params":site.params,"result":site.result});
-        }
-        let request = request.to_string();
-        let bytes = Span {
-            data: request.as_ptr(),
-            len: request.len(),
-        };
-        let mut result = None::<Value>;
-        let status = unsafe {
-            handler(
-                address as *mut c_void,
-                bytes,
-                write,
-                ptr::from_mut(&mut result).cast(),
-            )
-        };
-        if status != 0 {
-            return Some(Err(format!("external status {status}")));
-        }
-        Some(result.ok_or_else(|| "external callback omitted result".to_owned()))
-    })
+unsafe fn callback(
+    handler: Callback,
+    context: *mut c_void,
+    request: &[u8],
+) -> Result<Value, String> {
+    let bytes = Span {
+        data: request.as_ptr(),
+        len: request.len(),
+    };
+    let mut result = None::<Value>;
+    let status = unsafe { handler(context, bytes, write, ptr::from_mut(&mut result).cast()) };
+    if status != 0 {
+        return Err(format!("external status {status}"));
+    }
+    result.ok_or_else(|| "external callback omitted result".to_owned())
 }
 
 unsafe extern "C" fn dispatch<const TYPED: bool>(
@@ -339,7 +328,11 @@ unsafe extern "C" fn dispatch<const TYPED: bool>(
                 TryLockError::WouldBlock => Error::Blocked(vec!["另一次工作尚在执行".into()]),
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),
             })?;
-            guard.dispatch(command, handler.map(|f| callback::<TYPED>(f, context)))
+            let format = handler.map(|_| if TYPED { Format::Typed } else { Format::Plain });
+            guard.dispatch(command, format, |request| {
+                let handler = handler.ok_or("external callback unavailable")?;
+                callback(handler, context, request)
+            })
         })
     }
 }
@@ -353,5 +346,29 @@ unsafe extern "C" fn close(host: *mut Handle) {
 unsafe extern "C" fn release(bytes: Buffer) {
     if !bytes.data.is_null() {
         drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(bytes.data, bytes.len)) });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn callback_writer_accepts_one_complete_document_with_the_command_depth_limit() {
+    let mut result = None::<Value>;
+    let send = |result: &mut Option<Value>, input: &str| {
+        let bytes = Span {
+            data: input.as_ptr(),
+            len: input.len(),
+        };
+        unsafe { write(ptr::from_mut(result).cast(), bytes) }
+    };
+    let nested = |n| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+    for malformed in [nested(257), "1 2".into(), "{".into()] {
+        assert_ne!(send(&mut result, &malformed), 0);
+        assert!(result.is_none());
+    }
+    for n in [127, 128, 256] {
+        let input = nested(n);
+        assert_eq!(send(&mut result, &input), 0);
+        assert_ne!(send(&mut result, "2"), 0);
+        assert_eq!(result.take().unwrap().to_string(), input);
     }
 }

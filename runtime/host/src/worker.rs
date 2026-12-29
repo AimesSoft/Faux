@@ -1,7 +1,7 @@
 //! 原生代码和会话含线程本地资源。在所有者线程创建、执行和释放。
 //! 调用者线程只在一次同步调用内接收按值传来的外部请求。
 use super::{Command, Error, Host, TypedHandler, Value};
-use faux_exec::external::{Call, Signature};
+use serde::Serialize;
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
@@ -9,18 +9,34 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 type Response = Result<Value, Error>;
+// 在会话线程借用实参生成最终消息。C 回调和它的上下文留在发起调用的线程。
+#[derive(Serialize)]
+struct Request<'a> {
+    args: &'a [Value],
+    entry: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<Layout<'a>>,
+}
+
+#[derive(Serialize)]
+struct Layout<'a> {
+    params: &'a [String],
+    result: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub enum Format {
+    Plain,
+    Typed,
+}
+
 enum Event {
-    External(
-        String,
-        Signature,
-        Vec<Value>,
-        Sender<Option<Result<Value, String>>>,
-    ),
+    External(Vec<u8>, Sender<Result<Value, String>>),
     Returned(Response),
 }
 
 pub struct Worker {
-    calls: Option<Sender<(Command, bool)>>,
+    calls: Option<Sender<(Command, Option<Format>)>>,
     events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
 }
@@ -33,7 +49,7 @@ impl Worker {
     pub fn spawn(
         start: impl FnOnce() -> Result<Host, Error> + Send + 'static,
     ) -> Result<(Self, Value), Error> {
-        let (calls, queue) = mpsc::channel::<(Command, bool)>();
+        let (calls, queue) = mpsc::channel::<(Command, Option<Format>)>();
         let (notify, events) = mpsc::channel::<Event>();
         let thread = thread::Builder::new()
             .name("faux-host".into())
@@ -48,24 +64,31 @@ impl Worker {
                 if notify.send(Event::Returned(Ok(host.status()))).is_err() {
                     return;
                 }
-                for (command, has_callback) in queue {
-                    let handler = has_callback.then(|| {
+                for (command, format) in queue {
+                    let handler = format.map(|format| {
                         let output = notify.clone();
                         let callback: TypedHandler<Value> = Arc::new(move |site, args| {
-                            let (reply, receiver) = mpsc::channel();
-                            let signature = Signature {
-                                params: site.params.to_vec(),
-                                result: site.result.to_owned(),
+                            let request = Request {
+                                args,
+                                entry: site.name,
+                                layout: matches!(format, Format::Typed).then_some(Layout {
+                                    params: site.params,
+                                    result: site.result,
+                                }),
                             };
-                            output
-                                .send(Event::External(
-                                    site.name.to_owned(),
-                                    signature,
-                                    args.to_vec(),
-                                    reply,
-                                ))
-                                .ok()?;
-                            receiver.recv().ok()?
+                            let bytes = match serde_json::to_vec(&request) {
+                                Ok(bytes) => bytes,
+                                Err(err) => return Some(Err(err.to_string())),
+                            };
+                            let (reply, receiver) = mpsc::channel();
+                            if output.send(Event::External(bytes, reply)).is_err() {
+                                return Some(Err("调用者已退出".into()));
+                            }
+                            Some(
+                                receiver
+                                    .recv()
+                                    .unwrap_or_else(|_| Err("调用者已退出".into())),
+                            )
                         });
                         callback
                     });
@@ -87,23 +110,22 @@ impl Worker {
         Ok((worker, info?))
     }
 
-    pub fn dispatch(&mut self, command: Command, handler: Option<TypedHandler<Value>>) -> Response {
+    pub fn dispatch(
+        &mut self,
+        command: Command,
+        format: Option<Format>,
+        callback: impl Fn(&[u8]) -> Result<Value, String>,
+    ) -> Response {
         self.calls
             .as_ref()
             .ok_or_else(closed)?
-            .send((command, handler.is_some()))
+            .send((command, format))
             .map_err(|_| closed())?;
         loop {
             match self.events.recv().map_err(|_| closed())? {
                 Event::Returned(result) => return result,
-                Event::External(entry, signature, args, reply) => {
-                    let site = Call {
-                        name: &entry,
-                        params: &signature.params,
-                        result: &signature.result,
-                    };
-                    let response = handler.as_ref().and_then(|callback| callback(site, &args));
-                    reply.send(response).map_err(|_| closed())?;
+                Event::External(bytes, reply) => {
+                    reply.send(callback(&bytes)).map_err(|_| closed())?;
                 }
             }
         }
