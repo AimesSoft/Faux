@@ -67,3 +67,90 @@ fn nested_advice_observes_the_completed_value_and_keeps_its_lexical_scope() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_late_ordering_constraint_can_reorder_existing_layers_without_running_its_own_body() {
+    let host = SourceFile {
+        text: "module bill : sim
+fn charge(n:i32)->i32 { n+1 }
+fn sibling(n:i32)->i32 { n-1 }"
+            .into(),
+        path: "absent/bill.fx".into(),
+        is_mod: false,
+    };
+    let fee = "module tax : sim
+patch fee on bill.charge { order after optional tariff.all
+map(v) { v+5 } }";
+    let scale = "module scale : sim
+patch double on bill.charge { map(v) { v*2 } }";
+    let tariff = "module tariff : sim
+const active:bool=false
+patch all when active on bill.charge { map(v) { v*3 }, map(v) { v*4 } }";
+    let base = Release::compile(&[host])
+        .unwrap()
+        .edit(&json!([{"add":fee},{"add":scale}]))
+        .unwrap();
+    let installed = base.edit(&json!([{"add":tariff}])).unwrap();
+    let active = installed
+        .edit(&json!([{"revise":"tariff::active","body":"{ true }"}]))
+        .unwrap();
+    let absent = active.remove(&["tariff"]).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-order-change-{}", std::process::id()));
+    let code = dir.join("code");
+    let app = dir.join("app");
+    let build = |release: Release| {
+        Executable::build_program(release, Default::default(), &code, Profile::default()).unwrap()
+    };
+    build(base).export(&app).unwrap();
+    std::fs::remove_dir_all(&code).unwrap();
+    let mut instances = [Profile::Jit, Profile::Interpreter]
+        .map(|profile| Instance::new(Executable::load(&app, profile).unwrap()).unwrap());
+    let name = "bill::charge";
+    for instance in &mut instances {
+        let report = instance.executable().report();
+        assert!(report.compiled.is_empty() && report.bytecode.is_empty());
+        assert_eq!(instance.invoke(name, &[json!(1)]).unwrap(), 9);
+    }
+    for (release, expected) in [(installed, 14), (active, 168), (absent, 9)] {
+        let again = Release::decode(&release.encode().unwrap()).unwrap();
+        let mut reference = again.instantiate().unwrap();
+        let mut full = Instance::new(build(again)).unwrap();
+        let report = full.executable().report();
+        assert!(report.compiled.is_empty() && report.bytecode.is_empty());
+        for instance in &mut instances {
+            let plan = instance
+                .prepare(release.clone(), Default::default())
+                .unwrap();
+            instance.adopt(plan).unwrap();
+            let report = instance.executable().report();
+            assert!(report.aot.contains("bill::sibling"));
+            if expected == 9 {
+                assert!(
+                    report.compiled.is_empty()
+                        && report.bytecode.is_empty()
+                        && report.reused_jit.is_empty()
+                );
+            } else {
+                match report.profile {
+                    Profile::Interpreter => assert!(report.bytecode.contains_key(name)),
+                    Profile::Jit if expected == 14 => assert!(report.compiled.contains(name)),
+                    Profile::Jit => {
+                        // 外层 double 保留上一步生成的入口，新通知只改其下游。
+                        assert!(report.reused_jit.contains(name));
+                        assert!(report.compiled.contains("bill::charge#layer1"));
+                    }
+                }
+            }
+            for n in [-3, 0, 1, 13] {
+                let args = [json!(n)];
+                let value = instance.invoke(name, &args).unwrap();
+                if n == 1 {
+                    assert_eq!(value, expected);
+                }
+                assert_eq!(value, reference.invoke(name, &args).unwrap());
+                assert_eq!(value, full.invoke(name, &args).unwrap());
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
