@@ -503,3 +503,64 @@ fn fetch()->Grade { calls+=1; receive() }
         assert_eq!(call(host, total).unwrap(), 2);
     });
 }
+
+#[test]
+fn migration_checks_the_whole_key_and_the_converter_entry_before_replacing_data() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "inventory.fx".into(),
+        is_mod: false,
+        text: r#"
+module inventory : sim
+struct Grade { value:i32 }
+struct Key { grade:Grade }
+var prices: Map<Key, i32> = Map()
+var total:i32=4
+fn seed() { prices[Key{grade:Grade{value:7}}]=100 }
+fn read()->i32 { prices.len()*100+total }
+"#
+        .into(),
+    }]))
+    .unwrap();
+    let change = base
+        .change(&json!([{"add":r#"
+module units : sim
+use inventory.*
+extend Grade { fee:i32=3 }
+fn convert(n:i32)->i32 { let f=fn(x:i32){x*10}; f(n)+2 }
+"#}]))
+        .unwrap();
+    let candidate = base.derive(&change).unwrap();
+    let function = candidate.inspect("units::convert").unwrap();
+    let internal = function["anonymous"][0].as_str().unwrap();
+    let migrate = |migration: Value| json!({"migrate":{"generation":0,"change":change,"migration":migration}});
+    let explicit = |entry: &str| {
+        migrate(
+            json!([{"initialize":"inventory::prices"},{"convert":["inventory::total","inventory::total",entry]}]),
+        )
+    };
+    profiles(&base, |host| {
+        call(
+            host,
+            json!({"invoke":{"entry":"inventory::seed","args":[]}}),
+        )
+        .unwrap();
+        let read = json!({"invoke":{"entry":"inventory::read","args":[]}});
+        for (request, why) in [
+            (migrate(json!([])), "键布局"),
+            (explicit(internal), "迁移入口"),
+        ] {
+            let response = call(host, request);
+            assert!(
+                matches!(&response,Err(Error::Blocked(paths)) if paths[0].contains(why)),
+                "{response:?}"
+            );
+            assert_eq!(call(host, read.clone()).unwrap(), 104);
+            assert_eq!(call(host, json!("status")).unwrap()["generation"], 0);
+        }
+        assert_eq!(
+            call(host, explicit("units::convert")).unwrap()["generation"],
+            1
+        );
+        assert_eq!(call(host, read).unwrap(), 42);
+    });
+}

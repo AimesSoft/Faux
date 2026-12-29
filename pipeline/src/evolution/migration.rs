@@ -1,6 +1,5 @@
 //! 迁移输入是旧执行布局。读取值和构造结果均在发布边界内的独立视图上完成。
 use super::{Error, Loaded};
-use faux::core::Kind;
 use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
@@ -581,7 +580,11 @@ impl Migration {
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array),
             (Layout::Map(key, a), Layout::Map(target_key, b))
-                if key == target_key && before.layouts[key] == after.layouts[key] =>
+                // 键的编码与遍历顺序取决于每一层的成员和分支次序。
+                if key == target_key && crate::premises::members(&old.program, key).iter().all(|ty| {
+                    before.layouts.get(ty) == after.layouts.get(ty)
+                        && before.order.get(ty) == after.order.get(ty)
+                }) =>
             {
                 value
                     .as_object()
@@ -652,13 +655,9 @@ fn validate_converter<'a>(
 ) -> Result<&'a str, Error> {
     let program = &next.program;
     let signature = next
-        .linked
-        .decls
-        .get(entry)
-        .filter(|d| d.kind == Kind::Function && d.api.captures.is_empty())
-        .and_then(|_| program.regions.get(entry))
+        .value_entry(entry, false)
         .map(|region| &region.header.signature)
-        .ok_or_else(|| blocked(format!("迁移函数 {entry} 不存在")))?;
+        .ok_or_else(|| blocked(format!("迁移入口 {entry} 必须是独立的按值函数")))?;
     let [(_, Ty::Value(input))] = &signature.params[..] else {
         return Err(blocked(format!("迁移函数 {entry} 需要一个按值参数")));
     };
