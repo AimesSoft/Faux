@@ -77,6 +77,17 @@ static FauxBuffer read_file(const char *path) {
     return (FauxBuffer){bytes, (size_t)size};
 }
 
+static uint64_t callback_closure;
+static uint32_t reflect(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    char text[256] = {0}, token[48];
+    assert(context == host && json.len < sizeof(text));
+    memcpy(text, json.data, json.len);
+    const char *arg = strstr(text, "{\"$closure\":");
+    assert(arg && sscanf(arg, "{\"$closure\":%" SCNu64 "}", &callback_closure) == 1);
+    snprintf(token, sizeof(token), "{\"$closure\":%" PRIu64 "}", callback_closure);
+    return write(dest, span(token));
+}
+
 static void closures(void) {
     FauxBuffer result;
     const char *make = "{\"invoke\":{\"entry\":\"service::make\",\"args\":[4]}}";
@@ -92,6 +103,9 @@ static void closures(void) {
     expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
     position("release", id, FAUX_OK, "null");
     expect(query, FAUX_STALE, NULL, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::roundtrip\",\"args\":[]}}", FAUX_OK, "10", reflect);
+    expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
+    position("release", callback_closure, FAUX_OK, "null");
 }
 
 static void exercise(void) {
