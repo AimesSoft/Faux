@@ -75,12 +75,35 @@ pub fn decode_document<T: DeserializeOwned>(bytes: &[u8]) -> Check<T> {
     Ok(value)
 }
 
+// serde_json 会把不完整的 ~ 转义当作普通字符。读写同一文档时都要求
+// RFC 6901 的转义形式，避免错误的路径意外命中名字中含有 ~ 的成员。
+fn check_pointer(pointer: &str) -> Check<()> {
+    if (!pointer.is_empty() && !pointer.starts_with('/'))
+        || pointer
+            .split('~')
+            .skip(1)
+            .any(|part| !part.starts_with(['0', '1']))
+    {
+        return Err(format!("无效的 JSON Pointer {pointer}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_property(document: &str, pointer: &str) -> Check<serde_json::Value> {
+    check_pointer(pointer)?;
+    let mut copy = decode_document::<serde_json::Value>(document.as_bytes())?;
+    copy.pointer_mut(pointer)
+        .map(serde_json::Value::take)
+        .ok_or_else(|| format!("无此位置 {pointer}"))
+}
+
 /// 只修改工作中持有的文档副本。组合后的深度也必须允许下一步读取。
 pub(crate) fn replace_property(
     document: &str,
     pointer: &str,
     value: &str,
 ) -> Check<serde_json::Value> {
+    check_pointer(pointer)?;
     let mut copy = decode_document::<serde_json::Value>(document.as_bytes())?;
     let slot = copy
         .pointer_mut(pointer)
@@ -107,4 +130,30 @@ fn replacing_a_document_part_preserves_escapes_types_and_the_depth_limit() {
     let nested = |n| format!("{}null{}", "[".repeat(n), "]".repeat(n));
     assert!(replace_property("[null]", "/0", &nested(MAX_DEPTH - 1)).is_ok());
     assert!(replace_property("[null]", "/0", &nested(MAX_DEPTH)).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn document_reads_and_writes_require_an_unambiguous_json_pointer() {
+    let text = r#"{"~2":2,"~":1,"a/b":12,"a~1b":17,"~0":31,"":7}"#;
+    for path in ["~", "/~2", "/~", "/~~0", "/~z", "/~💬"] {
+        assert!(read_property(text, path).is_err(), "{path}");
+        assert!(replace_property(text, path, "42").is_err(), "{path}");
+    }
+    for (path, want) in [
+        ("/~02", 2),
+        ("/~0", 1),
+        ("/a~1b", 12),
+        ("/a~01b", 17),
+        ("/~00", 31),
+        ("/", 7),
+    ] {
+        assert_eq!(read_property(text, path).unwrap(), want);
+        let next = replace_property(text, path, "42").unwrap();
+        assert_eq!(read_property(&next.to_string(), path).unwrap(), 42);
+    }
+    assert_eq!(
+        read_property("[1,2]", "").unwrap(),
+        serde_json::json!([1, 2])
+    );
 }

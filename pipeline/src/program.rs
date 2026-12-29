@@ -216,12 +216,7 @@ pub fn bind_with_queries(
                 report(crate::release::replace_property(document, pointer, value))
             }
             ("read_property", [Text(document), Text(pointer)]) => {
-                let value = decode::<Json>(document).and_then(|j| {
-                    j.pointer(pointer)
-                        .cloned()
-                        .ok_or_else(|| format!("无此位置 {pointer}"))
-                });
-                match value {
+                match crate::release::read_property(document, pointer) {
                     Ok(Json::String(s)) => Text(s),
                     other => report(other),
                 }
