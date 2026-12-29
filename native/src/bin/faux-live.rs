@@ -4,7 +4,7 @@ use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Pu
 use faux_pipeline::{
     evolution::{Error, Migration, Replay, ReplayLayouts},
     program::LiveProgram,
-    release::{Change, Release},
+    release::{Change, ProjectStore, Release, project_diff},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命�
   build 应用目录 本体.fx… [--mods 扩展.fx…]
   import 应用目录 版本.json
   inspect 应用目录 [模块::定义]
+  project 应用目录 [新草稿目录]
   archive 应用目录 版本.json
   report 应用目录
   run 应用目录 [操作.jsonl]
@@ -44,6 +45,8 @@ enum Action {
     },
     CheckEdits {
         version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: Option<String>,
         edits: Value,
         #[serde(default)]
         name: String,
@@ -60,6 +63,21 @@ enum Action {
         id: u64,
     },
     Report,
+    Project,
+    Checkout {
+        dir: PathBuf,
+    },
+    PrepareArchive {
+        path: PathBuf,
+        version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: Option<String>,
+        generation: u64,
+        #[serde(default)]
+        migration: Migration,
+        #[serde(default)]
+        background: bool,
+    },
     Prepare {
         change: Value,
         #[serde(default)]
@@ -191,6 +209,13 @@ struct Live {
     cache: PathBuf,
 }
 
+fn with_revision(release: &Release, mut data: Value) -> Value {
+    if let Some(revision) = release.project_revision() {
+        data["projectRevision"] = json!(revision);
+    }
+    data
+}
+
 impl Live {
     fn execute(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
         let result = self.apply(action);
@@ -204,6 +229,41 @@ impl Live {
         result
     }
 
+    fn prepared(&mut self, plan: Plan, impact: Value) -> (&'static str, Value) {
+        let result = json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
+        self.plan = HeldPlan::Ready(plan);
+        ("Prepared", result)
+    }
+
+    fn prepare(
+        &mut self,
+        next: Release,
+        migration: Migration,
+        background: bool,
+    ) -> Result<(&'static str, Value), Error> {
+        let instance = &self.instance;
+        let release = instance.current_release();
+        let mut impact = release.impact(&next);
+        if release.project_revision().is_some() && next.project_revision().is_some() {
+            impact["projectDiff"] = project_diff(release, &next).map_err(Error::Conflict)?;
+        }
+        if background {
+            let job = if release.project_revision().is_some() {
+                instance.prepare_project_async(release, &next, migration)?
+            } else {
+                instance.prepare_async(next, migration)?
+            };
+            self.pending = Some((job, impact.clone()));
+            return Ok(("Preparing", impact));
+        }
+        let plan = if release.project_revision().is_some() {
+            instance.prepare_project(release, &next, migration)?
+        } else {
+            instance.prepare(next, migration)?
+        };
+        Ok(self.prepared(plan, impact))
+    }
+
     fn apply(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
         let instance = &mut self.instance;
         let release = instance.current_release();
@@ -213,11 +273,23 @@ impl Live {
                 None => ("Suspended", Value::Null),
             },
             Action::Inspect { id } => ("Inspected", instance.inspect(&id).map_err(Error::Failed)?),
-            Action::CheckEdits { version, edits, name } => {
-                if version != release.version() {
+            Action::CheckEdits {
+                version,
+                project_revision,
+                edits,
+                name,
+            } => {
+                if version != release.version()
+                    || project_revision.as_deref() != release.project_revision()
+                {
                     return Err(Error::Stale);
                 }
-                ("Checked", release.preview_report(&edits, &name).unwrap_or_else(|data| data))
+                (
+                    "Checked",
+                    release
+                        .preview_report(&edits, &name)
+                        .unwrap_or_else(|data| data),
+                )
             }
             Action::Observe { field, limit } => (
                 "Observed",
@@ -238,6 +310,33 @@ impl Live {
                 ("Released", Value::Null)
             }
             Action::Report => ("Report", json!(instance.executable().report())),
+            Action::Project => ("Project", release.project_info().map_err(Error::Failed)?),
+            Action::Checkout { dir } => {
+                let info = release.project_info().map_err(Error::Failed)?;
+                ProjectStore::checkout_release(release, &dir).map_err(Error::Failed)?;
+                ("CheckedOut", info)
+            }
+            Action::PrepareArchive {
+                path,
+                version,
+                project_revision,
+                generation,
+                migration,
+                background,
+            } => {
+                self.pending = None;
+                self.plan = HeldPlan::Empty;
+                if generation != instance.generation()
+                    || version != release.version()
+                    || project_revision.as_deref() != release.project_revision()
+                {
+                    return Err(Error::Stale);
+                }
+                let contents = fs::read_to_string(&path)
+                    .map_err(|e| Error::Failed(format!("{}：{e}", path.display())))?;
+                let next = Release::decode(&contents).map_err(Error::Conflict)?;
+                return self.prepare(next, migration, background);
+            }
             Action::Prepare {
                 change,
                 migration,
@@ -253,16 +352,7 @@ impl Live {
                     release.derive(&bound)
                 }
                 .map_err(Error::Conflict)?;
-                let impact = release.impact(&next);
-                if background {
-                    self.pending = Some((instance.prepare_async(next, migration)?, impact.clone()));
-                    return Ok(("Preparing", impact));
-                }
-                let plan = instance.prepare(next, migration)?;
-                let result =
-                    json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
-                self.plan = HeldPlan::Ready(plan);
-                ("Prepared", result)
+                return self.prepare(next, migration, background);
             }
             Action::Ready => {
                 let (worker, _) = self.pending.as_ref().ok_or(Error::Invalid)?;
@@ -271,10 +361,7 @@ impl Live {
             Action::Finish => {
                 let (worker, impact) = self.pending.take().ok_or(Error::Invalid)?;
                 let plan = worker.finish()?;
-                let result =
-                    json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
-                self.plan = HeldPlan::Ready(plan);
-                ("Prepared", result)
+                self.prepared(plan, impact)
             }
             Action::Preview => ("Previewed", instance.json_preview(self.plan.get()?)?),
             Action::Trial { name, replay } => {
@@ -352,8 +439,10 @@ impl Live {
                     // 有旧工作提交时立即推进下一步。只剩宿主持有的引用时避免忙等。
                     let current = old.state_revision();
                     if current == last {
-                        std::thread::sleep(end.saturating_duration_since(Instant::now())
-                            .min(Duration::from_millis(1)));
+                        std::thread::sleep(
+                            end.saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(1)),
+                        );
                     }
                     last = current;
                     Ok(())
@@ -404,8 +493,12 @@ impl Live {
             if line.trim().is_empty() {
                 continue;
             }
-            let before = self.instance.current_release().version().to_owned();
+            let release = self.instance.current_release();
             let generation = self.instance.generation();
+            let start = with_revision(
+                release,
+                json!({"version":release.version(),"generation":generation}),
+            );
             let mut branch = None;
             let mut sample = None;
             let mut missing = None;
@@ -455,6 +548,9 @@ impl Live {
                         "version":report.version,"generation":accepted,"executionId":report.execution_id,
                         "profile":report.profile,"input":input,
                     });
+                    if let Some(revision) = &report.project_revision {
+                        data["projectRevision"] = json!(revision);
+                    }
                     if let Some(b) = sampled {
                         data["trial"] = json!({"name":branch, "remaining":b.replay.remaining()});
                     }
@@ -487,16 +583,23 @@ impl Live {
             }
             if let Some(name) = branch {
                 reply["trial"] = match self.trials.get_mut(&name) {
-                    Some(Branch { trial, replay }) => json!({
-                        "name":name, "version":trial.current_release().version(),
-                        "generation":trial.generation(), "remaining":replay.remaining(),
-                        "output":trial.take_output(),
-                    }),
+                    Some(Branch { trial, replay }) => {
+                        let output = trial.take_output();
+                        with_revision(
+                            trial.current_release(),
+                            json!({
+                                "name":name, "version":trial.current_release().version(),
+                                "generation":trial.generation(), "remaining":replay.remaining(),
+                                "output":output,
+                            }),
+                        )
+                    }
                     None => json!({"name":name,"closed":true}),
                 };
             }
             reply["line"] = json!(index + 1);
-            reply["start"] = json!({"version":before,"generation":generation});
+            reply["start"] = start;
+            reply = with_revision(self.instance.current_release(), reply);
             reply["version"] = json!(self.instance.current_release().version());
             reply["generation"] = json!(self.instance.generation());
             reply["output"] = json!(self.instance.take_output());
@@ -588,22 +691,36 @@ fn run(args: &[String]) -> Result<(), String> {
             app.export(dir)?;
             show(json!(app.report()))?;
         }
-        ("inspect", [] | [_]) => show(
-            Publication::read(dir)?
-                .release
-                .inspect(rest.first().map_or("", String::as_str))?,
-        )?,
+        ("inspect", [] | [_]) => {
+            let release = Publication::read(dir)?.release;
+            let info = release.inspect(rest.first().map_or("", String::as_str))?;
+            show(info)?;
+        }
+        ("project", [] | [_]) => {
+            let release = Publication::read(dir)?.release;
+            let info = release.project_info()?;
+            if let [draft] = rest {
+                ProjectStore::checkout_release(&release, Path::new(draft))?;
+            }
+            show(info)?;
+        }
         ("archive", [path]) => {
             let source = Publication::read(dir)?;
             source.archive(Path::new(path))?;
-            show(json!({"version":source.release.version(),"path":path}))?;
+            show(with_revision(
+                &source.release,
+                json!({"version":source.release.version(),"path":path}),
+            ))?;
         }
         ("report", []) => show(json!(load()?.report()))?,
         ("republish", [new]) => {
             let source = Publication::read(dir)?;
-            let version = source.release.version().to_owned();
+            let result = with_revision(
+                &source.release,
+                json!({"version":source.release.version(),"dir":new}),
+            );
             source.republish(Path::new(new), &cache, profile)?;
-            show(json!({"version":version,"dir":new}))?;
+            show(result)?;
         }
         ("run", [] | [_]) | ("resume", [_] | [_, _]) => {
             let (instance, rest) = if command == "resume" {
