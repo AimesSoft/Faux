@@ -552,7 +552,39 @@ impl Image {
                 Err(reason) => rejected.push((name.clone(), reason)),
             }
         }
+        self.recheck_guard_locals(program, &mut rejected);
         rejected
+    }
+
+    /// 旧目录中排在 inout 之前的 ref 可能在数组分离前取到地址。
+    /// 仅当这样的借用实际跨实现时，改用同镜像中保留逻辑位置的原生入口。
+    pub(crate) fn recheck_guard_locals(&mut self, program: &Program, rejected: &mut Vec<(String, String)>) {
+        let Some(shared) = &mut self.shared else { return };
+        shared.enabled.retain(|name, index| {
+            let Some(lowering) = self.hosted.get(*index) else {
+                rejected.push((name.clone(), "缺少已选区域的入口".into()));
+                return false;
+            };
+            if lowering.stable_guard_locals || !lowering.layouts.values().any(|ty| matches!(ty, Layout::Array(_))) {
+                return true;
+            }
+            for (callee, _) in &lowering.guards {
+                if !shared.patched.contains(callee) { continue; }
+                let Some(region) = program.regions.get(callee) else {
+                    rejected.push((name.clone(), format!("旧守卫的被调者 {callee} 不存在")));
+                    return false;
+                };
+                let mut read = false;
+                for (_, ty) in &region.header.signature.params {
+                    if read && matches!(ty, Ty::Inout(_)) {
+                        rejected.push((name.clone(), format!("旧守卫 {callee} 不能稳定转发局部数组中的别名")));
+                        return false;
+                    }
+                    read |= matches!(ty, Ty::ReadOnly(_));
+                }
+            }
+            true
+        });
     }
 
     pub fn sealed_region_source(&self) -> Option<(&'static str, &'static str)> {

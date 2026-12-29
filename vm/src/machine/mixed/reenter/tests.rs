@@ -195,3 +195,82 @@ fn malformed_reentry_windows_fail_before_dispatch_and_leave_the_next_call_intact
         frame.rollback();
     }
 }
+
+#[test]
+fn local_projections_share_one_cell_in_either_order_and_fail_without_leaks() {
+    use faux_runtime::Step::{Case, Field};
+    use MixedCodeArg::{Local, LocalAlias};
+    let code = compile_text(
+        r#"{"session":"alias","entry":"main","layouts":{"i32":"I32","bool":"Bool","Row":{"Record":{"v":"i32","flag":"bool"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":100,"fuel":100}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["v",0]
+main:1 - Return "v"
+region first {"signature":{"params":[["x",{"Inout":"Row"}],["y",{"ReadOnly":"i32"}]],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+first:0 ! Field ["p","x","v"]
+first:1 - Int ["v",42]
+first:2 ! Write ["p","v"]
+first:3 ! Read ["v","y"]
+first:4 - Return "v"
+region last {"signature":{"params":[["y",{"ReadOnly":"i32"}],["x",{"Inout":"Row"}]],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+last:0 ! Field ["p","x","v"]
+last:1 - Int ["v",42]
+last:2 ! Write ["p","v"]
+last:3 ! Read ["v","y"]
+last:4 - Return "v"
+"#,
+    )
+    .unwrap();
+    let mut session = code.mixed_session();
+    let first = session.link_code("first").unwrap();
+    let last = session.link_code("last").unwrap();
+    let mut meter = FrameMeter { budget: 100, fuel: 100 };
+    let frame = session.begin(6, vec![], &mut meter).unwrap();
+    let mut ctx = MixedRegionContext {
+        driver: &mut frame.session.driver,
+        metered: false,
+        owner: None,
+    };
+    let local = || Local(json!({"v":1,"flag":true}));
+    let alias = |root, path| LocalAlias { root, path };
+    let v = ctx.driver.world.field_id("v");
+    let flag = ctx.driver.world.field_id("flag");
+    // 错误和重试都在同一段，不能靠整段回滚清掉临时格。
+    for (root, target) in [(0, &first), (1, &last)] {
+        let args = |other| {
+            let mut pair = [local(), other];
+            pair.swap(0, root);
+            pair.into_iter()
+        };
+        for (case, bad) in [
+            ("self", alias(1 - root, vec![Field(v)])),
+            ("outside", alias(2, vec![Field(v)])),
+            ("whole record", alias(root, vec![])),
+            ("wrong type", alias(root, vec![Field(flag)])),
+            ("unknown field", alias(root, vec![Field(u32::MAX)])),
+            ("scalar child", alias(root, vec![Field(v), Field(v)])),
+            ("wrong step", alias(root, vec![Case(v)])),
+            ("invalid local", Local(json!(true))),
+        ] {
+            let mut output = [99];
+            crate::count::start();
+            let call = ctx.interpret(target, false, args(bad), &mut output);
+            let stats = crate::count::take();
+            let Err(fault) = call else { panic!("accepted {case}, root {root}") };
+            assert_eq!(fault.kind, Fault::HostError, "{case}");
+            assert_eq!(fault.frame, 6);
+            assert_eq!(fault.site, target.site);
+            assert_eq!(output, [99]);
+            assert_eq!((stats.ops, stats.native_to_vm), (0, 0));
+            assert_eq!(ctx.driver.world.local_count(), 0, "{case}, root {root}");
+
+            crate::count::start();
+            let back = ctx.interpret(target, false, args(alias(root, vec![Field(v)])), &mut output).unwrap();
+            let stats = crate::count::take();
+            assert_eq!(stats.native_to_vm, u64::from(crate::count::ENABLED));
+            assert_eq!(output, [42]);
+            assert_eq!(back.locals, [json!({"v":42,"flag":true})]);
+            assert_eq!(ctx.driver.world.local_count(), 0);
+        }
+    }
+    frame.rollback();
+}

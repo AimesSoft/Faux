@@ -1292,6 +1292,79 @@ fn exec_status(fault: Fault) -> u32 {
     }
 }
 
+// 守卫只借固定宽度、无数组句柄的局部片段。写时复制已经结束，所有
+// 字地址只在这次同步转发期间有效。重叠的片段要恢复成同一格的不同
+// 投影，否则只读参数既看不到写入，返回时还可能把旧值覆盖回去。
+struct LocalArgument<'a> {
+    index: usize,
+    layout: &'a str,
+    words: *mut u64,
+    width: usize,
+    writable: bool,
+}
+
+impl LocalArgument<'_> {
+    fn projection(&self, child: &Self, codec: &Codec<'_, &rt::RuntimeIds>, mut value: &Value) -> Option<Vec<rt::Step>> {
+        let bytes = child.words.addr().checked_sub(self.words.addr())?;
+        let mut offset = bytes / size_of::<u64>();
+        if offset.checked_add(child.width)? > self.width || child.width == 0 { return None; }
+        let mut layout = self.layout;
+        let mut path = Vec::new();
+        while layout != child.layout || offset != 0 {
+            match &codec.layouts[layout] {
+                Layout::Record(fields) => {
+                    let (key, field) = fields.iter().find(|(_, ty)| {
+                        let width = codec.words(ty);
+                        if offset < width { return true; }
+                        offset -= width;
+                        false
+                    })?;
+                    path.push(rt::Step::Field(codec.field(key)));
+                    layout = field;
+                    value = value.get(key)?;
+                }
+                Layout::Sum(arms) => {
+                    let (key, payload) = value.as_object()?.iter().next()?;
+                    offset = offset.checked_sub(1)?;
+                    path.push(rt::Step::Case(codec.variant(key)));
+                    layout = arms.get(key)?;
+                    value = payload;
+                }
+                _ => return None,
+            }
+        }
+        Some(path)
+    }
+}
+
+fn share_locals(
+    locals: &mut Vec<LocalArgument<'_>>, args: &mut [faux_vm::MixedCodeArg<'_>], codec: &Codec<'_, &rt::RuntimeIds>,
+) {
+    use faux_vm::MixedCodeArg as Arg;
+    if locals.len() < 2 || locals.iter().all(|arg| arg.writable) { return; }
+    // 两层单字段记录和标量可能占用完全相同的字。选投影路径最长
+    // 的祖先；同一位置重复出现时，只保留参数序号最小的那一份。
+    for i in 0..locals.len() {
+        let arg = &locals[i];
+        let mut root = i;
+        let mut path = vec![];
+        for (j, parent) in locals.iter().enumerate() {
+            let Arg::Local(value) = &args[parent.index] else { continue };
+            if let Some(steps) = parent.projection(arg, codec, value)
+                && (steps.len() > path.len() || steps.len() == path.len() && j < root)
+            {
+                root = j;
+                path = steps;
+            }
+        }
+        if root != i {
+            args[arg.index] = Arg::LocalAlias { root: locals[root].index, path };
+            locals[root].writable |= arg.writable;
+        }
+    }
+    locals.retain(|arg| matches!(args[arg.index], Arg::Local(_)));
+}
+
 impl Structure for SharedStructure<'_, '_, '_, '_> {
     fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, places: Vec<PlaceArgument>, result: *mut u64,
         texts: &mut TextPool<'_>) -> Result<(), Failure>
@@ -1314,30 +1387,33 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
                 context.interpret_words(&target.code, metered, words, result)?
             }
             InterpretedParams::General(list) => {
-                let args: Vec<_> = list.iter().enumerate().map(|(index, (layout, width, place))| {
+                let mut args: Vec<_> = list.iter().enumerate().map(|(index, param)| {
+                    let layout = &param.layout;
                     let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
-                    if *place {
+                    if param.place {
                         from += super::hosted::guards::PLACE_WORDS;
                         return match places.next().unwrap() {
                             PlaceArgument::World(place) => Arg::Place(place),
                             PlaceArgument::Local(words) => {
                                 let width = self.codec.words(layout);
-                                locals.push((layout, words, width));
+                                locals.push(LocalArgument { index, layout, words, width, writable: param.writable });
                                 Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
                             }
                         };
                     }
-                    let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
-                    from += width;
+                    let words = unsafe { std::slice::from_raw_parts(params.add(from), param.width) };
+                    from += param.width;
                     if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
                 }).collect();
+                share_locals(&mut locals, &mut args, self.codec);
                 context.interpret(&target.code, metered, args.into_iter(), result)?
             }
         };
         if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
         }
-        for ((layout, words, width), value) in locals.into_iter().zip(back.locals) {
+        for (LocalArgument { layout, words, width, writable, .. }, value) in locals.into_iter().zip(back.locals) {
+            if !writable { continue; }
             let words = unsafe { std::slice::from_raw_parts_mut(words, width) };
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), words, texts);
         }

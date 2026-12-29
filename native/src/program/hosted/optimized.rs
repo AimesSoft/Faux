@@ -266,6 +266,7 @@ impl<'a> OptimizedEmitter<'a> {
                 guard_sites: vec![],
                 callee_facts: vec![],
                 guards: vec![],
+                stable_guard_locals: false,
                 buffers: vec![],
                 inputs: None,
                 inlined: BTreeSet::new(),

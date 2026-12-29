@@ -163,6 +163,9 @@ pub(super) struct Lowering {
     /// 展开时留了检查的被调者和它们的 `Callee` 前提：被模组改过时改由解释器执行，展开的那份不用。
     #[serde(default)]
     pub guards: Vec<(String, String)>,
+    /// 进入守卫调用前先完成所有可写局部的写时复制，再解析只读位置。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stable_guard_locals: bool,
     /// 帧内动态数组缓冲的元素字宽。
     pub buffers: Vec<usize>,
     /// 本入口读取的事件布局；非空时宿主每次调用前按它平铺本帧事件。
@@ -293,7 +296,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], accesses: vec![], array_ops: vec![], spans: vec![], installs: vec![],
-                formats: vec![], events: vec![], externs: vec![], calls: vec![], call_sites: vec![], guard_sites: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
+                formats: vec![], events: vec![], externs: vec![], calls: vec![], call_sites: vec![], guard_sites: vec![], callee_facts: vec![], guards: vec![], stable_guard_locals: guarded, buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), frames: vec![], tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -807,7 +810,7 @@ impl<'a> Emitter<'a> {
                         return Err(format!("递归调用 {callee} 不走区域内直接调用"));
                     }
                     self.charge(body, &step.site, 1, 0);
-                    let index = self.image.call_slot(self.program, callee, Some((&step.site, self.stack.last().unwrap().1)))?;
+                    let index = self.image.call_slot(self.program, callee, Some((&phase(2), self.stack.last().unwrap().1)))?;
                     let input = self.fresh("call_args");
                     let mut total = 0;
                     let mut fill = String::new();
@@ -871,17 +874,17 @@ impl<'a> Emitter<'a> {
                         let params = &callee_region.header.signature.params;
                         let lent = self.interpret(&mut patched, params, &bindings, index, &val(&slots, dst)?, nested).is_ok();
                         if lent {
-                            if faux_vm::count::ENABLED { self.image.guard_sites.push((step.site.clone(), self.stack.last().unwrap().1)); }
+                            if faux_vm::count::ENABLED { self.image.guard_sites.push((phase(2), self.stack.last().unwrap().1)); }
                             writeln!(body, "if (__builtin_expect(entry->guards[{index}] != 0, 0)) {{\n{patched}}} else {{").unwrap();
                         } else {
                             // 实参借不出去的调用不留检查：被调者没被改过就是这个版本的前提。
                             self.image.guards.truncate(known);
                             self.image.inlined.insert(callee.clone());
                         }
-                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&step.site))?;
+                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&phase(2)))?;
                         if lent { writeln!(body, "}}").unwrap(); }
                     } else {
-                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&step.site))?;
+                        self.function(body, callee, bindings, &val(&slots, dst)?, Some(&phase(2)))?;
                     }
                 }
                 Int(dst, _) if self.image.tabled => {

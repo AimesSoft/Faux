@@ -290,6 +290,7 @@ impl AotModule {
             ));
         }
 
+        manifest.image.recheck_guard_locals(&manifest.program, &mut Vec::new());
         manifest.code.finish_deserialize(manifest.base_ids);
         let library = unsafe { Library::open(&canonical_lib) }?;
         let artifact = AotArtifact {

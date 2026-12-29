@@ -101,6 +101,9 @@ pub enum MixedCodeArg<'a> {
     Place(Place),
     /// 调用者的局部值：给被调者一份局部格，返回后从 [`MixedReturn::locals`] 取回。
     Local(Value),
+    /// 与另一局部实参共享同一格，可指向它的记录字段或变体负载。
+    /// `root` 是 Local 实参的序号，允许排在该投影之后。只回交一次整格。
+    LocalAlias { root: usize, path: Vec<faux_runtime::Step> },
 }
 
 /// 一次调用交回的值。
@@ -176,8 +179,19 @@ impl MixedRegionContext<'_, '_> {
 }
 
 impl Driver<'_> {
-    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, mut args: impl Iterator<Item = MixedCodeArg<'a>>,
+    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, args: impl Iterator<Item = MixedCodeArg<'a>>,
         result: &mut [u64]) -> Result<MixedReturn, Failure>
+    {
+        // 借入的局部属于调用者，不能和被调者返回时清理的激活共用编号。
+        // 实参、投影或执行失败时也立即收回这一组局部。
+        let mut borrowed = None;
+        let outcome = self.run_borrowed(code, owner, prefix, args, result, &mut borrowed);
+        if let Some(activation) = borrowed { self.world.leave(activation); }
+        outcome
+    }
+
+    fn run_borrowed<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, mut args: impl Iterator<Item = MixedCodeArg<'a>>,
+        result: &mut [u64], borrowed: &mut Option<u64>) -> Result<MixedReturn, Failure>
     {
         let (frame, segment) = (self.frame - 1, self.segment);
         let invalid = || Failure { kind: Fault::HostError, frame, segment, site: code.site.clone() };
@@ -197,6 +211,7 @@ impl Driver<'_> {
         let func = &self.code.funcs[target];
         if let Some(words) = prefix { code.transfer.load_prefix(&mut frame, words); }
         let mut locals = Vec::new();
+        let mut aliases = Vec::new();
         let remaining = if prefix.is_some() { &[][..] } else { &code.transfer.params[..] };
         for (reg, carry) in remaining.iter().enumerate() {
             let arg = args.next().ok_or_else(invalid)?;
@@ -217,11 +232,17 @@ impl Driver<'_> {
                 }
                 (MixedCodeArg::Place(place), Carry::Place(_)) => Slot::Location(place),
                 (MixedCodeArg::Local(value), Carry::Place(layout)) => {
-                    if locals.is_empty() { self.serial += 1; }
-                    let activation = self.serial;
+                    let activation = *borrowed.get_or_insert_with(|| {
+                        self.serial += 1;
+                        self.serial
+                    });
                     let place = native_local(self, activation, layout, &value).map_err(|_| invalid())?;
-                    locals.push((activation, place.clone(), layout));
+                    locals.push((reg, place.clone(), layout));
                     Slot::Location(place)
+                }
+                (MixedCodeArg::LocalAlias { root, path }, Carry::Place(layout)) => {
+                    aliases.push((reg, layout, root, path));
+                    continue;
                 }
                 _ => return Err(invalid()),
             };
@@ -229,6 +250,28 @@ impl Driver<'_> {
             frame.regs.set(reg, slot);
         }
         if args.next().is_some() { return Err(invalid()); }
+        // 先建立所有局部根，再沿运行时位置投影。投影和转发给 next 的
+        // 原始窗口必须使用同样的见证，不能在返回时回写一份陈旧的副本。
+        for (reg, layout, root, path) in aliases {
+            let (_, base, root_layout) = locals.iter().find(|(arg, ..)| *arg == root).ok_or_else(invalid)?;
+            let mut place = base.clone();
+            let mut ty = *root_layout;
+            for step in path {
+                let ids = self.world.runtime_ids();
+                ty = match (&self.code.cfg.layouts[ty], &step) {
+                    (Layout::Record(fields), faux_runtime::Step::Field(id)) =>
+                        ids.fields.identity(*id).and_then(|key| fields.get(key)),
+                    (Layout::Sum(arms), faux_runtime::Step::Case(id)) =>
+                        ids.variants.identity(*id).and_then(|key| arms.get(key)),
+                    _ => None,
+                }.ok_or_else(invalid)?;
+                place = self.world.project(&place, step).map_err(|_| invalid())?;
+            }
+            if ty != layout { return Err(invalid()); }
+            let slot = Slot::Location(place);
+            if let Some(window) = &mut frame.window { Rc::make_mut(window)[reg] = slot.clone(); }
+            frame.regs.set(reg, slot);
+        }
         if native.is_none() { crate::count::crossing(false); }
         frame.native = native;
         let mut stack = self.stack_with(frame);
@@ -236,11 +279,9 @@ impl Driver<'_> {
         if stack.frames.capacity() != 0 { self.task_stacks.push(stack.frames); }
         let cfg = &self.code.cfg;
         let mut back = Vec::with_capacity(locals.len());
-        for (activation, place, layout) in &locals {
-            // 局部格由本次调用独占，返回时一定还在。
-            back.push(self.world.take_local(*activation, place, cfg, layout).expect("局部格不见了"));
+        for (_, place, layout) in &locals {
+            back.push(self.world.take_local(borrowed.unwrap(), place, cfg, layout).map_err(|_| invalid())?);
         }
-        if let Some((activation, ..)) = locals.first() { self.world.leave(*activation); }
         let locals = back;
         // 沿用 Slot::value 和 WordLayout::encode 的截断、符号扩展与布尔规范化。
         if let (SegmentExit::Returned(Slot::Cell(bits), func, src), Carry::Word(word)) = (&exit, &code.transfer.result)

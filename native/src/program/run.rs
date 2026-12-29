@@ -1396,7 +1396,14 @@ enum InterpretedParams {
     /// 原生和 VM 签名都确认每个参数恰占一个字，调用时直接借用输入窗口。
     Words(usize),
     /// 参数的布局、字宽，以及是不是位置。
-    General(Vec<(String, usize, bool)>),
+    General(Vec<Parameter>),
+}
+
+struct Parameter {
+    layout: String,
+    width: usize,
+    place: bool,
+    writable: bool,
 }
 
 /// 生成代码借给解释函数的一个位置。
@@ -1426,7 +1433,8 @@ impl Interpreted {
             InterpretedParams::General(signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
-                (layout.to_owned(), if place { 0 } else { widths.words(layout) }, place)
+                Parameter { layout: layout.to_owned(), width: if place { 0 } else { widths.words(layout) },
+                    place, writable: matches!(ty, Ty::Inout(_)) }
             }).collect())
         };
         Self { _data: data, jit, code, params,
@@ -1442,11 +1450,13 @@ impl Interpreted {
         let mut from = 0;
         let mut places = Vec::new();
         let InterpretedParams::General(params) = &self.params else { return Ok(places); };
-        for (_, width, place) in params {
-            if !place { from += width; continue; }
-            let &[local, index, born, install, marks] = unsafe { &*input.add(from).cast::<[u64; PLACE_WORDS]>() };
+        for param in params {
+            if !param.place { from += param.width; continue; }
+            // 局部实参只初始化种类和字地址。后面的三个字仅在世界位置中有值。
+            let [local, index] = unsafe { input.add(from).cast::<[u64; 2]>().read() };
             from += PLACE_WORDS;
             places.push(if local != 0 { PlaceArgument::Local(index as *mut u64) } else {
+                let [born, install, marks] = unsafe { input.add(from - 3).cast::<[u64; 3]>().read() };
                 let (kind, path) = &lowering.paths[index as usize];
                 let root = match *kind {
                     rt::Kind::Component(id) => rt::Root::Component(born, id, install),
