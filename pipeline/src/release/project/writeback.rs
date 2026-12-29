@@ -322,14 +322,24 @@ impl Plan<'_> {
         Ok(text)
     }
 
+    // 状态根的类型实参不在表达式子树里。要用各自文件内的编号取出后再配对。
+    fn state_argument(&mut self, a: &Value, b: &Value) -> Check<bool> {
+        let source = self.old.state_args.get(&read(&a["id"])?);
+        let target = self.new.state_args.get(&read(&b["id"])?);
+        match (source, target) {
+            (None, None) => Ok(true),
+            (Some(x), Some(y)) => self.visit(&tree(x)?, &tree(y)?, Context::Normal),
+            _ => Ok(false),
+        }
+    }
+
     fn fields(&mut self, a: &Value, b: &Value, context: Context) -> Check<bool> {
         let is_expr = a.get("id").is_some() && a.get("kind").is_some() && a.get("label").is_none();
-        if is_expr && (!self.old.state_args.is_empty() || !self.new.state_args.is_empty()) {
-            let source = self.old.state_args.get(&read(&a["id"])?);
-            let target = self.new.state_args.get(&read(&b["id"])?);
-            if !self.visit(&tree(source)?, &tree(target)?, Context::Normal)? {
-                return Ok(false);
-            }
+        if is_expr
+            && (!self.old.state_args.is_empty() || !self.new.state_args.is_empty())
+            && !self.state_argument(a, b)?
+        {
+            return Ok(false);
         }
         let context = if is_expr {
             Context::Nested
