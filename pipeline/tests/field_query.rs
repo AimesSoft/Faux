@@ -419,3 +419,131 @@ fn call(n:i32)->i32 { hooks.actions[0](n) }
     );
     assert_eq!(instance.invoke("ledger::call", &[json!(3)]).unwrap(), 11);
 }
+
+#[test]
+fn disabled_clauses_and_shared_conditions_have_lexical_field_uses_separate_from_active_writers() {
+    let host = "module ledger : sim
+struct Row { count:i32, flag:bool }
+var row:Row=default
+fn total()->i32{2}";
+    let extra = "module extra : sim
+use ledger.*
+patch pair when row.flag on total {map(v){v*2},map(v){v+1}}
+patch staged when false on total { before {row.count+=1} }";
+    let initial = base(host).edit(&json!([{"add":extra}])).unwrap();
+    let info = initial.inspect("ledger::Row.flag").unwrap();
+    assert_eq!(owners(&info["uses"]), ["extra::pair"], "{}", info["uses"]);
+    let site = &info["uses"][0];
+    assert_eq!(site["kind"], "condition");
+    let inactive = initial.inspect("ledger::Row.count").unwrap();
+    assert!(owners(&inactive["uses"]).contains(&"extra::staged".to_owned()));
+    assert!(owners(&inactive["writers"]["possible"]).is_empty());
+    let activate = json!([{"patch":"more::apply","target":site["owner"],"key":site["key"],"op":"replace","value":true}]);
+    let revised = initial.edit(&activate).unwrap();
+    let mut instance = revised.instantiate().unwrap();
+    assert_eq!(instance.invoke("ledger::total", &[]).unwrap(), 6);
+    let with_writer = revised
+        .edit(&json!([{"revise":"extra::staged","condition":true,"body":"{true}"}]))
+        .unwrap();
+    let active = with_writer.inspect("ledger::Row.count").unwrap();
+    assert_eq!(owners(&active["writers"]["possible"]), ["extra::staged"]);
+}
+
+#[test]
+fn field_reads_of_values_and_places_report_distinct_editable_expression_keys() {
+    let text = "module stock : sim
+struct Row { qty:i32 }
+var row:Row=Row{qty:3}
+fn default_row()->Row {Row{qty:4}}
+fn from_store()->i32 {row.qty}
+fn from_value()->i32 {default_row().qty}
+fn from_label()->i32 {#rate default_row().qty}
+fn from_local()->i32 { let copy=default_row(); copy.qty }
+const saved:i32=from_value()
+fn frozen()->i32 {saved}";
+    let initial = base(text);
+    let qty = initial.inspect("stock::Row.qty").unwrap();
+    for (owner, expected) in [
+        ("from_store", 6),
+        ("from_value", 7),
+        ("from_label", 7),
+        ("from_local", 7),
+    ] {
+        let target = format!("stock::{owner}");
+        let sites = qty["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["owner"] == target)
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1, "{qty}");
+        let site = sites[0];
+        let update = json!([{"patch":"bonus::raise","target":site["owner"],"key":site["key"],"op":"add","value":3}]);
+        let edited = initial
+            .edit(&update)
+            .unwrap_or_else(|e| panic!("{owner} {update} {e}"));
+        let revised = Release::decode(&edited.encode().unwrap()).unwrap();
+        let info = revised.inspect("stock::Row.qty").unwrap();
+        assert!(
+            info["uses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["owner"] == target && s["key"] == site["key"])
+        );
+        let mut instance = revised.instantiate().unwrap();
+        assert_eq!(instance.invoke(&target, &[]).unwrap(), expected);
+        assert_eq!(
+            instance.invoke("stock::frozen", &[]).unwrap(),
+            if owner == "from_value" { 7 } else { 4 }
+        );
+    }
+}
+
+#[test]
+fn a_label_cannot_silently_move_a_layer_to_another_field_with_the_same_type() {
+    let host = "module stock : sim
+struct Row { qty:i32, cost:i32 }
+var row:Row=Row{qty:3,cost:10}
+fn fresh()->Row {Row{qty:4,cost:20}}
+fn from_store()->i32 {#rate row.qty}
+fn from_value()->i32 {#rate fresh().qty}";
+    let root = base(host);
+    for (owner, receiver, expected) in [("from_store", "row", 13), ("from_value", "fresh()", 23)] {
+        let target = format!("stock::{owner}");
+        let fee = root
+            .edit(&json!([{"patch":"more::fee","target":target,"key":"rate","op":"add","value":3}]))
+            .unwrap();
+        let mut revise = json!([{"revise":target,"body":format!("{{ #rate {receiver}.cost }}")}]);
+        let conflict = fee
+            .preview_with_conflicts(&revise)
+            .err()
+            .unwrap_or_else(|| panic!("silent rebind {target}"));
+        let options = conflict["selectors"][0]["candidates"].as_array().unwrap();
+        let proposal = options
+            .iter()
+            .find(|c| c["valid"] == true && c["key"] == "rate")
+            .unwrap_or_else(|| panic!("{conflict}"));
+        assert_eq!(proposal["references"], json!(["stock::Row.cost"]));
+        revise[0]["targets"] = proposal["targets"].clone();
+        let moved = fee.edit(&revise).unwrap();
+        assert_eq!(
+            moved.instantiate().unwrap().invoke(&target, &[]).unwrap(),
+            expected
+        );
+        let mut edit = json!([{"revise":target,"body":format!("{{ {receiver}.qty }}")}]);
+        let conflict = moved.preview_with_conflicts(&edit).err().unwrap();
+        let valid = conflict["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["valid"] == true)
+            .unwrap_or_else(|| panic!("{conflict}"));
+        edit[0]["targets"] = valid["targets"].clone();
+        let back = moved.edit(&edit).unwrap();
+        assert_eq!(
+            back.instantiate().unwrap().invoke(&target, &[]).unwrap(),
+            if owner == "from_store" { 6 } else { 7 }
+        );
+    }
+}

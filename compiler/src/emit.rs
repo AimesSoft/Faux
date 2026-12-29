@@ -42,6 +42,7 @@ struct Context<'a> {
     instance_check: bool,
     calls: CallEncoding,
     whole_calls: HashSet<(usize, ast::NodeId)>,
+    value_sites: HashSet<(usize, ast::NodeId)>,
     // 字面量也有可选择的子节点。存在节点级子句时保留求值树，不能先折叠成一个值。
     node_targets: HashSet<SymId>,
     keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), (String, Option<Id>)>>,
@@ -944,7 +945,11 @@ impl Tree<'_> {
             Unary { .. } | Force(_) | Try(_) | Labeled { .. } => self.unary_expr(expr, place)?,
             _ => self.value_node(expr, place)?,
         };
-        let index = if !place && self.nodes[index].access != Access::Value {
+        // 读取临时记录的字段会生成内部 Bind。为选中的值保留单独的整式，
+        // 不把补丁误作选中了引入局部变量的语句。
+        let index = if matches!(&self.nodes[index].op, Op::Bind { .. }) && self.ctx.value_sites.contains(&(self.file, expr.id)) {
+            self.val(Op::Block, self.nodes[index].ty.clone(), pos, &[index])
+        } else if !place && self.nodes[index].access != Access::Value {
             self.nodes[index].key = format!("e{}", expr.id.0);
             let load = self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index]);
             self.nodes[load].key = format!("e{}$read", expr.id.0);
@@ -2390,6 +2395,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         instance_check,
         calls,
         whole_calls,
+        value_sites: checked.bindings.iter().filter_map(|b| Some((res.symbols[b.target.0].file, b.node?))).collect(),
         node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
         program,
         res,

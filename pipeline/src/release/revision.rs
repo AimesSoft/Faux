@@ -286,7 +286,7 @@ fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
         let edge = node.edges.first()?;
         return nodes.into_iter().find(|child| child.key == edge.child);
     }
-    Some(node)
+    Some(fields::read_field(node, &nodes).unwrap_or(node))
 }
 
 // CallFn 的操作码没有目标。重绑时只核对取得函数值的计算，不能根据签名
@@ -551,6 +551,8 @@ impl Release {
                             left == right && lkey == rkey
                         }
                         (None, None) => a.op == b.op
+                            && (!matches!(a.op, Op::Field { .. }) ||
+                                fields::projected(a, &self.nodes(&old.decl)) == fields::projected(b, &next.nodes(&now.decl)))
                             && (a.op != Op::CallFn || same_callee(self, next, &old.decl, a, b)),
                         _ => false,
                     };

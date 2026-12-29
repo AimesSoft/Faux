@@ -31,7 +31,7 @@ impl<'a> Field<'a> {
     }
 }
 
-fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
+pub(super) fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
     let Op::Field { name } = &node.op else {
         return None;
     };
@@ -41,6 +41,60 @@ fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
         return None;
     };
     Some(format!("{}.{name}", key(id)))
+}
+
+// 从值读取字段时，临时记录的绑定和读取都在同一个表达式里。
+// 普通位置读取则只有 Load 一层。两种形式都按实际字段核对目标。
+pub(super) fn read_field<'a>(node: &'a Node, nodes: &[&'a Node]) -> Option<&'a Node> {
+    let input = |n: &Node, i: usize| {
+        let edge = n.edges.get(i)?;
+        nodes.iter().copied().find(|child| child.key == edge.child)
+    };
+    if !node.named && !node.key.starts_with('e') {
+        return None;
+    }
+    let root = if node.op == Op::Block && node.edges.len() == 1 {
+        let child = input(node, 0)?;
+        if !matches!(child.op, Op::Bind { .. }) || !internal(child) {
+            return None;
+        }
+        child
+    } else {
+        node
+    };
+    let (read, temporary) = match &root.op {
+        Op::Bind { slot } => (input(root, 1)?, Some(slot)),
+        Op::Load => (root, None),
+        _ => return None,
+    };
+    if read.op != Op::Load || read.edges.first()?.r#use != faux::core::Use::Forward {
+        return None;
+    }
+    let field = input(read, 0)?;
+    if let Some(slot) = temporary
+        && (!internal(read) || !matches!(&input(field, 0)?.op, Op::LocalPos { slot: local } if *local == slot.key))
+    {
+        return None;
+    }
+    matches!(field.op, Op::Field { .. }).then_some(field)
+}
+
+fn internal(node: &Node) -> bool {
+    !node.named && node.key.bytes().all(|b| b.is_ascii_digit())
+}
+
+// 存储、借用和继续投影仍使用原位置。一个读取不再另外报告内部位置。
+fn field_use(node: &Node, nodes: &[&Node]) -> Option<String> {
+    if matches!(node.op, Op::Field { .. }) {
+        if nodes.iter().any(|n| {
+            n.op == Op::Load && n.edges.first().is_some_and(|edge| edge.child == node.key)
+                && (internal(node) || read_field(n, nodes).is_some())
+        }) {
+            return None;
+        }
+        return projected(node, nodes);
+    }
+    projected(read_field(node, nodes)?, nodes)
 }
 
 pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
@@ -73,7 +127,7 @@ pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
                 })
                 .collect()
         }
-        _ => projected(node, nodes).into_iter().collect(),
+        _ => field_use(node, nodes).into_iter().collect(),
     }
 }
 
@@ -332,6 +386,28 @@ impl Release {
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
         let mut uses = self.member_uses(name);
         let member_bodies = fields.values().filter_map(Field::body_owner).collect::<BTreeSet<_>>();
+        // 关闭的通知仍可修改，共享条件只有一处词法使用。写入者只统计执行图。
+        for scope in self.definitions_by_module().flat_map(faux::lineage::scopes) {
+            if member_bodies.contains(scope.id) {
+                continue;
+            }
+            let nodes = scope.nodes().collect::<Vec<_>>();
+            for node in &nodes {
+                if !mentioned(node, &nodes).iter().any(|s| s == name) {
+                    continue;
+                }
+                let condition = self.conditions.get(scope.id)
+                    .is_some_and(|c| c.sites.contains(&node.key));
+                if condition && revision::clause(&scope.id.name).1 != 0 {
+                    continue;
+                }
+                let mut site = json!({"owner":key(scope.id),"key":node.key,"site":node.site});
+                if condition {
+                    site["kind"] = json!("condition");
+                }
+                uses.push(site);
+            }
+        }
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
         for module in self.modules() {
@@ -347,9 +423,6 @@ impl Release {
                 let nodes = scope.nodes().collect::<Vec<_>>();
                 for node in &nodes {
                     let site = || json!({"owner":key(scope.id),"key":node.key,"site":node.site});
-                    if !member_bodies.contains(scope.id) && mentioned(node, &nodes).iter().any(|s| s == name) {
-                        uses.push(site());
-                    }
                     let changes = match &node.op {
                         Op::Install { id } | Op::Remove { id } => owners.contains(id),
                         Op::Destroy => in_components,

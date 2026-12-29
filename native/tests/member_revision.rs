@@ -255,3 +255,61 @@ fn add_at_fallback()->i32 {{
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_weave_a_projected_value_without_wrapping_its_constructor() {
+    let host = r#"module stock : sim
+use std.program.*
+struct Row { qty:i32 = 3 }
+var ticket:i64=0
+fn total()->i32 {fresh().qty}
+fn fresh()->Row {Row{}}
+fn other()->i32 {fresh().qty}
+const saved:i32=total()
+fn sample()->i32 {saved*100+total()}
+fn apply()->i32 {
+    let site=read_property(inspect_definition("stock::Row.qty"),"/uses/0")
+    ticket=request_adoption(patch_integer("more::tip",read_property(site,"/owner"),read_property(site,"/key"),"add",3))
+    sample()
+}
+fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "absent/projection.fx".into(),
+        text: host.into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-field-use-{}", std::process::id()));
+    let app = dir.join("app");
+    let build = |release: Release, name: &str| {
+        Executable::build_program(
+            release,
+            Default::default(),
+            &dir.join(name),
+            Profile::default(),
+        )
+        .unwrap()
+    };
+    build(base, "base").export(&app).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let report = instance.executable().report();
+        assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+        assert_eq!(call(&mut instance, "stock::apply", &[]), 303);
+        assert_eq!(call(&mut instance, "stock::status", &[]), "Adopted");
+        let report = instance.executable().report();
+        assert!(report.aot.contains("stock::fresh"));
+        match profile {
+            Profile::Interpreter => {
+                assert!(!report.bytecode.is_empty() && report.compiled.is_empty())
+            }
+            Profile::Jit => assert!(report.bytecode.is_empty() && !report.compiled.is_empty()),
+        }
+        let mut full = Instance::new(build(instance.current_release().clone(), "full")).unwrap();
+        for (name, expected) in [("stock::sample", 606), ("stock::other", 3)] {
+            assert_eq!(call(&mut instance, name, &[]), expected);
+            assert_eq!(call(&mut full, name, &[]), expected);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

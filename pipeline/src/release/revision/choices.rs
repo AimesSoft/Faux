@@ -12,6 +12,7 @@ fn resembles(op: &Op, expr: &Expr) -> bool {
             matches!(&expr.kind,ExprKind::Call{callee,..} if matches!(&callee.kind,ExprKind::Name(n) if n=="next"))
         }
         Op::MatchOn { .. } => matches!(expr.kind, ExprKind::Match { .. }),
+        Op::Field { .. } => matches!(expr.kind, ExprKind::Field { .. }),
         Op::Binary { .. } => matches!(expr.kind, ExprKind::Binary { .. }),
         Op::Lit { .. } => matches!(
             expr.kind,
@@ -81,6 +82,9 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
             .map_or_else(|| format!("e{}", expr.id.0), |s| s.to_string());
         if whole {
             key.push_str("$expr");
+        } else if matches!(op, Op::Field { .. }) && !labels.contains_key(&expr.id) {
+            // 值的投影直接在表达式上求值，位置投影另有一个读取节点。
+            result.push((format!("{key}$read"), expr.pos));
         }
         result.push((key, expr.pos));
     });
@@ -199,7 +203,9 @@ impl Release {
                             };
                             if let Some(node) = operation(&next, &selected) {
                                 item["node"] = json!(node);
-                                item["references"] = json!(query::references(node).0);
+                                let mut refs = query::references(node).0;
+                                refs.extend(fields::projected(node, &next.nodes(&selected.decl)));
+                                item["references"] = json!(refs);
                             }
                         }
                         Err(reason) => {
