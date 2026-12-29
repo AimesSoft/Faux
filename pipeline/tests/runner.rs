@@ -154,6 +154,73 @@ fn inputs_follow_the_declared_module_and_round_trip_through_the_runner() {
 }
 
 #[test]
+fn snapshots_keep_distinct_modules_when_one_stops_sending_events() {
+    use faux::run::Session;
+    use faux_pipeline::Script;
+    use serde_json::{Value, json};
+
+    let mut files = vec![support::runner()];
+    for (name, n) in [("shop.stock", 7), ("ledger", 11)] {
+        files.push(SourceFile {
+            path: format!("{name}.fx"),
+            is_mod: false,
+            text: format!("module {name} : sim
+                use std.game.*
+                phase tick
+                var count: i32 = 0
+                struct Reading {{ value: i32 }}
+                impl Event for Reading {{}}
+                struct Label {{ value: i32 }}
+                impl Component for Label {{}}
+                registry Prices: Reading
+                define Prices.item = Reading {{ value: {n} }}
+                system dispatch in tick {{
+                    if count == 0 {{ let _ = spawn(Label {{ value: {n} }}) }}
+                    if count < 10 {{ emit(Reading {{ value: {n} }}) }}
+                    count += {n}
+                }}"),
+        });
+    }
+    files.push(SourceFile {
+        path: "panel.fx".into(),
+        is_mod: false,
+        text: "module panel : sim
+            use std.game.*
+            phase paint
+            var width: i32 = 15
+            struct id { code: i32 }
+            impl Component for id {}
+            system show in paint { let _ = spawn(id { code: width }) }".into(),
+    });
+    let mut source = Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    let mut loaded = Release::compile(&files).unwrap().load_program(Default::default()).unwrap();
+    let script: Script = serde_json::from_value(json!({"frames":2})).unwrap();
+    let mut snapshots = vec![];
+    loaded.run(&script, |snapshot| snapshots.push(snapshot)).unwrap();
+    for (index, actual) in snapshots.into_iter().enumerate() {
+        assert!(source.step(vec![]));
+        let expected: Value = serde_json::from_str(&source.snapshot()).unwrap();
+        assert_eq!(expected["resources"]["width"], 15);
+        assert_eq!(expected["resources"]["shop.stock.count"], 7 * (index + 1));
+        assert_eq!(expected["resources"]["ledger.count"], 11 * (index + 1));
+        assert_eq!(expected["registries"]["shop.stock.Prices"]["item"]["value"], 7);
+        assert_eq!(expected["registries"]["ledger.Prices"]["item"]["value"], 11);
+        assert_eq!(source.entity_count("Label"), 0);
+        assert_eq!(source.entity_count("shop.stock.Label"), 1);
+        assert_eq!(source.entity_count("ledger::Label"), 1);
+        let entities = expected["entities"].as_array().unwrap();
+        assert!(entities.iter().all(|entity| entity["id"].is_number()));
+        assert!(entities.iter().any(|entity| entity["shop.stock.Label"]["value"] == 7));
+        assert!(entities.iter().any(|entity| entity["ledger.Label"]["value"] == 11));
+        assert!(entities.iter().any(|entity| entity["panel.id"]["code"] == 15));
+        let events = expected["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2 - index);
+        assert!(events.iter().any(|event| event["type"] == "shop.stock.Reading"));
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn nested_input_variants_use_declared_tags_and_validate_the_payload() {
     use faux_pipeline::Script;
     use serde_json::json;

@@ -175,6 +175,7 @@ pub struct Loaded {
     views: Vec<String>,
     linked: Linked,
     tables: stage::Tables,
+    qualified_snapshot: std::sync::OnceLock<std::collections::HashSet<String>>,
     backend: Option<(SessionPlan, BackendFacts)>,
 }
 pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
@@ -314,6 +315,7 @@ pub fn load_program(
         views,
         linked,
         tables,
+        qualified_snapshot: Default::default(),
         backend: None,
     })
 }
@@ -380,14 +382,18 @@ impl Loaded {
         lower::transform(&self.linked, &self.tables, &decl.api.result, value, Some(self.program.config.keys()))
     }
 
-    /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
-    pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
+    fn visible_registries(&self) -> impl Iterator<Item = (&String, &stage::Rows)> {
         self.tables.iter().filter(|(id, _)| {
             let decl = &self.linked.decls[*id];
             let faux::core::Ty::Named { id: entry } = &decl.api.result else { return true };
             let Some(record) = self.linked.decls.get(&key(entry)) else { return true };
             !faux::library::scheduled_registry(decl, record)
-        }).map(|(id, rows)| {
+        })
+    }
+
+    /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
+    pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
+        self.visible_registries().map(|(id, rows)| {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {
                 let value = lower::transform(
@@ -395,7 +401,7 @@ impl Loaded {
                 )?;
                 Ok((name.clone(), self.dump_value(id, &value)?))
             }).collect::<Check<serde_json::Map<_, _>>>()?;
-            Ok((decl.id.name.clone(), Value::Object(object)))
+            Ok((self.snapshot_key(id)?, Value::Object(object)))
         }).collect()
     }
 

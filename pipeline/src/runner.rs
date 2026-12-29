@@ -49,6 +49,29 @@ pub(super) fn schedule(linked: &Linked, stages: Vec<String>) -> Check<(Vec<Strin
 }
 
 impl Loaded {
+    pub(super) fn snapshot_key(&self, id: &str) -> Check<String> {
+        use faux::run::snapshot_conflicts;
+        let decl = self.linked.decls.get(id).ok_or("快照缺少声明")?;
+        let qualified = self.qualified_snapshot.get_or_init(|| {
+            let declarations = &self.linked.decls;
+            let mut ids = snapshot_conflicts(declarations.iter()
+                .filter(|(_, d)| d.kind == Kind::Resource && d.generics.is_empty())
+                .map(|(key, d)| (key, d.id.name.as_str())));
+            ids.extend(snapshot_conflicts(self.visible_registries()
+                .map(|(key, _)| (key, declarations[key].id.name.as_str()))));
+            ids.extend(snapshot_conflicts(declarations.iter()
+                .filter(|(_, d)| matches!(d.kind, Kind::Record | Kind::UniqueRecord | Kind::Component | Kind::Variant))
+                .map(|(key, d)| (key, d.id.name.as_str()))));
+            ids.extend(declarations.iter().filter(|(_, d)| d.kind == Kind::Component && d.id.name == "id").map(|(key, _)| key));
+            ids.into_iter().cloned().collect()
+        });
+        Ok(if qualified.contains(id) {
+            format!("{}.{}", decl.id.pkg, decl.id.name)
+        } else {
+            decl.id.name.clone()
+        })
+    }
+
     /// 用已装载程序的类型和登记表恢复源码快照。只读取声明的资源，
     /// 不复制执行后端另存的常量池和临时根。
     pub fn dump_world(
@@ -60,15 +83,15 @@ impl Loaded {
         let mut resources = serde_json::Map::new();
         for (id, decl) in &self.linked.decls {
             if decl.kind == Kind::Resource && decl.generics.is_empty() {
-                resources.insert(decl.id.name.clone(), self.dump_value(id, &read(id)?)?);
+                resources.insert(self.snapshot_key(id)?, self.dump_value(id, &read(id)?)?);
             }
         }
         let events = events
             .iter()
             .map(|event| {
-                let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
+                let name = self.snapshot_key(&event.layout)?;
                 let data = self.dump_value(&event.layout, &event.value)?;
-                Ok(json!({"type":decl.id.name,"data":data}))
+                Ok(json!({"type":name,"data":data}))
             })
             .collect::<Check<Vec<_>>>()?;
         let entities = entities
@@ -76,8 +99,7 @@ impl Loaded {
             .map(|(id, components)| {
                 let mut fields = serde_json::Map::from_iter([("id".into(), json!(id))]);
                 for (component, value) in components {
-                    let decl = self.linked.decls.get(&component).ok_or("组件缺声明")?;
-                    fields.insert(decl.id.name.clone(), self.dump_value(&component, &value)?);
+                    fields.insert(self.snapshot_key(&component)?, self.dump_value(&component, &value)?);
                 }
                 Ok(Value::Object(fields))
             })
@@ -94,6 +116,15 @@ impl Loaded {
             .collect()
     }
 
+    /// 返回原始声明的链接名。外壳可自行决定怎样处理未知类型。
+    pub fn input_layout(&self, name: &str) -> Check<Option<&str>> {
+        let candidates = self.linked.decls.iter().filter_map(|(id, decl)| {
+            matches!(decl.kind, Kind::Record | Kind::UniqueRecord | Kind::Component | Kind::Variant)
+                .then_some((decl.id.pkg.as_str(), decl.id.name.as_str(), id.as_str()))
+        });
+        faux::run::resolve_input(name, candidates)
+    }
+
     pub(super) fn frame_inputs(&self, items: &[Value]) -> Check<Vec<Event>> {
         let mut events = vec![];
         for item in items {
@@ -102,19 +133,12 @@ impl Loaded {
             else {
                 continue;
             };
-            let candidates = self.linked.decls.iter().filter_map(|(id, decl)| {
-                matches!(
-                    decl.kind,
-                    Kind::Record | Kind::UniqueRecord | Kind::Component | Kind::Variant
-                )
-                .then_some((decl.id.pkg.as_str(), decl.id.name.as_str(), id))
-            });
             // 与旧脚本一样跳过不存在的类型和非法值。多个候选不能交给装载次序决定。
-            if let Some(layout) = faux::run::resolve_input(name, candidates)?
+            if let Some(layout) = self.input_layout(name)?
                 && let Some(value) = input_value(&self.program.config.layouts, layout, data)
             {
                 events.push(Event {
-                    layout: layout.clone(),
+                    layout: layout.to_owned(),
                     value,
                 });
             }

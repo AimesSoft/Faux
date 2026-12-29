@@ -29,6 +29,8 @@ cargo build --release --manifest-path pipeline/Cargo.toml
 python3 pipeline/compare.py
 ```
 
+标准运行器的输入类型可用 `shop.stock.Reading`、`shop.stock::Reading` 或唯一短名 `Reading`。同名类型必须指定模块。JSON 快照中，资源、登记表及记录或枚举在各自组内重名时使用点分全名。组件名为 `id` 时也加模块名，实体自身的 `id` 仍是编号。名称由装载时的声明决定，不随本次实际出现的事件或实体改变。磁盘存档沿用全名，旧存档中的唯一短名仍可读取。见[双模块差分](tests/runner.rs)和[存档测试](../compiler/tests/save.rs)。
+
 ## 可再次编辑的发布物
 
 从仓库根目录执行。下面的 `reference` 命令每次创建一个新参考实例。
