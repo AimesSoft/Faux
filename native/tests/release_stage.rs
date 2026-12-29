@@ -76,3 +76,63 @@ fn build(edits:Text)->Text { build_change(edits) }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn owned_inputs_are_consumed_at_the_same_stage_after_reload_and_revision() {
+    let direct = "module jobs : sim
+fn apply(n:own i32)->i32 { n+1 }
+fn run(n:i32)->i32 { let x=n; apply(move x) }
+const frozen:i32=run(1)
+fn total()->i32 { 100*frozen+run(1) }";
+    let indirect = direct.replace("apply(move x)", "let f:fn(own i32)->i32=apply; f(move x)");
+    let replace = "module fee : sim
+patch adjust on jobs.apply { around(input) { let n=input+1; next(move n)+next(move 7)+input } }";
+    let swap = "module jobs : sim
+fn pair(n:i32,v:own i32)->i32 { n+10*v }
+fn run(n:i32)->i32 { let v=n+2; #charge pair(n,move v) }";
+    let transfer = "module fee : sim
+patch adjust on jobs.run at #charge { around(n,v) { next(v,move n) } }";
+    let root = std::env::temp_dir().join(format!("faux-owned-{}", std::process::id()));
+    for (source, edit, entry, args, before, after) in [
+        (direct, replace, "jobs::total", vec![], 202, 1212),
+        (&indirect, replace, "jobs::total", vec![], 202, 1212),
+        (swap, transfer, "jobs::run", vec![json!(1)], 31, 13),
+    ] {
+        let base = Release::compile(&[SourceFile {
+            path: "jobs.fx".into(),
+            text: source.into(),
+            is_mod: false,
+        }])
+        .unwrap();
+        let changed = base.edit(&json!([{"add":edit}])).unwrap();
+        let build = |release| {
+            Executable::build_program(
+                release,
+                Default::default(),
+                &root.join("cache"),
+                Profile::default(),
+            )
+            .unwrap()
+        };
+        let app = root.join("app");
+        build(base).export(&app).unwrap();
+        std::fs::remove_dir_all(root.join("cache")).unwrap();
+        let mut expected = Instance::new(build(changed.clone())).unwrap();
+        assert_eq!(expected.invoke(entry, &args).unwrap(), after);
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let mut live = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+            assert_eq!(live.invoke(entry, &args).unwrap(), before);
+            let plan = live.prepare(changed.clone(), Default::default()).unwrap();
+            live.adopt(plan).unwrap();
+            let report = live.executable().report();
+            match profile {
+                Profile::Interpreter => {
+                    assert!(report.compiled.is_empty() && !report.bytecode.is_empty())
+                }
+                Profile::Jit => assert!(report.bytecode.is_empty() && !report.compiled.is_empty()),
+            }
+            assert_eq!(live.invoke(entry, &args).unwrap(), after);
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
