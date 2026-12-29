@@ -129,6 +129,38 @@ fn declaration_order_cycles_are_rejected() {
 }
 
 #[test]
+fn unique_values_stay_with_their_owner_without_a_shell() {
+    let api = "extern unique struct Permit
+               extern fn acquire(n:i32)->Permit
+               extern fn use_once(permit:own Permit)";
+    let transfer = "fn run() { with p=acquire(7) { use_once(move p) } }";
+    build(&sources(&format!("{api}\n{transfer}"), &[])).unwrap();
+    for (body, reason) in [
+        ("fn leak()->Permit { acquire(7) }", "不能由有函数体的函数返回"),
+        ("fn copy() { with p=acquire(7) { let duplicate=p } }", "不能复制"),
+        ("fn pack() { let permits=[acquire(7)] }", "`unique struct`"),
+    ] {
+        let errors = reject(&format!("{api}\n{body}"), &[]);
+        assert!(errors.contains(reason), "{errors}");
+    }
+}
+
+#[test]
+fn load_and_calls_commit_output_without_a_frame() {
+    let mut session = load(r#"
+stage seed
+generate init in seed { print("load") }
+fn value() -> i32 { print("call"); 9 }
+fn fail() { print("discard"); todo }
+"#, &[]);
+    assert_eq!(session.output, ["load"]);
+    assert_eq!(call(&mut session, "t.value"), "9");
+    assert!(session.call("t.fail", vec![]).is_err());
+    assert_eq!(session.output, ["load", "call"]);
+    assert_eq!(session.frame(), 0);
+}
+
+#[test]
 fn tuple_context_does_not_promote_existing_values() {
     let mut session = load(r#"
 fn read(pair: (i32?, i32)) -> i32 { let (value, _) = pair; value! }
