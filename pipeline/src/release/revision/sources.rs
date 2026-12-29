@@ -143,27 +143,51 @@ impl Release {
     }
 
     pub(crate) fn source_identities(&self) -> Check<Vec<String>> {
-        self.sources_with_pending(&BTreeMap::new())
-    }
-
-    pub(super) fn sources_with_pending(
-        &self,
-        pending: &BTreeMap<Id, String>,
-    ) -> Check<Vec<String>> {
-        let groups = self.groups_with_pending(pending)?;
+        let groups = self.introduction_groups()?;
         self.modules()
             .iter()
             .map(|m| groups[&m.pkg].identity(&m.pkg))
             .collect()
     }
 
+    // 旧发布物未记录追加子句的依赖，不能在读档或无关修订时改变原有来源。
+    // 只在本次引入时确认这种绑定，并把整个互引组写入程序版本。
+    pub(super) fn bind_addition_users(
+        &self,
+        pending: &BTreeMap<Id, String>,
+        introduced: &BTreeSet<String>,
+    ) -> Check<(Vec<String>, Introductions)> {
+        let groups = self.groups_with_pending(pending, introduced)?;
+        let mut sources = vec![];
+        let mut saved = Introductions::new();
+        for (i, module) in self.modules().iter().enumerate() {
+            let group = &groups[&module.pkg];
+            sources.push(group.identity(&module.pkg)?);
+            if introduced.contains(&module.pkg) && group.0.iter().any(|m| !m.additions.is_empty()) {
+                saved.insert(
+                    module.pkg.clone(),
+                    Introduction {
+                        file: self.syntax()[i].1.clone(),
+                        dependencies: dependencies(self, module),
+                        group: Some(group.clone()),
+                        closures: vec![],
+                        selectors: BTreeMap::new(),
+                        additions: vec![],
+                    },
+                );
+            }
+        }
+        Ok((sources, saved))
+    }
+
     pub(super) fn introduction_groups(&self) -> Check<BTreeMap<String, Group>> {
-        self.groups_with_pending(&BTreeMap::new())
+        self.groups_with_pending(&BTreeMap::new(), &BTreeSet::new())
     }
 
     fn groups_with_pending(
         &self,
         pending: &BTreeMap<Id, String>,
+        introduced: &BTreeSet<String>,
     ) -> Check<BTreeMap<String, Group>> {
         let mut known = BTreeMap::<String, Group>::new();
         let mut imports = BTreeMap::new();
@@ -239,29 +263,33 @@ impl Release {
                     };
                     bindings.insert(name.clone(), binding);
                 }
-                let artifact = self.complete(&self.modules()[*j]);
-                let additions = artifact
-                    .patches
-                    .iter()
-                    .map(|p| &p.target.decl)
-                    .chain(
-                        artifact
-                            .patch_groups
-                            .iter()
-                            .flat_map(|g| g.order.iter().map(|o| &o.target)),
-                    )
-                    .filter_map(|mut id| {
-                        // 匿名函数的外层声明仍然来自那次追加。
-                        while let Some(parent) = id.derivation() {
-                            id = &parent.owner;
-                        }
-                        let batch = pending.get(id).or_else(|| {
-                            let intro = self.archive.introductions.get(&id.pkg)?;
-                            Some(&intro.addition(&id.name)?.batch)
-                        })?;
-                        Some((key(id), batch.clone()))
-                    })
-                    .collect();
+                let additions = if introduced.contains(&module) {
+                    let artifact = self.complete(&self.modules()[*j]);
+                    artifact
+                        .patches
+                        .iter()
+                        .map(|p| &p.target.decl)
+                        .chain(
+                            artifact
+                                .patch_groups
+                                .iter()
+                                .flat_map(|g| g.order.iter().map(|o| &o.target)),
+                        )
+                        .filter_map(|mut id| {
+                            // 匿名函数的外层声明仍然来自那次追加。
+                            while let Some(parent) = id.derivation() {
+                                id = &parent.owner;
+                            }
+                            let batch = pending.get(id).or_else(|| {
+                                let intro = self.archive.introductions.get(&id.pkg)?;
+                                Some(&intro.addition(&id.name)?.batch)
+                            })?;
+                            Some((key(id), batch.clone()))
+                        })
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
                 group.0.push(Member {
                     module,
                     source,

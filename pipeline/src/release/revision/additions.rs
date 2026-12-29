@@ -74,6 +74,7 @@ impl Release {
     pub(in crate::release) fn record_additions(
         &mut self,
         appending: &BTreeSet<String>,
+        introduced: &BTreeSet<String>,
     ) -> Check<()> {
         if appending.is_empty()
             && self
@@ -114,7 +115,7 @@ impl Release {
                 }
             }
         }
-        let changes = self.sources_with_pending(&pending)?;
+        let (changes, new_groups) = self.bind_addition_users(&pending, introduced)?;
         let fields = self.fields();
         let names = fields::member_names(&fields);
         let binding = |pkg: &str, patch: &ast::Patch| -> Check<(String, String, &Anchor)> {
@@ -164,7 +165,7 @@ impl Release {
                 }
             }
         }
-        if appending.is_empty() {
+        if appending.is_empty() && new_groups.is_empty() {
             return Ok(());
         }
         let mut records = vec![];
@@ -182,6 +183,7 @@ impl Release {
             ));
         }
         let archive = Arc::make_mut(&mut self.archive);
+        archive.introductions.extend(new_groups);
         for (pkg, entry) in records {
             archive
                 .introductions

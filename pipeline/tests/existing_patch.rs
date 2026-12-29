@@ -700,3 +700,71 @@ fn inactive_advice_still_binds_the_selected_addition() {
     };
     assert_ne!(fork(4), fork(8));
 }
+
+#[test]
+fn consumers_without_an_explicit_group_keep_their_published_origin() {
+    let first = standalone().edit(&raise()).unwrap();
+    let current = first
+        .edit(&json!([{"patch":"tax::outer","target":"fee::raise","op":"scale","value":2}]))
+        .unwrap();
+    // 3c71427 只保存原模块的引入记录。以下版本与来源取自用该版在本机生成的独立归档。
+    let mut stored: Value =
+        serde_json::from_str(&current.without_project().encode().unwrap()).unwrap();
+    let explicit = stored["introductions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tax")
+        .unwrap();
+    assert_eq!(
+        explicit["group"][0]["additions"]["fee::raise"],
+        stored["introductions"]["fee"]["additions"][0]["batch"]
+    );
+    let old = Release::decode(&stored.to_string()).unwrap();
+    assert_eq!(
+        old.version(),
+        "9548fb96249a7122b072d5e37e51238d48c220d494c41652b193c0baee8a1d95"
+    );
+    assert_eq!(
+        old.inspect("tax::*").unwrap()["origin"],
+        "16df2754ac9768b36ec986481a08daa7937b4b935f9a0afa6cfe86136c588047"
+    );
+    assert_eq!(
+        origin(&old, "tax::outer")["change"],
+        "e2885f2d728e4db5973a2a098d98e26f93b5899b6030b354e04ab36edf170d2f"
+    );
+    assert_ne!(old.version(), current.version());
+    assert_ne!(origin(&old, "tax::outer"), origin(&current, "tax::outer"));
+    let added = reopen(
+        &old.edit(&json!([{"patch":"fee::extra","target":"tax::outer","op":"add","value":1}]))
+            .unwrap(),
+    );
+    assert_eq!(amount(&added), 13);
+    assert_eq!(origin(&added, "tax::outer"), origin(&old, "tax::outer"));
+}
+
+#[test]
+fn an_initial_mutual_group_keeps_its_append_binding_as_a_whole() {
+    let root = standalone().without_project();
+    let fork = |n| {
+        let first = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
+            .unwrap();
+        let linked = reopen(&first.edit(&json!([
+            {"add":"module scale : sim\nfn cost()->i32 { tax.one()+1 }","path":"scale.fx"},
+            {"add":"module tax : sim\nfn one()->i32 { 1 }\npatch outer on fee.raise { map(v){v*scale.cost()} }","path":"tax.fx"}
+        ])).unwrap());
+        let revised = reopen(
+            &linked
+                .edit(&json!([{"revise":"tax::one","body":"{ 2 }"}]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&linked), (2 + n) * 2);
+        assert_eq!(amount(&revised), (2 + n) * 3);
+        assert_eq!(
+            origin(&linked, "scale::cost"),
+            origin(&revised, "scale::cost")
+        );
+        origin(&linked, "scale::cost")
+    };
+    assert_ne!(fork(4), fork(8));
+}

@@ -216,7 +216,7 @@ impl Release {
     }
 
     fn checked(files: Vec<Syntax>, hosts: usize, introductions: Introductions) -> Check<Self> {
-        Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new())
+        Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new(), &BTreeSet::new())
     }
 
     fn checked_with_additions(
@@ -224,6 +224,7 @@ impl Release {
         hosts: usize,
         introductions: Introductions,
         appending: &BTreeSet<String>,
+        introduced: &BTreeSet<String>,
     ) -> Check<Self> {
         if files.iter().any(|(_, f)| {
             f.implicit || f.module.is_empty() || f.uses.iter().any(|u| u.path.is_empty())
@@ -274,7 +275,7 @@ impl Release {
             version: String::new(),
             origins: Arc::default(),
         };
-        release.record_additions(appending)?;
+        release.record_additions(appending, introduced)?;
         release.version = Arc::make_mut(&mut release.archive).version()?;
         revision::validate(&release)?;
         release.origins = Arc::new(release.definition_origins()?);
@@ -552,6 +553,7 @@ impl Release {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
         let (mut added, patches, appending) = added.split(self, &removed)?;
+        let introduced = added.iter().map(|(_, file)| file.module.join(".")).collect::<BTreeSet<_>>();
         if let Some(snapshot) = &self.archive.project {
             for (path, _) in &mut added {
                 *path = format!("{}{}", snapshot.prefix(), path);
@@ -593,7 +595,7 @@ impl Release {
         let generated = self.relocate_generated(
             &mut files, &removed, &moved, &targets, &mut anchors, &appending,
         )?;
-        let result = Self::checked_with_additions(files, host_count, introductions, &appending)?;
+        let result = Self::checked_with_additions(files, host_count, introductions, &appending, &introduced)?;
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
