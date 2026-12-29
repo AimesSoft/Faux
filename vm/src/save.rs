@@ -173,11 +173,15 @@ pub enum EncodedValue {
         fields: Vec<(String, EncodedValue)>,
     },
     Variant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         enum_name: String,
         variant: String,
         args: Vec<EncodedValue>,
     },
     Function {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         target: serde_json::Value,
         types: Vec<(String, serde_json::Value)>,
         captures: Vec<EncodedValue>,
@@ -218,13 +222,13 @@ impl PartialEq for EncodedValue {
                 na == nb && fa == fb
             }
             (
-                Self::Variant { enum_name: ea, variant: va, args: aa },
-                Self::Variant { enum_name: eb, variant: vb, args: ab },
-            ) => ea == eb && va == vb && aa == ab,
+                Self::Variant { origin: oa, enum_name: ea, variant: va, args: aa },
+                Self::Variant { origin: ob, enum_name: eb, variant: vb, args: ab },
+            ) => oa == ob && ea == eb && va == vb && aa == ab,
             (
-                Self::Function { target: ta, types: tya, captures: ca },
-                Self::Function { target: tb, types: tyb, captures: cb },
-            ) => ta == tb && tya == tyb && ca == cb,
+                Self::Function { origin: oa, target: ta, types: tya, captures: ca },
+                Self::Function { origin: ob, target: tb, types: tyb, captures: cb },
+            ) => oa == ob && ta == tb && tya == tyb && ca == cb,
             _ => false,
         }
     }
@@ -595,6 +599,7 @@ pub fn encode_rt_value(
                     .get(idx)
                     .ok_or_else(|| format!("枚举 `{layout_name}` 不存在变体索引 {idx}"))?;
                 return Ok(EncodedValue::Variant {
+                    origin: None,
                     enum_name: to_dot_name(layout_name),
                     variant: variant.clone(),
                     args: vec![],
@@ -677,6 +682,7 @@ pub fn encode_rt_value(
             };
 
             Ok(EncodedValue::Variant {
+                origin: cfg.closure_targets.as_ref().filter(|_| layout_name.starts_with("$fn:")).map(|t| t.origin.clone()),
                 enum_name: to_dot_name(layout_name),
                 variant: variant.to_owned(),
                 args,
@@ -912,7 +918,7 @@ pub fn decode_rt_value(
                 && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
                 let (enum_name, variant) = match encoded {
-                    EncodedValue::Variant { enum_name, variant, args } => {
+                    EncodedValue::Variant { enum_name, variant, args, .. } => {
                         if !args.is_empty() {
                             return Err(format!(
                                 "无参枚举 `{}.{variant}` 不接受载荷参数",
@@ -961,6 +967,11 @@ pub fn decode_rt_value(
                     to_dot_name(layout_name)
                 ));
             };
+            if layout_name.starts_with("$captures:")
+                && (name != &to_dot_name(layout_name) || saved_fields.len() != fields.len())
+            {
+                return Err(format!("闭包环境 `{layout_name}` 的捕获记录不符"));
+            }
             if !names_compatible(layout_name, name) {
                 return Err(format!(
                     "`{layout_name}` 期望记录 `{}`，实际为 `{name}`",
@@ -1006,6 +1017,46 @@ pub fn decode_rt_value(
             Ok(rt::Value::Record(out))
         }
         Layout::Sum(cases) => {
+            if layout_name.starts_with("$fn:")
+                && let EncodedValue::Function { origin, target, types, captures } = encoded
+            {
+                let table = cfg.closure_targets.as_ref().ok_or("执行形没有函数值存档身份")?;
+                if origin.as_ref() != Some(&table.origin) {
+                    return Err("函数值缺少来源或程序版本不匹配".into());
+                }
+                // 只在当前具体签名的分支表中按完整目标与具名实参匹配。
+                let mut matching = cases.iter().filter(|(name, _)| {
+                    table.targets.get(*name).is_some_and(|(id, args)| id == target && args == types)
+                });
+                let (variant, payload_ty) = matching.next().ok_or("没有匹配的函数值目标和签名")?;
+                if matching.next().is_some() { return Err("函数值目标不唯一".into()); }
+                let tag = runtime_ids.variants.resolve(variant)
+                    .ok_or_else(|| format!("运行时缺少函数值 `{variant}` 编号"))?;
+                let (fields, indirect) = match cfg.layouts.get(payload_ty) {
+                    Some(Layout::Record(fields)) if payload_ty.strip_prefix("$captures:") == Some(variant) =>
+                        (fields, false),
+                    _ if payload_ty.strip_prefix("$environment:") == Some(variant) => {
+                        let fields = faux_exec::abi::closure_environment(&cfg.layouts, payload_ty)
+                            .ok_or("函数值间接捕获布局不符")?;
+                        (fields, true)
+                    }
+                    _ => return Err(format!("函数值 `{variant}` 的捕获布局不符")),
+                };
+                if fields.len() != captures.len() {
+                    return Err(format!("函数值 `{variant}` 的捕获数量不符"));
+                }
+                let mut values = BTreeMap::new();
+                for (index, capture) in captures.iter().enumerate() {
+                    let field = format!("capture{index}");
+                    let ty = fields.get(&field).ok_or_else(|| format!("缺少捕获布局 `{field}`"))?;
+                    let id = runtime_ids.fields.resolve(&field)
+                        .ok_or_else(|| format!("缺少捕获编号 `{field}`"))?;
+                    values.insert(id, decode_rt_value(cfg, runtime_ids, ty, capture, meta, warnings, max_tag)?);
+                }
+                let record = rt::Value::Record(values);
+                let payload = if indirect { rt::Value::Array(vec![record]) } else { record };
+                return Ok(rt::Value::Case(tag, Box::new(payload)));
+            }
             if is_optional_layout(layout_name, cases) {
                 let EncodedValue::Optional(inner) = encoded else {
                     return Err(format!("`{layout_name}` 期望可选值"));
@@ -1046,12 +1097,21 @@ pub fn decode_rt_value(
                 };
             }
 
-            let EncodedValue::Variant { enum_name, variant, args } = encoded else {
+            let EncodedValue::Variant { origin, enum_name, variant, args } = encoded else {
                 return Err(format!(
                     "`{layout_name}` 期望枚举 `{}`",
                     to_dot_name(layout_name)
                 ));
             };
+            if layout_name.starts_with("$fn:") {
+                if layout_name != enum_name {
+                    return Err(format!("函数值 `{variant}` 的签名不符"));
+                }
+                // 无来源的 Variant 只用于本端旧 v1；新版必须核对完整制品。
+                if origin.is_some() && origin.as_ref() != cfg.closure_targets.as_ref().map(|t| &t.origin) {
+                    return Err(format!("函数值 `{variant}` 的程序版本不匹配"));
+                }
+            }
             if !names_compatible(layout_name, enum_name) {
                 return Err(format!(
                     "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",

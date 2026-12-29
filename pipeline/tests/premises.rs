@@ -49,6 +49,7 @@ fn config() -> Config {
         session: "facts".into(),
         entry: "main".into(),
         layouts,
+        closure_targets: None,
         order: Names::new(),
         transient: Default::default(),
         resources: Names::new(),

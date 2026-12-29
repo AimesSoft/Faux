@@ -237,7 +237,22 @@ pub fn load_program(
         &options.extern_layouts,
     )?;
     let mut fallback_uses = BTreeMap::new();
-    let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
+    let mut program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
+    // 存档元数据不参与执行形会话摘要。账本翻译或定制外部布局时，源码端
+    // 没有同一份装载信息，闭包仅能在相同执行形内恢复。
+    if !linked.closures.is_empty() {
+        let origin = if options.extern_layouts.is_empty() && artifacts.iter().all(|a| a.base == artifacts[0].base) {
+            faux::save::closure_origin(&artifacts, &linked.mods)
+        } else {
+            format!("execution:{}", program.config.session)
+        };
+        let targets = linked.closures.iter().map(|(name, (id, types))| {
+            let params = &linked.decls[&key(id)].generics;
+            let args = params.iter().zip(types).map(|(param, ty)| (param.name().to_owned(), json!(ty))).collect();
+            (name.clone(), (json!(id), args))
+        }).collect();
+        program.config.closure_targets = Some(faux_exec::ir::SavedClosureTargets { origin, targets });
+    }
     let (systems, views) = runner::schedule(&linked, stages)?;
     let mut changes = linked.changes.clone();
     let roots = faux::core::patch_roots(&linked.patches)?;

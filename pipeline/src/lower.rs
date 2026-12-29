@@ -11,17 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type FallbackUse = (String, String, String, String);
 
-fn erase_escaping(ty: &mut c::Ty) {
-    match ty {
-        c::Ty::Fn(function) => {
-            function.escaping = true;
-            function.params.iter_mut().for_each(|param| erase_escaping(&mut param.ty));
-            erase_escaping(&mut function.result);
-        }
-        c::Ty::App { head, arg } => { erase_escaping(head); erase_escaping(arg); }
-        _ => (),
-    }
-}
 pub fn layout(ty: &c::Ty) -> Check<String> {
     if let Some((kind, key, item)) = map_parts(ty) {
         // 整数键是省略写法，名字里不写。
@@ -59,12 +48,7 @@ pub fn layout(ty: &c::Ty) -> Check<String> {
         };
     }
     match ty {
-        c::Ty::Fn(_) => {
-            // 能不能活过这次调用只在编译时查，运行时是同一种值。
-            let mut ty = ty.clone();
-            erase_escaping(&mut ty);
-            Ok(format!("$fn:{}", serde_json::to_string(&ty).unwrap()))
-        }
+        c::Ty::Fn(_) => Ok(faux::save::closure_layout(ty.clone())),
         c::Ty::Prim { name }
             if matches!(
                 name.as_str(),
@@ -355,6 +339,7 @@ pub fn config(
         session: "N4.1".into(),
         entry: "$idle".into(),
         layouts,
+        closure_targets: None,
         order,
         resources,
         transient,

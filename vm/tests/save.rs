@@ -654,6 +654,7 @@ fn rich_program() -> Program {
             session: "save_test".into(),
             entry: "game::setup".into(),
             layouts,
+            closure_targets: None,
             order: Names::new(),
             transient: Default::default(),
             resources,
@@ -1771,4 +1772,211 @@ fn queue() { request(Request {},7) }
         source.resource("count<i32>"),
         Some(&faux::code::Value::Int(9))
     );
+}
+
+const SAVED_CALLBACKS: &str = r#"module app.chain : sim
+fn inc(x:i32)->i32 { x+1 }
+fn wrap(f:escaping fn(i32)->i32,bias:i32)->escaping fn(i32)->i32 {
+    fn(n:i32){ f(n)+bias }
+}
+fn bump<const N:i32>(bias:i32)->escaping fn(i32)->i32 { fn(n:i32){ n+bias+N } }
+fn apply(f:escaping fn(i32)->i32,n:i32)->i32 { f(n) }
+var stored:[escaping fn(i32)->i32] = []
+var result:i32 = 0
+fn seed() { stored.push(wrap(wrap(inc,2),4)); stored.push(bump::<3>(7)) }
+fn reset() { stored.clear(); result=0 }
+fn use_it() { result=apply(stored[0],apply(stored[1],5)) }
+"#;
+
+#[test]
+fn closure_environments_cross_source_and_execution_layouts() {
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    source.call("app.chain.seed", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let reverse = session.export_save().unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    source.call("app.chain.reset", vec![]).unwrap();
+    assert!(
+        source
+            .import_save(&serde_json::from_value(json!(reverse)).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    session
+        .step::<true>(&["app.chain::use_it".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    source.call("app.chain.use_it", vec![]).unwrap();
+    assert_eq!(session.resources()["app.chain::result"], 22);
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(22)));
+}
+
+fn callback_items(save: &mut Value) -> &mut Value {
+    let resource = save["resources"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["name"] == "app.chain.stored")
+        .unwrap();
+    &mut resource["value"]["Array"]["items"]
+}
+
+#[test]
+fn legacy_closures_remain_readable_only_on_their_original_backend() {
+    fn remove_origin(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.remove("origin");
+                object.values_mut().for_each(remove_origin);
+            }
+            Value::Array(array) => array.iter_mut().for_each(remove_origin),
+            _ => (),
+        }
+    }
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    let mut session = code.simulation();
+    assert!(
+        !json!(source.export_save().unwrap())
+            .to_string()
+            .contains("origin")
+    );
+    assert!(
+        !json!(session.export_save().unwrap())
+            .to_string()
+            .contains("origin")
+    );
+    source.call("app.chain.seed", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut from_source = json!(source.export_save().unwrap());
+    let mut from_vm = json!(session.export_save().unwrap());
+    remove_origin(&mut from_source);
+    remove_origin(&mut from_vm);
+    source.call("app.chain.reset", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert!(
+        source
+            .import_save(&serde_json::from_value(from_vm.clone()).unwrap())
+            .unwrap_err()
+            .contains("来源")
+    );
+    assert!(
+        session
+            .import_save(&serde_json::from_value(from_source.clone()).unwrap())
+            .unwrap_err()
+            .contains("来源")
+    );
+    assert!(
+        source
+            .import_save(&serde_json::from_value(from_source).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    assert!(
+        session
+            .import_save(&serde_json::from_value(from_vm).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    session
+        .step::<true>(&["app.chain::use_it".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    source.call("app.chain.use_it", vec![]).unwrap();
+    assert_eq!(session.resources()["app.chain::result"], 22);
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(22)));
+}
+
+#[test]
+fn closure_origin_specialization_and_environment_are_checked_before_restore() {
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    source.call("app.chain.seed", vec![]).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let from_source = json!(source.export_save().unwrap());
+    let from_vm = json!(session.export_save().unwrap());
+
+    // 目标节点、签名和捕获布局未变，只有其调用的函数体变了。
+    let (mut newer, other) = source_and_vm(&SAVED_CALLBACKS.replace("x+1", "x+2"));
+    let mut second = other.simulation();
+    for saved in [&from_source, &from_vm] {
+        let a = serde_json::from_value(saved.clone()).unwrap();
+        let b = serde_json::from_value(saved.clone()).unwrap();
+        assert!(newer.import_save(&a).unwrap_err().contains("版本"));
+        assert!(second.import_save(&b).unwrap_err().contains("版本"));
+    }
+    source.call("app.chain.reset", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let old_source = source.export_save().unwrap();
+    let old_vm = session.export_save().unwrap();
+    let mut reject = |n: usize, saved: Value| {
+        let a = serde_json::from_value(saved.clone()).unwrap();
+        let b = serde_json::from_value(saved).unwrap();
+        assert!(source.import_save(&a).is_err(), "source accepted {n}");
+        assert!(session.import_save(&b).is_err(), "vm accepted {n}");
+        assert_eq!(old_source, source.export_save().unwrap());
+        assert_eq!(old_vm, session.export_save().unwrap());
+    };
+    for n in 0..8 {
+        let mut saved = from_source.clone();
+        let items = callback_items(&mut saved);
+        let f = &mut items[0][1]["Function"];
+        match n {
+            0 => f["target"]["derived"]["owner"]["pkg"] = json!("chain"),
+            1 => f["captures"][1] = json!({"Bool":true}),
+            2 => f["captures"] = json!([]),
+            3 => f["captures"][0]["Function"]["origin"] = json!("different"),
+            4 => items[1][1]["Function"]["types"][0][0] = json!("M"),
+            5 => items[1][1]["Function"]["types"][0][1]["const"]["v"] = json!(4),
+            6 => items[1][1]["Function"]["types"] = json!([]),
+            _ => {
+                f["captures"][0]["Function"]["captures"][0]["Function"]["captures"] =
+                    json!([{"Int":"2"}])
+            }
+        }
+        reject(n, saved);
+    }
+    for n in 8..16 {
+        let mut saved = from_vm.clone();
+        let items = callback_items(&mut saved);
+        let f = &mut items[0][1]["Variant"];
+        let env = &mut f["args"][0]["Array"]["items"];
+        match n {
+            8 => env[0][1]["Record"]["name"] = json!("other"),
+            9 => env[0][1]["Record"]["fields"][0][0] = json!("capture10"),
+            10 => env[0][1]["Record"]["fields"][1][1] = json!({"Bool":false}),
+            11 => *env = json!([]),
+            12 => *env = json!([env[0], env[0]]),
+            13 => f["variant"] = json!("app.chain::other"),
+            14 => f["enum_name"] = json!("$fn:{}"),
+            _ => items[1][1]["Variant"]["args"][0]["Record"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["extra",{"Int":"2"}])),
+        }
+        reject(n, saved);
+    }
 }

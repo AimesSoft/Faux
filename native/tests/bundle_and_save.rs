@@ -1098,3 +1098,45 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
         }
     }
 }
+
+#[test]
+fn source_and_aot_exchange_nested_closure_environments_on_disk() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "history.fx".into(),
+        text: r#"module history : sim
+fn inc(n:i32)->i32 { n+1 }
+fn apply(f:escaping fn(i32)->i32,n:i32)->i32 { f(n) }
+struct Group { rules:[escaping fn(i32)->i32] }
+fn select(group:Group, bias:i32)->escaping fn(i32)->i32 {
+    fn(n:i32){ apply(group.rules[0],n)+bias }
+}
+var rules:[escaping fn(i32)->i32] = []
+var total:i32 = 1
+fn seed() { rules.push(select(Group { rules:[inc] },4)) }
+fn advance() { total=apply(rules[0],total) }
+"#.into(),
+        is_mod: false,
+    }]);
+    let dir = TempDir::new("aot-closures");
+    let mut source = Tier1Session::new(build(&files).unwrap().code, &[]).unwrap();
+    source.set_save_dir(Some(dir.path().to_path_buf()));
+    source.call("history.seed", vec![]).unwrap();
+    source.save_slot_to_disk("source").unwrap();
+
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let loaded = load_modules(modules, files.len(), &default_script(1, None)).unwrap();
+    let roots = vec!["history::seed".into(), "history::advance".into()];
+    let module = AotModule::compile_program(&loaded.program, &roots, &[], dir.path()).unwrap();
+    let mut native = module.session(None).unwrap();
+    native.set_save_dir(Some(dir.path().to_path_buf()));
+    assert!(native.load_slot_from_disk("source").unwrap().warnings.is_empty());
+    native.root("history::advance", default_meter()).unwrap().unwrap();
+    assert_eq!(native.snapshot().resources["history::total"], 6);
+    native.save_slot_to_disk("native").unwrap();
+
+    let mut fresh = Tier1Session::new(build(&files).unwrap().code, &[]).unwrap();
+    fresh.set_save_dir(Some(dir.path().to_path_buf()));
+    assert!(fresh.load_slot_from_disk("native").unwrap().warnings.is_empty());
+    fresh.call("history.advance", vec![]).unwrap();
+    assert_eq!(fresh.resource("total"), Some(&faux::code::Value::Int(11)));
+}
