@@ -154,3 +154,52 @@ fn tcp_cancellation_removes_only_the_local_ticket_and_the_peer_can_still_finish(
     }
     fs::remove_dir_all(&cache).unwrap();
 }
+
+#[test]
+fn a_program_can_install_its_first_io_dependency_without_the_project() {
+    let cache = std::env::temp_dir().join(format!("faux-install-io-{}", std::process::id()));
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "notebook.fx".into(),
+        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    assert!(base.modules().iter().all(|m| m.pkg != "std.io"));
+    let edit = json!([{"add":include_str!("../../examples/evolving/io.fx")}]);
+    let expected = base.edit(&edit).unwrap();
+    let app = cache.join("app");
+    Executable::build_program(base, Default::default(), &cache.join("build"), Profile::Jit)
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(cache.join("build")).unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(
+            instance
+                .invoke("notebook::compose", &[json!(edit.to_string())])
+                .unwrap(),
+            2
+        );
+        let status = instance.invoke("notebook::outcome", &[]).unwrap();
+        assert_eq!(
+            instance.current_release().version(),
+            expected.version(),
+            "{status}"
+        );
+        let clock = instance.invoke("client::time", &[]).unwrap();
+        assert_eq!(clock, json!({"Ok":1}));
+        assert!(wait(&mut instance, &clock["Ok"])["Ok"].is_array());
+        instance
+            .executable()
+            .export(&cache.join("derived"))
+            .unwrap();
+        let reloaded = Executable::load(&cache.join("derived"), profile).unwrap();
+        assert_eq!(reloaded.release().version(), expected.version());
+        assert_eq!(
+            reloaded.release().inspect("std.io::unix_millis").unwrap()["id"],
+            "std.io::unix_millis"
+        );
+    }
+    fs::remove_dir_all(&cache).unwrap();
+}

@@ -20,6 +20,7 @@ use std::{
 };
 
 mod batch;
+mod dependencies;
 mod fields;
 mod inline;
 mod query;
@@ -221,7 +222,11 @@ impl Release {
         if sources.is_empty() || sources.iter().any(|s| !s.is_mod) {
             return Err("需要新增扩展模块".into());
         }
-        self.compose(BTreeSet::new(), parsed(sources)?, vec![], vec![])
+        let added = sources
+            .iter()
+            .map(|file| json!({"add":file.text,"path":file.path}))
+            .collect();
+        self.edit(&Value::Array(added))
     }
 
     pub fn remove(&self, modules: &[&str]) -> Check<Self> {
@@ -241,10 +246,11 @@ impl Release {
 
     /// 同一次派生返回可保存的变更和只读候选，便于工具继续查询。
     pub fn preview(&self, edits: &Value) -> Check<(Change, Self)> {
-        let next = self.edit(edits)?;
+        let edits = self.pinned_edits(edits)?;
+        let next = self.apply_edits(&edits)?;
         let change = Change {
             base: self.version.clone(),
-            edits: edits.clone(),
+            edits,
         };
         Ok((change, next))
     }
@@ -253,11 +259,15 @@ impl Release {
         if change.base != self.version {
             return Err("变更预期的基础版本不符".into());
         }
-        self.edit(&change.edits)
+        self.apply_edits(&change.edits)
     }
 
     /// 同批编辑先组合，最后一次性解析依赖和检查结果。
     pub fn edit(&self, edits: &Value) -> Check<Self> {
+        self.apply_edits(&self.pinned_edits(edits)?)
+    }
+
+    fn apply_edits(&self, edits: &Value) -> Check<Self> {
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
         let mut added = batch::Packages::default();

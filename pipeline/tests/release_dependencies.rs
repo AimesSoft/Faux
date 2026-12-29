@@ -1,0 +1,78 @@
+use faux::SourceFile;
+use faux_pipeline::release::{Change, Release};
+use serde_json::{Value, json};
+
+fn src(text: &str, extension: bool) -> SourceFile {
+    SourceFile {
+        text: text.into(),
+        is_mod: extension,
+        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+    }
+}
+
+#[test]
+fn newly_imported_standard_libraries_are_pinned_transitively_in_the_change() {
+    let base = Release::compile(&[src("module base : sim\nfn step()->i32 { 1 }", false)]).unwrap();
+    let text = "module dep : sim\nuse std.math.*\nfn local()->fix { unit(1.25) }";
+    let source = src(text, true);
+    let (change, edited) = base
+        .preview(&json!([{"add":text,"path":source.path}]))
+        .unwrap();
+    assert_eq!(edited.version(), base.append(&[source]).unwrap().version());
+    assert_eq!(
+        edited
+            .modules()
+            .iter()
+            .map(|m| m.pkg.as_str())
+            .collect::<Vec<_>>(),
+        ["base", "std.core", "std.bits", "std.math", "dep"]
+    );
+    for edit in change.edits().as_array().unwrap() {
+        assert!(edit["module"].is_object());
+    }
+    let data = serde_json::to_string(&change).unwrap();
+    let decoded: Change = serde_json::from_str(&data).unwrap();
+    let target = base.derive(&decoded).unwrap();
+    assert_eq!(target.version(), edited.version());
+    let mut partial: Value = serde_json::from_str(&data).unwrap();
+    partial["edits"].as_array_mut().unwrap().remove(1);
+    assert!(
+        base.derive(&serde_json::from_value(partial).unwrap())
+            .is_err()
+    );
+    let restored = Release::decode(&target.encode().unwrap()).unwrap();
+    let changed = restored
+        .edit(&json!([{"revise":"std.math::unit","body":"{ 0.0 }"}]))
+        .unwrap();
+    assert_eq!(
+        restored.inspect("std.math::unit").unwrap()["origin"],
+        changed.inspect("std.math::unit").unwrap()["origin"]
+    );
+    assert_ne!(changed.version(), restored.version());
+}
+
+#[test]
+fn explicit_modules_take_precedence_and_a_removed_library_is_not_reintroduced() {
+    let files = [src("module host : sim\nfn x()->i32 { 1 }", false)];
+    let p = Release::compile(&files).unwrap();
+    let library = "module std.math : sim\nfn rate()->i32 { 17 }";
+    let user = "module consumer : sim\nuse std.math.*\nfn read()->i32 { rate() }";
+    let explicit = p.edit(&json!([{"add":user},{"add":library}])).unwrap();
+    assert_eq!(explicit.modules().len(), 3);
+    assert_eq!(
+        explicit
+            .instantiate()
+            .unwrap()
+            .invoke("consumer::read", &[])
+            .unwrap(),
+        17
+    );
+    let first = p.edit(&json!([{"add":library}])).unwrap();
+    let change = first.change(&json!([{"add":user}])).unwrap();
+    assert_eq!(change.edits().as_array().unwrap().len(), 1);
+    assert!(
+        first
+            .edit(&json!([{"remove":"std.math"},{"add":user}]))
+            .is_err()
+    );
+}
