@@ -361,6 +361,11 @@ impl Plan<'_> {
                 // Site::Position 和 Site::Node 中的位置与编号有语义。
                 "pos" | "name_pos" | "id" => (),
                 "linear" if x.is_null() == y.is_null() => (),
+                // 调用的实参名与实参值各有自己的原文，改名不重排求值表达式。
+                "label" if x != y && x.is_string() && y.is_string() && a.get("value").is_some() => {
+                    let id = read::<NodeId>(&a["value"]["id"])?;
+                    self.edit(self.ranges.argument_labels.get(&id), read(y))?;
+                }
                 "site" if x != y => self.selector(y)?,
                 "target" if a.get("advice").is_some() && x != y => {
                     self.edit(
@@ -571,6 +576,15 @@ mod tests {
             revise("rule.fx", source, &old, &next).unwrap(),
             source.replace("4 )", "6 )")
         );
+    }
+
+    #[test]
+    fn nested_argument_labels_do_not_replace_their_values_or_comments() {
+        let source = "module bill : sim\r\nfn cost() { charge(总价 : ((fee(a:\t1))), // 总价\r\n\t币种: unit) }";
+        let revised = source
+            .replace("总价 :", "价格 :")
+            .replace("a:\t1", "amount:\t3");
+        assert_eq!(rewrite(source, &revised), revised);
     }
 
     #[test]

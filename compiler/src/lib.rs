@@ -157,6 +157,9 @@ pub struct SourceRanges {
     pub nodes: BTreeMap<ast::NodeId, Range<usize>>,
     /// 以绑定节点为键，含参数类型和默认值。
     pub params: BTreeMap<ast::NodeId, Range<usize>>,
+    /// 以实参值的节点为键，只含具名实参的名字，不含冒号。
+    #[serde(default)]
+    pub argument_labels: BTreeMap<ast::NodeId, Range<usize>>,
     /// 以声明下标为键，按原文次序记录字段、变体或接口方法。
     pub members: BTreeMap<usize, Vec<Range<usize>>>,
     /// 常量和状态的初值，含 default，不含等号。

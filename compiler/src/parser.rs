@@ -1185,6 +1185,7 @@ impl Parser {
                         let next = NodeId(self.nodes + 1);
                         tracking.ranges.nodes.split_off(&next);
                         tracking.ranges.params.split_off(&next);
+                        tracking.ranges.argument_labels.split_off(&next);
                     }
                 }
             }
@@ -1227,6 +1228,7 @@ impl Parser {
     }
 
     fn arg(&mut self) -> Parse<Arg> {
+        let start = self.at;
         let labeled = matches!(self.tok(), Tok::Ident(_)) && matches!(self.next_tok(), Tok::Sym(":"));
         let label = if labeled {
             let name = self.name()?;
@@ -1235,7 +1237,11 @@ impl Parser {
         } else {
             None
         };
-        Ok(Arg { label, value: self.expr()? })
+        let value = self.expr()?;
+        if labeled && let Some(tracking) = &mut self.tracking {
+            tracking.ranges.argument_labels.insert(value.id, tracking.spans[start].clone());
+        }
+        Ok(Arg { label, value })
     }
 
     fn primary(&mut self) -> Parse<Expr> {

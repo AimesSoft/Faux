@@ -5,6 +5,83 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn editing_only_next_labels_updates_the_argument_window_and_survives_republication() {
+    let files = [
+        SourceFile {
+            path: "quote.fx".into(),
+            is_mod: false,
+            text: "module quote : sim
+var seen:i32=0
+fn mark(x:i32)->i32 { seen=10*seen+x; x }
+fn pair(first:i32,second:i32=2)->i32 { 10*first+second }
+fn read(n:i32)->i32 { seen=0; let v=#item pair(n); 100*v+seen }"
+                .into(),
+        },
+        SourceFile {
+            path: "tax.fx".into(),
+            is_mod: true,
+            text: "module tax : sim
+patch forward on quote.read at #item {
+    around(x,y) { next(first:quote.mark(y), // 先记 y
+        second : (quote.mark(x))) }
+}"
+            .replace('\n', "\r\n"),
+        },
+    ];
+    let first = Release::compile_project(&files).unwrap();
+    let next = first
+        .edit(&json!([{"revise":"tax::forward","body":"{ next(second:quote.mark(y),first:quote.mark(x)) }"}]))
+        .unwrap();
+    assert_ne!(first.version(), next.version());
+    assert_ne!(first.project_revision(), next.project_revision());
+    let expected = next.project_files().unwrap();
+    assert_eq!(
+        expected[1].text,
+        files[1]
+            .text
+            .replace("first:", "second:")
+            .replace("second :", "first :")
+    );
+    assert_eq!(
+        next.instantiate()
+            .unwrap()
+            .invoke("quote::read", &[json!(1)])
+            .unwrap(),
+        1221
+    );
+    let dir = std::env::temp_dir().join(format!("faux-next-labels-{}", std::process::id()));
+    let code = dir.join("build");
+    let app = dir.join("app");
+    Executable::build_program(first, Default::default(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(&code).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut service = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(service.invoke("quote::read", &[json!(1)]).unwrap(), 2121);
+        let plan = service.prepare(next.clone(), Default::default()).unwrap();
+        service.adopt(plan).unwrap();
+        assert_eq!(service.invoke("quote::read", &[json!(1)]).unwrap(), 1221);
+        let report = service.executable().report();
+        match profile {
+            Profile::Interpreter => assert!(report.bytecode.contains_key("quote::read")),
+            Profile::Jit => assert!(report.compiled.contains("quote::read")),
+        }
+        let published = dir.join(format!("published-{profile:?}"));
+        service.executable().republish(&published, &code).unwrap();
+        drop(service);
+        fs::remove_dir_all(&code).unwrap();
+        let rebuilt = Executable::load(&published, profile).unwrap();
+        assert!(rebuilt.report().compiled.is_empty() && rebuilt.report().bytecode.is_empty());
+        let mut service = Instance::new(rebuilt).unwrap();
+        assert_eq!(service.current_release().project_files().unwrap(), expected);
+        assert_eq!(service.invoke("quote::read", &[json!(4)]).unwrap(), 4224);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_live_program_changes_a_clause_entry_after_reopening_and_republishing() {
     let files = faux::library::complete(vec![SourceFile {
         path: "absent/quote.fx".into(),
