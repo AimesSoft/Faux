@@ -81,6 +81,53 @@ impl Group {
 }
 
 impl Release {
+    // 互引组用引入时的局部序号表达依赖。文件清单改变应用顺序时，
+    // 保留这些原始序号，避免所有组员及其外部使用方被误认成新来源。
+    pub(in crate::release) fn retain_layout_sources(
+        &self,
+        positions: &BTreeMap<&str, usize>,
+        removed: &BTreeSet<String>,
+        introductions: &mut Introductions,
+    ) -> Check<()> {
+        let position = |pkg: &str| {
+            positions
+                .get(pkg)
+                .copied()
+                .filter(|_| !removed.contains(pkg))
+        };
+        if self
+            .modules()
+            .iter()
+            .filter_map(|m| position(&m.pkg))
+            .is_sorted()
+        {
+            return Ok(());
+        }
+        let groups = self.introduction_groups()?;
+        for (index, module) in self.modules().iter().enumerate() {
+            let name = &module.pkg;
+            if removed.contains(name) || introductions.get(name).is_some_and(|i| i.group.is_some())
+            {
+                continue;
+            }
+            let group = &groups[name];
+            if group.packages().filter_map(position).is_sorted() {
+                continue;
+            }
+            let initial = introductions
+                .entry(name.clone())
+                .or_insert_with(|| Introduction {
+                    file: self.syntax()[index].1.clone(),
+                    dependencies: dependencies(self, module),
+                    group: None,
+                    closures: vec![],
+                    selectors: BTreeMap::new(),
+                });
+            initial.group = Some(group.clone());
+        }
+        Ok(())
+    }
+
     pub(crate) fn source_identities(&self) -> Check<Vec<String>> {
         let groups = self.introduction_groups()?;
         self.modules()

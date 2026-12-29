@@ -167,6 +167,39 @@ fn a_renamed_import_requires_both_file_edits_and_rebuilds_the_new_binding() {
 }
 
 #[test]
+fn rearranging_mutually_recursive_files_preserves_all_initial_local_bindings() {
+    let mut files = [
+        source(
+            "meter.fx",
+            "module meter : sim\nfn value(n:i32)->i32 { if n==0 { 1 } else { scale.total(n-1) } }",
+            false,
+        ),
+        source(
+            "scale.fx",
+            "module scale : sim\nfn total(n:i32)->i32 { if n==0 { 2 } else { meter.value(n-1) } }",
+            false,
+        ),
+        source(
+            "reader.fx",
+            "module reader : sim\nfn bill()->i32 { meter.value(1) }",
+            false,
+        ),
+    ];
+    let old = Release::compile_project(&files).unwrap();
+    files.swap(0, 1);
+    let next = apply(&old, &files);
+    files[0].text = files[0].text.replace("{ 2 }", "{ 8 }");
+    let revised = apply(&next, &files);
+    assert_eq!(bill(&old), 2);
+    assert_eq!(bill(&next), 2);
+    assert_eq!(bill(&revised), 8);
+    for name in ["meter::value", "scale::total", "reader::bill"] {
+        assert_eq!(origin(&old, name), origin(&next, name));
+        assert_eq!(origin(&old, name), origin(&revised, name));
+    }
+}
+
+#[test]
 fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
     let files = [
         source(
