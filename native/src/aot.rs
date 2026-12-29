@@ -724,17 +724,27 @@ impl<'a> AotSession<'a> {
         &mut self,
         systems: &[String],
         inputs: Vec<Event>,
+        meter: FrameMeter,
+    ) -> Result<Result<u64, Failure>, String> {
+        self.step_with_progress(systems, inputs, meter, |_, _| {})
+    }
+
+    pub(crate) fn step_with_progress(
+        &mut self,
+        systems: &[String],
+        inputs: Vec<Event>,
         mut meter: FrameMeter,
+        progress: impl FnMut(Option<usize>, Option<usize>),
     ) -> Result<Result<u64, Failure>, String> {
         for name in systems {
             self.ensure_entry(name)?;
         }
         let entries = &self.entries;
         let frame = self.scheduler.frame();
-        let result = self.scheduler.step(inputs, &mut meter, systems.len(), |mixed_frame, idx| {
+        let result = self.scheduler.step_with_progress(inputs, &mut meter, systems.len(), |mixed_frame, idx| {
             let entry = &entries[&systems[idx]];
             mixed_frame.enter_root(entry)
-        })?;
+        }, progress)?;
         match result {
             Ok((segments, effects)) => {
                 self.last_segments = segments;

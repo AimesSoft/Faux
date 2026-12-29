@@ -656,13 +656,16 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.state_revision = state;
         }
+        let queue = matches!(result, Ok(None)).then(|| self.session.task_count() - 1);
         crate::program::settle(
             self,
             result.is_ok(),
-            matches!(result, Ok(None)),
-            false,
-            children,
-            Some((entry, args)),
+            crate::program::Progress::Root {
+                entry,
+                args,
+                queue,
+                children,
+            },
         );
         result
     }
@@ -692,9 +695,12 @@ impl<'p> Instance<'p> {
         let state = self.next_state()?;
         // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
         let mut prior = self.session.take_host_requests();
+        let mut segments = crate::program::Segments::default();
         let result = self
             .session
-            .step(&[], Vec::new(), self.meter())
+            .step_with_progress(&[], Vec::new(), self.meter(), |old, next| {
+                segments.finish(&self.mail, old, next, self.tasks.segment_children());
+            })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(Error::Fault));
         prior.append(&mut self.session.host_requests);
@@ -702,11 +708,17 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.state_revision = state;
         }
-        let children = self
-            .tasks
+        self.tasks
             .commit(result.is_ok(), || self.task_root("queue"));
-        let waiting = self.session.task_count() > 0;
-        crate::program::settle(self, result.is_ok(), waiting, !waiting, children, None);
+        let suspended = self.session.task_count() > 0;
+        crate::program::settle(
+            self,
+            result.is_ok(),
+            crate::program::Progress::Step {
+                segments,
+                suspended,
+            },
+        );
         result.map(drop)
     }
 

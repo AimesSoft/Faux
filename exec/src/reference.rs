@@ -633,7 +633,19 @@ impl<'a> Session<'a> {
         &mut self,
         systems: &[Id],
         inputs: Vec<Event>,
+        meter: FrameMeter,
+    ) -> Result<Result<u64, ExecutionFault>, String> {
+        self.step_with_progress(systems, inputs, meter, |_, _| {})
+    }
+
+    /// 每段报告旧队列中的位置与下一次恢复的位置。新入队的任务没有旧位置，
+    /// 已结束的段没有恢复位置。只有整步提交后，调用方才能采用这些对应关系。
+    pub fn step_with_progress(
+        &mut self,
+        systems: &[Id],
+        inputs: Vec<Event>,
         mut meter: FrameMeter,
+        mut progress: impl FnMut(Option<usize>, Option<usize>),
     ) -> Result<Result<u64, ExecutionFault>, String> {
         let program = &*self.program;
         if !systems.iter().all(|id| {
@@ -664,6 +676,7 @@ impl<'a> Session<'a> {
             args: Names::new(),
             owner: None,
         }));
+        let entering = roots.len();
         let mut queue = std::collections::VecDeque::from(std::mem::take(&mut pending.queue));
         let mut published = Vec::new();
         let mut position = 0;
@@ -684,6 +697,8 @@ impl<'a> Session<'a> {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),
                 };
+            let old = (position as usize).checked_sub(entering).filter(|&n| n < self.queue.len());
+            progress(old, sleeping.as_ref().map(|_| pending.queue.len()));
             pending.queue.extend(sleeping);
             pending.timers.extend(outbox.timers);
             pending.output.extend(outbox.output);

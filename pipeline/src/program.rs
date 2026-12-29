@@ -41,9 +41,7 @@ struct Request {
     change: String,
     migration: Option<String>,
     #[serde(skip)]
-    children: Children,
-    #[serde(skip)]
-    suspended: bool,
+    waiting: Waiting,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -248,46 +246,106 @@ fn request(instance: &mut impl LiveProgram, base: u64, request: Request) -> Resu
     instance.publish(&change, next, migration)
 }
 
-/// 发生故障时不发出任何请求。同一批中后来的请求也必须匹配原代次。
-pub fn settle(
-    instance: &mut impl LiveProgram,
-    committed: bool,
-    suspended: bool,
-    drained: bool,
+#[derive(Clone, Default)]
+struct Waiting {
+    queue: Option<usize>,
     children: Children,
-    root: Option<(&str, &[Json])>,
-) {
+}
+
+/// 只在成功提交一个调度步后更新旧队列中请求的归属。队列序号是本步内的
+/// 对应关系，不能作为跨步工作身份，也不能写入检查点。
+#[derive(Default)]
+pub struct Segments {
+    resumed: Vec<Waiting>,
+    recorded: usize,
+}
+
+impl Segments {
+    pub fn finish(
+        &mut self,
+        inbox: &Inbox,
+        old: Option<usize>,
+        queue: Option<usize>,
+        children: Children,
+    ) {
+        let mut mail = inbox.mail();
+        let waiting = Waiting { queue, children };
+        for item in &mut mail.pending[self.recorded..] {
+            item.waiting = waiting.clone();
+        }
+        self.recorded = mail.pending.len();
+        if let Some(index) = old {
+            debug_assert_eq!(index, self.resumed.len());
+            self.resumed.push(waiting);
+        }
+    }
+}
+
+pub enum Progress<'a> {
+    Root {
+        entry: &'a str,
+        args: &'a [Json],
+        queue: Option<usize>,
+        children: Children,
+    },
+    Step {
+        segments: Segments,
+        suspended: bool,
+    },
+}
+
+/// 发生故障时不发出任何请求。同一批中后来的请求也必须匹配原代次。
+pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progress<'_>) {
     if instance.program().is_none() {
         return;
     }
     let (requests, forget) = {
         let mut mail = instance.inbox().mail();
+        let (root, suspended) = match &progress {
+            Progress::Root {
+                entry, args, queue, ..
+            } => (Some((*entry, *args)), queue.is_some()),
+            Progress::Step { suspended, .. } => (None, *suspended),
+        };
         mail.monitor.finish(instance, committed, suspended, root);
         let mut pending = std::mem::take(&mut mail.pending);
         let forget = std::mem::take(&mut mail.forget);
         if !committed {
             return;
         }
-        for item in &mut pending {
-            item.children = children.clone();
-            item.suspended = suspended;
+        match progress {
+            Progress::Root {
+                queue, children, ..
+            } => {
+                for item in &mut pending {
+                    item.waiting = Waiting {
+                        queue,
+                        children: children.clone(),
+                    };
+                }
+            }
+            Progress::Step { segments, .. } => {
+                for item in &mut mail.deferred {
+                    if let Some(index) = item.waiting.queue {
+                        // 进入排队段之前，上一段提交的结构化子树已排空。
+                        item.waiting = segments.resumed[index].clone();
+                    }
+                }
+            }
         }
         mail.deferred.append(&mut pending);
-        (mail.take_ready(drained), forget)
+        (mail.take_ready(), forget)
     };
     respond(instance, requests, forget);
 }
 
 impl Mail {
-    fn take_ready(&mut self, drained: bool) -> Vec<Request> {
+    fn take_ready(&mut self) -> Vec<Request> {
         // 只等发起者自己的子树。其他工作的子树交由 adopt 检查，Blocked 不重试。
         let mut ready = Vec::new();
         let mut waiting = Vec::new();
-        for mut item in std::mem::take(&mut self.deferred) {
-            if drained {
-                item.suspended = false;
-            }
-            if item.suspended || item.children.pending() {
+        for item in std::mem::take(&mut self.deferred) {
+            if item.waiting.queue.is_some() || item.waiting.children.pending() {
                 waiting.push(item);
             } else {
                 ready.push(item);
@@ -300,7 +358,7 @@ impl Mail {
 
 /// 子任务退出后再次检查其根工作的完成条件。这里没有再次执行或提交业务工作。
 pub fn finish_deferred(instance: &mut impl LiveProgram) {
-    let requests = instance.inbox().mail().take_ready(false);
+    let requests = instance.inbox().mail().take_ready();
     respond(instance, requests, Vec::new());
 }
 

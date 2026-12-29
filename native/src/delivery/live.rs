@@ -454,13 +454,16 @@ impl Instance {
         if result.is_ok() {
             self.revision = next;
         }
+        let queue = matches!(result, Ok(None)).then(|| self.bound.session.task_count() - 1);
         faux_pipeline::program::settle(
             self,
             result.is_ok(),
-            matches!(result, Ok(None)),
-            false,
-            children,
-            Some((name, args)),
+            faux_pipeline::program::Progress::Root {
+                entry: name,
+                args,
+                queue,
+                children,
+            },
         );
         result
     }
@@ -500,10 +503,13 @@ impl Instance {
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
         // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
         let mut prior = self.bound.session.take_host_requests();
+        let mut segments = faux_pipeline::program::Segments::default();
         let count = self
             .bound
             .session
-            .step(&[], vec![], self.meter())
+            .step_with_progress(&[], vec![], self.meter(), |old, next| {
+                segments.finish(&self.mail, old, next, self.tasks.segment_children());
+            })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(fault));
         prior.append(&mut self.bound.session.host_requests);
@@ -511,9 +517,16 @@ impl Instance {
         if count.is_ok() {
             self.revision = next;
         }
-        let children = self.tasks.commit(count.is_ok(), || self.task_root("queue"));
-        let waiting = self.bound.session.task_count() > 0;
-        faux_pipeline::program::settle(self, count.is_ok(), waiting, !waiting, children, None);
+        self.tasks.commit(count.is_ok(), || self.task_root("queue"));
+        let suspended = self.bound.session.task_count() > 0;
+        faux_pipeline::program::settle(
+            self,
+            count.is_ok(),
+            faux_pipeline::program::Progress::Step {
+                segments,
+                suspended,
+            },
+        );
         count
     }
 }

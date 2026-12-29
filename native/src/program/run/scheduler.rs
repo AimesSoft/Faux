@@ -261,10 +261,25 @@ impl<'code> MixedScheduler<'code> {
         inputs: Vec<Event>,
         meter: &mut FrameMeter,
         systems: usize,
+        enter_system: impl FnMut(
+            &mut MixedFrame<'_, 'code>,
+            usize,
+        ) -> Result<Result<MixedOutcome, Failure>, String>,
+    ) -> FrameResult {
+        self.step_with_progress(inputs, meter, systems, enter_system, |_, _| {})
+    }
+
+    /// 报告每段在前后两次提交队列中的位置。失败时外层也丢弃待发布的对应关系。
+    pub(crate) fn step_with_progress(
+        &mut self,
+        inputs: Vec<Event>,
+        meter: &mut FrameMeter,
+        systems: usize,
         mut enter_system: impl FnMut(
             &mut MixedFrame<'_, 'code>,
             usize,
         ) -> Result<Result<MixedOutcome, Failure>, String>,
+        mut progress: impl FnMut(Option<usize>, Option<usize>),
     ) -> FrameResult {
         let current_frame = self.frame;
         let mut active_timers = Vec::new();
@@ -291,6 +306,7 @@ impl<'code> MixedScheduler<'code> {
         let mut segments = 0;
         for (_, task) in self.timers.iter().filter(|(due, _)| *due <= current_frame) {
             let outcome = frame.start_task(task)?;
+            let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
@@ -302,10 +318,12 @@ impl<'code> MixedScheduler<'code> {
             ) {
                 return Ok(Err(failure));
             }
+            progress(None, (sleeping.len() > next).then_some(next));
             segments += 1;
         }
         for index in 0..systems {
             let outcome = enter_system(&mut frame, index)?;
+            let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
@@ -317,14 +335,17 @@ impl<'code> MixedScheduler<'code> {
             ) {
                 return Ok(Err(failure));
             }
+            progress(None, (sleeping.len() > next).then_some(next));
             segments += 1;
         }
+        let mut prior = 0..initial_dropped;
         while let Some(task) = ready.pop_front() {
             let outcome = match task {
                 Ready::Resume(continuation) => frame.resume(continuation)?,
                 Ready::Kickoff(launch) => frame.start_task(launch)?,
                 Ready::Launch(launch) => frame.start_task(&launch)?,
             };
+            let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
@@ -336,6 +357,7 @@ impl<'code> MixedScheduler<'code> {
             ) {
                 return Ok(Err(failure));
             }
+            progress(prior.next(), (sleeping.len() > next).then_some(next));
             segments += 1;
         }
         let effects = frame.commit()?;

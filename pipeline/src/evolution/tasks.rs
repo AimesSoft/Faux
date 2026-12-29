@@ -60,7 +60,7 @@ struct Node<V> {
 }
 
 enum Action {
-    Start(i64, Call),
+    Start(i64, Call, Arc<()>),
     Cancel(i64),
     Take(i64),
 }
@@ -68,6 +68,7 @@ enum Action {
 struct State<V> {
     saved: TaskSnapshot,
     active: Option<i64>,
+    segment: Option<Arc<()>>,
     nodes: BTreeMap<i64, Node<V>>,
     actions: Vec<Action>,
 }
@@ -85,6 +86,7 @@ impl<V> Default for Tasks<V> {
         Self(Arc::new(Mutex::new(State {
             saved: TaskSnapshot::default(),
             active: None,
+            segment: None,
             nodes: BTreeMap::new(),
             actions: vec![],
         })))
@@ -134,7 +136,8 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                                 return Some(Ok(json!({"Error":"子任务编号耗尽"})));
                             };
                             state.saved.last = id;
-                            state.actions.push(Action::Start(id, call));
+                            let group = state.segment.get_or_insert_with(|| Arc::new(())).clone();
+                            state.actions.push(Action::Start(id, call, group));
                             json!({"Ok":id})
                         }
                         Err(e) => json!({"Error":e}),
@@ -183,18 +186,24 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
         }))
     }
 
+    /// 一个调度步可同时推进多个旧工作，各段启动的子树独立结束。
+    pub fn segment_children(&self) -> Children {
+        let group = self.0.lock().unwrap().segment.take();
+        Children(group.as_ref().map(Arc::downgrade).unwrap_or_default())
+    }
+
     /// 工作失败时丢弃提交、取消和领取，已分配的标识不再使用。
     pub fn commit(&self, success: bool, parent: impl FnOnce() -> Work<V>) -> Children {
         let mut state = self.0.lock().unwrap();
         let actions = std::mem::take(&mut state.actions);
+        let group = state.segment.take();
         if !success {
             return Children::default();
         }
-        let mut group = state.active.map(|id| state.nodes[&id].group.clone());
         let root = std::cell::LazyCell::new(parent);
         for action in actions {
             match action {
-                Action::Start(id, call) => {
+                Action::Start(id, call, group) => {
                     let Ok(work) = root.child(&format!("{} #{id}", call.entry)) else {
                         state.saved.results.insert(id, Outcome::Cancelled);
                         continue;
@@ -206,7 +215,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                     state.nodes.insert(
                         id,
                         Node {
-                            group: group.get_or_insert_with(|| Arc::new(())).clone(),
+                            group,
                             parent,
                             work,
                             call: Some(call),
@@ -241,6 +250,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
             };
             let work = node.work.clone();
             let call = node.call.take().unwrap();
+            state.segment = Some(node.group.clone());
             state.active = Some(id);
             (id, work, call)
         };
@@ -251,6 +261,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
         };
         let mut state = self.0.lock().unwrap();
         state.active = None;
+        state.segment = None;
         state.nodes.get_mut(&id).unwrap().outcome = Some(outcome);
         let mut current = Some(id);
         while let Some(id) = current {
@@ -301,6 +312,6 @@ impl<V> State<V> {
             || self
                 .actions
                 .iter()
-                .any(|a| matches!(a,Action::Start(n,_) if *n==id))
+                .any(|a| matches!(a,Action::Start(n, ..) if *n==id))
     }
 }

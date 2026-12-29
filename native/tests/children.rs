@@ -37,7 +37,33 @@ enum Runner {
     Native(Instance),
 }
 
+fn runners(base: &Release, cache: &std::path::Path) -> Vec<Runner> {
+    let mut runners = vec![Runner::Reference(
+        evolution::Instance::new(&Revision::from_release(base).unwrap()).unwrap(),
+    )];
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let app =
+            Executable::build_program(base.clone(), Default::default(), cache, profile).unwrap();
+        assert!(app.report().compiled.is_empty() && app.report().bytecode.is_empty());
+        runners.push(Runner::Native(Instance::new(app).unwrap()));
+    }
+    runners
+}
+
 impl Runner {
+    fn work(&mut self, entry: &str) -> Option<Value> {
+        match self {
+            Self::Reference(i) => i.work(entry, &[]).unwrap(),
+            Self::Native(i) => i.work(entry, &[]).unwrap(),
+        }
+    }
+    fn advance(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Reference(i) => i.drain_once(),
+            Self::Native(i) => i.advance().map(drop),
+        }
+    }
+
     fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
         let name = format!("batches::{entry}");
         match self {
@@ -63,16 +89,7 @@ impl Runner {
 fn child_trees_commit_independently_and_hold_the_callers_version_until_completion() {
     let cache = std::env::temp_dir().join(format!("faux-tasks-{}", std::process::id()));
     let base = release();
-    let mut runners = vec![Runner::Reference(
-        evolution::Instance::new(&Revision::from_release(&base).unwrap()).unwrap(),
-    )];
-    for profile in [Profile::Interpreter, Profile::Jit] {
-        let app =
-            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
-        assert!(app.report().compiled.is_empty() && app.report().bytecode.is_empty());
-        runners.push(Runner::Native(Instance::new(app).unwrap()));
-    }
-    for mut r in runners {
+    for mut r in runners(&base, &cache) {
         assert_eq!(r.invoke("revise", &[]).unwrap(), json!({"Ok":1}));
         assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
         assert!(
@@ -222,15 +239,7 @@ use batches.*
 fn run() { revise(); wait(); add(1) }
 task entry() { run() }"}]))
         .unwrap();
-    let mut runners = vec![Runner::Reference(
-        evolution::Instance::new(&Revision::from_release(&base).unwrap()).unwrap(),
-    )];
-    for profile in [Profile::Interpreter, Profile::Jit] {
-        let app =
-            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
-        runners.push(Runner::Native(Instance::new(app).unwrap()));
-    }
-    for mut r in runners {
+    for mut r in runners(&base, &cache) {
         let reason = match &mut r {
             Runner::Reference(i) => i.invoke("async::run", &[]).unwrap_err().to_string(),
             Runner::Native(i) => i.invoke("async::run", &[]).unwrap_err(),
@@ -241,11 +250,7 @@ task entry() { run() }"}]))
         );
         assert!(r.blocking().is_empty());
         assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
-        let result = match &mut r {
-            Runner::Reference(i) => i.work("async::entry", &[]),
-            Runner::Native(i) => i.work("async::entry", &[]),
-        };
-        assert_eq!(result.unwrap(), None);
+        assert!(r.work("async::entry").is_none());
         for _ in 0..3 {
             assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
             r.step();
@@ -262,15 +267,7 @@ task entry() { run() }"}]))
 fn self_update_waits_for_its_own_tree_and_attempts_publication_only_once() {
     let cache = std::env::temp_dir().join(format!("faux-task-groups-{}", std::process::id()));
     let base = release();
-    let mut runners = vec![Runner::Reference(
-        evolution::Instance::new(&Revision::from_release(&base).unwrap()).unwrap(),
-    )];
-    for profile in [Profile::Interpreter, Profile::Jit] {
-        let app =
-            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
-        runners.push(Runner::Native(Instance::new(app).unwrap()));
-    }
-    for mut r in runners {
+    for mut r in runners(&base, &cache) {
         r.invoke("submit", &[]).unwrap();
         r.invoke("revise_only", &[]).unwrap();
         assert_eq!(r.invoke("status", &[]).unwrap(), "Blocked");
@@ -287,6 +284,68 @@ fn self_update_waits_for_its_own_tree_and_attempts_publication_only_once() {
         r.invoke("revise_only", &[]).unwrap();
         assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
         assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 14);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn independent_suspensions_keep_each_request_on_its_own_continuation() {
+    let cache = std::env::temp_dir().join(format!("faux-await-groups-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":"module waits : sim
+use batches.*
+task long() { yield; yield; yield }
+task short() { revise_only(); yield; add(1) }
+task nested() { revise_only(); yield; submit() }
+fn both() { start long(); start short() }"}]))
+        .unwrap();
+    for mut r in runners(&base, &cache) {
+        assert!(r.work("waits::both").is_some());
+        for status in ["Pending", "Blocked", "Blocked", "Blocked"] {
+            r.advance().unwrap();
+            assert_eq!(r.invoke("status", &[]).unwrap(), status);
+        }
+        assert!(r.blocking().is_empty());
+        assert_eq!(r.invoke("value", &[]).unwrap(), 1);
+        assert!(r.work("waits::nested").is_none());
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(r.invoke("value", &[]).unwrap(), 4);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn a_fault_in_another_resumption_discards_the_whole_steps_progress() {
+    let cache = std::env::temp_dir().join(format!("faux-retry-await-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":"module messages : sim
+use batches.*
+var divisor:i32 = 0
+task request() { revise_only(); yield; add(2); submit() }
+task error() { yield; add(6 / divisor) }
+fn start_both() { start request(); start error() }
+fn recover() { divisor = 2 }"}]))
+        .unwrap();
+    for mut r in runners(&base, &cache) {
+        r.work("messages::start_both");
+        r.advance().unwrap();
+        for _ in 0..2 {
+            assert!(matches!(r.advance(), Err(Error::Fault(_))));
+            assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+            assert_eq!(r.invoke("value", &[]).unwrap(), 0);
+            assert!(!r.blocking().iter().any(|s| s.contains("batches::add")));
+        }
+        r.work("messages::recover");
+        r.advance().unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+        assert_eq!(r.invoke("value", &[]).unwrap(), 5);
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(r.invoke("value", &[]).unwrap(), 8);
+        assert!(r.blocking().is_empty());
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
