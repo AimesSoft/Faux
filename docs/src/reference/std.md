@@ -168,6 +168,32 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 - `save_ticket` 在 `with` 语句中向宿主申请票据。
 - `write_save` 请求保存快照。宿主在提交后处理请求。指定的槽位必须与票据绑定的槽位一致。
 
+## `std.program`（开发版）
+
+`std.program` 声明在 `sim` 域，仅位于开发分支（`evolution/full`），随完整发布物的参考实例与原生交付实例自动绑定，供程序在运行中查询当前版本与定义、构造变更并申请采用。完整用法和可复现示例见[程序自我修改与再次发布](../live/self-edit.md)。
+
+```fx
+extern fn current_program() -> Text
+extern fn inspect_definition(id: Text) -> Text
+extern fn observe_field(id: Text, limit: i32) -> Text
+extern fn inspect_frames(region: Text) -> Text
+extern fn build_change(edits: Text) -> Text
+extern fn revise_definition(id: Text, body: Text) -> Text
+extern fn patch_integer(id: Text, target: Text, site: Text, operation: Text, value: i32) -> Text
+extern fn analyze_change(change: Text) -> Text
+extern fn request_adoption(change: Text) -> i64
+extern fn request_migration(change: Text, migration: Text) -> i64
+extern fn adoption_result(request: i64) -> Text
+extern fn forget_result(request: i64)
+extern fn read_property(document: Text, pointer: Text) -> Text
+extern fn compose_changes(changes: [Text]) -> Text
+extern fn preview_edits(edits: Text, name: Text) -> Text
+extern fn quote_text(content: Text) -> Text
+extern fn replace_property(document: Text, pointer: Text, value: Text) -> Text
+```
+
+开发版另在 `std/` 中提供运行时绑定的 `std.tasks`（结构化子任务 `start_child`、`poll_child`、`cancel_child`、`on_cancel`、`forget_child`）和 `std.io`（文件、TCP 与时钟异步操作 `read_file`、`write_file`、`tcp_exchange`、`unix_millis`、`poll_io`、`cancel_io`、`pending_io`），同样声明在 `sim` 域，由支持对应服务的宿主提供。
+
 ## 用 Faux 写的模块
 
 以下模块声明在 `any` 域，可以在各个计算域使用。本页列出常用类型和函数。完整定义见 [`std/` 源码](https://github.com/AimesSoft/Faux/tree/main/std)。
@@ -765,4 +791,4 @@ fn main() {
 
 运行 `fauxc run toys_ex.fx --call demo.toys_ex.main --frames 0` 输出 `ABAABABAABAAB 长度=13 线段=3`。
 
-参见[用标准库写小程序](../tour/using-std.md)和[编译器 `fauxc`](compiler.md)。
+参见[用标准库写小程序](../tour/using-std.md)、[编译器 `fauxc`](compiler.md)和[运行与发布工具 `faux-live`（开发版）](faux-live.md)。

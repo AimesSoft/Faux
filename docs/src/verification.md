@@ -16,4 +16,6 @@ Faux 用 Lean 4 描述部分核心语义并证明其性质。Rust 参考实现�
 - [`formal-cost/`](https://github.com/AimesSoft/Faux/tree/main/formal-cost) 研究预编译版本的选择及其代价。模型中的结论依赖给定的代价假设。
 - [`conformance/`](https://github.com/AimesSoft/Faux/tree/main/conformance) 包含跨实现的一致性用例。差分测试检查给定程序和输入下的返回值、状态变化、输出与故障。
 
-现有证明不覆盖整个 Rust 实现、LLVM 生成的原生代码或全部后端之间的交互。[架构提案](design-background.md)中的运行时换版协议也需要独立验证。
+现有证明不覆盖整个 Rust 实现、LLVM 生成的原生代码或全部后端之间的交互。
+
+开发版在 Linux x86_64 上增加了运行中换版、程序自修改、状态迁移、交付差分（全量 AOT 与 `jit`/`interpreter` 增量逐帧对照）以及 768 组有界交错测试；其中 `formal/Faux/Evolution.lean` 只形式化了零参整型计数器、词法调用与 `replace` 的简化模型，且未在验收环境中完成 Lean 机器校验。iOS 等平台平台尚未做真机运行验证。

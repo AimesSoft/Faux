@@ -20,4 +20,4 @@
 
 模块顶层的 `var` 保留[会话状态](tour/module-state.md)。[计算域](tour/modules.md)决定模块能否访问这些状态。执行入口后，运行器还可以继续处理[任务](tour/tasks.md)。宿主负责提供输入、登记[外部函数](tour/extern.md)和处理已提交的请求。
 
-当前公开工具在会话开始前确定扩展集合。运行期间采用新版本的设计见[架构提案](design-background.md)。
+公开工具 [`fauxc run`](reference/compiler.md) 在会话开始前确定扩展集合，[`fauxc compat`](evolution.md) 对编译制品做离线兼容性检查。开发版增加了可再次编辑的发布物、独立活实例、运行中采用新版本和程序自修改能力，可通过 [`faux-live`](reference/faux-live.md) 执行。详见[实例与程序版本](live/versions-and-instances.md)、[运行中采用新版本](live/adoption.md)和[架构设计（提案）](design-background.md)。

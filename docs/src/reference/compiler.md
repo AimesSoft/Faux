@@ -69,6 +69,7 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 | --- | --- |
 | `--mod <文件>` | 加载一个扩展。没有显式顺序约束时，先列出的扩展在外层。参见[顺序与冲突](../mods/ordering-and-conflicts.md)。 |
 | `--call <函数>` | 用全限定名指定一个无参函数，例如 `report.main`。在开始推进帧之前调用一次。 |
+| `--args <JSON>` | （开发版）按形参顺序提供同步函数的完整实参数组，需与 `--call` 同用，例如 `--args '["one"]'`。 |
 | `--frames <帧数>` | 参考执行器推进的帧数，默认 `60`。只需调用入口时指定 `0`。 |
 | `--input <帧>:<类型>:<JSON>` | 在指定帧之前送入一条输入，可重复。帧号从 `0` 开始，类型可以写成 `Command` 或 `app.Command`。 |
 | `--save-dir <目录>` | 指定持久化目录。宿主将已提交的保存请求写入该目录中的 `.fauxsave.json` 文件。 |
@@ -93,6 +94,8 @@ fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
 ```
 
 `compat` 检查旧扩展能否用于新版程序。命令成功只表示生成了报告，兼容性取决于报告中的检查结果。参见[版本兼容性](../evolution.md)。
+
+`fauxc run` 在会话开始前固定模块与扩展集合，`fauxc compat` 仅做制品静态检查、不执行程序。需要在运行中持续采用新版本、迁移状态、执行程序自修改或重新发布原生应用目录时，使用开发版的 [`faux-live`](faux-live.md)。
 
 ## 输入格式
 
