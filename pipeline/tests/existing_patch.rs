@@ -1,6 +1,9 @@
 //! 独立追加的子句应属于原扩展文件，且不会重新引入原有声明。
 use faux::SourceFile;
-use faux_pipeline::release::Release;
+use faux_pipeline::{
+    evolution::{Error, Migration},
+    release::Release,
+};
 use serde_json::{Value, json};
 
 const BASE: &str = "module base : sim\nfn amount()->i32 { 2 }\n";
@@ -400,6 +403,56 @@ fn replacement_arity_and_adjustment_expressions_survive_republication() {
     }
 }
 
+fn nested_id(program: &Release, owner: &str) -> String {
+    program.inspect(owner).unwrap()["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|site| site["references"].as_array().unwrap())
+        .find_map(|name| name.as_str().filter(|n| n.contains("#derived")))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn identical_closures_in_indirect_advice_follow_their_own_clause_origin() {
+    let root = standalone().without_project();
+    let fork = |n| {
+        let first = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
+            .unwrap();
+        let outer = first
+            .edit(&json!([{"patch":"tax::outer","target":"fee::raise","op":"scale","value":2}]))
+            .unwrap();
+        let changed = reopen(&outer.edit(&json!([{"revise":"tax::outer","body":"{ let f = fn(x:i32) { x+10 }; f(arg0) }"}])).unwrap());
+        assert_eq!(amount(&changed), 12 + n);
+        let nested = nested_id(&changed, "tax::outer");
+        let revised = reopen(
+            &changed
+                .edit(&json!([{"revise":nested,"body":"{ x+15 }"}]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&revised), 17 + n);
+        let moved = reopen(
+            &revised
+                .edit(&json!([{"retarget":"tax::outer","target":"base::amount","key":"$entry"}]))
+                .unwrap(),
+        );
+        assert_eq!(origin(&changed, &nested), origin(&revised, &nested));
+        assert_eq!(origin(&changed, &nested), origin(&moved, &nested));
+        (
+            origin(&changed, "tax::outer"),
+            nested.clone(),
+            origin(&changed, &nested),
+        )
+    };
+    let (left, left_key, left_nested) = fork(4);
+    let (right, right_key, right_nested) = fork(8);
+    assert_eq!(left_key, right_key);
+    assert_ne!(left, right);
+    assert_ne!(left_nested["change"], right_nested["change"]);
+}
+
 #[test]
 fn nested_closures_in_appended_advice_keep_their_lexical_origin() {
     let root = standalone();
@@ -409,22 +462,15 @@ fn nested_closures_in_appended_advice_keep_their_lexical_origin() {
             .unwrap();
         let changed = reopen(&first.edit(&json!([{"revise":"fee::raise","body":"{ let f = fn(x:i32) { x+10 }; f(arg0) }"}])).unwrap());
         assert_eq!(amount(&changed), 12);
-        let owner = changed.inspect("fee::raise").unwrap();
-        let nested = owner["sites"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|site| site["references"].as_array().unwrap())
-            .find_map(|name| name.as_str().filter(|n| n.contains("#derived")))
-            .unwrap();
+        let nested = nested_id(&changed, "fee::raise");
         let revised = reopen(
             &changed
                 .edit(&json!([{"revise":nested,"body":"{ x+15 }"}]))
                 .unwrap(),
         );
         assert_eq!(amount(&revised), 17);
-        assert_eq!(origin(&changed, nested), origin(&revised, nested));
-        origin(&changed, nested)
+        assert_eq!(origin(&changed, &nested), origin(&revised, &nested));
+        origin(&changed, &nested)
     };
     assert_ne!(fork(4), fork(8));
 }
@@ -461,4 +507,196 @@ fn indirect_users_keep_their_branch_across_moves_and_reopening() {
         origin(&moved, "adjust::end")
     };
     assert_ne!(fork(4), fork(5));
+}
+
+#[test]
+fn advice_on_a_nested_closure_distinguishes_its_indirect_users_across_branches() {
+    let root = standalone().without_project();
+    let fork = |n| {
+        let first = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
+            .unwrap();
+        let revised = first
+            .edit(&json!([{
+                "revise":"fee::raise","body":"{ let f=fn(x:i32){ #seed (x+10) }; f(arg0) }"
+            }]))
+            .unwrap();
+        let nested = nested_id(&revised, "fee::raise");
+        let outer = revised
+            .edit(&json!([{
+                "patch":"tax::outer","target":nested,"key":"seed","op":"scale","value":2
+            }]))
+            .unwrap();
+        let stacked = reopen(
+            &outer
+                .edit(&json!([{
+                    "patch":"adjust::end","target":"tax::outer","key":"$entry","op":"add","value":1
+                }]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&stacked), 25);
+        let moved = reopen(
+            &stacked
+                .edit(&json!([
+                    {"retarget":"adjust::end","target":"fee::factor","key":"$entry"},
+                    {"remove":"tax"}
+                ]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&moved), 12);
+        assert_eq!(
+            origin(&moved, "adjust::end"),
+            origin(&stacked, "adjust::end")
+        );
+        assert_eq!(
+            moved.inspect("adjust::end").unwrap()["introducedTargetOrigin"],
+            origin(&stacked, "tax::outer")
+        );
+        [nested.as_str(), "tax::outer", "adjust::end"].map(|name| origin(&stacked, name))
+    };
+    let left = fork(4);
+    let right = fork(8);
+    for (i, name) in ["nested", "tax::outer", "adjust::end"].iter().enumerate() {
+        assert_ne!(left[i], right[i], "{name}");
+    }
+}
+
+#[test]
+fn module_and_state_origins_include_the_selected_append_without_changing_old_roots() {
+    let root = standalone()
+        .without_project()
+        .edit(&json!([
+            {"remove":"fee"},
+            {"add":"module fee : sim\nvar saved:i32=0\nfn factor()->i32 { 3 }","path":"fee.fx"}
+        ]))
+        .unwrap();
+    let fork = |n| {
+        let added = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
+            .unwrap();
+        let fresh = reopen(&added.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer on fee.raise { map(v){v*2} }","path":"tax.fx"}])).unwrap());
+        assert_eq!(origin(&fresh, "fee::saved"), origin(&root, "fee::saved"));
+        Migration::default()
+            .validate_origins(&root, &fresh)
+            .unwrap();
+        let moved = reopen(
+            &fresh
+                .edit(&json!([{"retarget":"tax::outer","target":"base::amount","key":"$entry"}]))
+                .unwrap(),
+        );
+        Migration::default()
+            .validate_origins(&fresh, &moved)
+            .unwrap();
+        for name in ["tax::*", "tax::counter", "tax::outer"] {
+            assert_eq!(
+                fresh.inspect(name).unwrap()["origin"],
+                moved.inspect(name).unwrap()["origin"]
+            );
+        }
+        fresh
+    };
+    let left = fork(4);
+    let right = fork(8);
+    assert!(
+        matches!(Migration::default().validate_origins(&left,&right), Err(Error::Blocked(why)) if why.len()==1 && why[0].contains("tax::counter"))
+    );
+    assert_ne!(
+        left.inspect("tax::*").unwrap()["origin"],
+        right.inspect("tax::*").unwrap()["origin"]
+    );
+    assert_ne!(
+        origin(&left, "tax::counter"),
+        origin(&right, "tax::counter")
+    );
+}
+
+#[test]
+fn order_dependencies_see_the_selected_append_but_ignore_unrelated_ones() {
+    let root = standalone().without_project();
+    let fork = |x, y| {
+        let added = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":x}]))
+            .unwrap();
+        let more = added
+            .edit(&json!([{"patch":"fee::other","target":"fee::factor","op":"add","value":y}]))
+            .unwrap();
+        let next=reopen(&more.edit(&json!([
+            {"add":"module tax : sim\npatch late on base.amount { order after fee.raise\n map(v){ v*2 } }","path":"tax.fx"},
+            {"add":"module charge : sim\nfn rate()->i32 { fee.factor() }","path":"charge.fx"}
+        ])).unwrap());
+        (origin(&next, "tax::late"), origin(&next, "charge::rate"))
+    };
+    let left = fork(4, 5);
+    let right = fork(8, 5);
+    let other = fork(4, 6);
+    assert_eq!(left, other);
+    assert_eq!(left.1, right.1);
+    assert_ne!(left.0, right.0);
+}
+
+#[test]
+fn a_single_batch_can_bind_new_modules_and_appended_targets_both_ways() {
+    let root = standalone().without_project();
+    let fork = |value| {
+        let next = reopen(&root.edit(&json!([
+            {"patch":"fee::bonus","target":"tax::total","op":"add","value":3},
+            {"add":"module tax : sim\nfn total()->i32 { 9 }\npatch outer on fee.raise {map(v){v*2}}","path":"tax.fx"},
+            {"patch":"fee::raise","target":"base::amount","op":"add","value":value}
+        ])).unwrap());
+        assert_eq!(amount(&next), (2 + value) * 2);
+        assert_eq!(
+            next.instantiate()
+                .unwrap()
+                .invoke("tax::total", &[])
+                .unwrap(),
+            12
+        );
+        let moved = reopen(
+            &next
+                .edit(&json!([
+                    {"retarget":"fee::bonus","target":"base::amount","key":"$entry"},
+                    {"retarget":"tax::outer","target":"tax::total","key":"$entry"}
+                ]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&moved), 5 + value);
+        let detached = reopen(&moved.remove(&["fee"]).unwrap());
+        assert_eq!(
+            detached
+                .instantiate()
+                .unwrap()
+                .invoke("tax::total", &[])
+                .unwrap(),
+            18
+        );
+        for name in ["tax::total", "tax::outer"] {
+            assert_eq!(origin(&detached, name), origin(&next, name));
+        }
+        origin(&detached, "tax::total")
+    };
+    assert_ne!(fork(4), fork(8));
+}
+
+#[test]
+fn inactive_advice_still_binds_the_selected_addition() {
+    let root = standalone().without_project();
+    let fork = |value| {
+        let first = root
+            .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":value}]))
+            .unwrap();
+        let inactive=reopen(&first.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer when false on fee.raise { map(v){v*2} }","path":"tax.fx"}])).unwrap());
+        assert_eq!(amount(&inactive), 2 + value);
+        let active = reopen(
+            &inactive
+                .edit(&json!([{"revise":"tax::outer","condition":true,"body":"{ true }"}]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&active), (2 + value) * 2);
+        assert_eq!(
+            origin(&inactive, "tax::counter"),
+            origin(&active, "tax::counter")
+        );
+        origin(&active, "tax::counter")
+    };
+    assert_ne!(fork(4), fork(8));
 }

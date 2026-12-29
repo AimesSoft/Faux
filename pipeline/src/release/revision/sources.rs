@@ -14,6 +14,10 @@ struct Member {
     module: String,
     source: String,
     imports: BTreeMap<String, Binding>,
+    // 同一扩展中的原声明与后来追加的子句分属不同变更。
+    // 只记录本次初始选择器和排序约束实际引用的追加声明。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    additions: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,6 +64,15 @@ impl Group {
             return Err(format!("引入记录与初次语法或绑定不符：{pkg}"));
         }
         for m in &self.0 {
+            for (name, batch) in &m.additions {
+                let id = qualified(name)?;
+                if !m.imports.contains_key(&id.pkg)
+                    || batch.len() != 64
+                    || !batch.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(format!("引入记录的追加子句绑定不符：{} → {name}", m.module));
+                }
+            }
             for (name, binding) in &m.imports {
                 let valid = match binding {
                     Binding::Local(i) => {
@@ -130,7 +143,14 @@ impl Release {
     }
 
     pub(crate) fn source_identities(&self) -> Check<Vec<String>> {
-        let groups = self.introduction_groups()?;
+        self.sources_with_pending(&BTreeMap::new())
+    }
+
+    pub(super) fn sources_with_pending(
+        &self,
+        pending: &BTreeMap<Id, String>,
+    ) -> Check<Vec<String>> {
+        let groups = self.groups_with_pending(pending)?;
         self.modules()
             .iter()
             .map(|m| groups[&m.pkg].identity(&m.pkg))
@@ -138,6 +158,13 @@ impl Release {
     }
 
     pub(super) fn introduction_groups(&self) -> Check<BTreeMap<String, Group>> {
+        self.groups_with_pending(&BTreeMap::new())
+    }
+
+    fn groups_with_pending(
+        &self,
+        pending: &BTreeMap<Id, String>,
+    ) -> Check<BTreeMap<String, Group>> {
         let mut known = BTreeMap::<String, Group>::new();
         let mut imports = BTreeMap::new();
         let mut indices = BTreeMap::new();
@@ -212,10 +239,34 @@ impl Release {
                     };
                     bindings.insert(name.clone(), binding);
                 }
+                let artifact = self.complete(&self.modules()[*j]);
+                let additions = artifact
+                    .patches
+                    .iter()
+                    .map(|p| &p.target.decl)
+                    .chain(
+                        artifact
+                            .patch_groups
+                            .iter()
+                            .flat_map(|g| g.order.iter().map(|o| &o.target)),
+                    )
+                    .filter_map(|mut id| {
+                        // 匿名函数的外层声明仍然来自那次追加。
+                        while let Some(parent) = id.derivation() {
+                            id = &parent.owner;
+                        }
+                        let batch = pending.get(id).or_else(|| {
+                            let intro = self.archive.introductions.get(&id.pkg)?;
+                            Some(&intro.addition(&id.name)?.batch)
+                        })?;
+                        Some((key(id), batch.clone()))
+                    })
+                    .collect();
                 group.0.push(Member {
                     module,
                     source,
                     imports: bindings,
+                    additions,
                 });
             }
             for name in group.packages() {

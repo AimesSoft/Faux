@@ -8,7 +8,7 @@ use std::borrow::Cow;
 pub(super) struct Addition {
     decl: ast::Decl,
     nodes: u32,
-    batch: String,
+    pub(super) batch: String,
     pub(super) owner: String,
     pub(super) binding: String,
 }
@@ -84,7 +84,37 @@ impl Release {
         {
             return Ok(());
         }
-        let changes = self.source_identities()?;
+        // 先按有序语法及已有来源编号，同一批的新模块也可以选择或排序这些
+        // 追加子句。目标包的完整来源可能反过来依赖本批，须等编号齐备后再取。
+        let mut pending = BTreeMap::new();
+        let mut appended = vec![];
+        if !appending.is_empty() {
+            let batch = digest(
+                &serde_json::to_vec(&(self.syntax(), &self.archive.introductions))
+                    .map_err(|e| e.to_string())?,
+            );
+            for pkg in appending {
+                let initial = self
+                    .archive
+                    .introductions
+                    .get(pkg)
+                    .ok_or("追加子句缺少引入记录")?;
+                let (_, file) = self
+                    .syntax()
+                    .iter()
+                    .find(|(_, f)| f.module.join(".") == *pkg)
+                    .ok_or("追加子句缺少模块")?;
+                let start = initial.file.decls.len() + initial.additions.len();
+                for decl in file.decls.get(start..).ok_or("追加子句缺少原始声明")? {
+                    let DeclKind::Patch(patch) = &decl.kind else {
+                        return Err("追加的声明不是子句".into());
+                    };
+                    pending.insert(Id::named(pkg.clone(), patch.name.clone()), batch.clone());
+                    appended.push((pkg, file, decl, patch, batch.clone()));
+                }
+            }
+        }
+        let changes = self.sources_with_pending(&pending)?;
         let fields = self.fields();
         let names = fields::member_names(&fields);
         let binding = |pkg: &str, patch: &ast::Patch| -> Check<(String, String, &Anchor)> {
@@ -137,40 +167,19 @@ impl Release {
         if appending.is_empty() {
             return Ok(());
         }
-        // 此时已整批绑定。用有序语法和此前的来源区分分支，不让工程注释参与。
-        let batch = digest(
-            &serde_json::to_vec(&(self.syntax(), &self.archive.introductions))
-                .map_err(|e| e.to_string())?,
-        );
         let mut records = vec![];
-        for pkg in appending {
-            let initial = self
-                .archive
-                .introductions
-                .get(pkg)
-                .ok_or("追加子句缺少引入记录")?;
-            let (_, file) = self
-                .syntax()
-                .iter()
-                .find(|(_, f)| f.module.join(".") == *pkg)
-                .ok_or("追加子句缺少模块")?;
-            let start = initial.file.decls.len() + initial.additions.len();
-            for decl in file.decls.get(start..).ok_or("追加子句缺少原始声明")? {
-                let DeclKind::Patch(patch) = &decl.kind else {
-                    return Err("追加的声明不是子句".into());
-                };
-                let (owner, binding, _) = binding(pkg, patch)?;
-                records.push((
-                    pkg,
-                    Addition {
-                        decl: decl.clone(),
-                        nodes: file.nodes,
-                        batch: batch.clone(),
-                        owner,
-                        binding,
-                    },
-                ));
-            }
+        for (pkg, file, decl, patch, batch) in appended {
+            let (owner, binding, _) = binding(pkg, patch)?;
+            records.push((
+                pkg,
+                Addition {
+                    decl: decl.clone(),
+                    nodes: file.nodes,
+                    batch,
+                    owner,
+                    binding,
+                },
+            ));
         }
         let archive = Arc::make_mut(&mut self.archive);
         for (pkg, entry) in records {
