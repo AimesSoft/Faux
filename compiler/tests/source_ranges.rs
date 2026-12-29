@@ -317,4 +317,22 @@ mod text {
         };
         assert_eq!(node(right.id), "b >> 3");
     }
+
+    #[test]
+    fn failed_type_lookahead_restores_split_angles_and_nested_state_arguments() {
+        // 先试读 <[类型]>，到 } 才知道右边是数组表达式。
+        let source = "module demo : sim\nfn compare() { a<[f<K<T>>] }";
+        let (file, ranges) = parse(source);
+        let (&id, _) = file.state_args.iter().next().unwrap();
+        assert_eq!(&source[ranges.nodes[&id].clone()], "f<K<T>>");
+        let source = "module demo : sim\nfn compare() { a<[f<[i32;size<T>]>] }";
+        let (file, ranges) = parse(source);
+        let mut names: Vec<_> = file
+            .state_args
+            .keys()
+            .map(|id| &source[ranges.nodes[id].clone()])
+            .collect();
+        names.sort();
+        assert_eq!(names, ["f<[i32;size<T>]>", "size<T>"]);
+    }
 }
