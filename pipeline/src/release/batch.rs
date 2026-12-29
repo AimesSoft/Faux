@@ -38,6 +38,10 @@ pub(super) struct Packages {
 }
 
 impl Packages {
+    pub fn has_source(&self, name: &str) -> bool {
+        self.packages.get(name).is_some_and(|p| p.source.is_some())
+    }
+
     fn package(&mut self, name: &str) -> &mut Package {
         self.packages.entry(name.into()).or_insert_with(|| {
             self.order.push(name.into());

@@ -320,7 +320,7 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        self.compose(names, Vec::new(), vec![], vec![])
+        self.compose(names, batch::Packages::default(), vec![])
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
@@ -393,8 +393,7 @@ impl Release {
                 }
             }
         }
-        let (files, patches) = added.split();
-        self.compose(removed, files, revisions, patches)
+        self.compose(removed, added, revisions)
     }
 
     fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
@@ -413,26 +412,42 @@ impl Release {
     fn compose(
         &self,
         removed: BTreeSet<String>,
-        added: Vec<Syntax>,
+        added: batch::Packages,
         revisions: Vec<BodyEdit>,
-        patches: Vec<batch::Pending>,
     ) -> Check<Self> {
+        // 基础模块可以在同一批里交回一份新定义。它保留原来的发布顺序与角色，
+        // 但既不继承旧来源，也不把旧引用悄悄接到新名字上。
+        let mut files = Vec::new();
+        let mut hosts = Vec::new();
+        let mut missing = removed.clone();
+        for (at, (module, file)) in self.modules().iter().zip(self.syntax()).enumerate() {
+            if missing.remove(&module.pkg) {
+                if at < self.hosts() {
+                    // 仅以同名子句合成的扩展包不算重交了基础模块。
+                    if !added.has_source(&module.pkg) {
+                        return Err(format!("基础模块 {} 必须在同一变更中给出替代定义", module.pkg));
+                    }
+                    hosts.push((at, &module.pkg));
+                }
+            } else {
+                files.push(file.clone());
+            }
+        }
+        if let Some(pkg) = missing.first() {
+            return Err(format!("撤销目标不存在：{pkg}"));
+        }
+        let (mut added, patches) = added.split();
         if added.is_empty() && removed.is_empty() && revisions.is_empty() {
             return Err("缺少变更".into());
         }
-        for pkg in &removed {
-            if !self.modules()[self.hosts()..].iter().any(|a| &a.pkg == pkg) {
-                return Err(format!("撤销目标不存在或是基础模块：{pkg}"));
-            }
-        }
-        let mut files = Vec::new();
-        for (module, file) in self.modules().iter().zip(self.syntax()) {
-            if removed.contains(&module.pkg) {
-                continue;
-            }
-            files.push(file.clone());
-        }
         let (introductions, targets) = self.revise(&mut files, &removed, &added, revisions)?;
+        for (at, pkg) in hosts {
+            let replacement = added
+                .iter()
+                .position(|(_, f)| f.module.join(".") == *pkg)
+                .expect("已检查基础模块的替代定义");
+            files.insert(at, added.remove(replacement));
+        }
         files.extend(added);
         let anchors = batch::apply(self, &mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;

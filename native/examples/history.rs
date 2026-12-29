@@ -18,7 +18,7 @@ pub fn verify() -> Result<()> {
     let files = faux::library::complete(vec![SourceFile {
         path: "totals.fx".into(),
         text: include_str!("../../examples/evolving/totals.fx").into(),
-        is_mod: true,
+        is_mod: false,
     }]);
     let original = Release::compile(&files)?;
     let base = Release::decode(&original.encode()?)?;
@@ -27,6 +27,9 @@ pub fn verify() -> Result<()> {
         {"add":include_str!("../../examples/evolving/history.fx"),"path":"history.fx"}
     ]))?;
     let next = base.derive(&change)?;
+    assert_eq!(base.hosts(), base.modules().len());
+    assert_eq!(next.hosts(), base.hosts());
+    assert_eq!(next.modules().last().unwrap().pkg, "stream");
     let revision = Revision::from_release(&next)?;
     let cache = std::env::temp_dir().join(format!("faux-history-{}", std::process::id()));
     let compile = |release: Release, mode| {
