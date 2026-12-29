@@ -215,6 +215,10 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 用 `valueOwner` 返回的完整身份读取 `editableBody` 或发起 `revise`。修改值会保留原注册表、键和身份。具名登记还可在表达式内部使用子句。声明形式展开出的登记没有独立的源码表达式，直接修订原声明形式的函数体。见[登记值、匿名函数和同名注册表](tests/form_revision.rs)。
 
+查询 `模块::*` 时，`forms` 列出本模块定义的声明形式、注册表、记录、子句到字段的对应和全部应用位置 `uses`。`formApplications` 列出本模块使用的形式和登记。展开为普通函数和登记后，模块的 `bindings` 仍包含声明形式的来源。撤下并同名重建一个形式所在的模块时，仍使用它的模块必须一起重交。运行中的程序也可这样更新，见[改动登记写入的字段](../native/tests/form_revision.rs)。
+
+对 `item checkout after optional login` 这样的声明，检查表、登记、取值函数或回调的 `registryChecks`，可以看到每个可选参数的原文路径 `reference`、源节点号 `argument`、查找的 `registry` 和 `entry`，还有本版是否命中 `present`。缺席时这项仍可查。`form/编号` 表示展开前的参数，不能直接用作补丁的执行位置。调度器接管登记时，`owner` 和 `valueOwner` 指向相应的阶段或函数。
+
 ## 修订状态初值
 
 `{"revise":"config::count","body":"{ part(6) }"}` 在状态声明所在的模块重新检查初值。显式初值可移植为结构化块。状态根的 `= default` 在 `editableBody` 和 `introducedBody` 中用 `{"default":true}` 表示。把这个对象交给 `revise` 或 `std.program.revise_definition`，就能恢复按当前类型和字段默认值初始化的规则。
