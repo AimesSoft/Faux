@@ -259,6 +259,12 @@ struct Candidate {
     events: EventWindow,
 }
 
+enum EntryMode {
+    Discard,
+    Invoke,
+    Work,
+}
+
 impl Plan<'_> {
     /// 准备时的观察值。采用时再次检查。
     pub fn blockers(&self) -> &[String] {
@@ -623,9 +629,12 @@ impl<'p> Instance<'p> {
         }
     }
 
-    /// 调用无参数的普通函数。名字为 module::name，不允许直接进入内部补丁层。
+    /// 同步调用无参数普通函数并丢弃返回值。若需取得返回值，请用 invoke。
     pub fn call(&mut self, entry: &str) -> Result<(), Error> {
-        self.invoke(entry, &[]).map(drop)
+        self.admit()?;
+        self.run_work(entry, &[], None, EntryMode::Discard, None)?
+            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
+            .map(drop)
     }
 
     /// 普通根工作只允许按值传入参数。执行入口和结果均使用执行布局。
@@ -635,20 +644,14 @@ impl<'p> Instance<'p> {
     }
 
     fn execute(&mut self, entry: &str, args: &[Value], work: Option<Work>) -> Result<Value, Error> {
-        if self.revision.suspending.contains(entry) {
-            self.revision
-                .loaded
-                .check_synchronous(entry)
-                .map_err(Error::Failed)?;
-        }
-        self.run_work(entry, args, work, false, None)?
+        self.run_work(entry, args, work, EntryMode::Invoke, None)?
             .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
     }
 
     /// 异步根也在接纳时选版。挂起后返回 None，旧版恢复栈由 drain_once 推进。
     pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         self.admit()?;
-        self.run_work(entry, args, None, true, None)
+        self.run_work(entry, args, None, EntryMode::Work, None)
     }
 
     fn run_work(
@@ -656,9 +659,16 @@ impl<'p> Instance<'p> {
         entry: &str,
         args: &[Value],
         work: Option<Work>,
-        allow_task: bool,
+        mode: EntryMode,
         child: Option<i64>,
     ) -> Result<Option<Value>, Error> {
+        let allow_task = matches!(mode, EntryMode::Work);
+        if !allow_task && self.revision.suspending.contains(entry) {
+            self.revision
+                .loaded
+                .check_synchronous(entry)
+                .map_err(Error::Failed)?;
+        }
         if self
             .revision
             .loaded
@@ -700,8 +710,13 @@ impl<'p> Instance<'p> {
             })
         });
         if let Ok(Some(value)) = &mut result {
-            self.closures
-                .returned(self.revision.loaded(), entry, value)?;
+            // 只有实际交给宿主的闭包才登记租约。结算本工作申请的变更前就丢弃其余值。
+            if matches!(mode, EntryMode::Discard) {
+                *value = Value::Null;
+            } else {
+                self.closures
+                    .returned(self.revision.loaded(), entry, value)?;
+            }
         }
         if result.is_ok() {
             self.bind_requests(prior)?;
@@ -751,7 +766,7 @@ impl<'p> Instance<'p> {
         if self.tasks.clone().advance(queued, |id, work, entry, args| {
             let result = work
                 .check(&self.owner, self.generation)
-                .and_then(|()| self.run_work(entry, args, Some(work), true, Some(id)));
+                .and_then(|()| self.run_work(entry, args, Some(work), EntryMode::Work, Some(id)));
             if result.is_err() {
                 self.session.cancel_child(id);
             }

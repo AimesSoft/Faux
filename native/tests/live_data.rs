@@ -916,3 +916,73 @@ fn compact_enum_checkpoints_restore_legacy_ordinals_only_for_the_same_execution(
         },
     );
 }
+
+#[test]
+fn discarding_a_result_does_not_export_its_closures_or_block_the_callers_update() {
+    let source = concat!(
+        include_str!("../../examples/evolving/self_edit.fx"),
+        r#"
+struct Results { hooks:[escaping fn(i32)->i32] }
+fn submit_and_return() -> Results {
+    let f:escaping fn(i32)->i32 = fn(n:i32) { score(n) }
+    revise(5)
+    Results { hooks:[f] }
+}
+fn discard() { let ignored = submit_and_return() }
+fn wait_for_result() -> Results { yield; submit_and_return() }
+"#
+    );
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "notebook.fx".into(),
+        is_mod: false,
+        text: source.into(),
+    }]))
+    .unwrap();
+    let entry = "notebook::submit_and_return";
+    let status = "notebook::status";
+    let scheduled = "notebook::wait_for_result";
+    let mut reference = base.instantiate().unwrap();
+    assert!(reference.call(scheduled).is_err());
+    assert!(reference.blockers().is_empty());
+    reference.call(entry).unwrap();
+    assert_eq!(reference.generation(), 1, "{:?}", reference.blockers());
+    assert_eq!(reference.invoke(status, &[]).unwrap(), "Adopted");
+    assert!(reference.closures().ids().is_empty());
+    let updated = reference.current_release().unwrap().version();
+    macro_rules! check_results {
+        ($instance:expr) => {{
+            let mut instance = $instance;
+            assert!(instance.invoke(scheduled, &[]).is_err());
+            assert!(instance.blockers().is_empty());
+            for synchronous in [true, false] {
+                let result = if synchronous {
+                    instance.invoke(entry, &[]).unwrap()
+                } else {
+                    instance.work(entry, &[]).unwrap().unwrap()
+                };
+                let id = result["hooks"][0]["$closure"].as_u64().unwrap();
+                assert_eq!(instance.closures().ids(), vec![id]);
+                assert_eq!(instance.generation(), 0);
+                assert_eq!(instance.invoke(status, &[]).unwrap(), "Blocked");
+                instance.closures().release(id).unwrap();
+                assert!(instance.blockers().is_empty());
+            }
+            instance.invoke("notebook::discard", &[]).unwrap();
+            assert_eq!(instance.generation(), 1);
+            assert_eq!(instance.invoke(status, &[]).unwrap(), "Adopted");
+            assert_eq!(instance.invoke("notebook::score", &[json!(3)]).unwrap(), 9);
+            assert!(instance.closures().ids().is_empty());
+            instance
+        }};
+    }
+    let other = check_results!(base.instantiate().unwrap());
+    assert_eq!(other.current_release().unwrap().version(), updated);
+    let cache = std::env::temp_dir().join(format!("faux-ignore-result-{}", std::process::id()));
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, mode).unwrap();
+        let live = check_results!(Instance::new(exe).unwrap());
+        assert_eq!(live.current_release().version(), updated);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
