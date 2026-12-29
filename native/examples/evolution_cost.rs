@@ -182,7 +182,11 @@ fn prepare(base: &Rc<Executable>, next: &Release) -> Result<Rc<Executable>, Stri
     Ok(exe)
 }
 
-fn reopen(path: &Path, profile: Profile, active: Option<(&Report, std::thread::ThreadId)>) -> Result<(), String> {
+fn reopen(
+    path: &Path,
+    profile: Profile,
+    active: Option<(&Report, std::thread::ThreadId)>,
+) -> Result<(), String> {
     let before = memory();
     let start = Instant::now();
     let app = Executable::load(path, profile)?;
@@ -223,6 +227,64 @@ fn reopen(path: &Path, profile: Profile, active: Option<(&Report, std::thread::T
     Ok(())
 }
 
+// 同一份未改程序、同一运行 ABI。按实际写出的入口和库文件比较构建差异。
+// 镜像字节数不包含清单、JIT 或运行时，计数构建与计时构建的字节数可不同。
+fn controls(dir: &Path, fixed: &AotModule, editable: &Executable) -> Result<Value, String> {
+    let plain = dir.join("fixed");
+    let app = dir.join("editable");
+    let read = |file| -> Result<Value, String> {
+        let bytes = fs::read(file).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    let one = read(fixed.export_bundle(&plain, &Default::default())?)?;
+    editable.export(&app)?;
+    let two = read(app.join("release.json"))?;
+    let catalog = &two["catalog"];
+    let measure = |catalog: &Value, file: std::path::PathBuf| -> Result<Value, String> {
+        let image = &catalog["image"];
+        let table = match catalog.get("table") {
+            None => 0,
+            Some(symbols) => symbols.as_object().ok_or("无效的读表入口")?.len(),
+        };
+        let hosted = image["hosted"].as_array().ok_or("缺少区域目录")?;
+        let tabled = hosted.iter().filter(|h| h["tabled"] == true).count();
+        let guarded = hosted
+            .iter()
+            .filter(|h| {
+                h["guards"]
+                    .as_array()
+                    .is_some_and(|guards| !guards.is_empty())
+            })
+            .count();
+        Ok(json!({
+            "image_bytes":fs::metadata(file).map_err(|e| e.to_string())?.len(),
+            "bridges":image["symbols"].as_object().ok_or("缺少原生入口")?.len(),
+            "table_bridges":table,
+            "closed":hosted.len()-tabled,
+            "tabled":tabled,
+            "guarded":guarded,
+        }))
+    };
+    let left = measure(
+        &one,
+        plain.join(one["library_file"].as_str().ok_or("缺少固定镜像")?),
+    )?;
+    let file = format!(
+        "base-{}.{}",
+        two["library"].as_str().ok_or("缺少基础镜像")?,
+        env::consts::DLL_EXTENSION
+    );
+    let right = measure(catalog, app.join(file))?;
+    assert_eq!(left["table_bridges"], 0);
+    assert_eq!(left["tabled"], 0);
+    assert_eq!(left["guarded"], 0);
+    assert_eq!(left["bridges"], right["bridges"]);
+    assert_eq!(left["closed"], right["closed"]);
+    assert_ne!(right["table_bridges"], 0);
+    assert_ne!(right["tabled"], 0);
+    Ok(json!({"plain":left, "unchanged":right}))
+}
+
 fn experiment(dir: &Path) -> Result<(), String> {
     let cache = dir.join("cache");
     let release = Release::compile(&[SourceFile {
@@ -232,23 +294,32 @@ fn experiment(dir: &Path) -> Result<(), String> {
     }])?;
     let initial = Rc::new(built(&release, &cache, Profile::Interpreter)?);
     let jit = Rc::new(built(&release, &cache, Profile::Jit)?);
-    let program = &initial.loaded().program;
-    let roots: Vec<_> = program.regions.keys().cloned().collect();
-    let plain = AotModule::compile_program(program, &roots, &[], &cache)?;
+    let loaded = initial.loaded();
+    let roots: Vec<_> = loaded
+        .systems()
+        .iter()
+        .chain(loaded.views())
+        .cloned()
+        .collect();
+    let plain = AotModule::compile_fixed(&loaded.program, &roots, loaded.views(), &cache)?;
     assert!(plain.bytecode_entries().is_empty());
+    for root in ["load::inner", "load::outer"] {
+        assert!(plain.hosted_entries().contains(&root));
+        assert!(initial.report().aot_inlines.contains_key(root));
+    }
+    let controls = controls(dir, &plain, &initial)?;
     for name in ["inner", "outer"] {
-        println!(
-            "{}",
-            sample(
-                release.version(),
-                name,
-                &[SEED, TOTAL, TOTAL],
-                &mut [
-                    ("plain", plain.session(None)?),
-                    ("unchanged", initial.session(None)?)
-                ]
-            )
+        let mut row = sample(
+            release.version(),
+            name,
+            &[SEED, TOTAL, TOTAL],
+            &mut [
+                ("plain", plain.session(None)?),
+                ("unchanged", initial.session(None)?),
+            ],
         );
+        row["controls"] = controls.clone();
+        println!("{row}");
     }
 
     for (kind, edit) in [("kernel", EDIT), ("tree", LEAF)] {

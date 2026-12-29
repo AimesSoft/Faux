@@ -10,6 +10,8 @@ parser.add_argument("--counts", type=argparse.FileType("r"),
                     help="read actual operation and boundary counts from a matching instrumented run")
 parser.add_argument("--sites", type=argparse.FileType("r"),
                     help="check the per-site allocation replay for the same program, input and sites")
+parser.add_argument("--require-fixed", action="store_true",
+                    help="require the fixed and editable build catalogs absent in earlier measurements")
 parser.add_argument("--clock", choices=("wall", "thread"), default="wall",
                     help="use wall time or the execution thread's CPU time for steady-state samples")
 options = parser.parse_args()
@@ -17,10 +19,34 @@ rows = list(map(json.loads, sys.stdin))
 samples = [row for row in rows if "entry" in row]
 
 
+def check_controls(rows):
+    if not options.require_fixed and not any("controls" in row for row in rows):
+        return
+    controls = [row for row in rows if "plain" in row]
+    if (sorted(row["entry"] for row in controls) != ["inner", "outer"]
+            or any(("controls" in row) != ("plain" in row) for row in rows)
+            or any(controls[0][k] != controls[1][k] for k in ("controls", "version", "input", "result"))):
+        raise ValueError("inconsistent fixed and editable samples")
+    pair = controls[0]["controls"]
+    if set(pair) != {"plain", "unchanged"}:
+        raise ValueError("expected a fixed and an editable image")
+    fixed, editable = pair["plain"], pair["unchanged"]
+    for image in pair.values():
+        if (any(type(image[k]) is not int or image[k] <= 0 for k in ("image_bytes", "bridges", "closed"))
+                or any(type(image[k]) is not int or image[k] < 0 for k in ("guarded", "tabled", "table_bridges"))
+                or image["guarded"] > image["tabled"]):
+            raise ValueError("invalid native image measurements")
+    if (any(fixed[field] != editable[field] for field in ("closed", "bridges"))
+            or any(fixed[field] != 0 for field in ("table_bridges", "tabled", "guarded"))
+            or editable["table_bridges"] == 0 or editable["tabled"] == 0):
+        raise ValueError("invalid fixed or editable candidate set")
+
+
 def check_samples(rows):
     """Reject mixed versions, incomplete intervals or inconsistent summaries."""
     version = rows[0]["version"]
     reopenings = {}
+    check_controls(rows)
     with_workers = any("reload" in row for row in rows)
     for row in rows:
         if "edit" in row:
@@ -49,6 +75,9 @@ def check_samples(rows):
         calls = {}
         for mode in series:
             data = row[mode]
+            if mode in ("plain", "unchanged") and any(data.get(k, 0) != 0 for k in
+                    ("ops", "to_vm", "to_native", "to_jit", "to_aot")):
+                raise ValueError("the unchanged program entered another backend")
             if "bridges" in data:
                 directions = {"interp": ("native_to_vm", "vm_to_native"),
                               "jit": ("aot_to_jit", "jit_to_aot")}.get(mode, ())
@@ -113,6 +142,11 @@ def check_samples(rows):
                 raise ValueError("inconsistent native reuse or interpretation on reload")
 
 
+def candidates(row, mode):
+    # Instrumentation can change the library size without changing the set of implementations.
+    return {k: v for k, v in row.get("controls", {}).get(mode, {}).items() if k != "image_bytes"}
+
+
 def attach_counts(timed, measured):
     """Attach counters only when both builds selected the same program and implementations."""
     fields = ("version", "edit", "prepare", "restart", "reload", "same_thread", "reused_jit", "reused", "inlined", "compiled", "bytecode",
@@ -123,6 +157,9 @@ def attach_counts(timed, measured):
                 raise ValueError(f"timings and counts disagree on {key} for {a.get('entry', 'publication')}")
         if "entry" not in a:
             continue
+        for mode in ("plain", "unchanged"):
+            if candidates(a, mode) != candidates(b, mode):
+                raise ValueError(f"timings and counts disagree on {mode} candidates")
         if a["instrumented"] or not b["instrumented"]:
             raise ValueError("expected uninstrumented timings on stdin and instrumented data in --counts")
         modes = ("plain", "unchanged") if "plain" in a else ("aot", "interp", "jit")
@@ -214,6 +251,8 @@ for row in rows:
         if "prepare" in row:
             print("Rejected", sorted({item[0] for item in row["rejected"]}), "Retained", row["reused"])
     if "plain" in row:
+        if "controls" in row:
+            print(row["entry"], "unchanged images", row["controls"])
         print(row["entry"], "plain ns", time(row, "plain"), "unchanged ns", time(row, "unchanged"))
 print("loop hot f_est to_vm to_native to_jit to_aot ops aot_us interp_us jit_us interp_residual_us jit_residual_us")
 for row in samples:
