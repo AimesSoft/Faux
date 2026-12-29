@@ -29,6 +29,18 @@ cargo build --release --manifest-path pipeline/Cargo.toml
 python3 pipeline/compare.py
 ```
 
+只对照 Rust 源码解释器与装载管线时，加 `--pipeline-only`。下面的命令使用离线缓存，另行构建控制脚本需要的 Web 会话库。
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/faux-target}"
+cargo build --locked --offline --release --manifest-path compiler/Cargo.toml --bin fauxc
+cargo build --locked --offline --release --manifest-path compiler/Cargo.toml -p faux-web
+cargo build --locked --offline --release --manifest-path pipeline/Cargo.toml
+python3 -B pipeline/compare.py --pipeline-only --no-build --timeout 900
+```
+
+若需要在发射前检查快照寿命，编译器会提前检查具体实例。这时接口冲突等错误可能在写出制品前触发。脚本分别报告前端拒绝、发射前的实例检查拒绝和独立装载器拒绝。预期拒绝按原文件、行号和错误类别核对。
+
 从仓库根目录离线复验可编辑工程，第二条命令只检查一个分类。
 
 ```sh
