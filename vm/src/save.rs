@@ -25,6 +25,14 @@ pub const SAVE_FORMAT_VERSION: u32 = 1;
 /// 存档文件统一后缀。
 pub const SAVE_FILE_EXTENSION: &str = ".fauxsave.json";
 
+/// v1 只保存世界和已编码的定时动作。挂起栈另有显式的规范续体导出接口。
+pub fn require_drained(tasks: usize) -> Result<(), String> {
+    if tasks != 0 {
+        return Err(format!("存档不含任务栈，请先排空 {tasks} 个排队或挂起的任务"));
+    }
+    Ok(())
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 存档辅助元数据：模组列表与纯无参枚举（`$tag` 枚举）的变体名顺序表。
@@ -1698,6 +1706,7 @@ pub fn write_slot_to_dir(
     save: &SaveData,
 ) -> Result<PathBuf, String> {
     let segments = parse_slot_segments(slot)?;
+    require_drained(save.dropped_tasks)?;
 
     if !save_dir.exists() {
         std::fs::create_dir_all(save_dir)

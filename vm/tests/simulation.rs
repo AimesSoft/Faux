@@ -78,5 +78,10 @@ worker:3 - Return "n"
         }
         assert_eq!(actual.events(), reference.events);
         assert_eq!(actual.task_count(), reference.task_count());
+        assert!(actual.export_save().unwrap_err().contains("排空"));
     }
+    for _ in 0..2 {
+        actual.step::<true>(&[], vec![], FrameMeter { budget: 10, fuel: 10 }).unwrap().unwrap();
+    }
+    assert_eq!(actual.export_save().unwrap().dropped_tasks, 0);
 }

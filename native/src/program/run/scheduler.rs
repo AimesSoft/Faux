@@ -181,14 +181,14 @@ impl<'code> MixedScheduler<'code> {
         Ok(Ok((value, effects)))
     }
 
-    /// 导出当前已提交状态的完整存档（含当前帧号、全部待触发定时器与挂起任务数）。
+    /// v1 可编码定时动作，其他排队或挂起工作必须先排空。
     pub fn export_save(&self) -> Result<SaveData, String> {
+        faux_vm::save::require_drained(self.task_count())?;
         let mut encoded_timers = Vec::with_capacity(self.timers.len());
         for (due, launch) in &self.timers {
             encoded_timers.push(self.session.encode_timer(*due, launch)?);
         }
-        self.session
-            .export_save_with_dropped(self.frame, &encoded_timers, self.queued.len())
+        self.session.export_save(self.frame, &encoded_timers)
     }
 
     /// 原子读档（R-6）：先由 `MixedSession` 校验并恢复世界，再重建定时器队列并清空挂起状态。

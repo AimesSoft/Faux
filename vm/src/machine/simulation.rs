@@ -116,16 +116,16 @@ impl<'a> Simulation<'a> {
     }
 
     pub fn export_save(&self) -> Result<SaveData, String> {
+        crate::save::require_drained(self.task_count())?;
         let mut timers = Vec::with_capacity(self.timers.len());
         for (due_frame, launch) in &self.timers {
             timers.push(self.driver.encode_launch_timer(*due_frame, launch)?);
         }
-        crate::save::capture_world_with_dropped(
+        crate::save::capture_world(
             self.driver.code,
             &self.driver.world,
             self.frame,
             &timers,
-            self.sleeping.len(),
             &self.driver.save_meta,
         )
     }
