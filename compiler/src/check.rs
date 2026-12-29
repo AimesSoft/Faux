@@ -1774,8 +1774,7 @@ impl<'a> Checker<'a> {
                 self.check_shared_write(operand);
                 match self.target(peel(operand)).cloned() {
                     Some(Target::Local(id)) if self.owned_collections.contains(&id) => {
-                        if self.locals[&id].depth < self.loops.len() { self.error(pos, "循环里不能交出循环外面的值"); }
-                        self.moved.insert(id);
+                        self.mark_moved(id, pos);
                         (ty, Access::Value)
                     }
                     _ => self.bad(pos, "只能移交整个自有集合槽；要复制请写 `.clone()`"),
@@ -1968,7 +1967,7 @@ impl<'a> Checker<'a> {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, None);
         *result
     }
 
@@ -2116,6 +2115,7 @@ impl<'a> Checker<'a> {
             sig.params.iter().map(|p| Slot { ty: inst(&p.ty), mode: p.mode, from: Source::Default }).collect();
         let mut first = 0;
         let mut places: Vec<(Vec<String>, Pos)> = vec![];
+        let mut borrowed = None;
         if let Some((ty, access, base)) = receiver {
             let at = base.pos;
             match sig.params.first() {
@@ -2124,6 +2124,11 @@ impl<'a> Checker<'a> {
                     if this.mode == Mode::Value && self.contains_unique(&ty) {
                         self.error(at, "`unique struct` 不能按值复制给 `self`；请借位置或移交所有权");
                     }
+                    if this.mode == Mode::Own {
+                        self.check_shared_write(base);
+                        self.transfer(base, &ty, access, at);
+                    }
+                    if matches!(this.mode, Mode::Ref | Mode::Inout) { borrowed = Some(base); }
                     if this.mode == Mode::Inout && access != Access::Write {
                         self.error(at, "这个函数要修改它的对象，但这里不是可写的位置");
                     }
@@ -2167,7 +2172,7 @@ impl<'a> Checker<'a> {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, borrowed);
         for (slot, param) in slots.iter().zip(&sig.params) {
             if slot.from == Source::Default && !param.has_default {
                 self.error(pos, format!("缺少参数 `{}`", param.name));
@@ -2237,10 +2242,24 @@ impl<'a> Checker<'a> {
     }
 
     /// 同一次施用里，两个可写的实参不能指向同一个位置或互相包含。
-    fn disjoint(&mut self, places: &[(Vec<String>, Pos)]) {
+    fn disjoint(&mut self, places: &[(Vec<String>, Pos)], args: &[Arg], receiver: Option<&Expr>) {
         for (index, (path, at)) in places.iter().enumerate() {
             if places[..index].iter().any(|(earlier, _)| earlier.starts_with(path) || path.starts_with(earlier)) {
                 self.error(*at, "这个位置和前面一个可写的实参重叠");
+            }
+        }
+        // 位置实参要一直借到真正调用。后求值的实参（包括嵌套调用）不能移交它的根。
+        if self.moved.is_empty() { return; }
+        for expr in receiver.into_iter().chain(args.iter().filter_map(|arg| match &arg.value.kind {
+            ExprKind::Unary { op: UnOp::Place, operand } => Some(operand.as_ref()),
+            _ => None,
+        })) {
+            let mut root = peel(expr);
+            while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) = &root.kind {
+                root = peel(base);
+            }
+            if let Some(Target::Local(id)) = self.target(root) && self.moved.contains(id) {
+                self.error(expr.pos, "求值实参时不能移交本次调用仍在借用的位置");
             }
         }
     }
@@ -2271,27 +2290,43 @@ impl<'a> Checker<'a> {
         if let Some(problem) = problem {
             self.error(arg.pos, problem);
         }
-        if mode == Mode::Own && self.collection(ty) && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && access != Access::Value && !matches!(self.target(peel(operand)), Some(Target::Local(id)) if self.owned_collections.contains(id))
-        {
+        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind {
+            self.transfer(operand, ty, access, arg.pos);
+        }
+    }
+
+    // 方法的 own self 和显式 move 必须交出同一个槽。临时值没有其他持有者。
+    fn transfer(&mut self, operand: &Expr, ty: &Ty, access: Access, pos: Pos) {
+        if access == Access::Value { return; }
+        let target = self.target(peel(operand));
+        if self.collection(ty) && !matches!(target, Some(Target::Local(id)) if self.owned_collections.contains(id)) {
             self.error(operand.pos, "只能移交整个自有集合槽；要复制请写 `.clone()`");
+            return;
         }
-        // 补丁能读写宿主的变量，但不能把它拿走：宿主后面还要不要用，补丁这里看不出来。
-        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && matches!(self.target(operand), Some(Target::Host(_)))
-        {
-            self.error(arg.pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用");
+        match target {
+            Some(Target::Host(_)) =>
+                self.error(pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用"),
+            Some(Target::Local(id)) if self.position_params.contains(id) || self.aliases.contains_key(id) =>
+                self.error(pos, "不能移交借入的位置或别名"),
+            Some(Target::Local(id)) => self.mark_moved(*id, pos),
+            _ => self.error(pos, "只能移交整个自有槽"),
         }
-        // `move x`：x 从此不能再用。
-        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && let Some(Target::Local(id)) = self.target(operand)
-            && let Some(local) = self.locals.get(id)
-        {
-            // 循环体会再走一遍，那时这个值已经不在了。
-            if local.depth < self.loops.len() {
-                self.error(arg.pos, "循环里不能交出循环外面的值");
+    }
+
+    fn mark_moved(&mut self, id: LocalId, pos: Pos) {
+        let Some(local) = self.locals.get(&id) else { return; };
+        if local.depth < self.loops.len() {
+            self.error(pos, "循环里不能交出循环外面的值");
+        }
+        self.moved.insert(id);
+        // 取得别名时记录的是最终根，移交后字段别名和再取的别名也不能使用。
+        if !self.aliases.is_empty() {
+            let root = format!("local:{}", id.0);
+            for alias in self.aliases.keys() {
+                if self.origins.get(alias).is_some_and(|paths| paths.iter().any(|path| path.first() == Some(&root))) {
+                    self.moved.insert(*alias);
+                }
             }
-            self.moved.insert(*id);
         }
     }
 
@@ -2405,7 +2440,7 @@ impl<'a> Checker<'a> {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, None);
         interface.result
     }
 }
@@ -2892,6 +2927,9 @@ impl<'a> Checker<'a> {
             }
             for (binder, (ty, mode)) in binders.iter().zip(&interface.params) {
                 c.declare(binder, ty.clone(), access_of(*mode));
+                let local = c.res.binders[&(c.file, binder.id)];
+                if matches!(mode, Mode::Ref | Mode::Inout) { c.position_params.insert(local); }
+                if *mode == Mode::Own { c.owned_collections.insert(local); }
             }
         };
         match advice {

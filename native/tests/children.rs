@@ -901,6 +901,13 @@ unique struct Claim { n:i32 }
 enum Envelope { Nothing, Claimant(Claim) }
 fn consume<T>(item:own T)->i32 { 7 }
 fn issue(pass:own Pass)->i32 { consume(move pass) }
+fn Claim.read(self:ref Claim)->i32 { self.n }
+fn Claim.finish(self:own Claim)->i32 { self.n + consume(move self) }
+fn execute()->i32 {
+    let item = Claim { n:17 }
+    alias other = item
+    other.read() + item.finish()
+}
 fn redeem(claim:own Claim)->i32 { claim.n }
 fn many(items:own [Claim])->i32 { 5 }
 fn nested(items:own Map<i32,[Claim]>)->i32 { 5 }
@@ -966,6 +973,7 @@ fn result(id:i64)->ChildResult { poll_child(id) }"#
             (1, "ordinary", "[[21]]", "21"),
             (2, "apply", "[[9]]", "7"),
             (3, "cleanup", "[]", "false"),
+            (4, "execute", "[]", "41"),
         ] {
             assert_eq!(
                 r.invoke("launch", &[json!(format!("batches::{entry}")), json!(args)])

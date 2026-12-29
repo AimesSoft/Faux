@@ -126,3 +126,125 @@ fn copying_a_recursive_sum_or_a_method_receiver_checks_the_payload() {
     build(&plain).unwrap();
     Revision::from_modules(emit_artifacts(&plain).unwrap(), 1).unwrap();
 }
+
+#[test]
+fn owned_calls_only_consume_whole_live_slots_and_leave_no_aliases() {
+    for (decl, body, reason) in [
+        (
+            "fn relay<T>(v:ref T) { sink(move v) }",
+            "relay(&item)",
+            "不能移交借入",
+        ),
+        (
+            "fn relay(v:inout Claim) { sink(move v) }",
+            "relay(&item)",
+            "不能移交借入",
+        ),
+        (
+            "fn take(xs:own [Claim]) { sink(move xs[0]) }",
+            "",
+            "只能移交整个自有槽",
+        ),
+        ("", "alias other = item; sink(move other)", "不能移交借入"),
+        (
+            "",
+            "alias other = item; alias n = other.n; sink(move item); monitor(n)",
+            "已经用 `move`",
+        ),
+        (
+            "",
+            "sink(move (#ticket item)); monitor(item.n)",
+            "已经用 `move`",
+        ),
+        ("", "item.consume(); item.consume()", "已经用 `move`"),
+        (
+            "",
+            "if item.n == 0 { item.consume() }; monitor(item.n)",
+            "已经用 `move`",
+        ),
+        ("", "while item.n > 0 { item.consume() }", "循环里不能交出"),
+        (
+            "fn both(n:ref i32,v:own Claim){}",
+            "both(&item.n,move item)",
+            "仍在借用",
+        ),
+        (
+            "fn both(n:ref i32,v:i32){}; fn take(v:own Claim)->i32{v.n}",
+            "alias a = item; both(&a.n,take(move item))",
+            "仍在借用",
+        ),
+        (
+            "fn Claim.both(self:ref Claim, v:own Claim){}",
+            "item.both(move item)",
+            "仍在借用",
+        ),
+    ] {
+        rejects(
+            &input(&format!(
+                "fn Claim.consume(self:own Claim) {{ sink(move self) }}
+                                  {decl}
+                                  fn root() {{ var item=Claim {{ n:17 }}; {body} }}"
+            )),
+            reason,
+        );
+    }
+}
+
+#[test]
+fn temporary_borrows_end_before_a_later_transfer() {
+    let files = input(
+        "fn Claim.read(self:ref Claim)->i32 { self.n }
+         fn Claim.consume(self:own Claim) { sink(move self) }
+         fn root()->i32 {
+             var item=Claim { n:17 }
+             alias other = item
+             let sum = other.read() + item.read()
+             item.consume()
+             sum
+         }",
+    );
+    let mut source = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert_eq!(
+        source.call("jobs.root", vec![]).unwrap(),
+        faux::code::Value::Int(34)
+    );
+    assert_eq!(source.host_requests.len(), 1);
+    let base = Release::compile(&files).unwrap();
+    let mut instance = base.instantiate().unwrap();
+    assert_eq!(instance.invoke("jobs::root", &[]).unwrap(), 34);
+    let requests = instance.take_host_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].args, [json!({"n":17})]);
+}
+
+#[test]
+fn older_modules_cannot_consume_the_same_method_receiver_twice() {
+    use faux::core::Op;
+    let mut modules = emit_artifacts(&input(
+        "fn Claim.consume(self:own Claim) { sink(move self) }
+         fn root(first:own Claim, second:own Claim) { first.consume(); second.consume() }",
+    ))
+    .unwrap();
+    Revision::from_modules(modules.clone(), 1).unwrap();
+    // 早期的 own self 检查允许第二个接收者再次指向 first。
+    let root = modules[0]
+        .decls
+        .iter_mut()
+        .find(|decl| decl.id.name == "root")
+        .unwrap();
+    let body = root.body.as_mut().unwrap();
+    let slot = body
+        .nodes
+        .iter_mut()
+        .find_map(|node| match &mut node.op {
+            Op::LocalPos { slot } if slot == "second" => Some(slot),
+            _ => None,
+        })
+        .unwrap();
+    *slot = "first".into();
+    let error = Revision::from_modules(modules, 1)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("读取未初始化的槽"), "{error}");
+}
