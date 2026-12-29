@@ -7,38 +7,8 @@ use faux_pipeline::{
 };
 use serde_json::json;
 
-const OLD: &str = r#"
-module sensor : sim
-use std.game.*
-struct Reading { value:i32 }
-impl Component for Reading {}
-struct Marker { rank:i32 }
-impl Component for Marker {}
-struct Tag { notify:escaping fn(i32)->i32 }
-impl Component for Tag {}
-fn create(n:i32)->Entity {
-    let id=spawn(Reading { value:n })
-    id.add(Marker { rank:n+1 })
-    let notify:escaping fn(i32)->i32=fn(x:i32){x+n}
-    id.add(Tag { notify:notify })
-    id
-}
-"#;
-const NEXT: &str = r#"
-module sensor : sim
-use std.game.*
-struct Reading { value:i32 }
-impl Component for Reading {}
-struct Label { rank:i32, weight:i32=9 }
-impl Component for Label {}
-struct Legacy { value:i32 }
-fn scale(r:Legacy)->Reading { Reading { value:r.value*100 } }
-fn fail(r:Legacy)->Reading { Reading { value:100/(r.value-5) } }
-fn advance() {
-    for (_, r) in query1::<&Reading>() { r.value+=1 }
-    for (_, tag) in query1::<&Label>() { tag.rank+=tag.weight }
-}
-"#;
+const OLD: &str = include_str!("../../examples/evolving/sensor.fx");
+const NEXT: &str = include_str!("../../examples/evolving/sensor_update.fx");
 
 #[test]
 fn component_relocations_keep_aliases_conversions_renew_installations_and_discard_drops_closures() {
