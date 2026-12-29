@@ -417,19 +417,22 @@ impl<'p> Instance<'p> {
             root: handle.place.root.clone(),
             path: Vec::new(),
         };
-        if world
+        let same_root = world
             .cell(&root)
-            .is_ok_and(|cell| cell.stamp() == handle.root_stamp)
-        {
+            .is_ok_and(|cell| cell.stamp() == handle.root_stamp);
+        if same_root && world.cell(&handle.place).is_ok() {
             return Ok(Cow::Borrowed(&handle.place));
         }
         // 名字可以显式迁移。仅同一根见证允许重定位，全部子路径仍需逐步核对。
         let mut place = handle.place.clone();
-        place.root = world
-            .roots()
-            .find(|(_, cell)| cell.stamp() == handle.root_stamp)
-            .map(|(root, _)| root.clone())
-            .ok_or(Error::Stale)?;
+        if !same_root {
+            place.root = world
+                .roots()
+                .find(|(_, cell)| cell.stamp() == handle.root_stamp)
+                .map(|(root, _)| root.clone())
+                .ok_or(Error::Stale)?;
+        }
+        world.follow_fields(&mut place).map_err(|_| Error::Stale)?;
         Ok(Cow::Owned(place))
     }
 
@@ -575,7 +578,7 @@ impl<'p> Instance<'p> {
         })?;
         let state = migration.migrate_state(old, next, &resources, &components, cancelled)?;
         let world = world
-            .migrated(&next.program.config, &state)
+            .migrated_with_fields(&next.program.config, &state, &migration.field_sources())
             .map_err(Error::Failed)?;
         Ok(Candidate { world, events })
     }

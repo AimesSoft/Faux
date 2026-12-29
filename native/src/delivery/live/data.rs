@@ -35,7 +35,12 @@ impl Handles {
             let Some(target) = migration.retained_target(prior.name()) else {
                 return false;
             };
-            *binding = next.location(prior.entity(), target, prior.path());
+            let Some(path) = migration.retained_path(
+                before.executable.loaded(), prior.entity(), prior.name(), prior.path(),
+            ) else {
+                return false;
+            };
+            *binding = next.location(prior.entity(), target, &path);
             binding.is_some()
         });
     }

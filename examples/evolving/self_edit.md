@@ -202,6 +202,7 @@ JSON
 
 - `prepare` 可接收上述带版本的变更，或直接接收相对于当前程序的编辑数组。它替换会话内待采用的计划，返回影响、执行方案和当前阻塞者。`preview` 在隔离视图中执行迁移。预演后若有普通工作提交，原计划将返回 `Stale`，必须重新准备。
 - 可在 `prepare` 操作中添加 `"migration":[{"convert":["old::total","new::total","new::convert"]}]`，使用候选版本的纯函数显式转换状态。其他操作为 `{"relocate":["旧根","新根"]}`、`{"discard":"旧根"}`、`{"discardField":["记录","字段"]}`、`{"initialize":"新根"}`。
+- 字段改名时用 `{"relocateField":["storage::Point","qty","amount"]}`。旧版只有 `qty`，新版只有同类型的 `amount`。每个点的值及原有句柄一起迁移，表中名为 `qty` 的键保持不变。若同时用 `relocate` 迁走了组件类型，仍在 `relocateField` 中填写旧类型。见[程序自己申请改名、事件及组件迁移测试](../../native/tests/field_migration.rs)。
 - `initialize` 指定新根的初值。例如 `[{"relocate":["totals::current","archived::prior"]},{"initialize":"totals::current"}]` 把累计值及原句柄移到归档根，在原名下重新计数。反向迁回时，须先在同一计划里说明如何处置当前累计值。例如 `[{"discard":"totals::current"},{"relocate":["archived::prior","totals::current"]}]` 只保留归档根的身份，当前累计值的句柄失效。组件移入已占用的名称时也须显式处理旧安装。
 - 转换函数的参数可用另一个类型名重述旧布局。表键的记录字段和枚举分支必须按旧声明顺序排列，嵌套的键也一样。这样遍历旧表时仍按原来的键序读取。即使当前表为空，换了顺序的参数也会阻塞迁移。
 - `discardField` 只解绑被删字段中的值。其他位置或宿主仍持有的闭包继续阻塞采用。组件改名时须用旧布局名声明删除，目标中仍保留的字段不能同时声明丢弃。转换函数读取完整旧值，其输入不能含有旧闭包。

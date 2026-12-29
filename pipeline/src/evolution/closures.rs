@@ -168,6 +168,16 @@ impl Closures {
         name: &str,
         path: impl IntoIterator<Item = &'p Projection>,
     ) -> Result<&'a str, Error> {
+        Self::projected_with(loaded, entity, name, path, |_, _, _| {})
+    }
+
+    pub(super) fn projected_with<'a, 'p>(
+        loaded: &'a Loaded,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'p Projection>,
+        mut visit: impl FnMut(usize, &str, &Projection),
+    ) -> Result<&'a str, Error> {
         let config = &loaded.program.config;
         let mut ty = if entity.is_some() {
             config.components.get(name)
@@ -175,10 +185,11 @@ impl Closures {
             config.resources.get(name).map(|(ty, _)| ty)
         }
         .ok_or_else(|| Error::Failed(format!("位置不存在 {name}")))?;
-        for step in path {
+        for (index, step) in path.into_iter().enumerate() {
             if ty.starts_with("$fn:") {
                 return Err(Error::Failed(format!("不能从 {name} 投影闭包的内部表示")));
             }
+            visit(index, ty, step);
             ty = match (&config.layouts[ty], step) {
                 (Layout::Record(fields), Projection::Field(k)) => fields.get(k),
                 (Layout::Sum(tags), Projection::Case(k)) => tags.get(k),

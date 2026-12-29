@@ -4,7 +4,7 @@ use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
     ir::{Builtin, Config, Op},
-    model::MigratedState,
+    model::{MigratedState, Projection},
     reference::{FrameMeter, Session},
 };
 use serde::Deserialize;
@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Migration {
     discard: BTreeSet<String>,
     drop_fields: BTreeMap<String, BTreeSet<String>>,
+    field_moves: Names<Vec<(String, String)>>,
     initialize: BTreeSet<String>,
     transforms: Vec<(String, String, Option<String>)>,
     reintroduced: std::sync::Arc<BTreeSet<String>>,
@@ -27,6 +28,7 @@ pub struct Migration {
 enum Transfer {
     Discard(String),
     DiscardField(String, String),
+    RelocateField(String, String, String),
     Initialize(String),
     Relocate(String, String),
     Convert(String, String, String),
@@ -37,6 +39,7 @@ impl Transfer {
         match op {
             Self::Discard(root) => migration.discard(root),
             Self::DiscardField(target, field) => migration.discard_field(target, field),
+            Self::RelocateField(layout, old, next) => migration.relocate_field(&layout, &old, &next),
             Self::Initialize(root) => migration.initialize(root),
             Self::Relocate(old, next) => migration.relocate(&old, &next),
             Self::Convert(old, next, function) => migration.convert(&old, &next, &function),
@@ -99,7 +102,51 @@ impl Migration {
             .is_some_and(|fields| fields.contains(field))
     }
 
-    fn validate_drops(&self, old: &Loaded, next: &Loaded) -> Result<(), Error> {
+    /// 同一记录或已指定对应的组件中，把一个旧字段迁到唯一的新字段。
+    pub fn relocate_field(mut self, layout: &str, old: &str, next: &str) -> Self {
+        self.field_moves.entry(layout.into()).or_default().push((old.into(), next.into()));
+        self
+    }
+
+    fn field_target(&self, layout: &str, name: &str) -> Option<&String> {
+        self.field_moves.get(layout)?.iter()
+            .find(|(from, _)| from == name)
+            .map(|(_, to)| to)
+    }
+
+    fn field_source<'a>(&'a self, layout: &str, name: &'a str) -> &'a str {
+        self.field_moves.get(layout)
+            .and_then(|moves| moves.iter().find(|(_, to)| to == name))
+            .map_or(name, |(from, _)| from)
+    }
+
+    /// 参考世界按新布局和新成员名查原格子。只在迁移映射已通过验证后调用。
+    pub(super) fn field_sources(&self) -> Names<Names<String>> {
+        self.field_moves.iter().filter_map(|(layout, moves)| {
+            let target = self.retained_target(layout)?;
+            let sources = moves.iter().map(|(from, to)| (to.clone(), from.clone())).collect();
+            Some((target.to_owned(), sources))
+        }).collect()
+    }
+
+    /// 原生实例中的逻辑位置按旧布局逐层翻译，容器键和变体保持原值。
+    pub fn retained_path<'a>(
+        &self, old: &Loaded, entity: Option<u64>, name: &str, path: &'a [Projection],
+    ) -> Option<std::borrow::Cow<'a, [Projection]>> {
+        let mut result = std::borrow::Cow::Borrowed(path);
+        if !self.field_moves.is_empty() {
+            super::Closures::projected_with(old, entity, name, path, |index, layout, step| {
+                if let Projection::Field(field) = step
+                    && let Some(to) = self.field_target(layout, field)
+                {
+                    result.to_mut()[index] = Projection::Field(to.clone());
+                }
+            }).ok()?;
+        }
+        Some(result)
+    }
+
+    fn validate_fields(&self, old: &Loaded, next: &Loaded) -> Result<(), Error> {
         let before = &old.program.config;
         let after = &next.program.config;
         for (layout, fields) in &self.drop_fields {
@@ -110,6 +157,28 @@ impl Migration {
                     || matches!(after.layouts.get(target), Some(Layout::Record(items)) if items.contains_key(field))
                 {
                     return Err(blocked(format!("待删除的成员无效：{layout}.{field}")));
+                }
+            }
+        }
+        for (layout, moves) in &self.field_moves {
+            let target = self.retained_target(layout)
+                .ok_or_else(|| blocked(format!("字段所在布局 {layout} 没有保留身份")))?;
+            let (Some(Layout::Record(a)), Some(Layout::Record(b))) =
+                (before.layouts.get(layout), after.layouts.get(target))
+            else {
+                return Err(blocked(format!("字段迁移需要记录布局：{layout} → {target}")));
+            };
+            if a.variants().is_some() || b.variants().is_some() {
+                return Err(blocked(format!("枚举的标签不能作为记录字段迁移：{layout} → {target}")));
+            }
+            let mut sources = BTreeSet::new();
+            let mut targets = BTreeSet::new();
+            for (from, to) in moves {
+                if !sources.insert(from) || !targets.insert(to)
+                    || !a.contains_key(from) || a.contains_key(to) || b.contains_key(from)
+                    || a.get(from) != b.get(to) || self.drops_field(layout, from)
+                {
+                    return Err(blocked(format!("字段迁移无效或歧义：{layout}.{from} → {target}.{to}")));
                 }
             }
         }
@@ -171,7 +240,7 @@ impl Migration {
     ) -> Result<MigratedState, Error> {
         let before = &old.program.config;
         let after = &next.program.config;
-        self.validate_drops(old, next)?;
+        self.validate_fields(old, next)?;
         let mut resource_plan = self.clone();
         resource_plan
             .transforms
@@ -254,7 +323,7 @@ impl Migration {
                     conversions.push((birth, source, target, entry, value));
                     continue;
                 }
-                let item = self.transfer(old, next, from, to, value, &path)?;
+                let item = self.transfer_checked(old, next, from, to, value, &path)?;
                 output.insert(target.clone(), item);
             }
             migrated.insert(birth, output);
@@ -309,7 +378,7 @@ impl Migration {
         resources: &Names<Value>,
         run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<Names<Value>, Error> {
-        self.validate_drops(old, next)?;
+        self.validate_fields(old, next)?;
         self.migrate_resources(old, next, resources, &|| false, run)
     }
 
@@ -384,7 +453,7 @@ impl Migration {
                     conversions.push((target, ty, entry, value));
                     continue;
                 }
-                self.transfer(old, next, old_ty, ty, value, source)?
+                self.transfer_checked(old, next, old_ty, ty, value, source)?
             } else {
                 initial.clone()
             };
@@ -547,6 +616,20 @@ impl Migration {
         value: &Value,
         path: &str,
     ) -> Result<Value, Error> {
+        self.validate_fields(old, next)?;
+        self.transfer_checked(old, next, from, to, value, path)
+    }
+
+    /// 一批根与组件共用已经核过的字段映射。
+    fn transfer_checked(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        from: &str,
+        to: &str,
+        value: &Value,
+        path: &str,
+    ) -> Result<Value, Error> {
         let before = &old.program.config.layouts;
         let after = &next.program.config.layouts;
         if !before.contains_key(from) || !fits(value, from, before) {
@@ -592,17 +675,22 @@ impl Migration {
                 Err(blocked(format!("{path} 的枚举分支发生变化，需要显式迁移")))
             }
             (Layout::Record(a), Layout::Record(b)) => {
+                if self.field_moves.contains_key(from) && self.retained_target(from) != Some(to) {
+                    return Err(blocked(format!("{path} 的字段映射与目标记录 {to} 不符")));
+                }
                 let mut record = serde_json::Map::new();
                 for name in a.keys() {
                     if !b.contains_key(name)
-                        && !self.drops_field(from,name)
+                        && !self.drops_field(from, name)
+                        && self.field_target(from, name).is_none()
                     {
                         return Err(blocked(format!("删除 {path}.{name} 需要明确处置")));
                     }
                 }
                 for (name, ty) in b.iter() {
-                    let field = if let Some(old_ty) = a.get(name) {
-                        child(old_ty, ty, name, &value[name])?
+                    let source = self.field_source(from, name);
+                    let field = if let Some(old_ty) = a.get(source) {
+                        child(old_ty, ty, source, &value[source])?
                     } else {
                         let member = next
                             .linked

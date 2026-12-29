@@ -1,0 +1,362 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
+use faux::SourceFile;
+use faux_exec::model::Projection::{self, Index, Key};
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::{
+    evolution::{Error, Migration, Revision},
+    release::{Change, Release},
+};
+use serde_json::{Value, json};
+
+fn versions(
+    mut files: Vec<SourceFile>,
+    host: &str,
+    old: &str,
+    new: &str,
+) -> (Release, Change, Release) {
+    for (path, text, is_mod) in [("host.fx", host, false), ("source.fx", old, true)] {
+        files.push(SourceFile {
+            path: path.into(),
+            text: text.into(),
+            is_mod,
+        });
+    }
+    let base = Release::compile(&faux::library::complete(files)).unwrap();
+    let change = base.change(&edit(new)).unwrap();
+    let next = base.derive(&change).unwrap();
+    (base, change, next)
+}
+
+fn edit(new: &str) -> Value {
+    json!([{"remove":"source"},{"add":new}])
+}
+
+fn field(name: &str) -> Projection {
+    Projection::Field(name.into())
+}
+
+const HOST: &str = r#"
+module storage : sim
+use std.program.*
+struct Point { rank:i32=2 }
+struct Batch { live:Point, history:[Point], entries:OrderedMap<Text,Point> }
+var data:Batch=Batch{live:Point{rank:2}, history:[], entries:OrderedMap()}
+var ticket:i64=0
+fn status()->Text { read_property(adoption_result(ticket), "/status") }
+"#;
+const OLD: &str = r#"
+module source : sim
+use std.program.*
+use storage.*
+extend Point { qty:i32=7 }
+fn seed() { data.live.qty+=4; data.history.push(data.live); data.entries["qty"]=data.live }
+fn reset() { data.history.clear(); data.entries.remove("qty"); seed() }
+fn propose(edits:Text, migration:Text)->i32 {
+    ticket=request_migration(build_change(edits), migration)
+    data.live.qty+=5
+    data.live.qty
+}
+"#;
+const NEW: &str = r#"
+module target : sim
+use storage.*
+extend Point { amount:i32=99, label:Text="active" }
+fn tick() { data.live.amount+=1; data.history[0].amount+=2; data.entries["qty"].amount+=3 }
+"#;
+
+const ROOT: &str = "storage::data";
+const RECORD: &str = "storage::Point";
+
+#[test]
+fn rename_preserves_references_in_records_lists_and_map_values() {
+    let (base, change, next) = versions(vec![], HOST, OLD, NEW);
+    let revision = Revision::from_release(&next).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-field-move-{}", std::process::id()));
+    let migration = Migration::default().relocate_field(RECORD, "qty", "amount");
+    let paths = [
+        vec![field("live"), field("qty")],
+        vec![field("history"), Index(0), field("qty")],
+        vec![field("entries"), Key("qty".into()), field("qty")],
+    ];
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let mut capture = |entry: &str| {
+            live.invoke(entry, &[]).unwrap();
+            reference.call(entry).unwrap();
+            paths.each_ref().map(|path| {
+                (
+                    live.handle(ROOT, path).unwrap(),
+                    reference.handle(ROOT, path).unwrap(),
+                )
+            })
+        };
+        let stale = capture("source::seed");
+        let current = capture("source::reset");
+        for bad in [
+            Migration::default(),
+            migration.clone().relocate_field(RECORD, "qty", "amount"),
+            migration.clone().discard_field(RECORD, "qty"),
+            Migration::default().relocate_field(RECORD, "rank", "amount"),
+            Migration::default().relocate_field(RECORD, "qty", "rank"),
+            Migration::default().relocate_field(RECORD, "qty", "label"),
+            Migration::default().relocate_field(RECORD, "missing", "amount"),
+            Migration::default().relocate_field(RECORD, "qty", "missing"),
+        ] {
+            let plan = live.prepare(next.clone(), bad.clone()).unwrap();
+            let other = reference
+                .prepare_change(&base, &change, &revision, bad)
+                .unwrap();
+            assert!(matches!(live.adopt(plan), Err(Error::Blocked(_))));
+            assert!(matches!(reference.adopt(&other), Err(Error::Blocked(_))));
+            assert_eq!(live.generation(), 0);
+            assert_eq!(live.resolve(&current[0].0).unwrap(), 15);
+            assert_eq!(reference.resolve(&current[0].1).unwrap(), 15);
+        }
+        let mut preview = live
+            .prepare_async(next.clone(), migration.clone())
+            .unwrap()
+            .finish()
+            .unwrap();
+        let data = live.preview(&mut preview).unwrap();
+        assert_eq!(
+            data.resources[ROOT]["live"],
+            json!({"rank":2,"amount":15,"label":"active"})
+        );
+        assert_eq!(
+            live.snapshot().resources[ROOT]["live"],
+            json!({"rank":2,"qty":15})
+        );
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration.clone())
+            .unwrap();
+        live.invoke("source::seed", &[]).unwrap();
+        reference.call("source::seed").unwrap();
+        assert_eq!(live.adopt(preview), Err(Error::Stale));
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        live.adopt(plan).unwrap();
+        reference.adopt(&other).unwrap();
+        live.invoke("target::tick", &[]).unwrap();
+        reference.call("target::tick").unwrap();
+        for ((a, b), expected) in current.iter().zip([20, 17, 22]) {
+            assert_eq!(live.resolve(a).unwrap(), expected);
+            assert_eq!(reference.resolve(b).unwrap(), expected);
+        }
+        assert_eq!(live.resolve(&stale[0].0).unwrap(), 20);
+        assert_eq!(reference.resolve(&stale[0].1).unwrap(), 20);
+        for (a, b) in &stale[1..] {
+            assert_eq!(live.resolve(a), Err(Error::Stale));
+            assert_eq!(reference.resolve(b), Err(Error::Stale));
+        }
+        let lease = live.borrow_handle(&current[0].0, "device").unwrap();
+        assert_eq!(lease.origin(), "device → storage::data.live.amount");
+        assert_eq!(
+            lease.origin(),
+            reference
+                .borrow_handle(&current[0].1, "device")
+                .unwrap()
+                .origin()
+        );
+        drop(lease);
+        // 再次引入原来的拼写。旧位置仍指向 amount，新位置是独立的 qty。
+        let add = next
+            .change(&json!([{"add":
+                "module fresh : sim\nuse storage.*\nextend Point { qty:i32=88 }"
+            }]))
+            .unwrap();
+        let latest = next.derive(&add).unwrap();
+        let revision = Revision::from_release(&latest).unwrap();
+        live.adopt(live.prepare(latest, Migration::default()).unwrap())
+            .unwrap();
+        let other = reference
+            .prepare_change(&next, &add, &revision, Migration::default())
+            .unwrap();
+        reference.adopt(&other).unwrap();
+        let new = live.handle(ROOT, &paths[0]).unwrap();
+        let fresh = reference.handle(ROOT, &paths[0]).unwrap();
+        assert_eq!(live.resolve(&new).unwrap(), 88);
+        assert_eq!(reference.resolve(&fresh).unwrap(), 88);
+        assert_eq!(live.resolve(&current[0].0).unwrap(), 20);
+        assert_eq!(reference.resolve(&current[0].1).unwrap(), 20);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn faux_renames_a_field_after_the_last_old_write() {
+    let (base, _, next) = versions(vec![], HOST, OLD, NEW);
+    let cache = std::env::temp_dir().join(format!("faux-field-request-{}", std::process::id()));
+    let edits = edit(NEW).to_string();
+    let steps = json!([{"relocateField":[RECORD,"qty","amount"]}]).to_string();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let old = live.handle(ROOT, &[field("live"), field("qty")]).unwrap();
+        assert_eq!(
+            live.invoke("source::propose", &[json!(edits), json!(steps)])
+                .unwrap(),
+            12
+        );
+        assert_eq!(live.invoke("storage::status", &[]).unwrap(), "Adopted");
+        assert_eq!(live.current_release().version(), next.version());
+        assert_eq!(live.snapshot().resources[ROOT]["live"]["amount"], 12);
+        assert_eq!(live.resolve(&old).unwrap(), 12);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn component_and_fields_move_together_only_after_stored_and_exported_closures_are_released() {
+    let (base, change, next) = versions(
+        vec![support::runner()],
+        "module host : sim\nuse std.game.*\nfn ready()->bool {true}",
+        r#"
+module source : sim
+use std.game.*
+struct Marker { rank:i32, notify:[escaping fn(i32)->i32] }
+impl Component for Marker {}
+fn create(n:i32)->Entity {
+    let f:escaping fn(i32)->i32=fn(x:i32){x+n}
+    spawn(Marker {rank:n,notify:[f]})
+}
+fn clear() { for (_, marker) in query1::<&Marker>() { marker.notify.clear() } }
+"#,
+        r#"
+module target : sim
+use std.game.*
+struct Label { hooks:[escaping fn(i32)->i32], weight:i32 }
+impl Component for Label {}
+fn tick() { for (_, label) in query1::<&Label>() { label.weight+=7 } }
+"#,
+    );
+    let revision = Revision::from_release(&next).unwrap();
+    let old = "source::Marker";
+    let new = "target::Label";
+    let migration = Migration::default()
+        .relocate(old, new)
+        .relocate_field(old, "rank", "weight")
+        .relocate_field(old, "notify", "hooks");
+    let cache = std::env::temp_dir().join(format!("faux-move-columns-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let id = live.invoke("source::create", &[json!(5)]).unwrap();
+        assert_eq!(reference.invoke("source::create", &[json!(5)]).unwrap(), id);
+        let id = id.as_u64().unwrap();
+        let value = live.component_handle(id, old, &[field("rank")]).unwrap();
+        let prior = reference
+            .component_handle(id, old, &[field("rank")])
+            .unwrap();
+        let callbacks = live.component_handle(id, old, &[field("notify")]).unwrap();
+        let old_callbacks = reference
+            .component_handle(id, old, &[field("notify")])
+            .unwrap();
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration.clone())
+            .unwrap();
+        let path = format!("{id}.{old}.notify");
+        let blocked = |r: Result<(), Error>| {
+            assert!(
+                matches!(&r,Err(Error::Blocked(paths)) if paths.iter().any(|s|s.contains(&path))),
+                "{r:?}"
+            )
+        };
+        blocked(live.adopt(&plan));
+        blocked(reference.adopt(&other));
+        let handle = live.resolve(&callbacks).unwrap()[0]["$closure"]
+            .as_u64()
+            .unwrap();
+        let escaped = reference.resolve(&old_callbacks).unwrap()[0]["$closure"]
+            .as_u64()
+            .unwrap();
+        live.invoke("source::clear", &[]).unwrap();
+        reference.call("source::clear").unwrap();
+        assert!(live.stored_blockers(&migration).is_empty());
+        assert!(reference.stored_blockers(&migration).is_empty());
+        blocked(live.adopt(&plan));
+        blocked(reference.adopt(&other));
+        live.closures().release(handle).unwrap();
+        reference.closures().release(escaped).unwrap();
+        live.adopt(plan).unwrap();
+        reference.adopt(&other).unwrap();
+        live.invoke("target::tick", &[]).unwrap();
+        reference.call("target::tick").unwrap();
+        assert_eq!(live.resolve(&value).unwrap(), 12);
+        assert_eq!(reference.resolve(&prior).unwrap(), 12);
+        assert_eq!(live.resolve(&callbacks).unwrap(), json!([]));
+        assert_eq!(reference.resolve(&old_callbacks).unwrap(), json!([]));
+        let lease = live.borrow_handle(&callbacks, "device").unwrap();
+        assert_eq!(lease.origin(), format!("device → {id}.{new}.hooks"));
+        assert_eq!(
+            lease.origin(),
+            reference
+                .borrow_handle(&old_callbacks, "device")
+                .unwrap()
+                .origin()
+        );
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn fields_on_pending_events_move_but_map_key_layouts_still_require_explicit_conversion() {
+    let host = r#"
+module notice : sim
+use std.game.*
+struct Mark { value:i32 }
+impl Event for Mark {}
+fn send() { emit(Mark {value:8}) }
+"#;
+    let source = "module source : sim\nuse notice.*\nextend Mark { code:i32=4 }";
+    let target = "module target : sim\nuse notice.*\nextend Mark { number:i32=9 }";
+    let migration = Migration::default().relocate_field("notice::Mark", "code", "number");
+    let cache = std::env::temp_dir().join(format!("faux-move-events-{}", std::process::id()));
+    for map in [false, true] {
+        let mut host = host.to_string();
+        if map {
+            host.push_str("var prices:OrderedMap<Mark,i32> = OrderedMap()\n");
+        }
+        let (base, change, next) = versions(vec![support::runner()], &host, source, target);
+        let revision = Revision::from_release(&next).unwrap();
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let exe = Executable::build_program(base.clone(), Default::default(), &cache, profile)
+                .unwrap();
+            let mut live = Instance::new(exe).unwrap();
+            let mut reference = base.instantiate().unwrap();
+            live.invoke("notice::send", &[]).unwrap();
+            reference.call("notice::send").unwrap();
+            let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+            let other = reference
+                .prepare_change(&base, &change, &revision, migration.clone())
+                .unwrap();
+            for result in [live.adopt(plan), reference.adopt(&other)] {
+                if map {
+                    assert!(
+                        matches!(&result,Err(Error::Blocked(paths)) if paths[0].contains("键布局")),
+                        "{result:?}"
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+            assert_eq!(live.snapshot().events, reference.events());
+            assert_eq!(
+                reference.events()[0].value,
+                if map {
+                    json!({"value":8,"code":4})
+                } else {
+                    json!({"value":8,"number":4})
+                }
+            );
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

@@ -142,22 +142,36 @@ impl Cell {
         }
     }
     // 同源且沿用身份的格子沿用其见证。新成员、显式替换的根使用全新见证。
-    fn preserve_stamps(&mut self, prior: &Cell) {
+    fn preserve_stamps(
+        &mut self,
+        prior: &Cell,
+        ty: &str,
+        config: &Config,
+        fields: &Names<Names<Id>>,
+    ) {
         self.stamp = prior.stamp;
-        match (&mut self.body, &prior.body) {
-            (Body::Record(fields), Body::Record(old)) | (Body::Map(fields), Body::Map(old)) => {
-                for (k, child) in fields {
-                    if let Some(item) = old.get(k) {
-                        child.preserve_stamps(item);
+        match (&mut self.body, &prior.body, &config.layouts[ty]) {
+            (Body::Record(items), Body::Record(old), Layout::Record(layout)) => {
+                for (k, child) in items {
+                    let source = fields.get(ty).and_then(|m| m.get(k)).unwrap_or(k);
+                    if let Some(item) = old.get(source) {
+                        child.preserve_stamps(item, &layout[k], config, fields);
                     }
                 }
             }
-            (Body::Sum(tag, payload), Body::Sum(old_tag, old)) if tag == old_tag => {
-                payload.preserve_stamps(old);
+            (Body::Map(items), Body::Map(old), Layout::Map(_, value)) => {
+                for (k, child) in items {
+                    if let Some(item) = old.get(k) {
+                        child.preserve_stamps(item, value, config, fields);
+                    }
+                }
             }
-            (Body::Array(items), Body::Array(old)) => {
+            (Body::Sum(tag, payload), Body::Sum(old_tag, old), Layout::Sum(arms)) if tag == old_tag => {
+                payload.preserve_stamps(old, &arms[tag], config, fields);
+            }
+            (Body::Array(items), Body::Array(old), Layout::Array(ty) | Layout::FixedArray(ty, _)) => {
                 for (child, item) in items.iter_mut().zip(old) {
-                    child.preserve_stamps(item);
+                    child.preserve_stamps(item, ty, config, fields);
                 }
             }
             _ => {}
@@ -263,9 +277,31 @@ impl World {
         config: &Config,
         state: &MigratedState,
     ) -> Result<Self, String> {
+        self.migrated_with_fields(config, state, &Names::new())
+    }
+
+    /// 字段映射按目标布局和目标成员名指定旧成员名。普通表的字符串键不参与重命名。
+    pub fn migrated_with_fields(
+        &self,
+        config: &Config,
+        state: &MigratedState,
+        fields: &Names<Names<Id>>,
+    ) -> Result<Self, String> {
         let MigratedState { resources, entities: components, sources } = state;
         if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities().iter()) {
             return Err("迁移后的根集合不一致".into());
+        }
+        // 一格的见证不得同时出现在同名保留字段和重命名字段，或多个新字段。
+        for (ty, sources) in fields {
+            let Some(Layout::Record(layout)) = config.layouts.get(ty) else {
+                return Err(format!("字段迁移缺少记录布局 {ty}"));
+            };
+            let mut seen = BTreeSet::new();
+            for (new, old) in sources {
+                if !layout.contains_key(new) || layout.contains_key(old) || !seen.insert(old) {
+                    return Err(format!("字段迁移不唯一 {ty}.{old} → {new}"));
+                }
+            }
         }
         let mut next = Self {
             roots: BTreeMap::new(),
@@ -290,7 +326,7 @@ impl World {
                 old.clone()
             } else {
                 let mut fresh = Cell::make(value, ty, &config.layouts, &mut next.clock);
-                if let Some(prior) = old { fresh.preserve_stamps(prior); }
+                if let Some(prior) = old { fresh.preserve_stamps(prior, ty, config, fields); }
                 fresh
             };
             // 新组件的安装序号和新根见证使用同一时钟，校验层分别保存两者。
@@ -510,6 +546,20 @@ impl World {
     /// 核对全路径的见证后查看格子，无需复制内容。
     pub fn cell(&mut self, place: &Place) -> Outcome<&Cell> {
         Ok(self.resolve(place)?)
+    }
+    /// 宿主持有的字段名称可能来自较早版本，只能在同一父格内按已有见证找回。
+    pub fn follow_fields(&mut self, place: &mut Place) -> Outcome<()> {
+        let mut cell = self.roots.get_mut(&place.root).ok_or(Fault::InvalidLocation)?;
+        for (step, stamp) in &mut place.path {
+            if let (Projection::Field(name), Body::Record(fields)) = (&mut *step, &cell.body)
+                && fields.get(name).is_none_or(|child| child.stamp != *stamp)
+            {
+                *name = fields.iter().find(|(_, c)| c.stamp == *stamp)
+                    .ok_or(Fault::InvalidLocation)?.0.clone();
+            }
+            cell = cell.child(step).filter(|c| c.stamp == *stamp).ok_or(Fault::InvalidLocation)?;
+        }
+        Ok(())
     }
     /// 核对父位置后，查询成员是否存在。
     pub fn has_child(&mut self, place: &Place, step: &Projection) -> Outcome<bool> {
