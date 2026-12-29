@@ -212,6 +212,48 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// 列出仍能让后续执行观察到旧版工作上下文的项。到期但尚未执行的定时器也须排空。
+    pub fn rebind_blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        if !self.queue.is_empty() {
+            blockers.push(format!("待启动或挂起的任务还有 {} 个", self.queue.len()));
+        }
+        if !self.timers.is_empty() {
+            blockers.push(format!("未结算的定时器还有 {} 个", self.timers.len()));
+        }
+        // root 可读取上次输入和事件，step 还会按段次序读取 published。
+        if !self.inputs.is_empty() {
+            blockers.push("旧版输入仍可见".into());
+        }
+        if !self.events.is_empty() || !self.published.is_empty() {
+            blockers.push("旧版事件仍可见".into());
+        }
+        if !self.snapshots.is_empty() {
+            blockers.push("仍有帧内快照".into());
+        }
+        blockers
+    }
+
+    /// 在已提交的静止边界仅替换执行形与地址表，保留世界、计数器和已提交的输出。
+    /// 实验性底层接口，只校验执行配置和会话内部的阻塞项。调用方须另行检查
+    /// 版本来源、状态契约、外借续体及持久值中的代码引用。
+    pub fn rebind_quiescent(&mut self, program: &'a Program) -> Result<(), String> {
+        let blockers = self.rebind_blockers();
+        if !blockers.is_empty() {
+            return Err(blockers.join("、"));
+        }
+        program.check()?;
+        let mut config = program.config.clone();
+        config.session.clone_from(&self.program.config.session);
+        if config != self.program.config {
+            return Err("静止换版要求除会话标识外的执行配置完全一致".into());
+        }
+        let next_addresses = Arc::new(addresses(program));
+        self.program = program;
+        self.addresses = next_addresses;
+        Ok(())
+    }
+
     pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
         Arc::make_mut(&mut self.externs).insert(name.into(), handler);
     }
