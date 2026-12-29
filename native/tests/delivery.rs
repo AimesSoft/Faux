@@ -447,3 +447,91 @@ patch change on arithmetic.term { replace(x,n,divisor) {
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn changing_leaves_keeps_intermediate_inlines_until_their_own_premises_change() {
+    use faux_exec::reference::Session;
+    let cache = std::env::temp_dir().join(format!("faux-partial-{}", std::process::id()));
+    let base = Release::compile(&[SourceFile {
+        path: "rates.fx".into(),
+        text: "module rates : sim
+fn unit(x:i32)->i32 { x+1 }
+fn price(x:i32)->i32 { unit(x)*3 }
+fn left(x:i32)->i32 { price(x)+5 }
+fn right(x:i32)->i32 { price(x)-3 }
+fn quote(x:i32)->i32 { left(x)+right(x) }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let leaf = base
+        .edit(&json!([{"add":"module update : sim
+patch changed on rates.unit { replace(x) { 600 / x } }"}]))
+        .unwrap();
+    let constant = leaf
+        .edit(&json!([{"revise":"rates::price","body":"{ unit(x)*7 }"}]))
+        .unwrap();
+    let layer = constant
+        .edit(&json!([{"add":"module surcharge : sim
+patch extra on rates.price { around(x) { next(x)+9 } }"}]))
+        .unwrap();
+    let build = |release: &Release, profile| {
+        Executable::build_program(release.clone(), Default::default(), &cache, profile).unwrap()
+    };
+    let name = "rates::quote";
+    let originals = [Profile::Interpreter, Profile::Jit].map(|p| build(&base, p));
+    assert!(originals[0].report().aot_inlines[name].contains("rates::unit"));
+    for (i, release) in [&leaf, &constant, &layer].into_iter().enumerate() {
+        let loaded = release.load_program(Default::default()).unwrap();
+        let mut oracle = Session::new(&loaded.program).unwrap();
+        let full = build(release, Profile::Interpreter);
+        let deltas = originals
+            .each_ref()
+            .map(|p| p.prepare(release.clone()).unwrap());
+        for delta in &deltas {
+            assert!(delta.report().aot.contains(name));
+            let inlines = delta.report().aot_inlines.get(name);
+            assert!(!inlines.is_some_and(|set| set.contains("rates::unit")));
+            if i == 0 {
+                for dependency in ["rates::left", "rates::right", "rates::price"] {
+                    assert!(inlines.unwrap().contains(dependency), "{inlines:?}");
+                }
+            } else if i == 2 {
+                assert!(!inlines.is_some_and(|set| set.contains("rates::price")));
+            }
+        }
+        let mut sessions = [&full, &deltas[0], &deltas[1]].map(|app| app.session(None).unwrap());
+        for x in [0, 1, -7, i32::MAX] {
+            for budget in [0, 1, 2, 3, 4, 5, 6, 9, 100] {
+                for fuel in [0, 1, 2, 5, 100] {
+                    let meter = || FrameMeter { budget, fuel };
+                    let args = [json!(x)];
+                    let expected = oracle
+                        .root_values(name, &args, 0, false, meter())
+                        .unwrap()
+                        .map_err(|e| (e.kind, e.site, e.frame, e.segment));
+                    for (backend, session) in sessions.iter_mut().enumerate() {
+                        faux_vm::count::start();
+                        let result = session
+                            .invoke(name, &args, meter())
+                            .unwrap()
+                            .map_err(|e| (e.kind, e.site, e.frame, e.segment));
+                        let count = faux_vm::count::take();
+                        assert_eq!(
+                            result, expected,
+                            "revision {i}, backend {backend}, x={x}, budget={budget}, fuel={fuel}"
+                        );
+                        if backend != 1 {
+                            assert_eq!(count.ops, 0);
+                        }
+                        if i == 0 && expected.is_ok() && faux_vm::count::ENABLED {
+                            let edges = (count.native_to_vm, count.aot_to_jit);
+                            assert_eq!(edges, [(0, 0), (2, 0), (0, 2)][backend]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

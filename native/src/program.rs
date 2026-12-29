@@ -14,6 +14,7 @@ pub mod region;
 mod distance;
 use distance::{distance_call, distance_shape};
 mod hosted;
+mod partial;
 pub mod run;
 mod stack;
 
@@ -384,6 +385,9 @@ struct SharedRegions {
     base: faux_runtime::RuntimeIds,
     /// 每个能降级的函数：`[全速版, 读表版, 调用处带检查的读表版]` 在 `Image::hosted` 里的序号。
     versions: BTreeMap<String, [Option<usize>; 3]>,
+    /// 展开标量中间层、保留叶调用槽的读表入口，仍要逐一检查被展开的函数。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    partial: BTreeMap<String, usize>,
     /// 构建时不能降级的函数及第一处拒绝。
     unlowered: BTreeMap<String, String>,
     /// 本会话挑中的入口：函数 → `Image::hosted` 序号。
@@ -522,14 +526,12 @@ impl Image {
                 let own = version(&name).ok_or("未绑定本体原生版")?;
                 let versions = shared.versions.get(name)
                     .ok_or_else(|| shared.unlowered.get(name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
-                // 全速版展开得多，被展开的函数被改时换读表版：那里它们多半还是调用。
-                let fits = |kind: usize| -> Result<usize, String> {
-                    let tabled = kind != 0;
-                    let index = versions[kind].ok_or("没有可用的区域版")?;
+                let fits = |index: Option<usize>| -> Result<usize, String> {
+                    let index = index.ok_or("没有可用的区域版")?;
                     let lowering = &self.hosted[index];
                     for callee in &lowering.inlined {
                         let callee_tabled = version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
-                        if callee_tabled && !tabled { return Err("读表版不能降级".into()); }
+                        if callee_tabled && !lowering.tabled { return Err("读表版不能降级".into()); }
                     }
                     lowering.layouts_hold(program)?;
                     // 区域内调用经入口槽，被调者换版或改由解释器执行都不牵连调用者；只要求被调者的签名与可否挂起没变。
@@ -541,8 +543,11 @@ impl Image {
                     }
                     Ok(index)
                 };
-                let tabled = |_| fits(1).or_else(|error| fits(2).map_err(|_| error));
-                if own { tabled(String::new()) } else { fits(0).or_else(tabled) }
+                // 全速版失效时先查保留了中间层的入口。中间层本身失效则用逐次查表的版本。
+                let tabled = || fits(shared.partial.get(name).copied())
+                    .or_else(|_| fits(versions[1]))
+                    .or_else(|error| fits(versions[2]).map_err(|_| error));
+                if own { tabled() } else { fits(versions[0]).or_else(|_| tabled()) }
             };
             match pick() {
                 Ok(index) => {
@@ -831,6 +836,10 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
     } else {
         module
     };
+    optimize_inlined(module, tabled)
+}
+
+fn optimize_inlined(module: faux_mid::ir::Module, tabled: bool) -> Result<faux_mid::ir::Module, String> {
     let module = faux_mid::promote::step(&module).map_err(|error| format!("局部提升失败：{error}"))?.module;
     let mut module = if tabled {
         module
@@ -1073,13 +1082,14 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             versions.insert(name.clone(), pair);
         }
     }
+    let partial = partial::compile(program, &ids, &versions, &mut hosted, &mut hosted_data)?;
     let calls = versions.keys().filter(|name| !roots.contains(name))
         .enumerate().map(|(index, name)| (name.clone(), index)).collect();
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls, Scope::Shared)?;
     image.hosted = hosted;
     image.hosted_data = hosted_data;
     image.fallbacks = fallbacks;
-    image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new(), patched: BTreeSet::new() });
+    image.shared = Some(SharedRegions { base: ids, versions, partial, unlowered, enabled: BTreeMap::new(), patched: BTreeSet::new() });
     Ok(image)
 }
 
@@ -1087,7 +1097,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new(), Scope::Shared)?;
     image.shared = Some(SharedRegions {
-        base: runtime_ids(program), versions: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(), patched: BTreeSet::new(),
+        base: runtime_ids(program), versions: BTreeMap::new(), partial: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(), patched: BTreeSet::new(),
     });
     Ok(image)
 }

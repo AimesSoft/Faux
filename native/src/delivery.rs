@@ -69,6 +69,8 @@ pub struct Report {
     pub execution_id: String,
     pub profile: Profile,
     pub aot: BTreeSet<String>,
+    /// 选中的区域实现，以及实际在其中展开的函数。这里没有运行次数。
+    pub aot_inlines: Names<BTreeSet<String>>,
     pub compiled: BTreeSet<String>,
     pub reused_jit: BTreeSet<String>,
     pub bytecode: Names<usize>,
@@ -378,6 +380,7 @@ impl Selection {
             execution_id: package::execution_id(&release, self.limits, self.depth),
             profile,
             aot: image.symbols.keys().cloned().collect(),
+            aot_inlines: Names::new(),
             compiled: BTreeSet::new(),
             reused_jit: BTreeSet::new(),
             bytecode: Names::new(),
@@ -474,6 +477,9 @@ impl Selection {
                     return Err(format!("新机器码没有通过入口验证：{name} {facts:?}"));
                 }
             }
+        }
+        for (caller, callee) in image.hosted_inlines() {
+            report.aot_inlines.entry(caller.into()).or_default().insert(callee.into());
         }
         report.prepare_ns = start.elapsed().as_nanos();
         Ok(Selected {
