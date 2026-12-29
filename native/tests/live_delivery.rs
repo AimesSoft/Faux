@@ -177,3 +177,90 @@ fn fail(n:i32)->i32 { 1/(n-4) }",
         },
     );
 }
+
+#[test]
+fn trial_replays_external_calls_and_promotion_uses_fresh_online_state() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    both(
+        "trial",
+        "module calc : sim
+extern fn transform(n:i32)->i32
+var count:i32=0
+fn step(){ count += 1 }
+fn send()->i32 { step(); transform(count) }",
+        |app| {
+            let mut online = Instance::shared(app.clone()).unwrap();
+            let called = Arc::new(AtomicUsize::new(0));
+            let record = called.clone();
+            online.set_extern_handler(Some(Arc::new(move |_, _| {
+                record.fetch_add(1, Ordering::Relaxed);
+                Some(Ok(faux_runtime::Value::Word(42)))
+            })));
+            let updated = change(
+                app.release(),
+                "module newcalc : sim
+patch twice on calc.step { around() { next(); calc.count += 1 } }",
+            );
+            let mut plan = online.prepare(updated, Migration::default()).unwrap();
+            online.preview(&mut plan).unwrap();
+            let mut refused = online.trial(&plan, None).unwrap();
+            assert!(matches!(
+                refused.work("calc::send", &[]),
+                Err(Error::Unavailable(_))
+            ));
+            assert!(matches!(
+                online.promote(&refused),
+                Err(Error::Unavailable(_))
+            ));
+            let mut sandbox = online
+                .trial(
+                    &plan,
+                    Some(Arc::new(|_, _| Some(Ok(faux_runtime::Value::Word(7))))),
+                )
+                .unwrap();
+            assert_eq!(sandbox.work("calc::send", &[]).unwrap(), Some(json!(7)));
+            assert_eq!(sandbox.snapshot().resources["calc::count"], 2);
+            assert_eq!(called.load(Ordering::Relaxed), 0);
+            online.invoke("calc::step", &[]).unwrap();
+            assert_eq!(online.adopt(plan), Err(Error::Stale));
+            online.promote(&sandbox).unwrap();
+            assert_eq!(online.snapshot().resources["calc::count"], 1);
+            assert_eq!(online.invoke("calc::send", &[]).unwrap(), 42);
+            assert_eq!(online.snapshot().resources["calc::count"], 3);
+            assert_eq!(called.load(Ordering::Relaxed), 1);
+        },
+    );
+}
+
+#[test]
+fn old_versions_and_their_last_jit_batches_follow_debug_pins() {
+    both("reclaim", BASE, |app| {
+        let mut i = Instance::shared(app.clone()).unwrap();
+        let next = change(app.release(), A);
+        let jit = app.report().profile == Profile::Jit;
+        for cycle in 0..12 {
+            let plan = i.prepare(next.clone(), Migration::default()).unwrap();
+            i.adopt(plan).unwrap();
+            let watch = i.watch();
+            let pin = i.pin("breakpoint");
+            assert_eq!(i.pins(), vec![(cycle * 2 + 1, "breakpoint".to_owned())]);
+            i.invoke("counter::tick", &[]).unwrap();
+            i.adopt(
+                i.prepare(app.release().clone(), Migration::default())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(watch.alive());
+            assert_eq!(watch.live_batches(), usize::from(jit));
+            assert_eq!(pin.executable().release().version(), next.version());
+            drop(pin);
+            assert!(!watch.alive());
+            assert_eq!(watch.live_batches(), 0);
+            assert!(i.pins().is_empty());
+        }
+        check(&i, app.release(), 24, 24);
+    });
+}

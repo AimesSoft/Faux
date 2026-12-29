@@ -1,5 +1,7 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
 mod program;
+mod trial;
+pub use trial::{Pin, Trial, Watch};
 use super::{Executable, ExternHandler, Loaded, Release, Report};
 use crate::aot::AotSession;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
@@ -57,6 +59,7 @@ pub struct Instance {
     activity: Activity,
     handler: Option<ExternHandler>,
     mail: program::Inbox,
+    pins: Vec<std::rc::Weak<Pin>>,
 }
 
 fn fault(f: Failure) -> Error {
@@ -78,6 +81,7 @@ impl Instance {
         let handler = program::bind(executable.release(), &mail, None);
         Ok(Self {
             mail,
+            pins: vec![],
             owner: Rc::new(()),
             generation: 0,
             revision: 0,

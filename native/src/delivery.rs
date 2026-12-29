@@ -1,6 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
 mod live;
-pub use live::{Instance, Plan};
+pub use live::{Instance, Pin, Plan, Trial, Watch};
 mod package;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
@@ -82,7 +82,7 @@ struct Compiled {
 pub struct Executable {
     base: Rc<Baseline>,
     release: Release,
-    loaded: Loaded,
+    loaded: std::sync::Arc<Loaded>,
     image: Image,
     library: Rc<Library>,
     code: Code,
@@ -298,7 +298,7 @@ impl Executable {
         let mut executable = Self {
             base,
             release,
-            loaded,
+            loaded: std::sync::Arc::new(loaded),
             image,
             library,
             code,
