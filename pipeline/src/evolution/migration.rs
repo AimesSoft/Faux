@@ -1,5 +1,6 @@
 //! 迁移输入是旧执行布局。读取值和构造结果均在发布边界内的独立视图上完成。
 use super::{Closures, Error, Loaded};
+use faux::core::Kind;
 use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
@@ -68,7 +69,6 @@ fn closure_reason(path: &dyn std::fmt::Display, value: &Value) -> String {
 }
 
 fn value_record(loaded: &Loaded, name: &str) -> bool {
-    use faux::core::Kind;
     loaded.linked.decls.get(name).is_some_and(|decl| {
         matches!(decl.kind, Kind::Record | Kind::UniqueRecord)
     }) && matches!(loaded.program.config.layouts.get(name), Some(Layout::Record(_)))
@@ -899,7 +899,10 @@ impl Migration {
 
 /// 允许显式声明一份与旧模式同形的参数记录。仅比较布局名会漏掉嵌套的同名修订，
 /// 仅校验当前值又会把空集合、非活跃分支误认作可以直接传入。
-fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) -> bool {
+fn check_input(old: &Loaded, next: &Loaded, from: &str, input: &str) -> Result<(), String> {
+    let before = &old.program.config;
+    let after = &next.program.config;
+    let mismatch = || format!("参数 {input} 不合旧布局 {from}");
     // 有序表按旧键序遍历。一个记录可能既是普通值又在复合键内，须分别核对。
     let mut pending = vec![(from, input, false)];
     let mut seen = BTreeSet::new();
@@ -907,9 +910,23 @@ fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) ->
         if !seen.insert((a, b, in_key)) {
             continue;
         }
+        // 预演、分支和采用都从旧状态的副本运行。own 与普通值的执行布局相同，
+        // 但不能复制旧唯一值，也不能从普通旧值造出一个唯一实参。
+        for (version, ty) in [(old, a), (next, b)] {
+            if version
+                .linked
+                .decls
+                .get(ty)
+                .is_some_and(|d| d.kind == Kind::UniqueRecord)
+            {
+                return Err(format!(
+                    "不能从旧布局 {from} 向参数 {input} 复制 unique struct {ty}"
+                ));
+            }
+        }
         // 带负载枚举的声明顺序另存在 Config。即使同名且布局表相等，也不能按新键序读取旧表。
         if in_key && before.order.get(a) != after.order.get(b) {
-            return false;
+            return Err(mismatch());
         }
         match (&before.layouts[a], &after.layouts[b]) {
             (Layout::Record(old), Layout::Record(new))
@@ -918,9 +935,7 @@ fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) ->
                     && (!in_key || old.keys().eq(new.keys())) =>
             {
                 for (name, ty) in old {
-                    let Some(target) = new.get(name) else {
-                        return false;
-                    };
+                    let target = new.get(name).ok_or_else(mismatch)?;
                     pending.push((ty, target, in_key));
                 }
             }
@@ -938,10 +953,10 @@ fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) ->
                 pending.push((old, new, in_key))
             }
             (old, new) if a == b && old == new => {}
-            _ => return false,
+            _ => return Err(mismatch()),
         }
     }
-    true
+    Ok(())
 }
 
 fn validate_converter<'a>(
@@ -959,13 +974,13 @@ fn validate_converter<'a>(
     let [(_, Ty::Value(input))] = &signature.params[..] else {
         return Err(blocked(format!("迁移函数 {entry} 需要一个按值参数")));
     };
-    if signature.result != to
-        || !compatible_input(&old.program.config, &program.config, from, input)
-    {
+    if signature.result != to {
         return Err(blocked(format!(
             "迁移函数 {entry} 需要旧布局 {from} → 新布局 {to}"
         )));
     }
+    check_input(old, next, from, input)
+        .map_err(|reason| blocked(format!("迁移函数 {entry}：{reason}")))?;
     // 按实际织入的同步调用图审查，包括包装层与函数值分派。
     let mut pending = vec![entry];
     let mut seen = BTreeSet::new();

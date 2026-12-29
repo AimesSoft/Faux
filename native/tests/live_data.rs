@@ -788,6 +788,116 @@ patch faster on add { around(n) { next(n*store.scale) } }
 }
 
 #[test]
+fn conversion_cannot_copy_a_unique_input_or_invent_one_from_a_matching_record() {
+    run_profiles(
+        "unique-input",
+        vec![support::runner()],
+        r#"
+module old : sim
+use std.game.*
+struct Row { n:i32 }
+impl Component for Row {}
+enum Batch { Empty, Item(Row) }
+unique struct Permit { n:i32 }
+var issued:[Permit]=[]
+var record:Row=Row{n:7}
+var rows:[Row]=[]
+var choice:Batch=Batch.Empty
+var table:OrderedMap<Row,i32> = OrderedMap()
+fn create()->Entity { spawn(Row{n:9}) }
+"#,
+        r#"
+module update : sim
+use old.*
+unique struct Claim { n:i32 }
+enum Flag { Empty, Item(Claim) }
+struct Legacy { n:i32 }
+var total:i32=0
+fn accept(x:own Claim)->i32 { x.n+1 }
+fn many(x:own [Claim])->i32 { 19 }
+fn variant(x:own Flag)->i32 { 20 }
+fn keys(x:own OrderedMap<Claim,i32>)->i32 { 21 }
+fn inspect(x:own [Legacy])->i32 { 22 }
+fn rebuild(x:own Claim)->Row { Row{n:x.n+1} }
+fn ordinary(x:own Legacy)->i32 { x.n+1 }
+"#,
+        |live, base, next| {
+            let mut reference = base.instantiate().unwrap();
+            let candidate = faux_pipeline::evolution::Revision::from_release(next).unwrap();
+            let id = live.invoke("old::create", &[]).unwrap();
+            assert_eq!(reference.invoke("old::create", &[]).unwrap(), id);
+            let component = "old::Row";
+            let row = live
+                .component_handle(id.as_u64().unwrap(), component, &[])
+                .unwrap();
+            let record = live.handle("old::record", &[]).unwrap();
+            let prior = live.snapshot();
+            let convert = |root: &str, entry| {
+                Migration::default()
+                    .convert(root, "update::total", entry)
+                    .initialize(root)
+            };
+            for (root, entry, unique) in [
+                ("old::record", "update::accept", "update::Claim"),
+                ("old::rows", "update::many", "update::Claim"),
+                ("old::choice", "update::variant", "update::Claim"),
+                ("old::table", "update::keys", "update::Claim"),
+                ("old::issued", "update::inspect", "old::Permit"),
+                (component, "update::rebuild", "update::Claim"),
+            ] {
+                let change = if root == component {
+                    Migration::default().convert(component, component, entry)
+                } else {
+                    convert(root, entry)
+                };
+                let mut plan = live.prepare(next.clone(), change.clone()).unwrap();
+                let mut other = reference.prepare_with(&candidate, change).unwrap();
+                faux_vm::count::start();
+                for result in [
+                    live.preview(&mut plan).map(drop),
+                    live.trial(&plan, None).map(drop),
+                    live.adopt(&plan),
+                    reference.preview(&mut other),
+                    reference.trial(&other, None).map(drop),
+                    reference.adopt(&other),
+                ] {
+                    assert!(
+                        matches!(&result, Err(Error::Blocked(paths))
+                            if paths[0].contains(entry) && paths[0].contains(unique)),
+                        "{root}: {result:?}"
+                    );
+                }
+                let stats = faux_vm::count::take();
+                assert_eq!((stats.native_calls, stats.ops), (0, 0));
+                assert_eq!((live.generation(), reference.generation()), (0, 0));
+                assert_eq!(live.snapshot().resources, prior.resources);
+                assert_eq!(live.snapshot().entities, prior.entities);
+                assert_eq!(live.resolve(&record).unwrap(), json!({"n":7}));
+                assert_eq!(live.resolve(&row).unwrap(), json!({"n":9}));
+            }
+            let change = convert("old::record", "update::ordinary");
+            let mut plan = live.prepare(next.clone(), change.clone()).unwrap();
+            let mut other = reference.prepare_with(&candidate, change).unwrap();
+            let total = "update::total";
+            assert_eq!(live.preview(&mut plan).unwrap().resources[total], 8);
+            reference.preview(&mut other).unwrap();
+            assert_eq!(
+                live.trial(&plan, None).unwrap().snapshot().resources[total],
+                8
+            );
+            assert_eq!(
+                reference.trial(&other, None).unwrap().value(total),
+                Some(json!(8))
+            );
+            live.adopt(plan).unwrap();
+            reference.adopt(&other).unwrap();
+            assert_eq!(live.snapshot().resources[total], 8);
+            assert_eq!(reference.value(total), Some(json!(8)));
+        },
+    );
+}
+
+#[test]
 fn all_root_mappings_are_checked_before_any_pure_converter_runs() {
     profiles(
         "root-check",
