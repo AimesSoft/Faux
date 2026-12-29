@@ -260,7 +260,7 @@ fn g(x: i32) -> i32 { x }
             self.assertTrue(any(error in issue['message'] for issue in report['shape']))
 
     def test_fallback_numbering(self):
-        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Offline else Mode.Paused }\n')
+        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Rest else Mood.Idle }\n')
         changed = self.source('changed.fx', 'module t : sim\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
         moved = self.source('moved.fx', 'module t : sim\nfn helper() -> i32 { 1 }\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
         first = self.emit('first', '1', [old])
@@ -585,14 +585,14 @@ fn rate() -> i32? { 4 }
         second = self.emit('second', '2', [new], '--prior', first)
         module = json.loads((first / 'addon.json').read_text())
         call = next(entry for entry in module['imports'] if entry['target']['name'] == 'work')
-        self.assertEqual(call['allowed'], {'read': False, 'write': False, 'suspend': False})
+        self.assertEqual(call['allowed'], {'read': False, 'write': False, 'suspend': False, 'external': False})
         report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
         self.assertEqual(len(report['shape']), 1)
         self.assertIn('效果超出引入上限', report['shape'][0]['message'])
 
     def test_added_variant_warns_at_tuple_comparison(self):
         old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Active }\n')
-        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Offline else Mode.Paused }\n')
+        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Rest else Mood.Idle }\n')
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn equal(a: Mood, b: Mood) -> bool { (a, 1) == (b, 1) }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
