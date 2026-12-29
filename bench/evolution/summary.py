@@ -1,13 +1,18 @@
 """Read one complete evolution_cost JSONL stream, keeping the model separate from timing."""
+import argparse
 import json
 import sys
 from statistics import mean, median
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--counts", type=argparse.FileType("r"),
+                    help="read actual operation and boundary counts from a matching instrumented run")
+options = parser.parse_args()
 rows = list(map(json.loads, sys.stdin))
 samples = [row for row in rows if "entry" in row]
 
 
-def check_samples():
+def check_samples(rows):
     """Reject mixed versions, incomplete intervals or inconsistent summaries."""
     version = rows[0]["version"]
     for row in rows:
@@ -34,7 +39,33 @@ def check_samples():
             end = start + duration
 
 
-check_samples()
+def attach_counts(timed, measured):
+    """Attach counters only when both builds selected the same program and implementations."""
+    fields = ("version", "edit", "prepare", "restart", "reused", "compiled", "bytecode",
+              "rejected", "entry", "input", "result", "rounds", "repeat", "warmup")
+    for a, b in zip(timed, measured, strict=True):
+        for key in fields:
+            if a.get(key) != b.get(key):
+                raise ValueError(f"timings and counts disagree on {key} for {a.get('entry', 'publication')}")
+        if "entry" not in a:
+            continue
+        if a["instrumented"] or not b["instrumented"]:
+            raise ValueError("expected uninstrumented timings on stdin and instrumented data in --counts")
+        modes = ("plain", "unchanged") if "plain" in a else ("aot", "interp", "jit")
+        for mode in modes:
+            for key in ("ops", "to_vm", "to_native", "to_jit", "to_aot"):
+                a[mode][key] = b[mode][key]
+            if mode != "interp" and a[mode]["ops"]:
+                raise ValueError(f"unexpected VM operations for {mode}")
+
+
+check_samples(rows)
+if options.counts:
+    counted = list(map(json.loads, options.counts))
+    check_samples(counted)
+    attach_counts(rows, counted)
+elif any(not row.get("instrumented", True) for row in samples):
+    parser.error("timings without instrumentation require --counts")
 
 
 def time(row, mode):

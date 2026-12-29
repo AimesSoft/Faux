@@ -59,7 +59,7 @@ fn sample(version: &str, name: &str, input: &[i32], sessions: &mut [(&str, AotSe
     let args: Vec<_> = input.iter().map(|n| json!(n)).collect();
     let expected = run(&mut sessions[0].1, &entry, &args);
     let mut result = json!({"version":version,"entry":name,"input":input,"result":expected,
-        "warmup":WARMUP,"rounds":ROUNDS,"repeat":REPEAT});
+        "warmup":WARMUP,"rounds":ROUNDS,"repeat":REPEAT,"instrumented":count::ENABLED});
     for (mode, session) in sessions.iter_mut() {
         for _ in 0..WARMUP {
             assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
@@ -85,24 +85,26 @@ fn sample(version: &str, name: &str, input: &[i32], sessions: &mut [(&str, AotSe
     for (((mode, session), mut timings), intervals) in sessions.iter_mut().zip(times).zip(intervals)
     {
         timings.sort_by(f64::total_cmp);
-        count::start();
-        assert_eq!(run(session, &entry, &args), expected);
-        let stats = count::take();
-        assert_ne!(
-            stats.native_calls + stats.ops,
-            0,
-            "请开启 --features faux-vm/count"
-        );
-        if *mode != "interp" {
-            assert_eq!(stats.ops, 0);
-        }
         result[*mode] = json!({
             "intervals_ns":intervals, "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
-            "ops":stats.ops, "to_vm":stats.native_to_vm,"to_native":stats.vm_to_native,
-            "to_jit":stats.aot_to_jit,"to_aot":stats.jit_to_aot
         });
+        if count::ENABLED {
+            count::start();
+            assert_eq!(run(session, &entry, &args), expected);
+            let stats = count::take();
+            assert_ne!(stats.native_calls + stats.ops, 0);
+            if *mode != "interp" {
+                assert_eq!(stats.ops, 0);
+            }
+            let row = &mut result[*mode];
+            row["ops"] = json!(stats.ops);
+            row["to_vm"] = json!(stats.native_to_vm);
+            row["to_native"] = json!(stats.vm_to_native);
+            row["to_jit"] = json!(stats.aot_to_jit);
+            row["to_aot"] = json!(stats.jit_to_aot);
+        }
     }
-    if result.get("interp").is_some() {
+    if count::ENABLED && result.get("interp").is_some() {
         assert_eq!(result["interp"]["to_vm"], result["jit"]["to_jit"]);
         assert_eq!(result["interp"]["to_native"], result["jit"]["to_aot"]);
     }
@@ -231,22 +233,26 @@ fn experiment(dir: &Path) -> Result<(), String> {
         }
         for name in ["empty", "narrow", "wide"] {
             let row = sample(changed.version(), name, &[SEED, 256], &mut sessions);
-            assert_eq!(row["interp"]["to_vm"], 256);
-            assert_eq!(
-                row["interp"]["to_native"],
-                if name == "empty" { 0 } else { 256 }
-            );
+            if count::ENABLED {
+                assert_eq!(row["interp"]["to_vm"], 256);
+                assert_eq!(
+                    row["interp"]["to_native"],
+                    if name == "empty" { 0 } else { 256 }
+                );
+            }
             println!("{row}");
         }
         for hot in [0, TOTAL / 100, TOTAL / 10, TOTAL / 2, TOTAL] {
             let mut answers = vec![];
             for name in ["inner", "outer"] {
                 let row = sample(changed.version(), name, &[SEED, hot, TOTAL], &mut sessions);
-                assert_eq!(
-                    row["interp"]["to_vm"],
-                    if name == "inner" { hot } else { hot.signum() }
-                );
-                assert_eq!(row["interp"]["to_native"], 0);
+                if count::ENABLED {
+                    assert_eq!(
+                        row["interp"]["to_vm"],
+                        if name == "inner" { hot } else { hot.signum() }
+                    );
+                    assert_eq!(row["interp"]["to_native"], 0);
+                }
                 answers.push(row["result"].clone());
                 println!("{row}");
             }
