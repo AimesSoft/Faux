@@ -2476,11 +2476,8 @@ impl Builder<'_> {
             C::Load => {
                 if kids[0].r#use == c::Use::Consume {
                     let source = node(nodes, get(0)?)?;
-                    if !matches!(source.op, C::LocalPos { .. }) { return Err("只能移交整个自有槽".into()); }
-                    let place = self.expr(nodes, get(0)?, env)?;
-                    let dst = self.temp(Ty::Value(layout(&source.ty)?));
-                    self.emit(id, Op::TakeLocal(dst.clone(), place));
-                    return Ok(dst);
+                    let value = self.expr(nodes, &source.key, env)?;
+                    return self.transfer(id, source, value);
                 }
                 if matches!(kids[0].r#use, c::Use::Probe) {
                     let projected = node(nodes, get(0)?)?;
@@ -2764,6 +2761,20 @@ impl Builder<'_> {
             _ => unreachable!(),
         }
     }
+    // 普通调用、函数值调用和 next 都允许移交新求出的临时值。只有
+    // 已经存在的局部位置需要取走内容，令本次激活的原槽失效。
+    fn transfer(&mut self, id: &str, source: &c::Node, value: String) -> Check<String> {
+        if !matches!(source.op, c::Op::LocalPos { .. }) {
+            if source.access == c::Access::Value && !matches!(source.op, c::Op::Local { .. })
+                && matches!(self.slot(&value)?, Ty::Value(_)) {
+                return Ok(value);
+            }
+            return Err("只能移交整个自有槽或新求出的值".into());
+        }
+        let dst = self.temp(Ty::Value(layout(&source.ty)?));
+        self.emit(id, Op::TakeLocal(dst.clone(), value));
+        Ok(dst)
+    }
     fn argument_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
         use c::Op as C;
         let id = n.key.as_str();
@@ -2776,17 +2787,7 @@ impl Builder<'_> {
                     let value = self.expr(nodes, &edge.child, env)?;
                     if edge.r#use == c::Use::Consume {
                         let source = node(nodes, &edge.child)?;
-                        // 刚算出来的值没有别的持有者，直接交出去。
-                        if matches!(self.slot(&value)?, Ty::Value(_)) && !matches!(source.op, C::LocalPos { .. }) {
-                            values.push(value);
-                            continue;
-                        }
-                        if !matches!(source.op, C::LocalPos { .. }) {
-                            return Err("消耗不是整个局部槽".into());
-                        }
-                        let dst = self.temp(Ty::Value(layout(&source.ty)?));
-                        self.emit(&edge.child, Op::TakeLocal(dst.clone(), value));
-                        values.push(dst);
+                        values.push(self.transfer(&edge.child, source, value)?);
                     } else {
                         values.push(value);
                     }
@@ -2922,12 +2923,7 @@ impl Builder<'_> {
                             && matches!(self.slot(&value)?, Ty::Inout(_))
                     {
                         let source = node(nodes, &e.child)?;
-                        if !matches!(source.op, C::LocalPos { .. }) {
-                            return Err("消耗不是整个局部槽".into());
-                        }
-                        let dst = self.temp(Ty::Value(layout(&source.ty)?));
-                        self.emit(&e.child, Op::TakeLocal(dst.clone(), value));
-                        dst
+                        self.transfer(&e.child, source, value)?
                     } else {
                         value
                     };

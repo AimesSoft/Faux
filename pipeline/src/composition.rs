@@ -273,9 +273,17 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                         let source = crate::stage::node(&body.nodes, &edge.child)?;
                         if !seen.insert(name) || source.ty != param.ty { return Err("下层替换重复或类型不符".into()); }
                         if param.mode == Mode::Inout { positions.push(index); }
-                        if param.mode == Mode::Own && (edge.r#use != Use::Consume || source.access != Access::Write ||
-                            !matches!(&source.op, Op::LocalPos { slot } if !slot.starts_with("host."))) {
-                            return Err(format!("{}#{}：移交 {name} 需要消耗整个拥有槽", key(&patch.id), node.key));
+                        if param.mode == Mode::Own {
+                            let owned = match &source.op {
+                                Op::LocalPos { slot } => !slot.starts_with("host.") && (
+                                    patch.api.params.iter().any(|s| &s.key == slot && s.mode == Mode::Own)
+                                    || body.nodes.iter().any(|n| matches!(&n.op, Op::Bind { slot: s } if &s.key == slot))),
+                                Op::Local { .. } => false,
+                                _ => source.access == Access::Value,
+                            };
+                            if edge.r#use != Use::Consume || !owned {
+                                return Err(format!("{}#{}：移交 {name} 需要消耗整个拥有槽或新求出的值", key(&patch.id), node.key));
+                            }
                         }
                         if edge.r#use == Use::Consume && param.mode != Mode::Own { return Err("下层非拥有参数不能消耗槽".into()); }
                     }
