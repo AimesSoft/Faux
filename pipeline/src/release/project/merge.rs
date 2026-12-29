@@ -1,9 +1,166 @@
 //! 三方比较只生成候选文件。声明、使用位置和版本仍由工程派生流程核对。
+use crate::release::{Release, revision};
 use faux::SourceFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-pub(super) fn merge(
+fn origins(release: &Release) -> Result<BTreeMap<&str, String>, String> {
+    Ok(release
+        .modules()
+        .iter()
+        .map(|m| m.pkg.as_str())
+        .zip(release.source_identities()?)
+        .collect())
+}
+
+/// 先按文件比较，再核对草稿实际编辑的声明和引用。删除后原样重建的
+/// 源码可能分毫未变，不能仅凭路径和字节把旧修订施加到另一份声明上。
+pub(super) fn merge_project(
+    base: &Release,
+    current: &Release,
+    draft: &[SourceFile],
+) -> Result<Vec<SourceFile>, String> {
+    let original = base.project_files()?;
+    let latest = current.project_files()?;
+    let candidate = merge(&original, &latest, draft)?;
+    if base.project_revision() == current.project_revision() {
+        return Ok(candidate);
+    }
+    let old: BTreeMap<_, _> = original.iter().map(|f| (f.path.as_str(), f)).collect();
+    let incoming: BTreeMap<_, _> = draft.iter().map(|f| (f.path.as_str(), f)).collect();
+    // P 相同也可能已互换文件名。旧位置上的正文修改不能跟随路径改到邻居里。
+    let paths: BTreeMap<_, _> = latest
+        .iter()
+        .zip(current.modules())
+        .map(|(f, m)| (f.path.as_str(), m.pkg.as_str()))
+        .collect();
+    let locations: BTreeMap<_, _> = paths.iter().map(|(&path, &name)| (name, path)).collect();
+    for (file, module) in original.iter().zip(base.modules()) {
+        let path = file.path.as_str();
+        if incoming.get(path) == Some(&file) {
+            continue;
+        }
+        if let Some(&other) = paths.get(path)
+            && other != module.pkg
+        {
+            return Err(format!(
+                "{path} 合并冲突：文件原属模块 {}，现在属于 {other}，请确认修改位置",
+                module.pkg
+            ));
+        }
+        if let Some(&moved) = locations.get(module.pkg.as_str())
+            && moved != path
+            && !incoming.contains_key(moved)
+        {
+            return Err(format!(
+                "{path} 合并冲突：文件已移动到 {moved}，请确认删除或移动"
+            ));
+        }
+    }
+    if base.version() == current.version() {
+        return Ok(candidate);
+    }
+
+    let before = origins(base)?;
+    let now = origins(current)?;
+    let revision = base.snapshot()?.revision.as_str();
+    if current.project_parent() != Some((base.version(), revision))
+        && !before.iter().any(|(name, id)| now.get(name) == Some(id))
+    {
+        return Err("工程合并冲突：没有可核对的共同来源，请确认签出基础".into());
+    }
+    let changed = |name: &str| before.contains_key(name) && before.get(name) != now.get(name);
+    let reordered: BTreeSet<_> = original
+        .iter()
+        .filter(|f| incoming.contains_key(f.path.as_str()))
+        .zip(draft.iter().filter(|f| old.contains_key(f.path.as_str())))
+        .filter(|(a, b)| a.path != b.path)
+        .map(|(f, _)| f.path.as_str())
+        .collect();
+    for (file, module) in original.iter().zip(base.modules()) {
+        let path = file.path.as_str();
+        if changed(&module.pkg)
+            && now.contains_key(module.pkg.as_str())
+            && (incoming.get(path) != Some(&file) || reordered.contains(path))
+        {
+            return Err(format!(
+                "{path} 合并冲突：模块 {} 已重新引入，基础来源 {}，当前来源 {}，请重新确认修改",
+                module.pkg,
+                before[module.pkg.as_str()],
+                now[module.pkg.as_str()]
+            ));
+        }
+    }
+
+    // 还可能在相同来源内明确移动了选择器。修改通知体须确认新的调用点。
+    let targets: BTreeMap<_, _> = current.selectors().collect();
+    let rebound: BTreeSet<_> = base
+        .selectors()
+        .filter_map(|(id, anchor)| (targets.get(id) != Some(&anchor)).then_some(id))
+        .collect();
+    if before == now && rebound.is_empty() {
+        return Ok(candidate);
+    }
+    // 草稿新增加的调用在基础定义的依赖表里还不存在。先在旧环境核实引用，
+    // 不能直接在新环境按名字解析。
+    let mut edited = BTreeMap::new();
+    for file in draft {
+        if old.get(file.path.as_str()) != Some(&file) {
+            let pkg = super::read(file)?.module.join(".");
+            edited.insert(pkg, &file.path);
+        }
+    }
+    if edited.is_empty() {
+        return Ok(candidate);
+    }
+    let checked = super::delta::derive(
+        base,
+        &original,
+        draft,
+        &BTreeMap::new(),
+        &serde_json::json!([]),
+        revision,
+    )
+    .map_err(|e| format!("工程合并冲突：请先核对草稿在签出版本的引用：{e}"))?;
+    for patch in checked.patches() {
+        if rebound.contains(&patch.id)
+            && let Some(path) = edited.get(&patch.id.pkg)
+            && base.patches().any(|old| old.id == patch.id && old != patch)
+        {
+            return Err(format!(
+                "{path} 合并冲突：{}::{} 的目标已变，请确认绑定",
+                patch.id.pkg, patch.id.name
+            ));
+        }
+    }
+    let from_draft = origins(&checked)?;
+    for module in checked.modules() {
+        let name = module.pkg.as_str();
+        let Some(path) = edited.get(name) else {
+            continue;
+        };
+        if !before.contains_key(name) && now.get(name).is_some_and(|id| from_draft[name] != *id) {
+            return Err(format!(
+                "{path} 合并冲突：新增的同名模块 {name} 在两份工程中来源不同"
+            ));
+        }
+        for target in revision::dependencies(&checked, module) {
+            if changed(&target)
+                || (!before.contains_key(target.as_str())
+                    && now
+                        .get(target.as_str())
+                        .is_some_and(|id| from_draft.get(target.as_str()) != Some(id)))
+            {
+                return Err(format!(
+                    "{path} 合并冲突：草稿中 {name} 引用的模块 {target} 已撤下或来源已变，请确认绑定"
+                ));
+            }
+        }
+    }
+    Ok(candidate)
+}
+
+fn merge(
     base: &[SourceFile],
     current: &[SourceFile],
     draft: &[SourceFile],
@@ -396,6 +553,229 @@ mod tests {
             text: text.into(),
             is_mod: path != "main.fx",
         }
+    }
+
+    fn reissue(files: &[SourceFile]) -> (Release, Release) {
+        let original = Release::compile_project(files).unwrap();
+        let first = original
+            .with_project_files(&files[..1], &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let again = first
+            .with_project_files(files, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let opened = Release::decode(&again.encode().unwrap()).unwrap();
+        assert_eq!(
+            opened.project_files().unwrap(),
+            original.project_files().unwrap()
+        );
+        assert_ne!(opened.version(), original.version());
+        (original, opened)
+    }
+
+    #[test]
+    fn stale_draft_cannot_change_or_remove_an_identical_reintroduced_file() {
+        let files = [
+            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fx", "module tax : sim\nfn add()->i32 { 3 }"),
+        ];
+        let (base, current) = reissue(&files);
+        let mut draft = files.clone();
+        draft[1].text = draft[1].text.replace("{ 2 }", "{ 4 }");
+        // 普通三方字节合并无法分辨两次引入。
+        assert_eq!(
+            merge(&files, &current.project_files().unwrap(), &draft).unwrap(),
+            draft
+        );
+        current
+            .with_project_files(&draft, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let error = current.merge_project(&base, &draft).unwrap_err();
+        assert!(
+            error.contains("rate.fx") && error.contains("来源"),
+            "{error}"
+        );
+        assert!(merge_project(&base, &current, &files[..2]).is_err());
+        let mut moved = files.clone();
+        moved.swap(1, 2);
+        assert!(merge_project(&base, &current, &moved).is_err());
+        let mut unrelated = files.clone();
+        unrelated[0].text = unrelated[0].text.replace("1", "7");
+        assert_eq!(
+            merge_project(&base, &current, &unrelated).unwrap(),
+            unrelated
+        );
+        assert_eq!(base.project_files().unwrap(), files);
+        assert_eq!(current.project_files().unwrap(), files);
+    }
+
+    #[test]
+    fn a_new_caller_in_a_stale_draft_keeps_its_original_dependency() {
+        let files = [
+            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
+        ];
+        let (base, current) = reissue(&files);
+        let mut draft = files.to_vec();
+        draft.push(file(
+            "quote.fx",
+            "module quote : sim\nuse rate.*\nfn price()->i32 { scale() }",
+        ));
+        base.with_project_files(&draft, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        current
+            .with_project_files(&draft, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        let error = merge_project(&base, &current, &draft).unwrap_err();
+        assert!(
+            error.contains("quote.fx") && error.contains("rate") && error.contains("绑定"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn swapping_paths_or_moving_a_module_does_not_move_an_edit_to_its_neighbor() {
+        let files = [
+            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+        ];
+        let base = Release::compile_project(&files).unwrap();
+        let mut swapped = files.clone();
+        swapped[1].path = "tax.fx".into();
+        swapped[2].path = "rate.fx".into();
+        let current = base
+            .with_project_files(&swapped, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        assert_eq!(base.version(), current.version());
+        assert_ne!(base.project_revision(), current.project_revision());
+        let mut draft = files.clone();
+        draft[1].text = draft[1].text.replace("{ 2 }", "{ 4 }");
+        let unchecked = merge(&files, &swapped, &draft).unwrap();
+        let wrong = current
+            .with_project_files(&unchecked, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        assert_eq!(
+            wrong
+                .instantiate()
+                .unwrap()
+                .invoke("tax::scale", &[])
+                .unwrap(),
+            serde_json::json!(4)
+        );
+        let error = current.merge_project(&base, &draft).unwrap_err();
+        assert!(
+            error.contains("rate.fx") && error.contains("tax"),
+            "{error}"
+        );
+
+        let mut moved = files.clone();
+        moved[2].path = "lib/tax.fx".into();
+        let current = base
+            .with_project_files(&moved, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        assert!(current.merge_project(&base, &files[..2]).is_err());
+        assert_eq!(current.merge_project(&base, &moved).unwrap(), moved);
+        let merged = current.merge_project(&base, &draft).unwrap();
+        assert_eq!(merged[1], draft[1]);
+        assert_eq!(merged[2], moved[2]);
+    }
+
+    #[test]
+    fn editing_advice_needs_confirmation_after_its_target_is_rebound() {
+        let files = [
+            file(
+                "main.fx",
+                include_str!("../../../../examples/evolving/service.fx"),
+            ),
+            file(
+                "rule.fx",
+                include_str!("../../../../examples/evolving/rule.fx"),
+            ),
+            file(
+                "correction.fx",
+                include_str!("../../../../examples/evolving/correction.fx"),
+            ),
+        ];
+        let base = Release::compile_project(&files).unwrap();
+        let premium = "correction::premium";
+        let key = base.inspect(premium).unwrap()["editableTarget"]["key"].clone();
+        let mut draft = files.clone();
+        draft[2].text = draft[2].text.replace("+ 3", "+ 4");
+        let mut split = files.clone();
+        split[1].text = files[1].text.replace(
+            "{ weight(1) } else",
+            r#"{ #two weight(1) } else if message == "four" { #four weight(2) } else"#,
+        );
+        for (source, extra) in [
+            (
+                &files,
+                serde_json::json!([
+                    {"remove":"rule"},
+                    {"retarget":premium,"target":"rule::double","key":key}
+                ]),
+            ),
+            (
+                &split,
+                serde_json::json!([
+                    {"retarget":premium,"target":"rule::double","key":"four"}
+                ]),
+            ),
+        ] {
+            let current = base
+                .with_project_files(source, &BTreeMap::new(), &extra)
+                .unwrap();
+            assert_eq!(
+                base.definition_origin(premium),
+                current.definition_origin(premium)
+            );
+            let error = current.merge_project(&base, &draft).unwrap_err();
+            assert!(
+                error.contains("correction.fx") && error.contains("绑定"),
+                "{error}"
+            );
+            let mut confirmed = current.project_files().unwrap();
+            confirmed[2].text = confirmed[2].text.replace("+ 3", "+ 4");
+            let next = current
+                .with_project_files(&confirmed, &BTreeMap::new(), &serde_json::json!([]))
+                .unwrap();
+            assert_eq!(
+                next.inspect(premium).unwrap()["editableTarget"],
+                current.inspect(premium).unwrap()["editableTarget"]
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_actual_shared_source_can_be_used_for_a_three_way_merge() {
+        let files = [file("main.fx", "module main : sim\nfn count()->i32 { 1 }")];
+        let base = Release::compile_project(&files).unwrap();
+        let foreign = Release::compile_project(&[file(
+            "main.fx",
+            "module main : sim\nfn count()->i32 { 9 }",
+        )])
+        .unwrap();
+        let mut draft = files.to_vec();
+        draft.push(file(
+            "quote.fx",
+            "module quote : sim\nfn price()->i32 { 2 }",
+        ));
+        assert!(
+            merge_project(&base, &foreign, &draft)
+                .unwrap_err()
+                .contains("共同来源")
+        );
+        let mut commented = files.clone();
+        commented[0].text.insert_str(0, "// 并发修订\r\n");
+        let current = base
+            .with_project_files(&commented, &BTreeMap::new(), &serde_json::json!([]))
+            .unwrap();
+        assert_eq!(current.version(), base.version());
+        assert_ne!(current.project_revision(), base.project_revision());
+        draft[0].text = draft[0].text.replace("1", "8");
+        let result = merge_project(&base, &current, &draft).unwrap();
+        assert_eq!(result[0].text, format!("// 并发修订\r\n{}", draft[0].text));
+        assert_eq!(result[1], draft[1]);
     }
 
     #[test]
