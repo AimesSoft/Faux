@@ -19,6 +19,29 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 
 [面板](panel.fx) 使用带稳定标识的组件，点击携带显示代次和目标标识。[检查器](inspector.fx) 给现有状态增加默认宽度。组件在显式重建时出现。[紧凑布局](compact.fx) 移除正在拖动的组件，重建会取消拖动并保留仍存在的输入框和选中项。原位置上的新组件不接受旧点击。示例在内存中检查布局和事件，不需要窗口系统。
 
+## 单独调用普通函数
+
+命令行和浏览器的源码运行器都能传入实参。下面两次运行各从新实例开始。第一条命令返回 1，第二条加载扩展后返回 2。
+
+```sh
+cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fx --call service::receive --args '["one"]'
+cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fx --mod examples/evolving/rule.fx --call service::receive --args '["two"]'
+cargo test --locked --offline --manifest-path compiler/Cargo.toml --no-default-features --test host_calls
+```
+
+用[浏览器入口](../../compiler/web/src/handler.rs)在同一实例上依次发送以下请求。两次 `call` 返回的 `result` 分别为 2 和 5。快照中的 `resources.total` 是 5，`frame` 仍为 0。
+
+```jsonl
+{"op":"load","files":[{"path":"counter.fx","text":"module counter : sim\nvar total: i32 = 0\nfn add(n: i32) -> i32 { total += n; total }"}]}
+{"op":"call","entry":"counter::add","args":[2]}
+{"op":"call","entry":"counter::add","args":[3]}
+{"op":"snapshot"}
+```
+
+同步调用按声明顺序提供全部值参数。参数校验失败不进入函数，执行故障撤销本次写入。浏览器回复保留 `errors`，并在 `fault` 中给出调用故障的种类和语义位点。若函数经子句可能让出，需从支持挂起恢复的宿主调用。
+
+上面的构建和测试无需 `std/game.fx`。完整回归中的兼容调度测试会自行读入该文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
+
 ## 注册消息入口与重建闭包
 
 [接收器](receiver.fx) 把校准参数保存为普通记录。宿主用 [C 函数表](../../runtime/host/README.md) 的 `register` 登记 `receiver::receive` 及其 `i32 → i32` 签名。每次接纳消息，`receive` 都调用 `rebuild`，用当时的校准记录构造闭包。宿主只保留注册号和消息值。直接登记包含函数值的消息会失败。
