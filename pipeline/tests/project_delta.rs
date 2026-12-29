@@ -165,3 +165,48 @@ fn a_renamed_import_requires_both_file_edits_and_rebuilds_the_new_binding() {
     files[0].text = files[0].text.replace("{ 3 }", "{ 8 }");
     assert_eq!(bill(&apply(&revised, &files)), 8);
 }
+
+#[test]
+fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
+    let files = [
+        source(
+            "invoice.fx",
+            "module reader : sim\nfn bill()->i32 { 2 }",
+            false,
+        ),
+        source(
+            "tax.fx",
+            "module tax : sim\nuse std.math.*\npatch add_tax on reader.bill { map(v){v+gcd(15,9)} }",
+            true,
+        ),
+    ];
+    let original = Release::compile_project(&files[..1]).unwrap();
+    let added = apply(&original, &files);
+    assert_eq!(bill(&added), 5);
+    let mut draft = added.project_files().unwrap();
+    for path in ["std/core.fx", "std/math.fx", "std/bits.fx"] {
+        assert!(draft.iter().any(|f| f.path == path));
+    }
+    let math = draft.iter_mut().find(|f| f.path == "std/math.fx").unwrap();
+    math.text = math.text.replace("\n    abs(x)\n}", "\n    abs(x)+1\n}");
+    let changed = apply(&added, &draft);
+    assert_eq!(bill(&changed), 6);
+    assert_eq!(
+        origin(&changed, "std.math::gcd"),
+        origin(&added, "std.math::gcd")
+    );
+    draft.push(source(
+        "other.fx",
+        "module other : sim\nuse std.math.*\nfn amount()->i32 { gcd(12,8) }",
+        true,
+    ));
+    let next = apply(&changed, &draft);
+    assert_eq!(next.project_files().unwrap(), draft);
+    assert_eq!(
+        next.instantiate()
+            .unwrap()
+            .invoke("other::amount", &[])
+            .unwrap(),
+        5
+    );
+}
