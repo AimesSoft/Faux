@@ -1,7 +1,7 @@
 //! 尚未被接纳的消息只携带注册项和值。注册项持有声明身份与值契约，
 //! 不持有执行版本、工作、闭包或机器码。已发出的操作仍用 Continuation。
 use super::{Error, Instance, Loaded, Release};
-use faux::core::Domain;
+use faux::core::{Domain, Kind};
 use faux_exec::abi::{Layout, Names, Signature, Ty};
 use serde_json::Value;
 use std::sync::{
@@ -44,6 +44,7 @@ impl Loaded {
 
 /// 注册消息、离线观察和序列化子任务的共同值边界。闭包、帧快照和存档票不能
 /// 在没有原实例、代次与寿命信息的情况下从普通 JSON 值恢复。
+/// own 和普通值用相同的执行布局。复制 JSON 无法转移唯一所有权，须查声明。
 pub(super) fn message_layouts(
     loaded: &Loaded,
     name: &str,
@@ -66,7 +67,14 @@ pub(super) fn message_layouts(
             continue;
         }
         let layout = &config.layouts[ty];
-        if ty.starts_with("$fn:") || matches!(layout, Layout::Snapshot | Layout::SaveTicket) {
+        if ty.starts_with("$fn:")
+            || matches!(layout, Layout::Snapshot | Layout::SaveTicket)
+            || loaded
+                .linked
+                .decls
+                .get(ty)
+                .is_some_and(|d| d.kind == Kind::UniqueRecord)
+        {
             return Err(Error::Failed(format!(
                 "入口 {name} 的 {ty} 不能按值复制到消息中"
             )));

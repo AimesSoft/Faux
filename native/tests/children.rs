@@ -887,3 +887,97 @@ patch increased on batches.weight { around(n) { next(n)+5 } }"}]))
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn serialized_messages_cannot_copy_unique_values_even_in_empty_containers() {
+    let cache = std::env::temp_dir().join(format!("faux-task-unique-{}", std::process::id()));
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "unique.fx".into(),
+        is_mod: false,
+        text: r#"module batches : sim
+use std.tasks.*
+extern unique struct Pass
+unique struct Claim { n:i32 }
+enum Envelope { Nothing, Claimant(Claim) }
+fn consume<T>(item:own T)->i32 { 7 }
+fn issue(pass:own Pass)->i32 { consume(move pass) }
+fn redeem(claim:own Claim)->i32 { claim.n }
+fn many(items:own [Claim])->i32 { 5 }
+fn nested(items:own Map<i32,[Claim]>)->i32 { 5 }
+fn envelope(item:own Envelope)->i32 { 5 }
+fn ordinary(items:own [i32])->i32 { items[0] }
+fn apply(items:own [i32])->i32 { consume(move items) }
+fn cleanup()->bool { on_cancel("batches::issue","[{}]") }
+fn launch(entry:Text,args:Text)->Child { start_child(entry,args) }
+fn result(id:i64)->ChildResult { poll_child(id) }"#
+            .into(),
+    }]))
+    .unwrap();
+
+    // 旧制品没有外部记录标志或源码，仍保留 unique 声明身份。
+    let mut modules = base.modules().to_vec();
+    for module in &mut modules {
+        for decl in &mut module.decls {
+            decl.extern_record = None;
+        }
+    }
+    let legacy = Revision::from_modules(modules, base.hosts()).unwrap();
+    let legacy = evolution::Instance::new(&legacy).unwrap();
+    let cases = [
+        ("issue", json!([{}]), "Pass"),
+        ("redeem", json!([{"n":10}]), "Claim"),
+        ("many", json!([[]]), "Claim"),
+        ("nested", json!([[]]), "Claim"),
+        ("envelope", json!([{"Nothing":{}}]), "Claim"),
+    ];
+    for (entry, args, ty) in &cases {
+        let name = format!("batches::{entry}");
+        let reason = base.observe(&name, args.as_array().unwrap()).unwrap_err();
+        assert!(
+            reason.contains(&format!("batches::{ty} 不能按值复制")),
+            "{reason}"
+        );
+        assert!(legacy.register_entry(&name).is_err(), "{name}");
+    }
+    assert!(legacy.register_entry("batches::apply").is_ok());
+    for mut r in runners(&base, &cache) {
+        for (entry, args, ty) in &cases {
+            let name = format!("batches::{entry}");
+            let registration = match &r {
+                Runner::Reference(i) => i.register_entry(&name),
+                Runner::Native(i) => i.register_entry(&name),
+            };
+            assert!(registration.is_err(), "{name}");
+            for _ in 0..2 {
+                let result = r
+                    .invoke("launch", &[json!(name), json!(args.to_string())])
+                    .unwrap();
+                assert!(
+                    result["Error"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("batches::{ty} 不能按值复制")),
+                    "{result}"
+                );
+            }
+        }
+        assert!(r.blocking().is_empty());
+        for (id, entry, args, expected) in [
+            (1, "ordinary", "[[21]]", "21"),
+            (2, "apply", "[[9]]", "7"),
+            (3, "cleanup", "[]", "false"),
+        ] {
+            assert_eq!(
+                r.invoke("launch", &[json!(format!("batches::{entry}")), json!(args)])
+                    .unwrap(),
+                json!({"Ok":id})
+            );
+            r.step();
+            assert_eq!(
+                r.invoke("result", &[json!(id)]).unwrap(),
+                json!({"Done":expected})
+            );
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
