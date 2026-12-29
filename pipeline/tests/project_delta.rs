@@ -388,6 +388,12 @@ fn an_earlier_wildcard_cannot_capture_an_initializer_type_or_declaration() {
             "interface Scores { fn points(self)->i32 }",
             "fn get<T: Scores>(n:T)->i32 { n.points() }",
         ),
+        ("front", "stage front", "stage back after front"),
+        (
+            "hint",
+            "var hint:i32=2",
+            "fn quiet()->i32 touches hint { 0 }",
+        ),
         (
             "seed",
             "stage seed",
@@ -474,4 +480,85 @@ fn a_sibling_change_cannot_redirect_a_fresh_reference_even_if_its_number_shifted
             "{message}"
         );
     }
+}
+
+#[test]
+fn declared_access_requires_confirmation_even_if_the_body_does_not_write() {
+    let files = [
+        source("b.fx", "module b : sim\nvar hint:i32=2", false),
+        source(
+            "reader.fx",
+            "module reader : sim\nfn quiet()->i32 touches b.hint { 0 }",
+            true,
+        ),
+    ];
+    let base = reopened(Release::compile_project(&files).unwrap());
+    let mut change = json!([{"remove":"b"}, {"add": "module b : sim\nvar hint:i32=4"}]);
+    let msg = base.edit(&change).err().unwrap();
+    assert!(
+        msg.contains("reader") && msg.contains("已撤销的 b"),
+        "{msg}"
+    );
+    change
+        .as_array_mut()
+        .unwrap()
+        .extend([json!({"remove": "reader"}), json!({"add": files[1].text})]);
+    reopened(base.edit(&change).unwrap());
+}
+
+#[test]
+fn a_new_patch_cannot_capture_an_existing_order_edge() {
+    let host = source(
+        "base.fx",
+        "module base : sim\nfn amount()->i32 { 3 }",
+        false,
+    );
+    let a = source("a.fx", "module a : sim\nfn unrelated()->i32 { 1 }", true);
+    let b = source(
+        "b.fx",
+        "module b : sim\npatch tip on base.amount { map(v){ v+9 } }",
+        true,
+    );
+    let reader = source(
+        "reader.fx",
+        "module reader : sim\nuse a.*\nuse b.*
+patch cost on base.amount { order after optional extra.outer after tip
+    map(v){ v*2 }
+}",
+        true,
+    );
+    let amount = |p: &Release| {
+        p.instantiate()
+            .unwrap()
+            .invoke("base::amount", &[])
+            .unwrap()
+    };
+    let mut files = [host, a, b, reader];
+    let base = reopened(Release::compile_project(&files).unwrap());
+    assert_eq!(amount(&base), 15);
+    let conflict = |result: Result<Release, String>| {
+        let msg = result.err().expect("保留的排序边被静默改绑");
+        for text in ["reader", "cost", "b::tip", "a::tip"] {
+            assert!(msg.contains(text), "{msg}");
+        }
+    };
+    files[1].text = "module a : sim\npatch tip on base.amount { map(v){ v+4 } }".into();
+    conflict(base.with_project_files(&files, &Default::default(), &json!([])));
+    let replace = json!([{"remove":"a"}, {"add":files[1].text, "path":"a.fx"}]);
+    conflict(base.without_project().edit(&replace));
+    let append = json!([{"patch":"a::tip","target":"base::amount","op":"add","value":4}]);
+    conflict(base.edit(&append));
+    // 可选约束激活/撤回时，后面的必需约束仍是同一条。
+    let optional =
+        json!([{"add":"module extra : sim\npatch outer on base.amount { map(v){ v+1 } }"}]);
+    let installed = reopened(base.edit(&optional).unwrap());
+    assert_eq!(amount(&installed), 16);
+    assert_eq!(amount(&reopened(installed.remove(&["extra"]).unwrap())), 15);
+    // 显式指定原提供者后，同名定义可以并存。
+    let mut explicit = base.project_files().unwrap();
+    let reader = explicit.iter_mut().find(|f| f.path == "reader.fx").unwrap();
+    reader.text = reader.text.replace("after tip", "after b.tip");
+    let pinned = apply(&base, &explicit);
+    assert_eq!(amount(&reopened(pinned.edit(&replace).unwrap())), 23);
+    assert_eq!(amount(&base), 15);
 }

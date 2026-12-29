@@ -145,6 +145,9 @@ pub struct Resolution {
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
     /// 每个声明写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
     pub orders: HashMap<SymId, Vec<(bool, SymId)>>,
+    /// 原声明、约束在源码中的序号、解析到的目标。缺席的可选项不挤占后续位置。
+    /// 生成器按这里的阶段声明排序，运行顺序图中的一条约束可以展开成多条边。
+    pub order_targets: Vec<(SymId, usize, SymId)>,
     pub(crate) patch_orders: HashMap<SymId, Vec<crate::core::PatchOrder>>,
     /// 每个系统或生成器所在的阶段。
     pub phases: HashMap<SymId, SymId>,
@@ -158,6 +161,13 @@ pub(crate) struct SourceClaim {
 }
 
 impl Resolution {
+    /// 显式 touches 声明所引用的状态，按书写顺序保留。
+    pub fn declared_touches(&self) -> impl Iterator<Item = (SymId, &[SymId])> {
+        self.claims.iter().filter_map(|(&owner, claim)| {
+            claim.touches.as_deref().map(|roots| (SymId(owner), roots))
+        })
+    }
+
     /// 短名、模块名和完整路径都先绑定到声明，再取得原语的末段名字。
     pub(crate) fn intrinsic_name<'a>(&self, file: usize, expr: &'a Expr) -> Option<&'a Name> {
         if self.refs.get(&(file, expr.id)) != Some(&Target::Intrinsic) { return None; }
@@ -789,7 +799,7 @@ impl<'a> Resolver<'a> {
 
     /// 先后约束的目标。`optional` 的目标所在的模块没装时，这条约束不生效。
     fn orders(&mut self, ctx: &Ctx, orders: &[Order], kind: SymKind, pos: Pos) {
-        for order in orders {
+        for (index, order) in orders.iter().enumerate() {
             // 函数里只有系统排先后。
             let target = match self.lookup_path(ctx, &order.target) {
                 Some(Target::Sym(id)) if self.kind(id) == kind && (kind != SymKind::Routine || self.is_system(id)) => Some(id),
@@ -797,7 +807,9 @@ impl<'a> Resolver<'a> {
             };
             let found = target.is_some();
             if let Some(id) = target {
-                self.out.orders.entry(ctx.owner_sym.unwrap()).or_default().push((order.after, id));
+                let owner = ctx.owner_sym.unwrap();
+                self.out.order_targets.push((owner, index, id));
+                self.out.orders.entry(owner).or_default().push((order.after, id));
             }
             let module = order.target[..order.target.len() - 1].join(".");
             // use corp.rules 后写 optional rules.missing 仍指向已安装的模块。
@@ -820,10 +832,15 @@ impl<'a> Resolver<'a> {
 
     /// 数据生成器的先后约束写作 `模块.阶段`：那个模块在该阶段的全部贡献。
     fn stage_orders(&mut self, ctx: &Ctx, orders: &[Order], pos: Pos) {
-        for order in orders {
+        for (index, order) in orders.iter().enumerate() {
             let (stage, module) = order.target.split_last().unwrap();
             if self.modules.contains_key(&module.join(".")) {
-                self.expect(ctx, &vec![stage.clone()], SymKind::Stage, "数据阶段", pos);
+                match self.lookup(ctx, stage) {
+                    Some(Target::Sym(id)) if self.kind(id) == SymKind::Stage => {
+                        self.out.order_targets.push((ctx.owner_sym.unwrap(), index, id));
+                    }
+                    _ => self.error(ctx.file, pos, format!("找不到数据阶段 `{stage}`")),
+                }
             } else if !order.optional {
                 self.error(ctx.file, pos, format!("找不到模块 `{}`", module.join(".")));
             }

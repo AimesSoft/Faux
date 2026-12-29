@@ -10,6 +10,8 @@ enum Site {
     Extension(usize),
     Interface(String),
     Phase(String),
+    Order(String, usize),
+    Touches(String, usize),
     Bound(u32, u32, usize),
 }
 
@@ -123,6 +125,16 @@ fn bindings(
         let sym = symbol(owner);
         record(sym.file, Site::Phase(sym.name.clone()), target(id));
     }
+    for &(owner, index, id) in &resolved.order_targets {
+        let sym = symbol(owner);
+        record(sym.file, Site::Order(sym.name.clone(), index), target(id));
+    }
+    for (owner, roots) in resolved.declared_touches() {
+        let sym = symbol(owner);
+        for (index, &id) in roots.iter().enumerate() {
+            record(sym.file, Site::Touches(sym.name.clone(), index), target(id));
+        }
+    }
     for (&(file, pos), bounds) in &resolved.bounds {
         for (index, &(_, id)) in bounds.iter().enumerate() {
             record(file, Site::Bound(pos.line, pos.col, index), target(id));
@@ -138,7 +150,15 @@ impl Release {
         removed: &BTreeSet<String>,
         parent: Option<&Release>,
     ) -> Check<()> {
-        if removed.is_empty() && self.modules().len() == after.modules().len() {
+        // 即使包集合没有变化，给已有包追加子句也能改变通配引入的解析结果。
+        if removed.is_empty()
+            && self.modules().len() == after.modules().len()
+            && self
+                .syntax()
+                .iter()
+                .zip(after.syntax())
+                .all(|((_, a), (_, b))| a.module == b.module && a.decls.len() == b.decls.len())
+        {
             return Ok(());
         }
         let shared = parent
@@ -148,9 +168,17 @@ impl Release {
             .collect();
         let current = bindings(after, removed, &shared)?;
         for (site, old) in bindings(self, removed, &shared)? {
-            if let Some(new) = current.get(&site)
-                && new != &old
-            {
+            if let Some(new) = current.get(&site) {
+                // 仅在声明中用到的名字（如未实际写入的 touches 根）未必出现在
+                // 产物的运行依赖中。重交的同名提供者也需要重新确认。
+                if new == &old {
+                    if let Some((pkg, _)) = old.split_once("::")
+                        && removed.contains(pkg)
+                    {
+                        return Err(format!("{} 仍依赖已撤销的 {pkg}，请重新确认 {old}", site.0));
+                    }
+                    continue;
+                }
                 let (module, location) = site;
                 let location = match location {
                     Site::Node(id) => format!("节点 {}", id.0),
@@ -158,6 +186,8 @@ impl Release {
                     Site::Extension(decl) => format!("扩展声明 {}", decl + 1),
                     Site::Interface(name) => format!("实现 {name}"),
                     Site::Phase(name) => format!("{name} 所属阶段"),
+                    Site::Order(name, n) => format!("{name} 第 {} 条先后约束", n + 1),
+                    Site::Touches(name, n) => format!("{name} 第 {} 个 touches 目标", n + 1),
                     Site::Bound(line, col, n) => format!("{line}:{col} 第 {} 个类型约束", n + 1),
                 };
                 return Err(format!(
