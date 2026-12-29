@@ -806,15 +806,22 @@ impl Code {
                 return Err(format!("原生入口缺少冻结绑定：{}", func.name));
             }
         }
-        // 在给表现调用补上跨域纯函数之前，保留每个入口实际发布的域。
+        // 在给内部调用补上跨域入口之前，保留每个宿主入口实际发布的域。
         // 无世界的 GPU 函数在 CPU 上执行已发布的普通入口，不会成为表现系统。
         session.view_only = (0..self.funcs.len()).map(|i| {
             routes[i][0].is_none() && session.roots[i].is_none()
                 && (view_routes[i][0].is_some() || session.view_roots[i].is_some())
         }).collect();
-        // 发布时每个区域只登记所属模块那个域的入口；中立模块和模拟域的纯函数也会被表现代码调用，沿用同一份。
-        for (view, sim) in view_routes.iter_mut().zip(&routes) {
-            if view.iter().all(Option::is_none) { *view = sim.clone(); }
+        // 检查过的调用可跨模块。只发布一个域时，两个调用方共用该域的冻结入口。
+        // 双域分别选版时，保留各自的计量路径。根入口仍由调度器按域进入。
+        for (view, sim) in view_routes.iter_mut().zip(&mut routes) {
+            let (empty, published) = match (view[0].is_some(), sim[0].is_some()) {
+                (false, true) => (view, sim),
+                (true, false) => (sim, view),
+                _ => continue,
+            };
+            empty[0] = published[0].clone();
+            if empty[1].is_none() { empty[1] = published[1].clone(); }
         }
         let view_crosses = view_routes.iter().enumerate().any(|(target, entries)| entries.iter().any(|route| matches!(route, Some(Route::Native(..))) || matches!(route, Some(Route::Code(region)) if *region != target)));
         if view_crosses { session.view_calls = Some(Routes::link(self, view_routes)); }

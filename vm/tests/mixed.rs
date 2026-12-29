@@ -283,6 +283,37 @@ fn key(region: &str, meter: Meter) -> EntryKey {
 }
 
 #[test]
+fn an_internal_call_uses_the_published_domain_and_inherited_meter() {
+    let code = compile_text(r#"
+{"session":"domains","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":"patch","lower":null}
+main:0 ! Call ["v","child",{}]
+main:3 - Return "v"
+region child {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+child:0 - Int ["v",0]
+child:1 - Return "v"
+"#).unwrap();
+    let view = |meter| EntryKey { domain: Domain::View, ..key("child", meter) };
+    let plan = SessionPlan { session: "domains".into(), entries: vec![
+        (view(Meter::Base), Binding::Signed("plain".into())),
+        (view(Meter::Inherited), Binding::Signed("inherited".into())),
+    ] };
+    let mut session = code.mixed_session_with_backend(&plan, |binding| {
+        let inherited = matches!(binding, Binding::Signed(name) if name == "inherited");
+        Some(Rc::new(move |ctx, _| {
+            assert!(inherited && ctx.metered());
+            Ok(MixedNativeOutcome::Returned(json!(43)))
+        }))
+    }).unwrap();
+    let entry = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 43));
+    frame.commit().unwrap();
+    assert_eq!((meter.budget, meter.fuel), (7, 7));
+}
+
+#[test]
 fn word_entry_uses_the_callers_registers_and_original_ledger() {
     let program = r#"
 {"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}

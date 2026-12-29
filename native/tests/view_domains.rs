@@ -47,6 +47,13 @@ fn release(scheduled: bool) -> Release {
         ),
         is_mod: false,
     });
+    sources.push(SourceFile {
+        path: "service.fx".into(),
+        text: "module service : sim
+            fn summary(n: i32) -> i32 { output.panel.amount(n) }"
+            .into(),
+        is_mod: false,
+    });
     Release::compile(&sources).unwrap()
 }
 
@@ -84,6 +91,12 @@ fn check(exe: &Executable, answer: i32) {
     );
     assert_eq!(work.frame(), 0);
     assert_eq!(work.snapshot().resources["stock::count"], 6);
+    assert_eq!(
+        work.invoke("service::summary", &[json!(2)], meter())
+            .unwrap()
+            .unwrap(),
+        Some(json!(2 * answer))
+    );
     assert_eq!(
         work.invoke("stock::add", &[json!(3)], meter())
             .unwrap()
