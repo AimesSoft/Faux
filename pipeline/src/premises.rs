@@ -682,6 +682,18 @@ pub fn version_premises(
         .collect()
 }
 
+/// 当前版本的语义前提可能来自新增声明，也可能因撤销而消失。
+/// 不能用旧版本事实覆盖空缺，或仅回放本次发布物里的织入差异。
+pub fn semantic_values(
+    loaded: &super::Loaded,
+    versions: &Names<Version>,
+) -> BTreeMap<Fact, Id> {
+    let current = session(loaded, Some(&Names::new()));
+    let keys = versions.values().flat_map(|v| &v.requires)
+        .map(|p| &p.key).filter(|k| !crate::backend_fact(k)).collect::<BTreeSet<_>>();
+    keys.into_iter().filter_map(|k| current.get(k).map(|v| (k.clone(), v))).collect()
+}
+
 pub(crate) fn backend_values(
     loaded: &super::Loaded,
     versions: &Names<Version>,

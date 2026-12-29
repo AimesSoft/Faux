@@ -1,4 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
+mod live;
+pub use live::{Instance, Plan};
 mod package;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
@@ -257,14 +259,19 @@ impl Executable {
                 .iter()
                 .map(|(name, v)| (name.clone(), (v.index, v.version.clone())))
                 .collect();
-            image = base
-                .catalog
-                .clone()
-                .publish_with(&mut loaded, &domains, &versions)?
-                .0;
+            let (selected, failures) =
+                base.catalog
+                    .clone()
+                    .publish_with(&mut loaded, &domains, &versions)?;
+            image = selected;
             for name in &todo {
                 if image.symbols.get(name) != Some(&generated[name].index) {
-                    return Err(format!("新机器码没有通过入口验证：{name}"));
+                    let symbol = &generated[name].version.symbol;
+                    let facts = failures
+                        .iter()
+                        .filter(|r| &r.symbol == symbol)
+                        .collect::<Vec<_>>();
+                    return Err(format!("新机器码没有通过入口验证：{name} {facts:?}"));
                 }
             }
         }

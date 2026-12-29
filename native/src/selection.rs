@@ -97,16 +97,7 @@ pub(crate) fn publish_available(
         session: loaded.program.config.session.clone(),
         entries: vec![],
     };
-    let mut semantic: BTreeMap<Fact, String> = baseline
-        .iter()
-        .filter(|(key, _)| !faux_pipeline::backend_fact(key))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    for change in &loaded.changes {
-        if !faux_pipeline::backend_fact(&change.key) {
-            semantic.insert(change.key.clone(), change.after.clone());
-        }
-    }
+    let semantic = faux_pipeline::premises::semantic_values(loaded, versions);
     let mut facts = semantic.clone();
     let mut backend = BackendFacts::freeze(shapes, handlers, &plan)?;
     backend.extend(loaded.derived_backend_facts(versions));
