@@ -1662,9 +1662,10 @@ impl<'a> Checker<'a> {
         self.local_slot(peel(expr)).is_some_and(|id| self.borrowed_callback(id) && !ready.contains(&id))
     }
 
+    // host.x 的移交顺序取决于织入位置，交给组合后的所有权分析。
+    // 这里的 moved 是检查当前词法体时的状态，不能用宿主体末尾的状态判断捕获。
     fn read_local(&mut self, expr: &Expr, name: &Name, id: LocalId) -> (Ty, Access) {
         match self.locals.get(&id) {
-            Some(_) if self.moved.contains(&id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
             Some(_) if self.borrowed_callback(id) && self.borrowed_function_use != Some(expr.id) =>
                 self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
             Some(local) => (local.ty.clone(), local.access),
@@ -1675,6 +1676,8 @@ impl<'a> Checker<'a> {
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
+            Some(Target::Local(id)) if self.moved.contains(id) =>
+                self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
             Some(Target::Local(id)) => self.read_local(expr, name, *id),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.state(expr, *id),
