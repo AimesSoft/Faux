@@ -252,7 +252,9 @@ impl<'a> Lower<'a> {
             }
         }
         let concrete = crate::check::concrete_types(program, res, self.sigs, rules);
-        let terms: Vec<_> = if self.checked.instances.is_empty() && self.checked.action_instances.is_empty() {
+        let terms: Vec<_> = if self.checked.instances.is_empty() && self.checked.action_instances.is_empty()
+            && self.checked.closure_instances.is_empty()
+        {
             vec![]
         } else {
             // 关联类型可能只出现在实现中，调用处和状态模板只提到了 T.Item。
@@ -262,6 +264,31 @@ impl<'a> Lower<'a> {
                 }))
                 .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect()
         };
+        for (site, target) in &res.lambda_ids {
+            let Some(ty @ Ty::Function { .. }) = self.checked.types.get(site) else { continue; };
+            let captures = &res.lambda_captures[site];
+            let names = self.sigs.routines.get(&res.lambda_owners[site])
+                .map_or(&[][..], |owner| owner.generics.as_slice());
+            let mut register = |actuals: &[crate::core::Ty]| {
+                let types: Vec<_> = names.iter().cloned().zip(actuals.iter().cloned()).collect();
+                let Some(args) = types.iter().map(|(name, ty)| {
+                    Some((name.clone(), state_argument(ty, &terms)?))
+                }).collect::<Option<Vec<_>>>() else { return; };
+                let ty = concrete(ty, &args);
+                self.out.closure_signatures.entry(target.clone()).or_default().push(crate::code::ClosureSignature {
+                    layout: crate::save::closure_layout(crate::emit::core_type(res, &ty)),
+                    types, ty,
+                    captures: captures.iter().map(|local| concrete(&self.checked.locals[local].0, &args)).collect(),
+                });
+            };
+            if names.is_empty() {
+                register(&[]);
+            } else {
+                for (id, actuals) in &self.checked.closure_instances {
+                    if id == target && actuals.len() == names.len() { register(actuals); }
+                }
+            }
+        }
         for (id, symbol) in res.symbols.iter().enumerate() {
             if matches!(symbol.kind, SymKind::Fallback(_)) { continue; }
             let id = SymId(id);
@@ -1484,6 +1511,12 @@ impl<'a> Lower<'a> {
             let symbol = &self.res.symbols[id.0];
             let target = crate::core::Id::named(symbol.module.clone(), symbol.name.clone());
             self.out.closures.insert(target.clone(), self.out.by_sym[id]);
+            let signatures = self.out.closure_signatures.entry(target.clone()).or_default();
+            let signature = crate::code::ClosureSignature {
+                layout: crate::save::closure_layout(crate::emit::core_type(self.res, &ty)),
+                types: vec![], ty, captures: vec![],
+            };
+            if !signatures.contains(&signature) { signatures.push(signature); }
             let dst = self.slot();
             self.emit(Instr::MakeFn { target, types: vec![], captures: vec![], dst });
             return dst;

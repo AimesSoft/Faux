@@ -16,6 +16,7 @@ embedded-game = []
 
 [dependencies]
 num-bigint = "0.4.6"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "unbounded_depth"] }
 

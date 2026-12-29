@@ -5,6 +5,9 @@
 //! 遵循 `spec/10-未定与未展开.md`，不直接持久化物理字节码调用栈 `tasks`。
 
 pub mod protocol;
+mod closure;
+pub use closure::{closure_origin, layout as closure_layout};
+pub(crate) use closure::source_origin;
 
 use crate::code::{Float, FunctionTypes, Program, Tag, Value};
 use crate::number::bounds;
@@ -148,11 +151,15 @@ pub enum EncodedValue {
         fields: Vec<(String, EncodedValue)>,
     },
     Variant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         enum_name: String,
         variant: String,
         args: Vec<EncodedValue>,
     },
     Function {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         target: crate::core::Id,
         types: Vec<(String, crate::core::Ty)>,
         captures: Vec<EncodedValue>,
@@ -193,13 +200,13 @@ impl PartialEq for EncodedValue {
                 na == nb && fa == fb
             }
             (
-                Self::Variant { enum_name: ea, variant: va, args: aa },
-                Self::Variant { enum_name: eb, variant: vb, args: ab },
-            ) => ea == eb && va == vb && aa == ab,
+                Self::Variant { origin: oa, enum_name: ea, variant: va, args: aa },
+                Self::Variant { origin: ob, enum_name: eb, variant: vb, args: ab },
+            ) => oa == ob && ea == eb && va == vb && aa == ab,
             (
-                Self::Function { target: ta, types: tya, captures: ca },
-                Self::Function { target: tb, types: tyb, captures: cb },
-            ) => ta == tb && tya == tyb && ca == cb,
+                Self::Function { origin: oa, target: ta, types: tya, captures: ca },
+                Self::Function { origin: ob, target: tb, types: tyb, captures: cb },
+            ) => oa == ob && ta == tb && tya == tyb && ca == cb,
             _ => false,
         }
     }
@@ -467,7 +474,7 @@ pub fn encode_value(
             for arg in args {
                 encoded_args.push(encode_value(code, registries, arg)?);
             }
-            EncodedValue::Variant { enum_name: name, variant, args: encoded_args }
+            EncodedValue::Variant { origin: None, enum_name: name, variant, args: encoded_args }
         }
         Value::Function { target, types, captures } => {
             let mut encoded_captures = Vec::with_capacity(captures.len());
@@ -475,6 +482,7 @@ pub fn encode_value(
                 encoded_captures.push(encode_value(code, registries, capture)?);
             }
             EncodedValue::Function {
+                origin: code.closure_origin.clone(),
                 target: target.clone(),
                 types: types.0.clone(),
                 captures: encoded_captures,
@@ -634,7 +642,10 @@ fn decode_value_inner(
             }
             Value::Record(sym, decoded_fields)
         }
-        EncodedValue::Variant { enum_name: name, variant, args } => {
+        EncodedValue::Variant { origin, enum_name: name, variant, args } if name.starts_with("$fn:") => {
+            return closure::execution(code, registries, origin, name, variant, args, warnings, max_tag);
+        }
+        EncodedValue::Variant { enum_name: name, variant, args, .. } => {
             let sym = find_enum(code, name)?
                 .ok_or_else(|| format!("当前程序中不存在枚举类型 `{name}`"))?;
             let (short, variants) = &code.enums[&sym];
@@ -672,18 +683,20 @@ fn decode_value_inner(
             }
             Value::Variant(sym, index as u32, decoded_args)
         }
-        EncodedValue::Function { target, types, captures } => {
-            if !code.closures.contains_key(target) {
-                return Err(format!(
-                    "当前程序中找不到函数值目标 `{}.{}`",
-                    target.pkg, target.name
-                ));
+        EncodedValue::Function { origin, target, types, captures } => {
+            // 旧源码 v1 仅含目标、实参和捕获；执行形从未写过缺来源的 Function。
+            if origin.is_some() && origin != &code.closure_origin {
+                return Err(format!("函数值 `{}::{}` 的程序版本不匹配", target.pkg, target.key_name()));
+            }
+            let signature = closure::signature(code, target, types, None)?;
+            if captures.len() != signature.captures.len() {
+                return Err(format!("函数值 `{}::{}` 的捕获数量不符", target.pkg, target.key_name()));
             }
             let mut decoded_captures = Vec::with_capacity(captures.len());
-            for capture in captures {
-                decoded_captures.push(decode_value_inner(
-                    code, registries, capture, warnings, max_tag,
-                )?);
+            for (index, (capture, ty)) in captures.iter().zip(&signature.captures).enumerate() {
+                let value = decode_value_inner(code, registries, capture, warnings, max_tag)?;
+                validate_value_type(code, &value, ty, &format!("{}.capture{index}", target.key_name()))?;
+                decoded_captures.push(value);
             }
             Value::Function {
                 target: target.clone(),
@@ -821,9 +834,10 @@ pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, contex
             }
         }
         Ty::Function { .. } => {
-            if !matches!(value, Value::Function { .. }) {
+            let Value::Function { target, types, .. } = value else {
                 return Err(format!("`{context}` 期望函数值"));
-            }
+            };
+            closure::signature(code, target, &types.0, Some(ty))?;
         }
         Ty::Length(_)
         | Ty::NumericConst(..)
@@ -839,7 +853,7 @@ pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, contex
 // ---- 状态快照与恢复 ----
 
 /// 与执行形的专化入口共用声明顺序和实参表示。形参改名不改变入口。
-fn timer_name(name: &str, types: &[(String, crate::core::Ty)]) -> String {
+fn specialized_name(name: &str, types: &[(String, crate::core::Ty)]) -> String {
     if types.is_empty() {
         return name.to_owned();
     }
@@ -894,7 +908,7 @@ pub fn capture_snapshot(
         }
         timers.push(SavedTimer {
             due_frame: timer.due,
-            func: timer_name(&func.name, &timer.types),
+            func: specialized_name(&func.name, &timer.types),
             args: encoded_args,
             metered: timer.metered,
         });
@@ -1066,7 +1080,7 @@ pub(crate) fn restore_with_defaults(
                 }
             }
             _ => signatures.iter()
-                .find(|s| timer_name(name, &s.types) == saved_timer.func)
+                .find(|s| specialized_name(name, &s.types) == saved_timer.func)
                 .ok_or_else(|| format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func))?,
         };
         let params = &signature.params;

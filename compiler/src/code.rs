@@ -198,6 +198,14 @@ pub(crate) struct TimerSignature {
     pub params: Vec<crate::types::Ty>,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct ClosureSignature {
+    pub layout: String,
+    pub types: Vec<(String, crate::core::Ty)>,
+    pub ty: crate::types::Ty,
+    pub captures: Vec<crate::types::Ty>,
+}
+
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
@@ -208,6 +216,8 @@ pub struct Program {
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,
     pub closures: BTreeMap<crate::core::Id, usize>,
+    pub(crate) closure_origin: Option<String>,
+    pub(crate) closure_signatures: BTreeMap<crate::core::Id, Vec<ClosureSignature>>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
     /// 记录、枚举、注册表和资源的模块全限定名（`模块.符号名`），供存档双向稳定映射。

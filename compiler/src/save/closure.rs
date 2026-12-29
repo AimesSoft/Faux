@@ -1,0 +1,123 @@
+//! v1 的源码闭包与执行形闭包只在同一套制品间互读。
+use super::*;
+use crate::core::Ty as Wire;
+use sha2::{Digest, Sha256};
+
+/// 两端共享的闭包程序身份。仅目标名和捕获布局相同不代表回调仍属于同一版本。
+pub fn closure_origin(artifacts: &[crate::core::Artifact], mods: &[String]) -> String {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &("faux-closures.1", artifacts, mods)).unwrap();
+    format!("{:x}", hash.finalize())
+}
+
+pub(crate) fn source_origin(sources: &[crate::SourceFile]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"faux-source-closures.1");
+    for file in sources {
+        serde_json::to_writer(&mut hash, &(&file.path, &file.text, file.is_mod)).unwrap();
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn erase_escaping(ty: &mut Wire) {
+    match ty {
+        Wire::Fn(function) => {
+            function.escaping = true;
+            function.params.iter_mut().for_each(|param| erase_escaping(&mut param.ty));
+            erase_escaping(&mut function.result);
+        }
+        Wire::App { head, arg } => { erase_escaping(head); erase_escaping(arg); }
+        _ => (),
+    }
+}
+
+/// 逃逸性在类型检查时核验，执行形布局不区分是否逃逸。
+pub fn layout(mut ty: Wire) -> String {
+    erase_escaping(&mut ty);
+    format!("$fn:{}", serde_json::to_string(&ty).unwrap())
+}
+
+pub(super) fn signature<'a>(
+    code: &'a Program,
+    target: &crate::core::Id,
+    types: &[(String, crate::core::Ty)],
+    expected: Option<&Ty>,
+) -> Result<&'a crate::code::ClosureSignature, String> {
+    code.closure_signatures.get(target)
+        .filter(|_| code.closures.contains_key(target))
+        .and_then(|signatures| signatures.iter().find(|sig| {
+            sig.types == types && expected.is_none_or(|ty| ty == &sig.ty)
+        }))
+        .ok_or_else(|| format!("当前程序中没有匹配的函数值目标和签名 `{}::{}`", target.pkg, target.key_name()))
+}
+
+// 对应执行形的 indirect_environment。含函数值的捕获需要一层间接记录，
+// 注册表编号只保存键，不递归进入登记项。
+fn indirect(code: &Program, captures: &[Ty]) -> bool {
+    let mut pending = captures.iter().collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Ty::Function { .. } => return true,
+            Ty::Record(id) if seen.insert(id) => pending.extend(&code.field_types[id]),
+            Ty::Enum(id) if seen.insert(id) => pending.extend(code.payload_types[id].iter().flatten()),
+            Ty::Array(item) | Ty::Optional(item) | Ty::Set(item) | Ty::FixedArray(item, _) => pending.push(item),
+            Ty::Map(k, v) | Ty::OrderedMap(k, v) => { pending.push(k); pending.push(v); }
+            Ty::Tuple(items) => pending.extend(items),
+            _ => (),
+        }
+    }
+    false
+}
+
+pub(super) fn execution(
+    code: &Program,
+    registries: &HashMap<SymId, Vec<(String, Value)>>,
+    origin: &Option<String>,
+    layout: &str,
+    variant: &str,
+    args: &[EncodedValue],
+    warnings: &mut Vec<String>,
+    max_tag: &mut u64,
+) -> Result<Value, String> {
+    if origin.is_none() || origin != &code.closure_origin {
+        return Err("函数值缺少来源或程序版本不匹配".into());
+    }
+    let (target, signature) = code.closure_signatures.iter().find_map(|(id, signatures)| {
+        if !code.closures.contains_key(id) { return None; }
+        let key = format!("{}::{}", id.pkg, id.key_name());
+        let sig = signatures.iter().find(|sig| {
+            sig.layout == layout && specialized_name(&key, &sig.types) == variant
+        })?;
+        Some((id, sig))
+    }).ok_or_else(|| format!("没有与执行形匹配的函数值目标和签名 `{variant}`"))?;
+    let mut captures = Vec::with_capacity(signature.captures.len());
+    if signature.captures.is_empty() {
+        if !args.is_empty() { return Err(format!("函数值 `{variant}` 不接受捕获")); }
+    } else {
+        let [arg] = args else { return Err(format!("函数值 `{variant}` 需要一份捕获记录")); };
+        let record = if indirect(code, &signature.captures) {
+            let EncodedValue::Array { items, .. } = arg else { return Err("缺少间接闭包环境".into()); };
+            let [(_, record)] = items.as_slice() else { return Err("闭包环境只能有一份记录".into()); };
+            record
+        } else { arg };
+        let EncodedValue::Record { name, fields } = record else { return Err("缺少闭包捕获记录".into()); };
+        let expected = format!("$captures:{}", variant.replacen("::", ".", 1));
+        if name != &expected || fields.len() != signature.captures.len() {
+            return Err(format!("函数值 `{variant}` 的捕获记录不匹配"));
+        }
+        for (index, ((key, raw), ty)) in fields.iter().zip(&signature.captures).enumerate() {
+            if key != &format!("capture{index}") {
+                return Err(format!("函数值 `{variant}` 的捕获位置不符"));
+            }
+            let value = decode_value_inner(code, registries, raw, warnings, max_tag)?;
+            validate_value_type(code, &value, ty, key)?;
+            captures.push(value);
+        }
+    }
+    Ok(Value::Function {
+        target: target.clone(),
+        types: FunctionTypes(signature.types.clone()),
+        captures,
+    })
+}

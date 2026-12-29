@@ -88,6 +88,7 @@ pub struct Checked {
     pub state_args: HashMap<(usize, NodeId), Ty>,
     pub instances: Vec<(SymId, crate::core::Ty)>,
     pub(crate) action_instances: Vec<(crate::core::Id, Vec<crate::core::Ty>)>,
+    pub(crate) closure_instances: Vec<(crate::core::Id, Vec<crate::core::Ty>)>,
     /// 含临时快照的签名只能在当前执行段内调用。
     pub(crate) snapshot_functions: HashSet<SymId>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
@@ -281,7 +282,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
-        instances: vec![], action_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
+        instances: vec![], action_instances: vec![], closure_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
         extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);

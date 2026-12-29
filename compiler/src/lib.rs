@@ -82,11 +82,23 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
     })) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|error| vec![error])?;
-        checked.action_instances = program_instances(&artifacts).map_err(|error| vec![error])?.actions;
+        let instances = program_instances(&artifacts).map_err(|error| vec![error])?;
+        checked.action_instances = instances.actions;
+        checked.closure_instances = instances.closures;
     }
     let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
     match lower::lower(&program, &resolution, &signatures, &checked, &mods) {
-        Ok(code) => Ok(Built { program, resolution, signatures, checked, code }),
+        Ok(mut code) => {
+            if !code.closures.is_empty() {
+                // 只有能发射完整制品的程序才可与执行形互读。源码单独可运行的
+                // 情况仍绑定本次编译的原始输入，不因缺少执行形而放宽版本检查。
+                code.closure_origin = Some(match emit::artifacts(&program, &resolution, &signatures, &checked, false, None) {
+                    Ok(artifacts) => save::closure_origin(&artifacts, &code.mods),
+                    Err(_) => save::source_origin(sources),
+                });
+            }
+            Ok(Built { program, resolution, signatures, checked, code })
+        }
         Err(diagnostics) => Err(report(&program, &diagnostics)),
     }
 }
@@ -224,6 +236,7 @@ fn check_explicit_syntax(
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|e| vec![e])?;
         let instances = program_instances(&artifacts).map_err(|e| vec![e])?;
         checked.action_instances = instances.actions;
+        checked.closure_instances = instances.closures;
         for (index, sym) in resolution.symbols.iter().enumerate() {
             if sym.kind == resolve::SymKind::Routine && instances.snapshot_functions.contains(&(sym.module.clone(), sym.name.clone())) {
                 checked.snapshot_functions.insert(resolve::SymId(index));
