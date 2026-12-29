@@ -282,9 +282,19 @@ impl Release {
             };
             inputs.insert(pkg, file.clone());
         }
-        for (module, old) in self.modules().iter().zip(&previous.files) {
-            if old.reconstructed {
-                reconstructed.insert(module.pkg.clone());
+        // 重建的是一次具体引入的原文。作者撤销后交回同名源文件时，
+        // 不能把旧标记转给它，同一引入的移动或局部修订则保留标记。
+        if previous.files.iter().any(|doc| doc.reconstructed) {
+            let generated = previous
+                .files
+                .iter()
+                .filter(|doc| doc.reconstructed)
+                .filter_map(|doc| doc.index["origin"].as_str())
+                .collect::<BTreeSet<_>>();
+            for (module, origin) in next.modules().iter().zip(next.source_identities()?) {
+                if generated.contains(origin.as_str()) {
+                    reconstructed.insert(module.pkg.clone());
+                }
             }
         }
         for raw in extra.as_array().ok_or("变更需要操作数组")? {
@@ -292,7 +302,6 @@ impl Release {
                 && !draft
             {
                 inputs.remove(name);
-                reconstructed.remove(name);
             }
         }
         for raw in extra.as_array().unwrap() {

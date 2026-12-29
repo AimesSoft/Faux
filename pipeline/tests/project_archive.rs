@@ -106,7 +106,22 @@ fn explicit_syntax_and_added_source_keep_separate_physical_and_introduction_path
         first.project_info().unwrap()["files"][1]["reconstructed"],
         false
     );
-    for release in [first, second, third, syntax] {
+    let authored = reopen(
+        &syntax
+            .with_project_files(
+                &first.project_files().unwrap(),
+                &Default::default(),
+                &json!([{"remove":"tax"}]),
+            )
+            .unwrap(),
+    );
+    assert_ne!(origin(&syntax), origin(&authored));
+    assert_eq!(authored.project_files().unwrap()[1], module);
+    assert_eq!(
+        authored.project_info().unwrap()["files"][1]["reconstructed"],
+        false
+    );
+    for release in [first, second, third, syntax, authored] {
         assert_eq!(
             release
                 .instantiate()
