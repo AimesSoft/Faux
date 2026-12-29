@@ -133,10 +133,10 @@ pub(super) fn run(path: &str) -> Result<(), String> {
     let mut initialized = false;
     let mut shutdown = false;
     while let Some(body) = packet(&mut input).map_err(|e| e.to_string())? {
-        let request: Value = match serde_json::from_slice(&body) {
+        let request: Value = match faux_pipeline::release::decode_document(&body) {
             Ok(value) => value,
             Err(e) => {
-                reply(&mut output, &Value::Null, Err(error(-32700, e.to_string())))
+                reply(&mut output, &Value::Null, Err(error(-32700, e)))
                     .map_err(|e| e.to_string())?;
                 continue;
             }

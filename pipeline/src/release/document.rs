@@ -1,0 +1,70 @@
+//! 发布物和结构化编辑具有多层语法包装。先按字节检查嵌套，再使用原有 JSON
+//! 类型映射。这里不改动数据的编码、字段顺序或版本摘要。
+use super::Check;
+use serde::de::DeserializeOwned;
+
+const MAX_DEPTH: usize = 256;
+
+fn nesting_error() -> String {
+    format!("结构化文档嵌套超过 {MAX_DEPTH} 层")
+}
+
+// API 还可以直接收到 JSON 树。转换成强类型语法前，给编辑列表和
+// 固定版本变更做同一项检查。depth 计入外层的封装。
+pub(super) fn check_value(value: &serde_json::Value, depth: usize) -> Check<()> {
+    use serde_json::Value;
+    if depth >= MAX_DEPTH && (value.is_array() || value.is_object()) {
+        return Err(nesting_error());
+    }
+    match value {
+        Value::Object(fields) => {
+            for child in fields.values() {
+                check_value(child, depth + 1)?;
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                check_value(child, depth + 1)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+pub(super) fn depth(bytes: &[u8]) -> Check<usize> {
+    let mut level = 0usize;
+    let mut peak = 0;
+    let mut string = false;
+    let mut iter = bytes.iter();
+    while let Some(&byte) = iter.next() {
+        match byte {
+            b'\\' if string => {
+                iter.next();
+            }
+            b'"' => string = !string,
+            b'[' | b'{' if !string => {
+                level += 1;
+                if level > MAX_DEPTH {
+                    return Err(nesting_error());
+                }
+                peak = peak.max(level);
+            }
+            b']' | b'}' if !string => level = level.saturating_sub(1),
+            _ => (),
+        }
+    }
+    Ok(peak)
+}
+
+/// 读取发布物、变更或承载结构化编辑的 JSON 消息。超过默认 JSON 深度时
+/// 只对此次解码使用预先核算的文档上限。语法、字段和尾随数据仍由 serde 校验。
+pub fn decode_document<T: DeserializeOwned>(bytes: &[u8]) -> Check<T> {
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    if depth(bytes)? >= 128 {
+        decoder.disable_recursion_limit();
+    }
+    let value = T::deserialize(&mut decoder).map_err(|e| e.to_string())?;
+    decoder.end().map_err(|e| e.to_string())?;
+    Ok(value)
+}

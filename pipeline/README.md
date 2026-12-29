@@ -51,6 +51,8 @@ out=$(mktemp -d)
 
 `pack` 固定标准库依赖、模块顺序、语言版本、结构化语法和织入前的类型图。后续作者只需上次输出和自己的扩展。`correction` 选择 `rule.double` 子句中的一次 `weight` 调用。参考调用输出 5。单独撤销 `rule` 会导致 `correction` 失去目标。
 
+发布物和结构化变更的 JSON 文档最多可嵌套 256 层对象或数组，字符串中的括号不计入。语法节点会占用多层容器。重开用 `Release::decode`，从字节读变更可用 `faux_pipeline::release::decode_document::<Change>`。超过上限的编辑会在生成版本前返回错误。见[往返与超限测试](tests/release_documents.rs)。
+
 完整发布物的参考实例与两种原生交付配置共用 `std.program`。下面第一项调用返回发布物版本，第二项由程序查询自己的定义，第三项申请修改 `score`，发起请求的旧工作仍返回 2。
 
 ```sh

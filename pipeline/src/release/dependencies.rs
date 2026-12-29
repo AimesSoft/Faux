@@ -11,6 +11,7 @@ fn uses(imports: &[ast::Use], provided: &BTreeSet<String>, pending: &mut Vec<Str
 
 impl Release {
     pub(super) fn pinned_edits(&self, edits: &Value) -> Check<Value> {
+        document::check_value(edits, 0)?;
         let mut provided: BTreeSet<_> = self.modules().iter().map(|m| m.pkg.clone()).collect();
         let mut imports = vec![];
         let mut body = vec![];

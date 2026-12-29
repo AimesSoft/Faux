@@ -21,6 +21,8 @@ use std::{
 
 mod batch;
 mod dependencies;
+mod document;
+pub use document::decode_document;
 mod fields;
 mod inline;
 mod legacy;
@@ -79,7 +81,9 @@ impl Archive {
         for (bit, value) in derived_bits(&mut self.modules).zip(saved) {
             *bit = value;
         }
-        Ok(digest(&bytes.map_err(|e| e.to_string())?))
+        let bytes = bytes.map_err(|e| e.to_string())?;
+        document::depth(&bytes)?;
+        Ok(digest(&bytes))
     }
 }
 
@@ -218,7 +222,7 @@ impl Release {
     }
 
     pub fn decode(text: &str) -> Check<Self> {
-        let mut archive: Archive = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut archive: Archive = decode_document(text.as_bytes())?;
         if archive.format != FORMAT || archive.language != LANGUAGE {
             return Err("发布格式或语言版本不匹配".into());
         }
@@ -354,6 +358,7 @@ impl Release {
     }
 
     fn apply_edits(&self, edits: &Value) -> Check<Self> {
+        document::check_value(edits, 1)?;
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
         let mut added = batch::Packages::default();

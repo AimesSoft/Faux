@@ -114,7 +114,7 @@ impl Mail {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_str(text).map_err(|e| e.to_string())
+    crate::release::decode_document(text.as_bytes())
 }
 
 fn report(result: Result<Json, String>) -> Json {

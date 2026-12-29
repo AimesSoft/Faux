@@ -35,7 +35,7 @@ fn write(path: &str, data: String) -> Result<(), String> {
 }
 
 fn json(path: &str) -> Result<Value, String> {
-    serde_json::from_str(&read(Path::new(path))?).map_err(|e| e.to_string())
+    faux_pipeline::release::decode_document(read(Path::new(path))?.as_bytes())
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
