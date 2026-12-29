@@ -93,6 +93,22 @@ impl Context<'_> {
         Ok(root.map(|root| Body { root, nodes: tree.nodes }))
     }
 
+    // 仅向可编辑发布物提供已折叠字面量的词法节点，使用和选中该初值时相同的键。
+    // 已生成求值常量的字段沿用常量自己的图，不能重复登记。
+    fn folded_fields(&self, bindings: &mut ReleaseBindings, file: usize, owner: &Id,
+                     fields: &[ast::Field], members: &[Member]) -> Result<(), String> {
+        for (field, member) in fields.iter().zip(members) {
+            if let Some(expr) = &field.default
+                && member.initial.as_ref().is_some_and(|i| i.from.is_none())
+                && let Some(body) = self.initializers(file, std::iter::once(expr))?
+            {
+                let id = Id::named(owner.pkg.clone(), format!("{}.{}", owner.name, field.name));
+                bindings.folded_initializers.insert(id, body);
+            }
+        }
+        Ok(())
+    }
+
     /// 初值写成字面量时直接给出；否则给出求它的节点树，由装载器在合并补丁之后算。
     fn initial(&self, file: usize, value: &Expr) -> Result<(Option<Initial>, Option<Body>), String> {
         match self.literal(file, value) {
@@ -2394,6 +2410,8 @@ pub struct FormRegistration {
 
 #[derive(Default)]
 pub struct ReleaseBindings {
+    /// 常量、状态及字段默认值折叠前的类型图。执行和归档仍只需要字面量。
+    pub folded_initializers: BTreeMap<Id, Body>,
     /// 使用方模块 → 扩展成员 → 声明该成员的模块。与拥有类型的模块分开。
     pub extension_uses: BTreeMap<String, BTreeMap<Id, String>>,
     pub conditions: PatchConditions,
@@ -2605,8 +2623,12 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                     let owner = Id::named(artifact.pkg.clone(), crate::resolve::fallback_name(&source.kind, index, &item.name));
                     members.push(ctx.variant_member(file, sym, variant, item, owner)?);
                 }
+                let target = ctx.id(sym);
+                if let Some(bindings) = bindings.as_deref_mut() {
+                    ctx.folded_fields(bindings, file, &target, fields, &members)?;
+                }
                 artifact.extensions.push(Extension {
-                    target: ctx.id(sym),
+                    target,
                     members,
                 });
                 continue;
@@ -2615,6 +2637,20 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             let decl = ctx
                 .declaration(file, index)
                 .map_err(|err| format!("{path}:{}:{}: {err}", source.pos.line, source.pos.col))?;
+            if let Some(bindings) = bindings.as_deref_mut() {
+                match &source.kind {
+                    DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. }
+                        if decl.initial.is_some() && decl.body.is_none() => {
+                            if let Some(body) = ctx.initializers(file, std::iter::once(value))? {
+                                bindings.folded_initializers.insert(decl.id.clone(), body);
+                            }
+                        }
+                    DeclKind::Record { fields, .. } => {
+                        ctx.folded_fields(bindings, file, &decl.id, fields, &decl.members)?;
+                    }
+                    _ => {}
+                }
+            }
             artifact.decls.push(decl);
         }
         indices.insert(file, artifacts.len());

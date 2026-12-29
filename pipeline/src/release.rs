@@ -49,6 +49,7 @@ pub struct Release {
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
     forms: Arc<faux::emit::FormBindings>,
+    folded_initializers: Arc<BTreeMap<Id, faux::core::Body>>,
     extension_uses: Arc<BTreeMap<String, BTreeMap<Id, String>>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
@@ -226,6 +227,7 @@ impl Release {
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
             forms: Arc::new(bindings.forms),
+            folded_initializers: Arc::new(bindings.folded_initializers),
             extension_uses: Arc::new(bindings.extension_uses),
             version,
             origins: Arc::default(),
@@ -551,6 +553,10 @@ impl Release {
         self.patches().map(|patch| (&patch.id, &patch.target))
     }
 
+    fn folded_nodes(&self, id: &Id) -> impl Iterator<Item = &Node> {
+        self.folded_initializers.get(id).into_iter().flat_map(|body| &body.nodes)
+    }
+
     fn nodes(&self, id: &Id) -> Vec<&Node> {
         self.definitions_by_module()
             .flat_map(|m| &m.decls)
@@ -560,6 +566,7 @@ impl Release {
                     .iter()
                     .chain(d.body.iter().flat_map(|b| &b.nodes))
             })
+            .chain(self.folded_nodes(id))
             .chain(
                 self.patches()
                     .filter(|p| &p.id == id)

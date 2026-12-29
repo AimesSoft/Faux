@@ -416,7 +416,7 @@ impl Release {
         } else if let Some(id) = field.body_owner() {
             self.nodes(id)
         } else {
-            vec![]
+            self.folded_nodes(&field.id()).collect()
         }
     }
 
@@ -534,7 +534,7 @@ impl Release {
             if member_bodies.contains(scope.id) {
                 continue;
             }
-            let nodes = scope.nodes().collect::<Vec<_>>();
+            let nodes = scope.nodes().chain(self.folded_nodes(scope.id)).collect::<Vec<_>>();
             for node in &nodes {
                 if !self.mentioned(node, &nodes, &fields).iter().any(|s| s == name) {
                     continue;
