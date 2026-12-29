@@ -73,8 +73,31 @@ fn registry_id(file: &File, ty: &Type, name: &str) -> bool {
             if path == &[name] && bindings::local_name(file, name) || path == &["std", "game", name]))
 }
 
+// 只提供阶段表的旧库仍可单独约束阶段。若同时声明系统表，必须整体验证，
+// 否则会提前消耗普通回调仍需读取的阶段登记。
+fn scheduler_tables<T>(lookup: impl Fn(&str) -> Option<T>, valid: impl Fn(&T) -> bool) -> Vec<T> {
+    let Some(phases) = lookup("Phases").filter(&valid) else { return vec![] };
+    match lookup("Systems") {
+        None => vec![phases],
+        Some(systems) if valid(&systems) => vec![phases, systems],
+        Some(_) => vec![],
+    }
+}
+
+fn source_tables(file: &File) -> Vec<usize> {
+    if file.module != ["std", "game"] { return vec![]; }
+    scheduler_tables(
+        |key| file.decls.iter().position(|decl|
+            matches!(&decl.kind, DeclKind::Registry { name, .. } if name == key)),
+        |&index| source_table(file, index),
+    )
+}
+
 pub fn scheduler_registry(file: &File, index: usize) -> bool {
-    if file.module != ["std", "game"] { return false; }
+    source_tables(file).contains(&index)
+}
+
+fn source_table(file: &File, index: usize) -> bool {
     let DeclKind::Registry { name, entry: Type::Named { path, .. } } = &file.decls[index].kind else { return false };
     let Some((entry, module)) = path.split_last() else { return false };
     if !module.is_empty() && module != file.module { return false; }
@@ -85,8 +108,7 @@ pub fn scheduler_registry(file: &File, index: usize) -> bool {
     }) else { return false };
     schema(name, entry, fields.len(), |key, slot| fields.iter().any(|field| field.name == key && match slot {
         Slot::Order(registry) => matches!(&field.ty, Type::Array(ty) if registry_id(file, ty, registry)),
-        Slot::Phase => registry_id(file, &field.ty, "Phases") && file.decls.iter().enumerate().any(|(i, decl)|
-            matches!(&decl.kind, DeclKind::Registry { name, .. } if name == "Phases") && scheduler_registry(file, i)),
+        Slot::Phase => registry_id(file, &field.ty, "Phases"),
         Slot::Run => matches!(&field.ty, Type::Function { params, sim: true, result, escaping: false }
             if params.is_empty() && matches!(result.as_ref(), Type::Tuple(items) if items.is_empty())),
     }))
@@ -96,17 +118,12 @@ pub fn scheduler_registry(file: &File, index: usize) -> bool {
 pub fn scheduled_registries<'a>(
     lookup: impl Fn(&crate::core::Id) -> Option<&'a crate::core::Decl>,
 ) -> Vec<&'a crate::core::Id> {
-    use crate::core::{Id, Ty};
-    let mut tables = Vec::new();
-    for name in ["Phases", "Systems"] {
-        let id = Id::named("std.game".into(), name.into());
-        let Some(table) = lookup(&id) else { break };
-        let Ty::Named { id: entry } = &table.api.result else { break };
-        let Some(record) = lookup(entry) else { break };
-        if !scheduled_registry(table, record) { break; }
-        tables.push(&table.id);
-    }
-    tables
+    use crate::core::{Id, Kind, Ty};
+    scheduler_tables(
+        |name| lookup(&Id::named("std.game".into(), name.into())).filter(|decl| decl.kind == Kind::Registry),
+        |table| matches!(&table.api.result, Ty::Named { id }
+            if lookup(id).is_some_and(|entry| scheduled_registry(table, entry))),
+    ).into_iter().map(|table| &table.id).collect()
 }
 
 /// 已发布的表仅在条目类型满足运行器的调度协议时被折叠，普通同名表仍可读写和导出。
@@ -122,7 +139,8 @@ pub fn scheduled_registry(table: &crate::core::Decl, entry: &crate::core::Decl) 
         Slot::Order(registry) => matches!(&field.ty, Ty::App { head, arg }
             if matches!(head.as_ref(), Ty::Prim { name } if name == "array") && is_id(arg, registry)),
         Slot::Phase => is_id(&field.ty, "Phases"),
-        Slot::Run => matches!(&field.ty, Ty::Fn(f) if f.params.is_empty() && f.effects.write && !f.escaping &&
+        Slot::Run => matches!(&field.ty, Ty::Fn(f) if f.params.is_empty() && f.effects.read && f.effects.write &&
+            !f.effects.suspend && f.permits_external() && !f.escaping &&
             matches!(f.result.as_ref(), Ty::Prim { name } if name == "unit")),
     }))
 }
@@ -131,7 +149,7 @@ pub fn scheduled_registry(table: &crate::core::Decl, entry: &crate::core::Decl) 
 pub fn registrations(program: &mut Program) -> Result<(), Vec<String>> {
     let Some((game, (_, library))) = program.files.iter().enumerate()
         .find(|(_, (_, file))| file.module == ["std", "game"]) else { return Ok(()) };
-    let tables: Vec<_> = (0..library.decls.len()).filter(|&i| scheduler_registry(library, i)).collect();
+    let tables = source_tables(library);
     if tables.is_empty() { return Ok(()); }
     let lookup = crate::resolve::top_level(program);
     let mut entries = vec![];
@@ -187,8 +205,11 @@ pub fn registrations(program: &mut Program) -> Result<(), Vec<String>> {
             let error = |reason: &str| vec![format!("{source}:{}:{}: {reason}", pos.line, pos.col)];
             let DeclKind::Routine(routine) = &mut file.decls[index].kind else { unreachable!() };
             if routine.phase.is_some() { return Err(error("入口重复登记")); }
-            if !routine.params.is_empty() || routine.result.is_some() || routine.body.is_none() {
-                return Err(error("入口应当是具有函数体、无参数、无返回值的函数"));
+            if routine.flavor != RoutineKind::Fn || routine.body.is_none()
+                || !routine.generics.is_empty() || !routine.const_generics.is_empty()
+                || !routine.params.is_empty() || routine.result.is_some()
+            {
+                return Err(error("入口应当是有函数体、无参数、无返回值的非泛型普通函数"));
             }
             routine.flavor = RoutineKind::System;
             routine.phase = phase;

@@ -256,3 +256,87 @@ fn service_preserves_one_connection_across_two_releases() {
 fn ui_rebuilds_explicitly_and_rejects_stale_events() {
     examples::panel().unwrap();
 }
+
+#[test]
+fn a_revised_system_table_leaves_its_referenced_phase_entries_intact() {
+    use faux::{SourceFile, build, code::Value, run::Session};
+    use faux_pipeline::release::Release;
+    use serde_json::json;
+
+    for fields in ["run:escaping sim fn()", "run:sim fn(), priority:i32 = 0"] {
+        let files = [SourceFile {
+            path: "panel.fx".into(),
+            is_mod: false,
+            text: "module std.game : sim
+                struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+                registry Phases: Phase
+                struct System { CALLBACK, phase:Id<Phases>, after:[Id<Systems>], before:[Id<Systems>] }
+                registry Systems: System
+                define Phases.tick = Phase { before:[], after:[] }
+                var total:i32 = 0
+                fn update() { total += 2 }
+                define Systems.render = System { before:[], after:[], phase:Phases.tick, run:update }
+                fn poll()->i32 { Systems[Systems.render].run(); total }"
+                .replace("CALLBACK", fields),
+        }];
+        let built = build(&files).unwrap();
+        assert!(built.code.systems.is_empty());
+        let mut source = Session::new(built.code, &[]).unwrap();
+        assert_eq!(source.call("std.game.poll", vec![]).unwrap(), Value::Int(2));
+        let snapshot: serde_json::Value = serde_json::from_str(&source.snapshot()).unwrap();
+        let original = Release::compile(&files).unwrap();
+        let release = Release::decode(&original.encode().unwrap()).unwrap();
+        let loaded = release.load_program(Default::default()).unwrap();
+        assert!(loaded.systems().is_empty());
+        let tables = loaded.dump_registries().unwrap();
+        assert_eq!(tables["Phases"]["tick"], json!({"before":[], "after":[]}));
+        assert_eq!(tables["Systems"]["render"]["phase"], "tick");
+        assert_eq!(snapshot["registries"]["Phases"], tables["Phases"]);
+        let mut instance = release.instantiate().unwrap();
+        assert_eq!(instance.invoke("std.game::poll", &[]).unwrap(), 2);
+        let change = release
+            .change(&json!([{"revise":"std.game::update", "body":"{ total += 5 }"}]))
+            .unwrap();
+        let changed = release.derive(&change).unwrap();
+        let candidate = faux_pipeline::evolution::Revision::from_release(&changed).unwrap();
+        let plan = instance
+            .prepare_change(&release, &change, &candidate, Default::default())
+            .unwrap();
+        instance.adopt(&plan).unwrap();
+        assert_eq!(instance.invoke("std.game::poll", &[]).unwrap(), 7);
+    }
+}
+
+#[test]
+fn a_phase_only_library_still_schedules_and_checks_its_order() {
+    use faux::{SourceFile, build, core::Kind};
+    use faux_pipeline::release::Release;
+    let source = SourceFile {
+        path: "order.fx".into(),
+        is_mod: false,
+        text: "module std.game : sim
+            struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+            registry Phases: Phase
+            define Phases.first = Phase { before:[], after:[] }
+            define Phases.last = Phase { before:[], after:[Phases.first] }"
+            .into(),
+    };
+    let built = build(std::slice::from_ref(&source)).unwrap();
+    assert!(built.code.registries.is_empty());
+    let release = Release::compile(std::slice::from_ref(&source)).unwrap();
+    let reopened = Release::decode(&release.encode().unwrap()).unwrap();
+    let loaded = reopened.load_program(Default::default()).unwrap();
+    assert!(loaded.dump_registries().unwrap().is_empty());
+    let stages = reopened.modules()[0]
+        .decls
+        .iter()
+        .filter(|d| d.kind == Kind::Stage)
+        .map(|d| d.id.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(stages, ["first", "last"]);
+    let cycle = SourceFile {
+        text: source.text.replace("after:[]", "after:[Phases.last]"),
+        ..source
+    };
+    assert!(build(&[cycle]).err().unwrap().join(" ").contains("环"));
+}

@@ -156,3 +156,50 @@ fn custom_shell_names_keep_their_record_layouts_and_host_signatures() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_revised_dispatch_table_keeps_both_registries_live_without_a_frame_loop() {
+    use faux_native::delivery::{Executable, Instance};
+    use faux_pipeline::release::Release;
+    use serde_json::json;
+
+    let file = faux::SourceFile {
+        path: "menu.fx".into(),
+        text: "module std.game : sim
+            struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+            registry Phases: Phase
+            struct System { run:escaping sim fn(), phase:Id<Phases>, before:[Id<Systems>], after:[Id<Systems>] }
+            registry Systems: System
+            define Phases.tick = Phase { before:[], after:[] }
+            var total:i32 = 0
+            fn update() { total += 2 }
+            define Systems.render = System { phase:Phases.tick, run:update, after:[], before:[] }
+            fn poll()->i32 {
+                let event = Systems[Systems.render]
+                if event.phase == Phases.tick { event.run() }
+                total
+            }"
+            .into(),
+        is_mod: false,
+    };
+    let base = Release::decode(&Release::compile(&[file]).unwrap().encode().unwrap()).unwrap();
+    let revised = base
+        .edit(&json!([{"revise":"std.game::update","body":"{ total += 5 }"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-custom-dispatch-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        assert!(executable.loaded().systems().is_empty());
+        assert!(executable.report().bytecode.is_empty());
+        assert!(executable.report().compiled.is_empty());
+        let mut live = Instance::new(executable).unwrap();
+        assert_eq!(live.invoke("std.game::poll", &[]).unwrap(), 2);
+        for (next, expected) in [(&revised, 7), (&base, 9)] {
+            let plan = live.prepare(next.clone(), Default::default()).unwrap();
+            live.adopt(plan).unwrap();
+            assert_eq!(live.invoke("std.game::poll", &[]).unwrap(), expected);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

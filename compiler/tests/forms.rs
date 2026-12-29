@@ -91,3 +91,27 @@ fn run() -> i32 { read::<3>(6) }";
         }
     }
 }
+
+#[test]
+fn direct_system_entries_require_concrete_function_values() {
+    for declaration in [
+        "fn work<T>() {}",
+        "fn work<const N:i32>() { total += N }",
+        "task work() { total += 1 }",
+        "action work() { total += 1 }",
+    ] {
+        let files = [
+            support::runner(),
+            input(&format!("module example : sim
+                use std.game.*
+                phase tick
+                var total:i32 = 0
+                {declaration}
+                define Systems.work = System {{ run:work, phase:Phases.tick, before:[], after:[] }}")),
+        ];
+        let err = build(&files).err().unwrap().join(" ");
+        assert!(err.contains("非泛型"), "{declaration}: {err}");
+        let err = faux::emit_artifacts(&files).unwrap_err().join(" ");
+        assert!(err.contains("非泛型"), "{declaration}: {err}");
+    }
+}
