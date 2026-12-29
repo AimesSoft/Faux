@@ -88,17 +88,7 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     }
     let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
     match lower::lower(&program, &resolution, &signatures, &checked, &mods) {
-        Ok(mut code) => {
-            if !code.closures.is_empty() {
-                // 只有能发射完整制品的程序才可与执行形互读。源码单独可运行的
-                // 情况仍绑定本次编译的原始输入，不因缺少执行形而放宽版本检查。
-                code.closure_origin = Some(match emit::artifacts(&program, &resolution, &signatures, &checked, false, None) {
-                    Ok(artifacts) => save::closure_origin(&artifacts, &code.mods),
-                    Err(_) => save::source_origin(sources),
-                });
-            }
-            Ok(Built { program, resolution, signatures, checked, code })
-        }
+        Ok(code) => Ok(Built { program, resolution, signatures, checked, code }),
         Err(diagnostics) => Err(report(&program, &diagnostics)),
     }
 }

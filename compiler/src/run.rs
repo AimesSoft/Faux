@@ -720,7 +720,7 @@ impl Session {
             Value::Range(low, high) => {
                 let _ = write!(out, "[{low},{high}]");
             }
-            Value::Function { target, types, captures } => {
+            Value::Function { target, types, captures, .. } => {
                 let types = types.0.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
                 let _ = write!(out, "{{\"target\":{},\"captures\":{{", target.function_target(&types));
                 for (index, value) in captures.iter().enumerate() {

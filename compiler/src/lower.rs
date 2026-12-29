@@ -32,6 +32,14 @@ pub fn lower(
     }
     l.resource_initializers();
     l.extern_bodies();
+    if l.diagnostics.is_empty() && !l.out.closures.is_empty() {
+        // 直接调用 lower 和从文件构建时使用相同的闭包身份。只有能发射
+        // 完整制品时才可与执行形互读，否则按当前检查过的语法图绑定。
+        l.out.closure_origin = match crate::emit::artifacts(program, res, sigs, checked, false, None) {
+            Ok(artifacts) => crate::save::closure_origin(&artifacts, &l.out.mods),
+            Err(_) => crate::save::source_origin(program, &l.out.mods),
+        }.into();
+    }
     if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
 }
 

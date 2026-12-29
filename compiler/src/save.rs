@@ -476,13 +476,14 @@ pub fn encode_value(
             }
             EncodedValue::Variant { origin: None, enum_name: name, variant, args: encoded_args }
         }
-        Value::Function { target, types, captures } => {
+        Value::Function { origin, target, types, captures } => {
+            closure::validate(code, value, None, &target.key_name())?;
             let mut encoded_captures = Vec::with_capacity(captures.len());
             for capture in captures {
                 encoded_captures.push(encode_value(code, registries, capture)?);
             }
             EncodedValue::Function {
-                origin: code.closure_origin.clone(),
+                origin: Some(origin.to_string()),
                 target: target.clone(),
                 types: types.0.clone(),
                 captures: encoded_captures,
@@ -685,7 +686,7 @@ fn decode_value_inner(
         }
         EncodedValue::Function { origin, target, types, captures } => {
             // 旧源码 v1 仅含目标、实参和捕获；执行形从未写过缺来源的 Function。
-            if origin.is_some() && origin != &code.closure_origin {
+            if origin.is_some() && origin.as_deref() != Some(&code.closure_origin) {
                 return Err(format!("函数值 `{}::{}` 的程序版本不匹配", target.pkg, target.key_name()));
             }
             let signature = closure::signature(code, target, types, None)?;
@@ -699,6 +700,7 @@ fn decode_value_inner(
                 decoded_captures.push(value);
             }
             Value::Function {
+                origin: code.closure_origin.clone(),
                 target: target.clone(),
                 types: FunctionTypes(types.clone()),
                 captures: decoded_captures,
@@ -833,12 +835,7 @@ pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, contex
                 return Err(format!("`{context}` 期望区间 `Range`"));
             }
         }
-        Ty::Function { .. } => {
-            let Value::Function { target, types, .. } = value else {
-                return Err(format!("`{context}` 期望函数值"));
-            };
-            closure::signature(code, target, &types.0, Some(ty))?;
-        }
+        Ty::Function { .. } => closure::validate(code, value, Some(ty), context)?,
         Ty::Length(_)
         | Ty::NumericConst(..)
         | Ty::Param(_)

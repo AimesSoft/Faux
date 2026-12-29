@@ -216,7 +216,7 @@ pub struct Program {
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,
     pub closures: BTreeMap<crate::core::Id, usize>,
-    pub(crate) closure_origin: Option<String>,
+    pub(crate) closure_origin: std::sync::Arc<str>,
     pub(crate) closure_signatures: BTreeMap<crate::core::Id, Vec<ClosureSignature>>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
@@ -305,7 +305,7 @@ pub enum Value {
     Map(Tag, BTreeMap<Value, (Tag, Value)>),
     Set(BTreeSet<Value>),
     Range(i128, i128),
-    Function { target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
+    Function { origin: std::sync::Arc<str>, target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
     /// `world.snapshot()` 在调用时刻捕获的完整世界快照。
     Snapshot(Box<crate::save::SaveData>),
     // 下面这些只在槽里出现，不是语言里的值。

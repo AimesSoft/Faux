@@ -680,11 +680,15 @@ impl Machine {
                 Instr::MakeFn { target, types, captures, dst } => {
                     let captures = self.values(captures)?;
                     let types = self.call_types(types);
-                    self.set(*dst, Value::Function { target: target.clone(), types: crate::code::FunctionTypes(types), captures });
+                    self.set(*dst, Value::Function {
+                        origin: code.closure_origin.clone(), target: target.clone(),
+                        types: crate::code::FunctionTypes(types), captures,
+                    });
                 }
                 Instr::CallFn { callee, args, dst } => {
                     self.charge()?;
-                    let Value::Function { target, types, captures } = self.value(*callee)? else { unreachable!() };
+                    let Value::Function { origin, target, types, captures } = self.value(*callee)? else { unreachable!() };
+                    if origin != code.closure_origin { return Err(Trouble::Missing); }
                     let func = code.closures[&target];
                     let metered = self.metered() || code.mods.contains(&code.funcs[func].module);
                     let mut values = captures;

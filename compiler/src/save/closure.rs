@@ -10,12 +10,9 @@ pub fn closure_origin(artifacts: &[crate::core::Artifact], mods: &[String]) -> S
     format!("{:x}", hash.finalize())
 }
 
-pub(crate) fn source_origin(sources: &[crate::SourceFile]) -> String {
+pub(crate) fn source_origin(program: &crate::resolve::Program, mods: &[String]) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"faux-source-closures.1");
-    for file in sources {
-        serde_json::to_writer(&mut hash, &(&file.path, &file.text, file.is_mod)).unwrap();
-    }
+    serde_json::to_writer(&mut hash, &("faux-source-closures.1", &program.files, mods)).unwrap();
     format!("{:x}", hash.finalize())
 }
 
@@ -46,9 +43,32 @@ pub(super) fn signature<'a>(
     code.closure_signatures.get(target)
         .filter(|_| code.closures.contains_key(target))
         .and_then(|signatures| signatures.iter().find(|sig| {
-            sig.types == types && expected.is_none_or(|ty| ty == &sig.ty)
+            sig.types == types && expected.is_none_or(|ty| match (&sig.ty, ty) {
+                // 与检查器的 expect 一致：可以多活一段时间的函数也可以只用一次。
+                (Ty::Function { params, result, sim, escaping: true },
+                 Ty::Function { params: other, result: out, sim: effects, escaping: false }) =>
+                    params == other && result == out && sim == effects,
+                _ => ty == &sig.ty,
+            })
         }))
         .ok_or_else(|| format!("当前程序中没有匹配的函数值目标和签名 `{}::{}`", target.pkg, target.key_name()))
+}
+
+pub(super) fn validate(code: &Program, value: &Value, expected: Option<&Ty>, context: &str) -> Result<(), String> {
+    let Value::Function { origin, target, types, captures } = value else {
+        return Err(format!("`{context}` 期望函数值"));
+    };
+    if origin != &code.closure_origin {
+        return Err(format!("`{context}` 函数值的程序版本不匹配"));
+    }
+    let sig = signature(code, target, &types.0, expected)?;
+    if captures.len() != sig.captures.len() {
+        return Err(format!("`{context}` 函数值的捕获数量不符"));
+    }
+    for (item, ty) in captures.iter().zip(&sig.captures) {
+        validate_value_type(code, item, ty, context)?;
+    }
+    Ok(())
 }
 
 // 对应执行形的 indirect_environment。含函数值的捕获需要一层间接记录，
@@ -80,7 +100,7 @@ pub(super) fn execution(
     warnings: &mut Vec<String>,
     max_tag: &mut u64,
 ) -> Result<Value, String> {
-    if origin.is_none() || origin != &code.closure_origin {
+    if origin.as_deref() != Some(&code.closure_origin) {
         return Err("函数值缺少来源或程序版本不匹配".into());
     }
     let (target, signature) = code.closure_signatures.iter().find_map(|(id, signatures)| {
@@ -116,6 +136,7 @@ pub(super) fn execution(
         }
     }
     Ok(Value::Function {
+        origin: code.closure_origin.clone(),
         target: target.clone(),
         types: FunctionTypes(signature.types.clone()),
         captures,
