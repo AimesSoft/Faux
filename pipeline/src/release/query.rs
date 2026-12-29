@@ -63,53 +63,13 @@ fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
 }
 
 impl Release {
-    // 包的引入来源包括绑定到的外部定义。按版本中的包序取传递闭包，
-    // 循环依赖各记一次，追加不相关的包不改变既有定义的来源。
-    pub(crate) fn source_identity(&self, at: usize) -> Check<String> {
-        let package = &self.modules().get(at).ok_or("来源模块序号越界")?.pkg;
-        let indices = self
-            .modules()
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.pkg.as_str(), i))
-            .collect::<BTreeMap<_, _>>();
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![at];
-        while let Some(index) = pending.pop() {
-            if !seen.insert(index) {
-                continue;
-            }
-            let module = &self.modules()[index];
-            let dependencies = self.archive.introductions.get(&module.pkg).map_or_else(
-                || revision::dependencies(module),
-                |initial| initial.dependencies.clone(),
-            );
-            pending.extend(
-                dependencies
-                    .iter()
-                    .filter_map(|pkg| indices.get(pkg.as_str()).copied()),
-            );
-        }
-        let sources = seen
-            .into_iter()
-            .map(|i| {
-                let (path, source) = &self.syntax()[i];
-                let initial = self.archive.introductions.get(&self.modules()[i].pkg);
-                (path, initial.map_or(source, |intro| &intro.file))
-            })
-            .collect::<Vec<_>>();
-        Ok(digest(
-            &serde_json::to_vec(&(package, sources)).map_err(|e| e.to_string())?,
-        ))
-    }
-
     // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
     // 另一个体内新增匿名函数而变化，不能拿来标识某个匿名函数。
     pub(super) fn definition_origins(&self) -> Check<BTreeMap<String, Value>> {
         let mut origins = BTreeMap::new();
-        let mut changes = vec![];
+        let changes = self.source_identities()?;
         for (at, module) in self.modules().iter().enumerate() {
-            let change = self.source_identity(at)?;
+            let change = &changes[at];
             let (path, file) = &self.syntax()[at];
             for (ordinal, id) in revision::definition_order(module).enumerate() {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
@@ -129,7 +89,6 @@ impl Release {
                 }
                 origins.insert(key(id), origin);
             }
-            changes.push(change);
         }
         for (name, field) in self.fields() {
             let at = field.package;

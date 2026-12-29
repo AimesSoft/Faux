@@ -3,6 +3,8 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
 
+mod sources;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BodyEdit {
@@ -17,6 +19,8 @@ pub(super) struct BodyEdit {
 pub(super) struct Introduction {
     pub file: File,
     pub dependencies: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<sources::Group>,
 }
 
 pub(super) type Introductions = BTreeMap<String, Introduction>;
@@ -102,10 +106,11 @@ pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check
         if signature(&initial.file)? != signature(file)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
-        if let Some(missing) = initial
-            .dependencies
-            .iter()
-            .find(|dep| *dep == pkg || !current.contains_key(*dep))
+        if initial.group.is_none()
+            && let Some(missing) = initial
+                .dependencies
+                .iter()
+                .find(|dep| *dep == pkg || !current.contains_key(*dep))
         {
             return Err(format!("引入记录的依赖不符：{pkg} → {missing}"));
         }
@@ -186,19 +191,42 @@ impl Release {
         if edits.is_empty() {
             return Ok((introductions, targets));
         }
+        let groups = self.introduction_groups()?;
         let mut changed = BTreeSet::new();
         let mut remember = |pkg: &str| -> Check<usize> {
             let index = files
                 .iter()
                 .position(|(_, f)| f.module.join(".") == pkg)
                 .ok_or_else(|| format!("找不到要修订的模块：{pkg}"))?;
-            introductions.entry(pkg.into()).or_insert_with(|| {
-                let module = self.modules().iter().find(|m| m.pkg == pkg).unwrap();
-                Introduction {
-                    file: files[index].1.clone(),
-                    dependencies: dependencies(module),
+            if introductions.get(pkg).is_some_and(|i| i.group.is_some()) {
+                return Ok(index);
+            }
+            let group = &groups[pkg];
+            for name in group.packages() {
+                if removed.contains(name)
+                    || introductions.get(name).is_some_and(|i| i.group.is_some())
+                {
+                    continue;
                 }
-            });
+                let module = self
+                    .modules()
+                    .iter()
+                    .find(|m| m.pkg == name)
+                    .ok_or_else(|| format!("初次引入的模块不存在：{name}"))?;
+                let initial = introductions.entry(name.to_owned()).or_insert_with(|| {
+                    let file = &files
+                        .iter()
+                        .find(|(_, f)| f.module.join(".") == name)
+                        .unwrap()
+                        .1;
+                    Introduction {
+                        file: file.clone(),
+                        dependencies: dependencies(module),
+                        group: None,
+                    }
+                });
+                initial.group = Some(group.clone());
+            }
             Ok(index)
         };
         let mut prepared = vec![];

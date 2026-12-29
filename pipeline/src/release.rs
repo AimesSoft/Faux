@@ -347,20 +347,25 @@ impl Release {
             if removed.contains(&module.pkg) {
                 continue;
             }
-            // 即便同批提供同名新模块，也不自动把遗留依赖重绑给它。
-            if let Some(dependency) = module
-                .imports
-                .iter()
-                .find(|i| removed.contains(&i.target.pkg))
-            {
-                return Err(format!("{} 仍依赖 {}", module.pkg, key(&dependency.target)));
-            }
             files.push(file.clone());
         }
         let (introductions, targets) = self.revise(&mut files, &removed, revisions)?;
         files.extend(added);
         let anchors = batch::apply(&mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;
+        // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
+        for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {
+            let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
+                continue;
+            };
+            let imports = revision::dependencies(now);
+            if let Some(name) = revision::dependencies(old)
+                .intersection(&removed)
+                .find(|name| imports.contains(*name))
+            {
+                return Err(format!("{} 仍依赖已撤销的 {}", old.pkg, name));
+            }
+        }
         result.check_anchors(anchors)?;
         self.check_targets(&result, &removed, &targets)?;
         if self.version == result.version {

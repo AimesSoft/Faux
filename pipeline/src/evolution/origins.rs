@@ -41,8 +41,8 @@ impl Origins {
         let mut roots = BTreeSet::new();
         let mut owner = BTreeMap::new();
         let mut edges = BTreeMap::<String, Vec<String>>::new();
-        for (at, module) in release.modules().iter().enumerate() {
-            let origin = release.source_identity(at).map_err(Error::Failed)?;
+        let identities = release.source_identities().map_err(Error::Failed)?;
+        for (module, origin) in release.modules().iter().zip(identities) {
             for (ordinal, decl) in module.decls.iter().enumerate() {
                 if !matches!(
                     decl.kind,

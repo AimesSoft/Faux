@@ -1,0 +1,162 @@
+//! 互相引用的初始模块按发布顺序形成一组。组内引用用局部下标，组外用
+//! 已绑定包的来源摘要。首次修订时只保留本组的摘要表，不需要保存被撤销包的体。
+use super::*;
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Binding {
+    Local(usize),
+    External(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    module: String,
+    source: String,
+    imports: BTreeMap<String, Binding>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Group(Vec<Member>);
+
+fn fingerprint(value: impl Serialize) -> Check<String> {
+    Ok(digest(
+        &serde_json::to_vec(&value).map_err(|e| e.to_string())?,
+    ))
+}
+
+impl Group {
+    fn identity(&self, name: &str) -> Check<String> {
+        fingerprint((name, self))
+    }
+    pub fn packages(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|m| m.module.as_str())
+    }
+    fn validate(&self, pkg: &str, path: &str, intro: &Introduction) -> Check<()> {
+        let member = self
+            .0
+            .iter()
+            .find(|m| m.module == pkg)
+            .ok_or_else(|| format!("引入记录缺少包：{pkg}"))?;
+        if member.source != fingerprint((path, &intro.file))?
+            || !member.imports.keys().eq(intro.dependencies.iter())
+            || self.packages().collect::<BTreeSet<_>>().len() != self.0.len()
+        {
+            return Err(format!("引入记录与初次语法或绑定不符：{pkg}"));
+        }
+        for m in &self.0 {
+            for (name, binding) in &m.imports {
+                let valid = match binding {
+                    Binding::Local(i) => {
+                        self.0.get(*i).is_some_and(|target| &target.module == name)
+                    }
+                    Binding::External(source) => {
+                        source.len() == 64
+                            && source.bytes().all(|b| b.is_ascii_hexdigit())
+                            && !self.packages().any(|p| p == name)
+                    }
+                };
+                if !valid {
+                    return Err(format!("引入记录的依赖不符：{} → {name}", m.module));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Release {
+    pub(crate) fn source_identities(&self) -> Check<Vec<String>> {
+        let groups = self.introduction_groups()?;
+        self.modules()
+            .iter()
+            .map(|m| groups[&m.pkg].identity(&m.pkg))
+            .collect()
+    }
+
+    pub(super) fn introduction_groups(&self) -> Check<BTreeMap<String, Group>> {
+        let mut known = BTreeMap::<String, Group>::new();
+        let mut imports = BTreeMap::new();
+        let mut indices = BTreeMap::new();
+        for (i, module) in self.modules().iter().enumerate() {
+            let pkg = &module.pkg;
+            let initial = self.archive.introductions.get(pkg);
+            if let Some(intro) = initial
+                && let Some(group) = &intro.group
+            {
+                group.validate(pkg, &self.syntax()[i].0, intro)?;
+                known.insert(pkg.clone(), group.clone());
+            } else {
+                indices.insert(pkg.as_str(), i);
+                imports.insert(
+                    i,
+                    initial
+                        .map_or_else(|| dependencies(module), |intro| intro.dependencies.clone()),
+                );
+            }
+        }
+
+        // 若 A 指向 B 而 B 不能回到 A，B 的可达集严格小于 A 的可达集。
+        // 从小到大计算，各组的外部引用均已确定，互达的模块同时编号。
+        let mut reachable = BTreeMap::new();
+        for &root in imports.keys() {
+            let mut pending = vec![root];
+            let mut seen = BTreeSet::new();
+            while let Some(i) = pending.pop() {
+                if seen.insert(i) {
+                    pending.extend(
+                        imports[&i]
+                            .iter()
+                            .filter_map(|p| indices.get(p.as_str()).copied()),
+                    );
+                }
+            }
+            reachable.insert(root, seen);
+        }
+        let mut order = imports.keys().copied().collect::<Vec<_>>();
+        order.sort_by_key(|i| reachable[i].len());
+        for i in order {
+            if known.contains_key(&self.modules()[i].pkg) {
+                continue;
+            }
+            let members = reachable[&i]
+                .iter()
+                .filter(|j| reachable[j].contains(&i))
+                .copied()
+                .collect::<Vec<_>>();
+            let mut group = Group(vec![]);
+            for j in &members {
+                let module = self.modules()[*j].pkg.clone();
+                let (path, file) = &self.syntax()[*j];
+                let original = self
+                    .archive
+                    .introductions
+                    .get(&module)
+                    .map_or(file, |intro| &intro.file);
+                let source = fingerprint((path, original))?;
+                let mut bindings = BTreeMap::new();
+                for name in &imports[j] {
+                    let binding = if let Some(target) = known.get(name) {
+                        Binding::External(target.identity(name)?)
+                    } else {
+                        let index = members
+                            .iter()
+                            .position(|k| &self.modules()[*k].pkg == name)
+                            .ok_or_else(|| format!("引入记录的依赖不符：{module} → {name}"))?;
+                        Binding::Local(index)
+                    };
+                    bindings.insert(name.clone(), binding);
+                }
+                group.0.push(Member {
+                    module,
+                    source,
+                    imports: bindings,
+                });
+            }
+            for name in group.packages() {
+                known.insert(name.to_owned(), group.clone());
+            }
+        }
+        Ok(known)
+    }
+}

@@ -352,3 +352,91 @@ fn rebuilding_identical_code_under_another_origin_affects_its_dependents() {
     );
     assert_eq!(base.impact(&revised)["reintroduced"], json!([]));
 }
+
+#[test]
+fn retired_dependencies_do_not_rebind_or_block_their_former_users() {
+    let lib = "module lib : sim\nfn rate(n:i32)->i32 { n+1 }";
+    let app = "module app : sim
+var total:i32 = 0
+fn read(n:i32)->i32 { lib.rate(n) }
+fn other(n:i32)->i32 { n }";
+    let panel = "module panel : sim\nfn sample(n:i32)->i32 { app.read(n) }";
+    let base = release(&[COUNTER, lib, app, panel]);
+    let replacement = json!({"add":lib.replace("n+1","n*5"),"path":"missing/1.fx"});
+    for edit in [
+        json!([{"remove":"lib"},replacement]),
+        json!([{"remove":"lib"},replacement,{"revise":"app::other","body":"{ n+5 }"}]),
+        json!([{"remove":"lib"},replacement,{"revise":"app::read","body":"{ lib.rate(n)+1 }"}]),
+    ] {
+        assert!(base.edit(&edit).is_err(), "{edit}");
+    }
+    let detached = json!({"revise":"app::read","body":"{ n*3 }"});
+    let retired = restore(base.edit(&json!([{"remove":"lib"},detached])).unwrap());
+    let staged = restore(base.edit(&json!([detached])).unwrap());
+    assert_eq!(
+        retired.version(),
+        staged.remove(&["lib"]).unwrap().version()
+    );
+    let replaced = restore(retired.edit(&json!([replacement])).unwrap());
+    let together = restore(
+        base.edit(&json!([{"remove":"lib"},replacement,detached]))
+            .unwrap(),
+    );
+    assert_eq!(replaced.version(), together.version());
+    for candidate in [staged, retired, replaced] {
+        for name in ["app::read", "app::total", "panel::sample"] {
+            assert_eq!(
+                candidate.inspect(name).unwrap()["origin"],
+                base.inspect(name).unwrap()["origin"],
+                "{name}"
+            );
+        }
+        Migration::default()
+            .validate_origins(&base, &candidate)
+            .unwrap();
+        let result =
+            serde_json::to_value(candidate.observe("panel::sample", &[json!(2)]).unwrap()).unwrap();
+        assert_eq!(result["result"], 6);
+    }
+}
+
+#[test]
+fn breaking_a_mutual_reference_keeps_both_original_package_identities() {
+    let a = "module first : sim
+fn count(n:i32)->i32 { if n==0 { 0 } else { second.count(n-1)+1 } }";
+    let b = "module second : sim
+fn count(n:i32)->i32 { if n==0 { 0 } else { first.count(n-1)+2 } }";
+    let base = release(&[COUNTER, a, b]);
+    let next = restore(
+        base.edit(&json!([{"revise":"first::count","body":"{ n }"}]))
+            .unwrap(),
+    );
+    for name in ["first::count", "second::count"] {
+        assert_eq!(
+            base.inspect(name).unwrap()["origin"],
+            next.inspect(name).unwrap()["origin"]
+        );
+    }
+    let detached = restore(next.remove(&["second"]).unwrap());
+    assert_eq!(
+        base.inspect("first::count").unwrap()["origin"],
+        detached.inspect("first::count").unwrap()["origin"]
+    );
+    let again = restore(
+        detached
+            .edit(&json!([{"revise":"first::count","body":"{ n+1 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(
+        base.inspect("first::count").unwrap()["origin"],
+        again.inspect("first::count").unwrap()["origin"]
+    );
+    let mut malformed: Value = serde_json::from_str(&again.encode().unwrap()).unwrap();
+    malformed["introductions"]["first"]["group"][0]["imports"]["second"]["Local"] = json!(10);
+    assert!(
+        Release::decode(&malformed.to_string())
+            .err()
+            .unwrap()
+            .contains("引入记录的依赖")
+    );
+}
