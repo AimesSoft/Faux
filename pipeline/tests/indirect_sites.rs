@@ -386,3 +386,48 @@ fn prior_single_site_call_graphs_require_an_exact_match_before_conversion() {
         assert!(Release::decode(&old.to_string()).is_err());
     }
 }
+
+#[test]
+fn changing_the_function_value_requires_explicit_rebinding_but_arguments_may_change() {
+    let host = "module callbacks : sim
+fn run(f:fn(i32)->i32,g:fn(i32)->i32,n:i32)->i32 { #spot f(n) }
+fn read(n:i32)->i32 { run(fn(x:i32){x*2},fn(y:i32){y+10},n) }";
+    let release = Release::compile(&files(&[host])).unwrap();
+    for (site, expected) in [("spot", 14), ("spot$expr", 14)] {
+        let patch = json!({"patch":"more::adjust","target":"callbacks::run","key":site,"op":"add","value":1});
+        let layer = release.edit(&json!([patch])).unwrap();
+        let changed = layer
+            .edit(&json!([{"revise":"callbacks::run","body":"{ #spot f(n+1) }"}]))
+            .unwrap();
+        assert_eq!(
+            changed
+                .instantiate()
+                .unwrap()
+                .invoke("callbacks::read", &[json!(3)])
+                .unwrap(),
+            9
+        );
+        let mut edit = json!([{"revise":"callbacks::run","body":"{ #spot g(n) }"}]);
+        let failure = layer.preview_with_conflicts(&edit).err().unwrap();
+        assert!(
+            failure["error"].as_str().unwrap().contains("对应未确认"),
+            "{failure}"
+        );
+        let proposals = failure["selectors"][0]["candidates"].as_array().unwrap();
+        let matched = proposals
+            .iter()
+            .find(|item| item["key"] == site && item["valid"] == true)
+            .unwrap();
+        edit[0]["targets"] = matched["targets"].clone();
+        let confirmed = layer.edit(&edit).unwrap();
+        let current = Release::decode(&confirmed.encode().unwrap()).unwrap();
+        assert_eq!(
+            current
+                .instantiate()
+                .unwrap()
+                .invoke("callbacks::read", &[json!(3)])
+                .unwrap(),
+            expected
+        );
+    }
+}
