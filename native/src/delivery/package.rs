@@ -61,6 +61,47 @@ fn library_path(dir: &Path, hash: &str) -> PathBuf {
     dir.join(format!("base-{hash}.{}", std::env::consts::DLL_EXTENSION))
 }
 
+/// 从发布目录读取的可编辑版本与执行配置。机器码目录和镜像只供原生装载器使用。
+pub struct Publication {
+    pub release: Release,
+    pub limits: ExecutionLimits,
+    pub depth: u64,
+}
+
+impl Publication {
+    /// 可跨目标平台检查和构建。按发布格式读取定义，重新验证类型、绑定与来源。
+    /// 不读取旧镜像，不验证它能否执行。检查执行计划请用 Executable::load。
+    pub fn read(dir: &Path) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Definitions {
+            format: u32,
+            current: String,
+            budget: u64,
+            fuel: u64,
+            depth: u64,
+        }
+        let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
+        let data: Definitions = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if data.format != FORMAT {
+            return Err("发布格式不匹配".into());
+        }
+        Ok(Self {
+            release: Release::decode(&data.current)?,
+            limits: ExecutionLimits { budget: data.budget, fuel: data.fuel },
+            depth: data.depth,
+        })
+    }
+
+    /// 供版本编辑工具读取，不含任何机器码和运行状态。
+    pub fn archive(&self, path: &Path) -> Result<(), String> {
+        atomic_write(path, self.release.encode()?.as_bytes())
+    }
+
+    pub fn republish(self, dir: &Path, cache: &Path, profile: Profile) -> Result<(), String> {
+        Executable::build_with(self.release, self.limits, self.depth, cache, profile)?.export(dir)
+    }
+}
+
 impl Executable {
     /// 把当前定义和可复用的基础镜像一起保存。只携带定义与前提，不保存 JIT 地址或堆。
     pub fn export(&self, dir: &Path) -> Result<(), String> {
@@ -93,14 +134,12 @@ impl Executable {
 
     /// 构建机再发布。当前定义成为新基础，启动时所有路径都已提前编译。
     pub fn republish(&self, dir: &Path, cache: &Path) -> Result<(), String> {
-        Self::build_with(
-            self.release.clone(),
-            self.base.limits,
-            self.base.depth,
-            cache,
-            self.report.profile,
-        )?
-        .export(dir)
+        Publication {
+            release: self.release.clone(),
+            limits: self.base.limits,
+            depth: self.base.depth,
+        }
+        .republish(dir, cache, self.report.profile)
     }
 
     /// 从可信应用目录装载签名镜像。清单内的当前版本可以脱离原工程继续编辑。

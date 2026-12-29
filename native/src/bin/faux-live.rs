@@ -1,6 +1,6 @@
 //! 从公开的发布接口构建应用。在同一进程中逐项执行 JSON 工作、检查和换版。
 use faux::SourceFile;
-use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Trial};
+use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Publication, Trial};
 use faux_pipeline::{
     evolution::{Error, Migration, Replay, ReplayLayouts},
     program::LiveProgram,
@@ -21,6 +21,7 @@ const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命�
   build 应用目录 本体.fx… [--mods 扩展.fx…]
   import 应用目录 版本.json
   inspect 应用目录 [模块::定义]
+  archive 应用目录 版本.json
   report 应用目录
   run 应用目录 [操作.jsonl]
   resume 应用目录 检查点.json [操作.jsonl]
@@ -588,15 +589,21 @@ fn run(args: &[String]) -> Result<(), String> {
             show(json!(app.report()))?;
         }
         ("inspect", [] | [_]) => show(
-            load()?
-                .release()
+            Publication::read(dir)?
+                .release
                 .inspect(rest.first().map_or("", String::as_str))?,
         )?,
+        ("archive", [path]) => {
+            let source = Publication::read(dir)?;
+            source.archive(Path::new(path))?;
+            show(json!({"version":source.release.version(),"path":path}))?;
+        }
         ("report", []) => show(json!(load()?.report()))?,
         ("republish", [new]) => {
-            let app = load()?;
-            app.republish(Path::new(new), &cache)?;
-            show(json!({"version":app.release().version(),"dir":new}))?;
+            let source = Publication::read(dir)?;
+            let version = source.release.version().to_owned();
+            source.republish(Path::new(new), &cache, profile)?;
+            show(json!({"version":version,"dir":new}))?;
         }
         ("run", [] | [_]) | ("resume", [_] | [_, _]) => {
             let (instance, rest) = if command == "resume" {

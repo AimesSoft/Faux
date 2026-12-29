@@ -4,6 +4,7 @@ mod layouts;
 pub use live::Preparation;
 pub use live::{Checkpoint, Continuation, Handle, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
+pub use package::Publication;
 mod revisions;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},

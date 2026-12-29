@@ -16,6 +16,26 @@
 
 `Instance::handle` 和 `component_handle` 返回可在线程间传递的逻辑句柄。让原实例用 `resolve` 读取，每次都复核根和路径。非原实例返回 `Invalid`，位置已经失效则返回 `Stale`。同一对象的兼容换版可以重绑句柄。若宿主工作期间需要固定布局，先用 `borrow_handle(&handle, origin)` 获取租约。最后一份租约释放前，换版与检查点都会报告借用者及当前路径。租约不锁定业务写入，也不提供裸地址。见[跨线程取消、借用与重绑测试](tests/live_data.rs)。
 
+### 从另一台机器的发布目录取回定义
+
+`faux-live inspect`、`archive` 和 `republish` 直接读取 `release.json`，重新检查当前定义图、绑定和类型。它们无需启动原程序、装入原平台的库或生成原版的 JIT 增量。执行前仍用 `report` 或 `run` 校验目标平台、镜像和实现前提。构建新的原生镜像需要本机编译工具。
+
+```sh
+faux-live inspect app
+faux-live archive app current.json
+faux-pipeline release edit current.json next.json edits.json
+faux-live import updated next.json
+faux-live report updated
+```
+
+归档只含定义和来源，`import` 使用默认运行配置。直接用 `faux-live republish app rebuilt` 会保留原目录里的预算、燃料和深度配置，在本机为当前版生成全套 AOT。两条路径都不包含运行数据。见[脱离原目标平台的测试](tests/offline.rs)。
+
+### 同步递归与旧制品
+
+两种交付配置都为调用环中的原生函数生成恢复点。子调用和返回沿同一工作栈执行。同步交回结果不构成任务挂起，也不增加一次 JIT 入口计数。包装层和它的 `next` 共享激活，新的普通调用独立计量。若修改让原本无环的入口进入调用环，缺少恢复点的候选会失效。拆环后仍可复用带恢复点的实现。
+
+v10 目录记录哪些原生入口保存逻辑调用帧。v8、v9 的无环代码可以继续执行。旧基础发布物自身包含无恢复点的递归入口时，装载器会报告需要重建的入口。对带有 `release.json` 的目录使用上面的 `republish` 命令。只有固定执行计划和 `bundle.json` 的旧制品需要从构建输入重新生成。见[递归](tests/recursion.rs)、[跨层恢复](tests/recursive_layers.rs)和[燃料](tests/recursive_meter.rs)测试。
+
 ### 从原生候选查到修订
 
 `report` 和 `prepare` 的交付报告中，`baseline` 标识基础机器码的原始版本，`version` 标识本次选择的目标版本。落选记录的 `fact` 给出不再成立的前提，`changes` 列出装载器记录的织入与后端事实变化。
