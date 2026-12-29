@@ -24,6 +24,13 @@ fn move_tip(review:Text,choice:i32,expected:Text)->i32 {
     if read_property(review,path+"/key")!=expected {return -3}
     adopt(read_property(review,path+"/change"))
 }
+fn replace_rule(edits:Text,index:i32,from:Text,to:Text)->i32 {
+    let review=check(edits)
+    let path="/selectors/0/candidates/"+format(index)
+    if read_property(review,"/selectors/0/targetOrigin/change")!=from {return -4}
+    if read_property(review,path+"/targetOrigin/change")!=to {return -5}
+    move_tip(review,index,"paid")
+}
 fn input()->Text {read_property(inspect_definition("bonus::tip"),"/introducedTarget/owner")}
 fn destination()->Text {read_property(inspect_definition("bonus::tip"),"/editableTarget/owner")}
 fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
@@ -36,10 +43,9 @@ patch tip on growth.wrap at #paid {around(x){ #inside plus(next(x)) }}";
 const EXTRA: &str = "module extra : sim
 patch times on bonus.tip at #inside {map(v){v*2}}";
 
-#[test]
-fn the_program_retargets_and_republishes_a_nested_chain_with_its_original_origin() {
-    let base = Release::compile(
-        &[HOST, GROWTH, BONUS, EXTRA]
+fn program(rule: &str) -> Release {
+    Release::compile(
+        &[HOST, rule, BONUS, EXTRA]
             .into_iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
@@ -49,7 +55,79 @@ fn the_program_retargets_and_republishes_a_nested_chain_with_its_original_origin
             })
             .collect::<Vec<_>>(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn the_program_confirms_a_reissued_target_by_origin_before_and_after_republishing() {
+    let base = program(GROWTH);
+    let cache = std::env::temp_dir().join(format!("faux-new-origin-{}", std::process::id()));
+    let origin = base.inspect("bonus::tip").unwrap();
+    let mut reference = base.instantiate().unwrap();
+    let build = |release, profile| {
+        Instance::new(
+            Executable::build_program(release, Default::default(), &cache, profile).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut services = [Profile::Jit, Profile::Interpreter].map(|p| build(base.clone(), p));
+    for (multiplier, old, new) in [(4, 1403, 2203), (6, 2203, 3003)] {
+        let before = reference.current_release().unwrap();
+        let fresh = program(&GROWTH.replace("n*2", &format!("n*{multiplier}")));
+        let module = fresh.inspect("growth::*").unwrap()["moduleEdits"][0].clone();
+        let edits = json!([{"remove":"growth"},module]);
+        let report = before.preview_report(&edits, "bonus::tip").unwrap_err();
+        let index = report["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["owner"] == "growth::wrap" && c["key"] == "paid" && c["valid"] == true)
+            .unwrap();
+        let from = before.inspect("growth::wrap").unwrap()["origin"]["change"].clone();
+        let to = fresh.inspect("growth::wrap").unwrap()["origin"]["change"].clone();
+        let apply = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+            let mut args = [
+                json!(edits.to_string()),
+                json!(index),
+                from.clone(),
+                from.clone(),
+            ];
+            assert_eq!(call("counter::replace_rule", &args), -5);
+            assert_eq!(call("counter::show", &[]), old);
+            args[3] = to.clone();
+            assert_eq!(call("counter::replace_rule", &args), old);
+            assert_eq!(call("counter::status", &[]), "Adopted");
+            assert_eq!(call("counter::show", &[]), new);
+        };
+        apply(&mut |id, args| reference.invoke(id, args).unwrap());
+        let expected = reference.current_release().unwrap();
+        let mut full = build(expected.clone(), Profile::default());
+        assert_eq!(full.invoke("counter::show", &[]).unwrap(), new);
+        for service in &mut services {
+            apply(&mut |id, args| service.invoke(id, args).unwrap());
+            assert_eq!(service.current_release().version(), expected.version());
+            let tip = service.current_release().inspect("bonus::tip").unwrap();
+            assert_eq!(tip["origin"], origin["origin"]);
+            assert_eq!(
+                tip["introducedTargetOrigin"],
+                origin["introducedTargetOrigin"]
+            );
+            assert_eq!(tip["editableTargetOrigin"]["change"], to);
+            if multiplier == 4 {
+                let profile = service.executable().report().profile;
+                let app = cache.join(format!("app-{profile:?}"));
+                service.executable().republish(&app, &cache).unwrap();
+                *service = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+                assert_eq!(service.invoke("counter::show", &[]).unwrap(), new);
+            }
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn the_program_retargets_and_republishes_a_nested_chain_with_its_original_origin() {
+    let base = program(GROWTH);
     let root = std::env::temp_dir().join(format!("faux-retarget-{}", std::process::id()));
     let cache = root.join("build");
     let app = root.join("app");

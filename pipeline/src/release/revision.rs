@@ -55,13 +55,24 @@ pub(super) type Introductions = BTreeMap<String, Introduction>;
 type Targets = BTreeMap<Id, String>;
 
 pub(super) fn dependencies(release: &Release, module: &Artifact) -> BTreeSet<String> {
+    unconfirmed_dependencies(release, module, &BTreeSet::new())
+}
+
+// 仅明确转移的选择器可以引用重交的同名模块。带 anchor 的引入是选择器的
+// 接口副本，逐条从 patch 或条件取出目标。普通引入、条件体、偏序仍独立检查。
+pub(super) fn unconfirmed_dependencies(
+    release: &Release,
+    module: &Artifact,
+    moved: &BTreeSet<Id>,
+) -> BTreeSet<String> {
     let module = release.complete(module);
     module
         .imports
         .iter()
+        .filter(|i| moved.is_empty() || i.anchor.is_none())
         .map(|i| &i.target)
         .chain(module.extensions.iter().map(|e| &e.target))
-        .chain(module.patches.iter().map(|p| &p.target.decl))
+        .chain(module.patches.iter().filter(|p| !moved.contains(&p.id)).map(|p| &p.target.decl))
         .chain(
             module
                 .patch_groups
@@ -77,8 +88,9 @@ pub(super) fn dependencies(release: &Release, module: &Artifact) -> BTreeSet<Str
                 .conditions
                 .iter()
                 .filter(|(id, _)| id.pkg == module.pkg)
-                .flat_map(|(_, condition)| {
-                    std::iter::once(&condition.target.decl).chain(&condition.references)
+                .flat_map(|(id, condition)| {
+                    (!moved.contains(id)).then_some(&condition.target.decl)
+                        .into_iter().chain(&condition.references)
                 }),
         )
         .filter(|id| id.pkg != module.pkg)

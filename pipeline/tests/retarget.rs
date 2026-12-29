@@ -127,6 +127,94 @@ fn displacing_two_children_together_reports_choices_without_silently_applying_on
 }
 
 #[test]
+fn replacing_a_package_requires_review_of_each_reused_target_even_at_the_same_name_and_key() {
+    let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
+    let newer = GROWTH.replace("n*2", "n*4");
+    let explicit = json!({"retarget":"bonus::tip","target":"growth::wrap","key":"paid"});
+    let edits = json!([{"remove":"growth"},{"add":newer},explicit]);
+    assert!(
+        base.edit(&json!([{"remove":"growth"},{"add":newer}]))
+            .is_err()
+    );
+    let reissued = base.change(&edits).unwrap();
+    let next = restore(base.derive(&reissued).unwrap());
+    let report = base
+        .preview_report(&json!([{"remove":"growth"},{"add":newer}]), "")
+        .unwrap_err();
+    let candidate = &report["selectors"][0]["candidates"][0];
+    assert_eq!(candidate["owner"], "growth::wrap");
+    assert_eq!(candidate["key"], "paid");
+    assert_eq!(candidate["change"], json!(reissued));
+    assert_eq!(
+        candidate["targetOrigin"],
+        next.inspect("growth::wrap").unwrap()["origin"]
+    );
+    assert_ne!(
+        candidate["targetOrigin"],
+        report["selectors"][0]["targetOrigin"]
+    );
+    let old = base.inspect("bonus::tip").unwrap();
+    let current = next.inspect("bonus::tip").unwrap();
+    assert_eq!(current["origin"], old["origin"]);
+    assert_eq!(current["introducedTarget"], old["editableTarget"]);
+    assert_eq!(current["editableTarget"], old["editableTarget"]);
+    assert_eq!(
+        current["introducedTargetOrigin"],
+        base.inspect("growth::wrap").unwrap()["origin"]
+    );
+    assert_eq!(
+        current["editableTargetOrigin"],
+        next.inspect("growth::wrap").unwrap()["origin"]
+    );
+    assert_ne!(
+        current["introducedTargetOrigin"],
+        current["editableTargetOrigin"]
+    );
+    assert_ne!(current["revision"], old["revision"]);
+    assert_eq!(run(&next, "counter::step"), 22);
+    assert_eq!(run(&base, "counter::step"), 14);
+    assert!(next.edit(&json!([explicit])).is_err());
+    let original = base.inspect("growth::*").unwrap()["moduleEdits"][0].clone();
+    assert!(
+        base.edit(&json!([{"remove":"growth"},original,explicit]))
+            .is_err()
+    );
+    let separate = base
+        .change(&json!([{"revise":"counter::other","body":"{#second base(n)}"}]))
+        .unwrap();
+    let combined = restore(base.derive_batch(&[separate, reissued.clone()]).unwrap());
+    assert_eq!(run(&combined, "counter::step"), 22);
+    assert_eq!(run(&combined, "counter::other"), 2);
+    let revised = base
+        .change(&json!([{"revise":"bonus::tip","body":"{ #inside plus(next(x*2)) }"}]))
+        .unwrap();
+    assert!(
+        base.derive_batch(&[revised.clone(), reissued.clone()])
+            .is_err()
+    );
+    assert!(base.derive_batch(&[reissued.clone(), revised]).is_err());
+    let mut same_edit = edits.clone();
+    same_edit
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"revise":"bonus::tip","body":"{ #inside plus(next(x*2)) }"}));
+    let edited = restore(base.edit(&same_edit).unwrap());
+    assert_eq!(run(&edited, "counter::step"), 38);
+    let added=base.change(&json!([{"patch":"fees::tax","target":"growth::wrap","key":"paid","op":"add","value":4}])).unwrap();
+    assert!(base.derive_batch(&[added, reissued]).is_err());
+    for suffix in [
+        "fn use_old(n:i32)->i32 {growth.scale(n)}",
+        "patch more on growth.wrap at #paid {map(x){x+1}}",
+        "patch more when false on growth.wrap at #paid {map(x){x+1}}",
+        "patch more when growth.scale(2)>0 on counter.step {map(x){x+1}}",
+        "patch more on counter.step {order after growth.wrap\nmap(x){x+1}}",
+    ] {
+        let dependent = compile(&[COUNTER, GROWTH, &format!("{BONUS}\n{suffix}"), EXTRA]);
+        assert!(dependent.edit(&edits).is_err(), "{suffix}");
+    }
+}
+
+#[test]
 fn withdrawing_a_parent_can_move_its_child_while_preserving_its_own_dependents() {
     let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
     assert_eq!(run(&base, "counter::step"), 14);

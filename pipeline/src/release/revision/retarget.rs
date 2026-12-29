@@ -103,6 +103,11 @@ impl Release {
             return;
         };
         info["introducedSelector"] = json!({"target":first.target,"site":first.site});
+        if let Some(owner) = info["editableTarget"]["owner"].as_str()
+            && let Some(origin) = self.origins.get(owner)
+        {
+            info["editableTargetOrigin"] = origin.clone();
+        }
         info["introducedTarget"] = Value::Null;
         if let Some(source) = self.original_selector(id) {
             if let Some(key) = &source.key {
@@ -113,12 +118,44 @@ impl Release {
             if unchanged {
                 info["introducedTarget"] = info["editableTarget"].clone();
             }
-            if let Some(owner) = info["editableTarget"]["owner"].as_str()
-                && let Some(origin) = self.origins.get(owner)
+            info["introducedTargetOrigin"] = info["editableTargetOrigin"].clone();
+        }
+    }
+
+    // 选择器显示名、键和通知体可能都没变，但目标已重交。修订必须能区分它。
+    pub(in crate::release) fn rebound_origin(&self, id: &Id) -> Option<&Value> {
+        let original = self.original_selector(id)?;
+        let (_, now) = self.selectors().find(|(peer, _)| *peer == id)?;
+        let raw = key(&now.decl);
+        let current = self.origins.get(&raw).or_else(|| {
+            let names = fields::member_names(&self.fields());
+            self.origins.get(names.get(&raw)?)
+        })?;
+        (original.origin["change"] != current["change"]).then_some(current)
+    }
+
+    pub(in crate::release) fn check_retargets(
+        &self,
+        next: &Release,
+        moves: &[Retarget],
+    ) -> Check<()> {
+        if moves.is_empty() {
+            return Ok(());
+        }
+        let names = fields::member_names(&self.fields());
+        for edit in moves {
+            let id = qualified(&edit.retarget)?;
+            let (_, old) = self
+                .selectors()
+                .find(|(peer, _)| **peer == id)
+                .ok_or_else(|| format!("没有可改目标的子句：{}", key(&id)))?;
+            if fields::editable_target(old, &names) == json!({"owner":edit.target,"key":edit.key})
+                && self.origins.get(&edit.target) == next.origins.get(&edit.target)
             {
-                info["introducedTargetOrigin"] = origin.clone();
+                return Err(format!("目标未改变：{}", key(&id)));
             }
         }
+        Ok(())
     }
 
     // 子句若初次引入时指向一个派生体，其身份仍须携带那个派生体的来源。
@@ -205,11 +242,8 @@ impl Release {
             if !seen.insert(group.clone()) || supplied.contains_key(&id) {
                 return Err(format!("子句组重复指定目标：{}", key(&group)));
             }
-            if edit.key.is_empty()
-                || (fields::editable_target(old, &names)
-                    == json!({"owner":edit.target,"key":edit.key}))
-            {
-                return Err(format!("目标为空或未改变：{}", key(&id)));
+            if edit.key.is_empty() {
+                return Err(format!("目标为空：{}", key(&id)));
             }
             let target = batch::target(&edit.target)?;
             let member = batch::lexical_member(self, &target);

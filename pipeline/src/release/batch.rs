@@ -14,6 +14,7 @@ impl Release {
     pub fn preview_batch(&self, changes: &[Change]) -> Check<(Change, Self)> {
         let mut all = Vec::new();
         let mut removals = BTreeMap::new();
+        let mut retargets = BTreeMap::new();
         let mut dependencies = std::collections::HashSet::new();
         for (i, change) in changes.iter().enumerate() {
             if change.base() != self.version() {
@@ -26,6 +27,15 @@ impl Release {
             document::check_value(change.edits(), 1)?;
             for pkg in edits.iter().filter_map(|e| e.get("remove")?.as_str()) {
                 removals.insert(pkg, i);
+            }
+            for name in edits.iter().filter_map(|e| e.get("retarget")?.as_str()) {
+                let id = qualified(name)?;
+                let group = revision::clause(&id.name).0;
+                for (peer, _) in self.selectors().filter(|(p, _)|
+                    p.pkg == id.pkg && revision::clause(&p.name).0 == group)
+                {
+                    retargets.insert(peer.clone(), i);
+                }
             }
             // 两份变化在同一基础上首次使用同一个库时，都会携带完整的库定义。
             // 仅共享逐项相同且标为依赖的编辑。不同路径、版本或显式声明仍须报冲突。
@@ -43,24 +53,35 @@ impl Release {
             // 合并结果会把它直接编到另一份变更重建的声明或同名调用上。
             for (i, change) in changes.iter().enumerate() {
                 let part = self.derive(change)?;
+                // 独立修订通知体时，next 和 host 是在原目标上检查的。另一份变更
+                // 若要同时改它的目标，需要作为同一个编辑数组重新提交检查。
+                for name in change.edits().as_array().unwrap().iter()
+                    .filter_map(|edit| edit.get("revise")?.as_str())
+                {
+                    let id = target(name)?;
+                    let clause = Id::named(id.pkg, id.name);
+                    if retargets.get(&clause).is_some_and(|owner| *owner != i) {
+                        return Err(format!("{} 的修订与目标转移来自不同变更", key(&clause)));
+                    }
+                }
                 let inherited: BTreeSet<_> = self
                     .modules()
                     .iter()
                     .filter(|m| removals.get(m.pkg.as_str()) != Some(&i))
                     .map(|m| m.pkg.clone())
                     .collect();
-                let moved = change.edits().as_array().unwrap().iter()
-                    .filter_map(|edit| edit.get("retarget")?.as_str())
-                    .map(qualified)
-                    .collect::<Check<Vec<_>>>()?;
                 part.check_targets(&next, |id| !inherited.contains(&id.pkg)
-                    || moved.iter().any(|p| p.pkg == id.pkg && revision::clause(&p.name).0 == revision::clause(&id.name).0),
+                    || retargets.get(id) == Some(&i),
                     &Default::default())?;
                 let removed_elsewhere = removals.iter()
                     .filter(|(_, owner)| **owner != i)
                     .map(|(pkg, _)| (*pkg).to_owned())
                     .collect();
-                part.check_dependencies(&next, &removed_elsewhere)?;
+                let moved_elsewhere = retargets.iter()
+                    .filter(|(_, owner)| **owner != i)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                part.check_dependencies(&next, &removed_elsewhere, &moved_elsewhere)?;
             }
         }
         Ok((Change { base: self.version.clone(), edits }, next))

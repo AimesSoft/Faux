@@ -97,23 +97,27 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
     result
 }
 
+struct Destination {
+    // 撤销原目标时要追加显式 retarget。修订体内的位置只改已有编辑的 targets。
+    owner: Option<String>,
+    key: String,
+}
+
 struct Alternatives<'a> {
     edit: usize,
     clause: &'a Id,
-    // 撤销原目标时要追加显式 retarget。修订体内的位置只改已有编辑的 targets。
-    retarget: Option<String>,
     // 原键仍存在时也可保留原选择器，不把有效位置强行改成手工对应。
-    keys: Vec<Option<String>>,
+    choices: Vec<Option<Destination>>,
 }
 
 impl Alternatives<'_> {
-    fn apply(&self, batch: &mut Value, anchor: &str) {
-        if let Some(target) = &self.retarget {
+    fn apply(&self, batch: &mut Value, anchor: &Destination) {
+        if let Some(target) = &anchor.owner {
             batch.as_array_mut().unwrap().push(json!({
-                "retarget":key(self.clause),"target":target,"key":anchor
+                "retarget":key(self.clause),"target":target,"key":anchor.key
             }));
         } else {
-            batch[self.edit]["targets"][key(self.clause)] = json!(anchor);
+            batch[self.edit]["targets"][key(self.clause)] = json!(anchor.key);
         }
     }
 }
@@ -172,7 +176,7 @@ impl Release {
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
-                    removal.insert(remove.clone(), at);
+                    removal.insert(remove.clone(), (at, false));
                     removed.insert(remove);
                 }
                 Edit::Retarget(edit) => moves.push(edit),
@@ -181,6 +185,20 @@ impl Release {
         }
         if revisions.is_empty() && removed.is_empty() {
             return Ok((vec![], vec![]));
+        }
+        if !removed.is_empty() {
+            for entry in self.pinned_edits(edits)?.as_array().ok_or("需要编辑数组")? {
+                let package = match serde_json::from_value::<Edit>(entry.clone())
+                    .map_err(|e| e.to_string())?
+                {
+                    Edit::Module { module, .. } => module.module.join("."),
+                    Edit::Patch { patch, .. } => qualified(&patch)?.pkg,
+                    _ => continue,
+                };
+                if let Some((_, replaces)) = removal.get_mut(&package) {
+                    *replaces = true;
+                }
+            }
         }
         let mut files = self
             .syntax()
@@ -301,8 +319,10 @@ impl Release {
                 groups.push(Alternatives {
                     edit: at,
                     clause: id,
-                    retarget: None,
-                    keys,
+                    choices: keys
+                        .into_iter()
+                        .map(|s| s.map(|key| Destination { owner: None, key }))
+                        .collect(),
                 });
             }
             let captures = self
@@ -323,12 +343,12 @@ impl Release {
         Ok((selectors, groups))
     }
 
-    // 只沿被撤下子句的实际目标链回溯。普通定义被撤下时，没有据此可建议的另一声明。
-    // 候选限于第一个仍在的原目标及其同一词法体内、同一求值阶段的调用。
+    // 同名重交也要明确确认。其他候选只沿实际目标链回溯到第一个仍在的目标，
+    // 再列举其同一词法体内、同一求值阶段的调用。
     fn removed_target<'a>(
         &'a self,
         edits: &Value,
-        edit: usize,
+        (edit, reissued): (usize, bool),
         removed: &BTreeSet<String>,
         members: &BTreeMap<String, String>,
         id: &'a Id,
@@ -342,6 +362,13 @@ impl Release {
         let mut item = json!({"edit":edit,"kind":"removed","clause":key(id),"origin":self.origins[&key(id)],
             "target":target,"targetOrigin":self.origins.get(&target),"key":original.key,"chain":[],"candidates":[]});
         describe(self, id, &mut item);
+        let mut choices = vec![];
+        if reissued {
+            choices.push(Some(Destination {
+                owner: Some(target),
+                key: original.key.clone(),
+            }));
+        }
         let mut current = original;
         let mut seen = BTreeSet::new();
         while removed.contains(&current.decl.pkg) {
@@ -353,49 +380,61 @@ impl Release {
                 "owner":name,"key":current.key,"origin":self.origins.get(&name)
             }));
             let Some((_, next)) = self.selectors().find(|(peer, _)| **peer == current.decl) else {
-                return (item, None);
+                break;
             };
             current = next;
         }
-        let owner = owner(current);
-        let mut keys = vec![Some(current.key.clone())];
-        if operation(self, original).is_some_and(|n| is_call(&n.op)) {
-            let whole = original.key.ends_with("$expr");
-            for node in self.nodes(&current.decl) {
-                if !is_call(&node.op) {
-                    continue;
-                }
-                let key = if whole {
-                    format!("{}$expr", node.key)
-                } else {
-                    node.key.clone()
-                };
-                let candidate = Anchor {
-                    decl: current.decl.clone(),
-                    key,
-                };
-                if candidate.key != current.key
-                    && self.parameter(current) == self.parameter(&candidate)
-                    && self.in_condition(current) == self.in_condition(&candidate)
-                {
-                    keys.push(Some(candidate.key));
+        if !removed.contains(&current.decl.pkg) {
+            let owner = owner(current);
+            choices.push(Some(Destination {
+                owner: Some(owner.clone()),
+                key: current.key.clone(),
+            }));
+            if operation(self, original).is_some_and(|n| is_call(&n.op)) {
+                let whole = original.key.ends_with("$expr");
+                for node in self.nodes(&current.decl) {
+                    if !is_call(&node.op) {
+                        continue;
+                    }
+                    let key = if whole {
+                        format!("{}$expr", node.key)
+                    } else {
+                        node.key.clone()
+                    };
+                    let candidate = Anchor {
+                        decl: current.decl.clone(),
+                        key,
+                    };
+                    if candidate.key != current.key
+                        && self.parameter(current) == self.parameter(&candidate)
+                        && self.in_condition(current) == self.in_condition(&candidate)
+                    {
+                        choices.push(Some(Destination {
+                            owner: Some(owner.clone()),
+                            key: candidate.key,
+                        }));
+                    }
                 }
             }
+        }
+        if choices.is_empty() {
+            return (item, None);
         }
         let group = Alternatives {
             edit,
             clause: id,
-            retarget: Some(owner.clone()),
-            keys,
+            choices,
         };
         let mut candidates = vec![];
-        for key in group.keys.iter().flatten() {
+        for dest in group.choices.iter().flatten() {
             let mut batch = edits.clone();
-            group.apply(&mut batch, key);
-            let mut candidate = json!({"owner":owner,"key":key,"targetOrigin":self.origins.get(&owner),
+            group.apply(&mut batch, dest);
+            let owner = dest.owner.as_ref().unwrap();
+            let mut candidate = json!({"owner":owner,"key":dest.key,
                 "operation":batch.as_array().unwrap().last()});
             match self.check_choice(&batch) {
                 Ok((change, next)) => {
+                    candidate["targetOrigin"] = json!(next.origins.get(owner));
                     candidate["valid"] = json!(true);
                     candidate["change"] = json!(change);
                     candidate["version"] = json!(next.version());
@@ -417,8 +456,8 @@ impl Release {
         // 也可直接提交完整 targets，正常派生没有这个枚举上限。
         const LIMIT: usize = 64;
         // 优先保留原键还在的选择器。只列出已检查的方案中需要最少确认的那些。
-        groups.sort_by_key(|g| g.keys[0].is_some());
-        let required = groups.iter().filter(|g| g.keys[0].is_some()).count();
+        groups.sort_by_key(|g| g.choices[0].is_some());
+        let required = groups.iter().filter(|g| g.choices[0].is_some()).count();
         let mut best = groups.len();
         let mut indices = vec![0; groups.len()];
         let mut choices = vec![];
@@ -427,7 +466,7 @@ impl Release {
             let selections = groups
                 .iter()
                 .zip(&indices)
-                .filter_map(|(g, &i)| Some((g, g.keys[i].as_ref()?)))
+                .filter_map(|(g, &i)| Some((g, g.choices[i].as_ref()?)))
                 .collect::<Vec<_>>();
             if selections.len() > 1 {
                 if best == required && selections.len() > best {
@@ -452,8 +491,8 @@ impl Release {
                         .into_iter()
                         .map(|(g, anchor)| {
                             let mut item =
-                                json!({"edit":g.edit,"clause":key(g.clause),"key":anchor});
-                            if let Some(owner) = &g.retarget {
+                                json!({"edit":g.edit,"clause":key(g.clause),"key":anchor.key});
+                            if let Some(owner) = &anchor.owner {
                                 item["owner"] = json!(owner);
                                 item["targetOrigin"] = json!(next.origins.get(owner));
                             }
@@ -468,7 +507,7 @@ impl Release {
             // 迭代推进位置组合，不预先分配整个笛卡尔积。
             if !indices.iter_mut().zip(&groups).rev().any(|(i, g)| {
                 *i += 1;
-                if *i < g.keys.len() {
+                if *i < g.choices.len() {
                     return true;
                 }
                 *i = 0;

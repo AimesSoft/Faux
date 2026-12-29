@@ -494,8 +494,9 @@ impl Release {
         let moved = anchors.iter().map(|(id, _, _)| id.clone()).collect::<BTreeSet<_>>();
         anchors.extend(batch::apply(self, &mut files, patches)?);
         let result = Self::checked(files, self.hosts(), introductions)?;
-        self.check_dependencies(&result, &removed)?;
+        self.check_dependencies(&result, &removed, &moved)?;
         result.check_anchors(anchors)?;
+        self.check_retargets(&result, &moves)?;
         self.check_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets)?;
         if self.version == result.version {
             return Err("重复变更".into());
@@ -503,14 +504,14 @@ impl Release {
         Ok(result)
     }
 
-    fn check_dependencies(&self, result: &Release, removed: &BTreeSet<String>) -> Check<()> {
+    fn check_dependencies(&self, result: &Release, removed: &BTreeSet<String>, moved: &BTreeSet<Id>) -> Check<()> {
         if removed.is_empty() { return Ok(()); }
         // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
         for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {
             let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
                 continue;
             };
-            let imports = revision::dependencies(result, now);
+            let imports = revision::unconfirmed_dependencies(result, now, moved);
             if let Some(name) = revision::dependencies(self, old)
                 .intersection(removed)
                 .find(|name| imports.contains(*name))

@@ -216,6 +216,9 @@ impl Release {
             result["when"] = json!(syntax::condition(file, id)?);
         }
         result["after"] = json!(after);
+        if let Some(origin) = self.rebound_origin(id) {
+            result["targetOrigin"] = origin.clone();
+        }
         if constraints.iter().any(|edge| !edge.after || edge.optional) {
             result["order"] = json!(constraints);
         }
