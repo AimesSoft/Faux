@@ -235,7 +235,12 @@ fn api_issues(old: &Interface, new: &Interface) -> Vec<String> {
 
 fn capture_issues(hosts: &[Publication], decl: Scope<'_>, anchor: &str, required: &[Slot]) -> Vec<String> {
     if required.is_empty() { return vec![]; }
-    let visible = lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id));
+    let mut visible = lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id));
+    if let Some(parent) = hosts.iter().flat_map(|host| &host.artifact.patches)
+        .find(|patch| &patch.id == decl.id)
+        && matches!(parent.advice, Advice::Map | Advice::After) {
+        visible.push(Slot { key: "$result".into(), ty: parent.api.result.clone(), mode: Mode::Ref, default_root: None });
+    }
     required.iter().filter_map(|slot| match visible.iter().find(|current| current.key == slot.key) {
         None => Some(format!("捕获 `{}` 在此锚点不可见", slot.key)),
         Some(current) if current.ty != slot.ty => Some(format!("捕获 `{}` 的类型改变", slot.key)),
@@ -282,7 +287,10 @@ fn find_scope<'a>(hosts: &'a [Publication], id: &Id) -> Option<Scope<'a>> {
 
 fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) -> Option<Interface> {
     let Some(anchor) = anchor.filter(|anchor| *anchor != "$entry") else {
-        return find_decl(hosts, decl.id).map(|decl| decl.api.clone());
+        if let Some(owner) = find_decl(hosts, decl.id) { return Some(owner.api.clone()); }
+        let body = decl.body?;
+        let result = decl.nodes().find(|node| node.key == body.root)?.ty.clone();
+        return Some(Interface { params: vec![], result, captures: vec![] });
     };
     let node = decl.nodes().find(|node| node.key == anchor)?;
     let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. }) {

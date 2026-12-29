@@ -175,6 +175,17 @@ fn clause_body<'a>(scope: Scope<'a>, patch: &'a Patch) -> Check<&'a Body> {
     }.ok_or_else(|| format!("数据阶段缺少子句体：{}", key(&patch.id)))
 }
 
+fn clause_entry(scope: Scope<'_>, locals: &mut Locals) -> Flow<Value> {
+    let layers: Vec<_> = scope.linked.patches.iter().filter(|p|
+        &p.target.decl == scope.owner && p.target.key == "$entry").collect();
+    layered(scope, &layers, locals, None, &|locals, _| {
+        match evaluate(scope, &scope.body.root, locals) {
+            Err(Stop::Return(from, value)) if from == locals.call => Ok(value),
+            result => result,
+        }
+    })
+}
+
 /// 调用位点的实参已经求值。它们和宿主的同名槽分开，每次 next 以原窗口为起点。
 fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: Option<&Names<Slot>>, original: &StageAction<'_>) -> Flow<Value> {
     let base = |locals: &mut Locals| original(locals, arguments.cloned().unwrap_or_default());
@@ -233,7 +244,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
             slots.insert("$result".into(), slot);
         }
         locals.activation(slots, |locals|
-            evaluate(Scope { owner: &patch.id, body, next: Some(&downstream), ..scope }, &body.root, locals))
+            clause_entry(Scope { owner: &patch.id, body, next: Some(&downstream), ..scope }, locals))
     };
     match patch.advice {
         Advice::Around | Advice::Replace => advice(locals, None),
@@ -537,7 +548,7 @@ fn selection(scope: Scope<'_>, n: &Node, patterns: &[Pattern], locals: &mut Loca
                     return Ok(None);
                 }
                 let slots = std::mem::take(&mut locals.slots);
-                locals.activation(slots, |locals| evaluate(arm, &body.root, locals)).map(Some)
+                locals.activation(slots, |locals| clause_entry(arm, locals)).map(Some)
             })?;
             if let Some(result) = result { return Ok(result); }
         }

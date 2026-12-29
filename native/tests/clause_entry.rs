@@ -1,0 +1,121 @@
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::release::Release;
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn a_live_program_changes_a_clause_entry_after_reopening_and_republishing() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/quote.fx".into(),
+        is_mod: false,
+        text: r#"module quote : sim
+use std.program.*
+var ticket:i64=0
+fn adjust(n:i32)->i32 { n+1 }
+fn read(n:i32)->i32 { adjust(n) }
+fn unrelated(n:i32)->i32 { n*4 }
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn add(id:Text,target:Text,amount:i32)->i32 {
+    ticket=request_adoption(patch_integer(id,target,"$entry","add",amount))
+    read(1)
+}"#
+        .into(),
+    }]);
+    let initial = Release::compile(&files)
+        .unwrap()
+        .edit(&json!([{"add":"module tax : sim
+patch raise on quote.adjust { map(x) { if x==10 { return 33 }; x+1 } }"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-change-clause-{}", std::process::id()));
+    let code = dir.join("build");
+    let app = dir.join("app");
+    Executable::build_program(
+        initial.clone(),
+        Default::default(),
+        &code,
+        Profile::default(),
+    )
+    .unwrap()
+    .export(&app)
+    .unwrap();
+    fs::remove_dir_all(&code).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut service = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let report = service.executable().report();
+        assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+        assert_eq!(
+            service
+                .invoke(
+                    "quote::add",
+                    &[json!("again::raise"), json!("tax::raise"), json!(5)]
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(service.invoke("quote::status", &[]).unwrap(), "Adopted");
+        assert_eq!(service.invoke("quote::read", &[json!(1)]).unwrap(), 8);
+        let target = dir.join(format!("next-{profile:?}"));
+        service.executable().republish(&target, &code).unwrap();
+        drop(service);
+        fs::remove_dir_all(&code).unwrap();
+        let mut service = Instance::new(Executable::load(&target, profile).unwrap()).unwrap();
+        let report = service.executable().report();
+        assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+        assert_eq!(
+            service
+                .invoke(
+                    "quote::add",
+                    &[json!("third::raise"), json!("again::raise"), json!(2)]
+                )
+                .unwrap(),
+            8
+        );
+        assert_eq!(service.invoke("quote::status", &[]).unwrap(), "Adopted");
+        let report = service.executable().report();
+        assert!(report.aot.contains("quote::unrelated"));
+        match profile {
+            Profile::Jit => {
+                assert!(report.compiled.contains("quote::adjust") && report.bytecode.is_empty())
+            }
+            Profile::Interpreter => {
+                assert!(report.bytecode.contains_key("quote::adjust") && report.compiled.is_empty())
+            }
+        }
+        let current = service.current_release().clone();
+        let mut reference = current.instantiate().unwrap();
+        let full = fresh.get_or_insert_with(|| {
+            Instance::new(
+                Executable::build_program(
+                    current.clone(),
+                    Default::default(),
+                    &dir.join("full"),
+                    Profile::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        let before = service.snapshot().resources;
+        assert!(current.remove(&["again"]).is_err());
+        assert_eq!(service.snapshot().resources, before);
+        for (n, expected) in [(-1, 8), (1, 10), (9, 40)] {
+            let args = [json!(n)];
+            assert_eq!(service.invoke("quote::read", &args).unwrap(), expected);
+            assert_eq!(reference.invoke("quote::read", &args).unwrap(), expected);
+            assert_eq!(full.invoke("quote::read", &args).unwrap(), expected);
+        }
+        let next = current.remove(&["third"]).unwrap();
+        let plan = service.prepare(next, Default::default()).unwrap();
+        service.adopt(plan).unwrap();
+        let report = service.executable().report();
+        assert!(
+            report.bytecode.is_empty()
+                && report.compiled.is_empty()
+                && report.reused_jit.is_empty()
+        );
+        assert_eq!(service.invoke("quote::read", &[json!(1)]).unwrap(), 8);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

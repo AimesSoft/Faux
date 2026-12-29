@@ -919,7 +919,10 @@ impl<'a> Lower<'a> {
     fn block_node(&mut self, block: &'a Block, want: Option<&Ty>) -> Slot {
         if let Some(target) = self.anchor_host(block.id) {
             let previous = std::mem::replace(&mut self.f.key, format!("b{}", block.id.0));
-            let value = self.node(target, Some(block.id), false, vec![], None, &mut |lower, _| lower.plain_block(block, want));
+            let symbol = &self.res.symbols[target.0];
+            let boundary = matches!(&self.program.files[symbol.file].1.decls[symbol.decl].kind,
+                DeclKind::Patch(patch) if patch.advice.iter().filter_map(Advice::body).any(|body| body.id == block.id));
+            let value = self.node(target, Some(block.id), boundary, vec![], None, &mut |lower, _| lower.plain_block(block, want));
             self.f.key = previous;
             value
         } else {

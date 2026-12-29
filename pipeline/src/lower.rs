@@ -1599,6 +1599,12 @@ impl Builder<'_> {
                         );
                     }
                     dst
+                } else if id == "$entry" {
+                    // 子句的入口只包住它的体。下游仍在原子句的词法环境中执行。
+                    let parent = self.linked.patches.iter().find(|p| key(&p.id) == self.source)
+                        .ok_or("子句入口无所属通知")?;
+                    let root = &parent.body.as_ref().ok_or("子句缺通知体")?.root;
+                    self.clause_value(parent, nodes, root, env)?
                 } else if let Some(place) = binding {
                     let init = node(nodes, id)?;
                     let src = self.expr(nodes, &init.edges[0].child, env)?;
@@ -1656,7 +1662,12 @@ impl Builder<'_> {
         match patch.advice {
             c::Advice::Around | c::Advice::Replace => {
                 if let Some(test) = test {
-                    let layout = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
+                    let ty = if id == "$entry" {
+                        let parent = self.linked.patches.iter().find(|p| key(&p.id) == self.source)
+                            .ok_or("子句入口无所属通知")?;
+                        &node(nodes, &parent.body.as_ref().ok_or("子句缺通知体")?.root)?.ty
+                    } else { &node(nodes, id)?.ty };
+                    let layout = add_layout(ty, &mut self.pool.layouts)?;
                     self.choose(id, test, Ty::Value(layout), |builder| advice_body(builder, &scope),
                         |builder| builder.woven(nodes, id, env, &tail, call, binding))
                 } else { advice_body(self, &scope) }
@@ -1705,24 +1716,43 @@ impl Builder<'_> {
         for (name, value) in host {
             scope.insert(format!("host.{name}"), value.clone());
         }
-        let exits = body.nodes.iter().any(|node| node.op == c::Op::Ret);
+        let layer = self.linked.patches.iter().filter(|item| item.target == patch.target)
+            .position(|item| item.id == patch.id).ok_or("节点子句不在有效链中")?;
+        let original = std::mem::replace(&mut self.source, key(&patch.id));
+        self.path.push(json!({"patch":patch.id,"layer":layer}));
+        let produced = if patch.when.as_deref() == Some(root) {
+            self.expr(&body.nodes, root, &scope)
+        } else {
+            self.clause_entry(patch, &body, &scope, true)
+        };
+        self.path.pop();
+        self.source = original;
+        produced
+    }
+    fn clause_entry(&mut self, patch: &c::Patch, body: &c::Body, env: &Env, local: bool) -> Check<String> {
+        let layers = self.linked.patches.iter()
+            .filter(|p| p.target.decl == patch.id && p.target.key == "$entry").collect::<Vec<_>>();
+        if !layers.is_empty() {
+            self.woven(&body.nodes, "$entry", env, &layers, None, None)
+        } else if local {
+            self.clause_value(patch, &body.nodes, &body.root, env)
+        } else {
+            self.expr(&body.nodes, &body.root, env)
+        }
+    }
+    fn clause_value(&mut self, patch: &c::Patch, nodes: &[c::Node], root: &str, env: &Env) -> Check<String> {
+        let exits = nodes.iter().any(|node| node.op == c::Op::Ret);
         if exits {
             if matches!(patch.advice, c::Advice::Before | c::Advice::After) {
                 return Err("前后通知不能 return".into());
             }
-            let ty = add_layout(&node(&body.nodes, root)?.ty, &mut self.pool.layouts)?;
+            let ty = add_layout(&node(nodes, root)?.ty, &mut self.pool.layouts)?;
             let result = self.temp(Ty::Value(ty));
             self.node_exits.push(NodeExit {
                 owner: key(&patch.id), result, cleanups: self.cleanups.len(), jumps: vec![],
             });
         }
-        let layer = self.linked.patches.iter().filter(|item| item.target == patch.target)
-            .position(|item| item.id == patch.id).ok_or("节点子句不在有效链中")?;
-        let original = std::mem::replace(&mut self.source, key(&patch.id));
-        self.path.push(json!({"patch":patch.id,"layer":layer}));
-        let produced = self.expr(&body.nodes, root, &scope);
-        self.path.pop();
-        self.source = original;
+        let produced = self.expr(nodes, root, env);
         if !exits { return produced; }
         let id = &patch.target.key;
         let exit = self.node_exits.pop().unwrap();
@@ -4051,9 +4081,9 @@ pub fn lower(
                     Ok(dst)
                 };
                 let run = |builder: &mut Builder<'_>| match p.advice {
-                    c::Advice::Around | c::Advice::Replace => builder.expr(&b.nodes, &b.root, &env),
+                    c::Advice::Around | c::Advice::Replace => builder.clause_entry(p, &b, &env, false),
                     c::Advice::Before => {
-                        builder.expr(&b.nodes, &b.root, &env)?;
+                        builder.clause_entry(p, &b, &env, false)?;
                         enter(builder)
                     }
                     c::Advice::Map | c::Advice::After => {
@@ -4062,7 +4092,7 @@ pub fn lower(
                         let position = builder.temp(kind.clone());
                         builder.emit("$entry", Op::ReadOnlyLocal(position.clone(), dst.clone()));
                         env.insert("$result".into(), (position, kind));
-                        let out = builder.expr(&b.nodes, &b.root, &env)?;
+                        let out = builder.clause_entry(p, &b, &env, false)?;
                         Ok(if p.advice == c::Advice::Map { out } else { dst })
                     }
                     _ => Err("未支持边界通知".into()),

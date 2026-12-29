@@ -257,7 +257,13 @@ fn map_clauses(old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], step: &m
                 explicit.contains(&after.id)
             } else if before.id == after.id && before.target == after.target && before.advice == after.advice {
                 match (&before.body, &after.body) {
-                    (Some(a), Some(b)) => diff::same_tree((old, &before.id, &a.nodes, &a.root), (new, &after.id, &b.nodes, &b.root))?,
+                    (Some(a), Some(b)) => diff::same_tree((old, &before.id, &a.nodes, &a.root), (new, &after.id, &b.nodes, &b.root))?
+                        && match (&before.when, &after.when) {
+                            (None, None) => true,
+                            (Some(left), Some(right)) => diff::same_tree((old, &before.id, &a.nodes, left),
+                                (new, &after.id, &b.nodes, right))?,
+                            _ => false,
+                        },
                     (None, None) => before.api == after.api,
                     _ => false,
                 }
@@ -267,9 +273,25 @@ fn map_clauses(old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], step: &m
         step.declarations.push(Move { from: before.id.clone(), to: candidates.iter().map(|patch| patch.id.clone()).collect() });
         let next = match candidates.as_slice() { [patch] => Some(*patch), _ => None };
         let Some(body) = &before.body else { continue; };
-        let matched = next.and_then(|patch| patch.body.as_ref().map(|later| (patch, later)))
+        if !before.advice.is_adjustment() {
+            let from = Anchor { decl: before.id.clone(), key: "$entry".into() };
+            let to = candidates.iter().filter(|patch| !patch.advice.is_adjustment())
+                .map(|patch| Anchor { decl: patch.id.clone(), key: "$entry".into() }).collect();
+            step.anchors.push(manual.iter().find(|entry| entry.from == from).cloned().unwrap_or(Move { from, to }));
+        }
+        let result = |patch: &Patch| matches!(patch.advice, crate::core::Advice::Map | crate::core::Advice::After)
+            .then(|| BindingId { owner: patch.id.clone(), slot: "$result".into() });
+        if let Some(from) = result(before) {
+            step.bindings.push(Move { from, to: candidates.iter().filter_map(|patch| result(patch)).collect() });
+        }
+        let mut matched = next.and_then(|patch| patch.body.as_ref().map(|later| (patch, later)))
             .map(|(patch, later)| diff::compare((old, &before.id, &body.nodes, &body.root),
                 (new, &patch.id, &later.nodes, &later.root), manual)).transpose()?.unwrap_or_default();
+        if let (Some(left), Some(patch)) = (&before.when, next)
+            && let (Some(right), Some(later)) = (&patch.when, &patch.body) {
+            matched.extend(diff::compare((old, &before.id, &body.nodes, left),
+                (new, &patch.id, &later.nodes, right), manual)?);
+        }
         for node in &body.nodes {
             let from = Anchor { decl: before.id.clone(), key: node.key.clone() };
             if let Some(entry) = manual.iter().find(|entry| entry.from == from) {
@@ -321,7 +343,8 @@ pub fn revision(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> Re
     let available = |artifact: &Artifact, anchor: &Anchor| artifact.decls.iter().any(|decl|
         decl.id == anchor.decl && (anchor.key == "$entry" || nodes(decl).any(|node| node.key == anchor.key)))
         || artifact.patches.iter().any(|patch| patch.id == anchor.decl
-            && patch.body.as_ref().is_some_and(|body| body.nodes.iter().any(|node| node.key == anchor.key)))
+            && patch.body.as_ref().is_some_and(|body| anchor.key == "$entry" && !patch.advice.is_adjustment()
+                || body.nodes.iter().any(|node| node.key == anchor.key)))
         || fallbacks(artifact).any(|tree| tree.decl == anchor.decl && tree.body.nodes.iter().any(|node| node.key == anchor.key));
     for (index, entry) in manual.iter().enumerate() {
         if !available(old, &entry.from) || !entry.to.iter().all(|dest| available(new, dest)) {

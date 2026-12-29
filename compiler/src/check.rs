@@ -2585,8 +2585,34 @@ impl<'a> Checker<'a> {
             statement: false,
             binds: false,
         };
-        if matches!(site, Site::Boundary) {
+        if matches!(site, Site::Boundary | Site::Clause(_)) {
+            if matches!(site, Site::Clause(_)) && !matches!(decl.kind, DeclKind::Patch(_)) {
+                self.error(pos, "子句入口只能选择已有的通知");
+                return None;
+            }
             return Some(match &decl.kind {
+                DeclKind::Patch(patch) => {
+                    let ordinal = if let Site::Clause(ordinal) = site { *ordinal } else { 0 };
+                    let Some(advice) = patch.advice.get(ordinal) else {
+                        self.error(pos, "目标通知不存在");
+                        return None;
+                    };
+                    let Some(body) = advice.body() else {
+                        self.error(pos, "数值调整没有独立通知体，请直接修订调整量");
+                        return None;
+                    };
+                    let parent = self.bindings.iter().find(|binding| binding.patch == target)?;
+                    let result = if matches!(advice, Advice::Before(_) | Advice::After { .. }) {
+                        Ty::Unit
+                    } else { parent.result.clone() };
+                    Interface {
+                        node: Some(body.id),
+                        whole: true,
+                        result,
+                        slots: res.visible[&(host, body.id)].clone(),
+                        ..base
+                    }
+                }
                 DeclKind::Routine(routine) => {
                     let sig = &sigs.routines[&target];
                     let slots = routine.params.iter().map(|p| (p.binder.name.clone(), res.binders[&(host, p.binder.id)]));

@@ -949,7 +949,7 @@ impl<'a> Resolver<'a> {
 
     fn block(&mut self, ctx: &mut Ctx, block: &Block) {
         if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, block.id), lambda); }
-        if self.structural_sites {
+        if self.structural_sites || ctx.patch.is_some() {
             self.out.visible.insert((ctx.file, block.id), ctx.visible());
         }
         self.scoped(ctx, |r, ctx| block.stmts.iter().for_each(|stmt| r.stmt(ctx, stmt)));

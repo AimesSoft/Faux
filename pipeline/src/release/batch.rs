@@ -223,7 +223,10 @@ pub(super) fn apply(
 pub(super) fn site(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
     use ast::{NodeId, Site};
     if anchor == "$entry" {
-        Site::Boundary
+        match revision::clause(&target.name).1 {
+            0 => Site::Boundary,
+            ordinal => Site::Clause(ordinal),
+        }
     } else {
         let (label, whole) = anchor
             .strip_suffix("$expr")

@@ -2401,6 +2401,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             None => ("$entry".into(), None),
         };
         let target = lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
+        let key = if host.kind == crate::resolve::SymKind::Patch
+            && matches!(patch.site, ast::Site::Boundary | ast::Site::Clause(_)) {
+            "$entry".to_owned()
+        } else { key };
         let anchor = Anchor { decl: target.clone(), key };
         if let (Some(bindings), Some(expression)) = (bindings.as_deref_mut(), patch.when.as_ref()) {
             let mut references = std::collections::BTreeSet::new();

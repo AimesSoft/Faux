@@ -386,7 +386,8 @@ pub fn link_modules(
             if let Some(clause) = patches.get(&id) {
                 if import.kind != Kind::Function || !import.members.is_empty()
                     || !import.anchor.as_ref().is_some_and(|anchor| clause.body.as_ref()
-                        .is_some_and(|body| body.nodes.iter().any(|node| &node.key == anchor)))
+                        .is_some_and(|body| anchor == "$entry" && !clause.advice.is_adjustment()
+                            || body.nodes.iter().any(|node| &node.key == anchor)))
                     || !art.patches.iter().any(|p| p.target.decl == import.target
                         && Some(&p.target.key) == import.anchor.as_ref()
                         && p.api.params == import.api.params && p.api.result == import.api.result)
@@ -465,7 +466,13 @@ pub fn link_modules(
             }
         }
         if patch.target.key == "$entry" {
-            if patch.target.decl != host.id || host.api.params != patch.api.params || host.api.result != patch.api.result {
+            if let Some(parent) = patches.iter().find(|item| item.id == patch.target.decl) {
+                let body = parent.body.as_ref().ok_or("子句入口缺通知体")?;
+                if parent.advice.is_adjustment() || !patch.api.params.is_empty()
+                    || patch.api.result != crate::stage::node(&body.nodes, &body.root)?.ty {
+                    return Err(format!("子句边界签名不符：{id}"));
+                }
+            } else if patch.target.decl != host.id || host.api.params != patch.api.params || host.api.result != patch.api.result {
                 return Err("边界签名不符".into());
             }
         }

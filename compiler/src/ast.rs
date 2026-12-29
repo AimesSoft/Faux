@@ -242,6 +242,8 @@ impl Advice {
 pub enum Site {
     /// 整个声明：函数边界，或常量的值。
     Boundary,
+    /// 结构化变更精确选取同一声明中第几个通知的入口，从零开始。
+    Clause(usize),
     /// 具名节点。`whole` 为真时取整个表达式（`next()` 重新求值），否则取它本身的种类。
     Anchor { name: Name, whole: bool },
     /// 对某个函数的调用，参数已求值。
