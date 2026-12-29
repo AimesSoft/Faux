@@ -540,12 +540,23 @@ fn omitted_arguments_and_inline_frames_refer_to_the_editable_member() {
         json!({"patch":format!("bonus::tip{i}"), "target":name,"key":site["key"],"op":"add","value":3})
     }).collect::<Vec<_>>();
     let revised = restore(base.edit(&json!(edits)).unwrap());
+    let locations = base.revision_locations(&revised).unwrap();
     for (i, name) in names.into_iter().enumerate() {
         let patch = revised.inspect(&format!("bonus::tip{i}")).unwrap();
         assert_eq!(
             patch["editableTarget"],
             json!({"owner":name,"key":uses[i]["key"]})
         );
+        let traces = locations.traces(name, name);
+        let trace = traces
+            .iter()
+            .find(|item| item["revision"] == patch["id"])
+            .unwrap_or_else(|| panic!("{traces:?}"));
+        let links = trace["links"].as_array().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0]["owner"], name);
+        assert_eq!(links[0]["sites"][0]["key"], uses[i]["key"]);
+        assert_eq!(links[0]["sites"][0]["source"], uses[i]["site"]);
     }
     let map = revised.inline_map("inventory::show").unwrap();
     let sites = map["frames"]

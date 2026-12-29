@@ -296,9 +296,13 @@ impl Release {
         }
         diff.revisions = self.changed_revisions(next)?;
         for (bindings, program) in diff.bindings.iter_mut().zip([self, next]) {
-            let (users, _) = program.dependencies_at(|owner, dep, kind, anchor, site| {
+            let (users, _) = program.dependencies_at(locations, |owner, dep, kind, anchor, site| {
                 if !locations {
                     return;
+                }
+                let mut location = json!({"kind":kind,"key":anchor,"source":site});
+                if kind == "condition" {
+                    location["owner"] = json!(revision::clause(owner).0);
                 }
                 bindings
                     .sites
@@ -306,7 +310,7 @@ impl Release {
                     .or_default()
                     .entry(dep.into())
                     .or_default()
-                    .push(json!({"kind":kind,"key":anchor,"source":site}));
+                    .push(location);
             });
             if locations {
                 bindings.index_regions(program)?;

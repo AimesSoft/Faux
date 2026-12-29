@@ -354,3 +354,42 @@ fn the_guard_editor_lists_source_sites_and_excludes_synthetic_short_circuit_node
         assert_eq!(sites.len(), 3);
     }
 }
+
+#[test]
+fn revision_paths_name_each_guard_call_once_including_the_shared_advice_copy() {
+    let pair = PAIR.replace(
+        "#status enabled(1)",
+        "#status enabled(1) or #again enabled(0)",
+    );
+    let base = Release::compile(&files(&[HOST, &pair])).unwrap();
+    let before = base.inspect("sale::enabled").unwrap();
+    let revised = base
+        .edit(&json!([{"revise":"sale::enabled","body":"{n>0}"}]))
+        .unwrap();
+    let diff = base.revision_locations(&revised).unwrap();
+    for id in ["sale::pair", "sale::pair@2"] {
+        let traces = diff.traces(id, "sale::enabled");
+        assert_eq!(traces.len(), 2);
+        for trace in traces {
+            let link = &trace["links"][0];
+            assert_eq!(link["owner"], id);
+            let sites = link["sites"].as_array().unwrap();
+            assert_eq!(sites.len(), 2, "{trace}");
+            for site in sites {
+                assert_eq!(site["kind"], "condition");
+                assert_eq!(site["owner"], "sale::pair");
+                assert!(
+                    before["uses"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|usage| usage["owner"] == site["owner"]
+                            && usage["key"] == site["key"]
+                            && usage["site"] == site["source"]),
+                    "{trace}"
+                );
+            }
+            assert_ne!(sites[0]["key"], sites[1]["key"]);
+        }
+    }
+}

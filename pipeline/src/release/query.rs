@@ -218,16 +218,18 @@ impl Release {
     }
 
     pub(super) fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
-        self.dependencies_at(|_, _, _, _, _| {})
+        self.dependencies_at(false, |_, _, _, _, _| {})
     }
 
     fn dependencies_at(
         &self,
+        locations: bool,
         mut at: impl FnMut(&str, &str, &str, &str, Option<&faux::core::Source>),
     ) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
         for (name, (id, _)) in self.definitions() {
+            let guard = self.conditions.get(id);
             for node in self.nodes(id) {
                 let (deps, open) = references(node);
                 if let Some(kind) = open {
@@ -250,6 +252,7 @@ impl Release {
                 for dep in deps {
                     if output.as_ref() != Some(&dep) {
                         let kind = match &node.op {
+                            _ if guard.is_some_and(|c| c.sites.contains(&node.key)) => "condition",
                             Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan }
                                 if matches!(&plan.target, PlanTarget::Decl(target) if key(target) == dep) => "call",
                             _ => "reference",
@@ -262,7 +265,7 @@ impl Release {
         }
         for (id, c) in self.conditions.iter() {
             for reference in &c.references {
-                at(&key(id), &key(reference), "condition", "$when", None);
+                // 条件中折叠前的依赖仍有效。词法位置已由上面的类型图给出。
                 users.entry(key(reference)).or_default().insert(key(id));
             }
         }
@@ -287,7 +290,9 @@ impl Release {
                 users.entry(target).or_default().insert(owner.clone());
             }
         }
-        for (name, field) in self.fields() {
+        let fields = self.fields();
+        let members = fields::member_names(&fields);
+        for (name, field) in fields {
             let nodes = self.member_nodes(&field);
             if let Some(id) = field.body_owner() {
                 users.entry(key(id)).or_default().insert(name.clone());
@@ -308,17 +313,28 @@ impl Release {
             users.entry(name).or_default().insert(key(field.owner));
         }
         for patch in self.patches() {
-            at(&key(&patch.target.decl), &key(&patch.id), "layer", &patch.target.key, None);
-            users
-                .entry(key(&patch.id))
-                .or_default()
-                .insert(key(&patch.target.decl));
+            let raw = key(&patch.target.decl);
+            let owner = members.get(&raw).unwrap_or(&raw);
+            let source = if locations && patch.target.key != "$entry" {
+                self.nodes(&patch.target.decl).into_iter()
+                    .find(|node| node.key == patch.target.key)
+                    .map(|node| &node.site)
+            } else {
+                None
+            };
+            at(owner, &key(&patch.id), "layer", &patch.target.key, source);
+            users.entry(key(&patch.id)).or_default().insert(owner.clone());
+            // 字段默认值还可能单独发射为常量声明。保留它的实际依赖。
+            if *owner != raw && self.origins.contains_key(&raw) {
+                at(&raw, &key(&patch.id), "layer", &patch.target.key, source);
+                users.entry(key(&patch.id)).or_default().insert(raw);
+            }
             if self.in_condition(&patch.target) {
                 let owner = &patch.target.decl;
                 for peer in self.conditions.keys().filter(|id| {
                     *id != owner && id.pkg == owner.pkg && revision::clause(&id.name).0 == owner.name
                 }) {
-                    at(&key(peer), &key(&patch.id), "layer", &patch.target.key, None);
+                    at(&key(peer), &key(&patch.id), "layer", &patch.target.key, source);
                     users.entry(key(&patch.id)).or_default().insert(key(peer));
                 }
             }
