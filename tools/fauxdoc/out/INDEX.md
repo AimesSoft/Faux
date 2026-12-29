@@ -1,6 +1,6 @@
 # Faux 文档索引
 
-共收录 **31** 个模块、**475** 项声明（执行域分布：`any` 24 · `sim` 7）。
+共收录 **31** 个模块、**476** 项声明（执行域分布：`any` 24 · `sim` 7）。
 
 ## 模块列表
 
@@ -30,7 +30,7 @@
 | [`std.rig`](std.rig.md) | `any` | 16 | 结构 2 · 函数 14 | — |
 | [`std.shell`](std.shell.md) | `sim` | 7 | 结构 2 · 唯一结构 1 · 函数 4 | — |
 | [`std.stats`](std.stats.md) | `any` | 10 | 结构 1 · 函数 9 | — |
-| [`std.tasks`](std.tasks.md) | `sim` | 5 | 枚举 2 · 函数 3 | — |
+| [`std.tasks`](std.tasks.md) | `sim` | 6 | 枚举 2 · 函数 4 | — |
 | [`std.text`](std.text.md) | `any` | 29 | 函数 29 | — |
 | [`std.tide`](std.tide.md) | `any` | 0 | — | — |
 | [`std.toys`](std.toys.md) | `any` | 6 | 函数 6 | — |
@@ -50,7 +50,7 @@
 | [注册表](#index-registry) | 2 |
 | [常量](#index-const) | 3 |
 | [模块状态](#index-var) | 1 |
-| [函数](#index-fn) | 407 |
+| [函数](#index-fn) | 408 |
 | [声明形式](#index-form) | 2 |
 
 <a id="index-interface"></a>
@@ -152,7 +152,7 @@
 - [`components`](std.game.md#var-components) — [`std.game`](std.game.md)
 
 <a id="index-fn"></a>
-### 函数（407）
+### 函数（408）
 
 - [`pack_count`](std.assets.md#fn-pack_count) — [`std.assets`](std.assets.md)
 - [`pack_name`](std.assets.md#fn-pack_name) — [`std.assets`](std.assets.md)
@@ -453,6 +453,7 @@
 - [`start_child`](std.tasks.md#fn-start_child) — [`std.tasks`](std.tasks.md)
 - [`poll_child`](std.tasks.md#fn-poll_child) — [`std.tasks`](std.tasks.md)
 - [`cancel_child`](std.tasks.md#fn-cancel_child) — [`std.tasks`](std.tasks.md)
+- [`on_cancel`](std.tasks.md#fn-on_cancel) — [`std.tasks`](std.tasks.md)
 - [`Text.codes`](std.text.md#fn-text-codes) — [`std.text`](std.text.md)
 - [`text_from_codes`](std.text.md#fn-text_from_codes) — [`std.text`](std.text.md)
 - [`Text.len`](std.text.md#fn-text-len) — [`std.text`](std.text.md)

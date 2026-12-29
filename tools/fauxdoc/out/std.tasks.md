@@ -11,6 +11,7 @@
   - [`start_child`](#fn-start_child)（`extern`）
   - [`poll_child`](#fn-poll_child)（`extern`）
   - [`cancel_child`](#fn-cancel_child)（`extern`）
+  - [`on_cancel`](#fn-on_cancel)（`extern`）
 
 <a id="section-enum"></a>
 ## 枚举
@@ -131,5 +132,21 @@ extern fn cancel_child(id: i64) -> bool
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
 | `id` | 值 | `i64` | — |
+
+- 返回：`bool`
+
+<a id="fn-on_cancel"></a>
+### `extern fn` `on_cancel`
+
+```fx
+extern fn on_cancel(entry: Text, arguments: Text) -> bool
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `entry` | 值 | `Text` | — |
+| `arguments` | 值 | `Text` | — |
 
 - 返回：`bool`
