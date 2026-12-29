@@ -99,14 +99,14 @@ fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
         .regions
         .get(entry)
         .filter(|_| {
-            loaded
-                .linked
-                .decls
-                .get(entry)
-                .is_some_and(|d| d.kind == Kind::Function && d.api.captures.is_empty())
+            loaded.linked.decls.get(entry).is_some_and(|d| {
+                d.kind == Kind::Function && d.api.captures.is_empty() && d.id.derivation().is_none()
+            })
         })
         .ok_or_else(|| format!("未知子任务入口 {entry}"))?;
     loaded.check_synchronous(entry)?;
+    super::registration::message_layouts(loaded, entry, &region.header.signature, |_, _| {})
+        .map_err(|why| why.to_string())?;
     let args: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let params = &region.header.signature.params;
     if args.len() != params.len() || params.iter().zip(&args).any(|((_,ty),v)|

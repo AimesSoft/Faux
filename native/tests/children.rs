@@ -16,6 +16,9 @@ fn fail(n:i32)->i32 { total += 100; submit(); 1 / n }
 fn lose(id:i64,n:i32)->i32 { poll_child(id); 1 / n }
 fn abort_cancel(id:i64,n:i32)->i32 { cancel_child(id); 1 / n }
 fn wait() { yield }
+struct Callback { f:escaping fn(i32)->i32 }
+fn make(n:i32)->Callback { Callback { f:fn(x:i32) { x + n } } }
+fn consume(callbacks:[Callback]) -> i32 { 7 }
 fn revise_only() {
     update = request_adoption(patch_integer("policy::new_weight", "batches::weight", "$entry", "add", 4))
 }
@@ -173,6 +176,8 @@ fn child_trees_commit_independently_and_hold_the_callers_version_until_completio
         for (target, args) in [
             ("add", "[false]"),
             ("wait", "[]"),
+            ("make", "[4]"),
+            ("consume", "[[]]"),
             ("absent", "[]"),
             ("add", "bad"),
         ] {

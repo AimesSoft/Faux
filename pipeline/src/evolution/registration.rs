@@ -29,6 +29,45 @@ struct Contract {
     members: Names<Value>,
 }
 
+/// 注册消息和序列化子任务的共同值边界。闭包、帧快照和存档票不能
+/// 在没有原实例、代次与寿命信息的情况下从普通 JSON 值恢复。
+pub(super) fn message_layouts(
+    loaded: &Loaded,
+    name: &str,
+    signature: &Signature,
+    mut visit: impl FnMut(&str, &Layout),
+) -> Result<(), Error> {
+    let config = &loaded.program.config;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![&signature.result];
+    for (_, arg) in &signature.params {
+        let Ty::Value(ty) = arg else {
+            return Err(Error::Failed(format!("入口 {name} 必须按值传参")));
+        };
+        pending.push(ty);
+    }
+
+    // 即使样本恰为空数组，也必须检查元素、映射键、和型的所有分支及其声明身份。
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        let layout = &config.layouts[ty];
+        if ty.starts_with("$fn:") || matches!(layout, Layout::Snapshot | Layout::SaveTicket) {
+            return Err(Error::Failed(format!(
+                "入口 {name} 的 {ty} 不能按值复制到消息中"
+            )));
+        }
+        visit(ty, layout);
+        match layout {
+            Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item),
+            Layout::Map(key, item) => pending.extend([key, item]),
+            _ => pending.extend(layout.member_types()),
+        }
+    }
+    Ok(())
+}
+
 impl Contract {
     fn read(loaded: &Loaded, release: Option<&Release>, name: &str) -> Result<Self, Error> {
         let decl = loaded
@@ -48,14 +87,6 @@ impl Contract {
             .ok_or_else(|| Error::Failed(format!("缺少同步入口 {name}")))?;
         loaded.check_synchronous(name).map_err(Error::Failed)?;
         let signature = &region.header.signature;
-        let mut pending = vec![&signature.result];
-        for (_, arg) in &signature.params {
-            let Ty::Value(ty) = arg else {
-                return Err(Error::Failed(format!("入口 {name} 必须按值传参")));
-            };
-            pending.push(ty);
-        }
-
         let origin = match release {
             Some(release) => release
                 .definition_origin(name)
@@ -75,17 +106,9 @@ impl Contract {
             members: Names::new(),
         };
         let config = &loaded.program.config;
-        // 即使样本恰为空数组，也必须检查元素、映射键、和型的所有分支及其声明身份。
-        while let Some(ty) = pending.pop() {
-            if result.layouts.contains_key(ty) {
-                continue;
-            }
-            let layout = &config.layouts[ty];
-            if ty.starts_with("$fn:") || matches!(layout, Layout::Snapshot | Layout::SaveTicket) {
-                return Err(Error::Failed(format!("入口 {name} 的 {ty} 不能随消息重绑")));
-            }
+        message_layouts(loaded, name, signature, |ty, layout| {
             if let Some(order) = config.order.get(ty) {
-                result.order.insert(ty.clone(), order.clone());
+                result.order.insert(ty.to_owned(), order.clone());
             }
             if let Some(release) = release {
                 let mut record = |id: &str| {
@@ -100,13 +123,8 @@ impl Contract {
                     }
                 }
             }
-            match layout {
-                Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item),
-                Layout::Map(key, item) => pending.extend([key, item]),
-                _ => pending.extend(layout.member_types()),
-            }
-            result.layouts.insert(ty.clone(), layout.clone());
-        }
+            result.layouts.insert(ty.to_owned(), layout.clone());
+        })?;
         Ok(result)
     }
 }
