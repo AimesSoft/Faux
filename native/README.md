@@ -105,10 +105,12 @@ python3 -B native/test_structured.py "$work/tools/debug/faux-live" "$work/tools/
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/faux-target}"
 cargo build --release --locked --offline --manifest-path compiler/Cargo.toml --bin fauxc
 cargo build --release --locked --offline --manifest-path native/Cargo.toml --bin program --features faux-vm/count
-FAUX_VERIFY_PROFILE=release python3 -B native/program_verify.py --delivery
+FAUX_VERIFY_PROFILE=release python3 -B native/program_verify.py --delivery --require-counts
 ```
 
 `--delivery` 逐例用前端检查预期拒绝的文件、行和错误类别。其余用例从磁盘分别装入两种策略，未变更的程序要求全部预编译。带扩展的用例从第一个合法版本追加剩余扩展，另行全量构建同一个修改后版本。如果根模块必须有接口实现才能编译，报告的 `required` 列出初版所需的包。只有实际追加了包的用例计入增量组。
+
+`--require-counts` 要求所有执行对照都开启计数，并输出报告中的 `coverage`。`compared`、`counted`、`prepared` 分别统计成功对照、启用计数、准备了增量入口的用例数。`entered`、`forward`、`reverse`、`either` 只统计有计数的用例，分别表示实际执行增量、由 AOT 调用增量、由增量调用 AOT、至少有一个方向的跨界。一例可能包含两个方向。省略这个选项时，也能用无计数构建比对结果。
 
 每个配置与重新解码后建立的执行形参考会话逐帧对照状态、事件、任务数、对外效果、故障位置和重试。表现域外调和内建操作的交错也在比较范围内。
 

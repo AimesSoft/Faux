@@ -38,7 +38,7 @@ def run_case(case, compiler, program, budget, delivery=False, runner=None):
 
 def check_dispatch(row, modes):
     """Check the frozen partition and observed edges independently of the source budget."""
-    if len({row[key]['execution'] for key in modes}) != 1:
+    if not row['version'] or not row[modes[0]]['execution'] or len({row[key]['execution'] for key in modes}) != 1:
         raise ValueError('执行身份不一致')
     # 即使源码运行器使用不同预算，也要直接对照同预算的各套交付结果。
     # JSON 的 true 和 1 在 Python 中相等，按编码比较才能发现值类型的变化。
@@ -84,7 +84,7 @@ def check_dispatch(row, modes):
                             ('native_to_vm', 'vm_to_native', 'aot_to_jit', 'jit_to_aot')})
         if directions != expected:
             raise ValueError(f'{key} 调用位置与跨界总数不同 {directions} {expected}')
-        if sum(stats['regions'].values()) != stats['ops']:
+        if any(n <= 0 for n in stats['regions'].values()) or sum(stats['regions'].values()) != stats['ops']:
             raise ValueError(f'{key} 各区域指令数与总数不符')
         missing = stats['regions'].keys() - plan['bytecode'].keys()
         if missing:
@@ -92,7 +92,10 @@ def check_dispatch(row, modes):
         missing = stats['jit_regions'].keys() - set(plan['jit'])
         if missing:
             raise ValueError(f'{key} 计划外 JIT 执行 {sorted(missing)}')
-        calls = sum(item['calls'] for item in stats['jit_regions'].values())
+        visits = stats['jit_regions'].values()
+        if any(min(v['calls'], v['resumes']) < 0 or not (v['calls'] or v['resumes']) for v in visits):
+            raise ValueError(f'{key} JIT 区域缺少实际进入或恢复记录')
+        calls = sum(item['calls'] for item in visits)
         if calls < stats['aot_to_jit']:
             raise ValueError(f'{key} JIT 进入次数少于跨界调用次数')
         if not plan['bytecode'] and (stats['native_to_vm'] or stats['vm_to_native']):
@@ -107,6 +110,18 @@ def check_dispatch(row, modes):
     interpreted, generated = calls_by_site['interpreter'], calls_by_site['jit']
     if interpreted != generated:
         raise ValueError(f'跨界调用位置或目标不同 {interpreted - generated} {generated - interpreted}')
+
+
+def delivery_coverage(rows):
+    """Count cases, including changes that needed no new code or only touched cold paths."""
+    passed = [row for kind, row in rows.values() if kind in ('增量一致', '全原生一致')]
+    counted = [row['interpreter']['counts'] for row in passed if row['counted'] is True]
+    return dict(compared=len(passed), counted=len(counted),
+                prepared=sum(bool(row['interpreter']['bytecode']) for row in passed),
+                entered=sum(bool(s['ops']) for s in counted),
+                forward=sum(bool(s['native_to_vm']) for s in counted),
+                reverse=sum(bool(s['vm_to_native']) for s in counted),
+                either=sum(bool(s['native_to_vm'] or s['vm_to_native']) for s in counted))
 
 
 def check_delivery(row, modes, source, expect):
@@ -250,9 +265,12 @@ def main():
     parser.add_argument('--program', type=Path, default=target / 'program')
     parser.add_argument('--runner', type=Path, help='向编译器和交付器显式提供运行器模块')
     parser.add_argument('--delivery', action='store_true', help='从完整发布物逐帧对照两种交付配置，包含扩展包')
+    parser.add_argument('--require-counts', action='store_true', help='要求每个可执行的交付用例都启用实际执行计数')
     parser.add_argument('--budget', type=int, default=200000000)
     parser.add_argument('--report', type=Path, default=None)
     args = parser.parse_args()
+    if args.require_counts and not args.delivery:
+        parser.error('--require-counts 需与 --delivery 一起使用')
     if args.runner:
         args.runner = args.runner.resolve(strict=True)
     if args.report is None:
@@ -262,8 +280,20 @@ def main():
         rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget, args.delivery, args.runner), cases))
     counts = dict(Counter(row[0] for row in rows.values()))
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(dict(budget=args.budget, counts=counts, cases=rows), ensure_ascii=False, indent=2) + '\n')
+    report = dict(budget=args.budget, counts=counts, cases=rows)
+    if args.delivery:
+        report['coverage'] = delivery_coverage(rows)
+    args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps(counts, ensure_ascii=False))
+    if args.require_counts:
+        coverage = report['coverage']
+        print(json.dumps(coverage))
+        if not coverage['compared']:
+            print('没有成功执行的交付用例', file=sys.stderr)
+            return 1
+        if coverage['counted'] != coverage['compared']:
+            print('交付计数缺失，请用 --features faux-vm/count 构建 program', file=sys.stderr)
+            return 1
     return int(any(row[0] in ('发射失败', '管线失败', '未支持', '失败', '超时') for row in rows.values()))
 
 
