@@ -127,6 +127,16 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         let old_alias = reference.component_handle(first, marker, &rank).unwrap();
         let callback = live.component_handle(second, tag, &[]).unwrap();
         let old_callback = reference.component_handle(second, tag, &[]).unwrap();
+        let roots = live.root_index();
+        assert_eq!(roots, reference.root_index());
+        assert_eq!(roots["version"], base.version());
+        assert_eq!(roots["generation"], 0);
+        for birth in [first, second] {
+            assert_eq!(
+                roots["entities"][birth.to_string()],
+                json!({reading:reading, marker:marker, tag:tag})
+            );
+        }
         for instance in [
             live.stored_blockers(&Migration::default()),
             reference.stored_blockers(&Migration::default()),
@@ -226,6 +236,16 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         live.adopt(plan).unwrap();
         reference.adopt(&prepared).unwrap();
         assert_eq!(live.snapshot().entities, preview.entities);
+        let updated = live.root_index();
+        assert_eq!(updated, reference.root_index());
+        assert_eq!(updated["version"], next.version());
+        assert_eq!(updated["generation"], 1);
+        for birth in [first, second] {
+            assert_eq!(
+                updated["entities"][birth.to_string()],
+                json!({reading:reading,label:label})
+            );
+        }
         assert_eq!(live.resolve(&value), Err(Error::Stale));
         assert_eq!(reference.resolve(&prior), Err(Error::Stale));
         assert_eq!(live.resolve(&callback), Err(Error::Stale));

@@ -43,6 +43,19 @@ impl LiveProgram for Instance {
 }
 
 impl Instance {
+    pub fn root_index(&self) -> Value {
+        program::root_index(
+            self,
+            self.bound.session.scheduler.session().entity_layouts(),
+        )
+    }
+
+    pub fn json_snapshot(&self) -> Result<Value, Error> {
+        let (resources, entities) = self.roots();
+        self.closures()
+            .export_snapshot(self.loaded(), resources, entities)
+    }
+
     pub fn observe_field(&self, field: &str, limit: usize) -> Result<Value, String> {
         program::observe_field(self, field, limit)
     }

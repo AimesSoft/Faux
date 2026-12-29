@@ -1561,6 +1561,17 @@ impl World {
         self.split_native().1.invalidate();
     }
     pub(crate) fn entity_snapshot(&self, cfg: &Config) -> BTreeMap<u64, Names<Value>> {
+        self.map_components(cfg, |root, ty| {
+            let data = self.data.read(&rt::Place { root, path: vec![] }).unwrap();
+            self.symbols.unpack(&data, cfg, ty)
+        })
+    }
+    pub(crate) fn entity_layouts(&self, cfg: &Config) -> BTreeMap<u64, Names<String>> {
+        self.map_components(cfg, |_, ty| ty.to_owned())
+    }
+    fn map_components<T>(
+        &self, cfg: &Config, map: impl Fn(rt::Root, &str) -> T,
+    ) -> BTreeMap<u64, Names<T>> {
         self.entities
             .iter()
             .map(|(&entity, &id)| {
@@ -1569,8 +1580,7 @@ impl World {
                     .iter()
                     .filter_map(|(key, ty)| {
                         let root = self.data.component(id, self.component_id(key)).ok()?;
-                        let data = self.data.read(&rt::Place { root, path: vec![] }).unwrap();
-                        Some((key.clone(), self.symbols.unpack(&data, cfg, ty)))
+                        Some((key.clone(), map(root, ty)))
                     })
                     .collect();
                 (entity, components)

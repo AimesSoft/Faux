@@ -34,6 +34,18 @@ pub trait LiveProgram {
     ) -> Result<(), Error>;
 }
 
+/// 名称和布局只描述本次查询的版本。不读取根值，不签发句柄、借用或闭包号。
+pub fn root_index(instance: &impl LiveProgram, entities: BTreeMap<u64, Names<String>>) -> Json {
+    let resources: BTreeMap<_, _> = instance
+        .config()
+        .resources
+        .iter()
+        .map(|(name, (ty, _))| (name, ty))
+        .collect();
+    json!({"version":instance.program().map(Release::version),"generation":instance.generation(),
+           "resources":resources,"entities":entities})
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {

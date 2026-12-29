@@ -1045,6 +1045,11 @@ impl<'code> MixedSession<'code> {
         Ok(&self.driver.code.funcs[launch.launch.target].name)
     }
 
+    /// 只枚举活实体和已安装的组件布局，不解包值或复制捕获环境。
+    pub fn entity_layouts(&self) -> BTreeMap<u64, faux_exec::abi::Names<String>> {
+        self.driver.world.entity_layouts(&self.driver.code.cfg)
+    }
+
     /// 帧提交或回滚后的只读逻辑世界，不暴露物理槽、安装号或待发表事件。
     /// 任务队列和已提交外壳效果由宿主持有。
     pub fn snapshot(&self) -> MixedSnapshot {

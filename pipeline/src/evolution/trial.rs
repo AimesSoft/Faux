@@ -62,13 +62,11 @@ impl Trial {
     pub fn take_output(&mut self) -> Vec<String> {
         std::mem::take(&mut self.instance.session.output)
     }
+    pub fn root_index(&self) -> Value {
+        self.instance.root_index()
+    }
     pub fn json_snapshot(&self) -> Result<Value, Error> {
-        let world = &self.instance.session.world;
-        self.closures().export_snapshot(
-            self.instance.revision.loaded(),
-            world.resource_snapshot(),
-            world.entity_snapshot(),
-        )
+        self.instance.json_snapshot()
     }
 
     fn bind(&mut self, replay: Replay) {

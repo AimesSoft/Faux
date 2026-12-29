@@ -52,6 +52,29 @@ impl LiveProgram for Instance<'_> {
 }
 
 impl Instance<'_> {
+    pub fn root_index(&self) -> Value {
+        let world = &self.session.world;
+        let mut entities: BTreeMap<_, _> = world
+            .entities()
+            .iter()
+            .map(|&birth| (birth, Names::new()))
+            .collect();
+        for (root, _) in world.roots() {
+            if let super::Root::Component(birth, name, _) = root
+                && let Some(components) = entities.get_mut(birth)
+            {
+                components.insert(name.clone(), self.config().components[name].clone());
+            }
+        }
+        program::root_index(self, entities)
+    }
+
+    pub fn json_snapshot(&self) -> Result<Value, Error> {
+        let (resources, entities) = self.roots();
+        self.closures()
+            .export_snapshot(self.revision.loaded(), resources, entities)
+    }
+
     pub fn current_release(&self) -> Option<&Release> {
         self.revision.release.as_deref()
     }

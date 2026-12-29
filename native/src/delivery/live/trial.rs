@@ -94,13 +94,11 @@ impl Trial {
     pub fn snapshot(&self) -> MixedSnapshot {
         self.instance.snapshot()
     }
+    pub fn root_index(&self) -> Value {
+        self.instance.root_index()
+    }
     pub fn json_snapshot(&self) -> Result<Value, Error> {
-        let snapshot = self.snapshot();
-        self.closures().export_snapshot(
-            self.instance.loaded(),
-            snapshot.resources,
-            snapshot.entities,
-        )
+        self.instance.json_snapshot()
     }
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         self.ready()?;
