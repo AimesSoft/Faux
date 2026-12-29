@@ -7,6 +7,9 @@
 //!    定时器、帧内早拍快照与故障回滚不落盘；
 //! 3. AOT 预编译制品包导出、安全篡改拒绝、零 `clang` 直载与 `shell/wgpu/examples/voxel` 多帧 `HostRequest` 逐位一致。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, build, run::Session as Tier1Session};
 use faux_exec::{
     abi::{Fields, Layout},
@@ -67,6 +70,7 @@ fn default_meter() -> FrameMeter {
 
 fn std_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),
@@ -407,7 +411,7 @@ extend Point {
     let mod_artifacts = faux::emit_artifacts(&mod_sources).unwrap();
 
     // 1) 无模组：Oracle vs VM vs Full AOT
-    let loaded_base = load_modules(base_artifacts.clone(), 3, &script).unwrap();
+    let loaded_base = load_modules(base_artifacts.clone(), base_sources.len(), &script).unwrap();
     let systems_base = loaded_base.systems().to_vec();
     let mut oracle = Oracle::new(&loaded_base.program).unwrap();
     oracle.step(&systems_base, vec![], default_meter()).unwrap().unwrap();
@@ -427,8 +431,8 @@ extend Point {
     assert_eq!(actual_aot_base, expected_base, "无模组：AOT 与 Oracle 结果不一致");
 
     // 2) 带跨模块 extend 模组：Oracle vs VM vs Base AOT + Mod VM（compile_with_mods）
-    let baseline = load_modules(base_artifacts, 3, &script).unwrap();
-    let mut current = load_modules(mod_artifacts, 3, &script).unwrap();
+    let baseline = load_modules(base_artifacts, base_sources.len(), &script).unwrap();
+    let mut current = load_modules(mod_artifacts, base_sources.len(), &script).unwrap();
     let systems_mod = current.systems().to_vec();
 
     let mut oracle_mod = Oracle::new(&current.program).unwrap();
@@ -651,7 +655,7 @@ system advance in tick {
     // 构建二档 AOT 模块
     let script = default_script(6, Some("game.setup"));
     let artifacts = faux::emit_artifacts(&sources).unwrap();
-    let loaded = load_modules(artifacts, 3, &script).unwrap();
+    let loaded = load_modules(artifacts, sources.len(), &script).unwrap();
     let systems = loaded.systems().to_vec();
     let mut roots = systems.clone();
     roots.push("game::setup".into());
@@ -905,7 +909,7 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
     let script = default_script(4, Some("voxel.world.setup"));
     let artifacts = faux::emit_artifacts(&sources).unwrap();
     let loaded =
-        load_modules_with_options(artifacts, 6, &script, None, &wgpu_load_options()).unwrap();
+        load_modules_with_options(artifacts, sources.len(), &script, None, &wgpu_load_options()).unwrap();
     let systems = loaded.systems().to_vec();
     let views = loaded.views().to_vec();
     let call_entry = "voxel.world::setup".to_owned();

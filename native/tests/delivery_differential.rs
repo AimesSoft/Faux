@@ -1,5 +1,8 @@
 //! 同一份修改后的程序，分别走参考执行、完整 AOT、两种增量配置。
 //! 逐次检查调用结果、故障位点、托管根、挂起及外部操作，不比较日志措辞。
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     abi::Names,
@@ -219,11 +222,7 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
     use Work::Invoke as Call;
     const STEP: Work = Work::Run(&[]);
     let before = Release::compile(&[
-        SourceFile {
-            path: "game.fx".into(),
-            text: include_str!("../../std/game.fx").into(),
-            is_mod: false,
-        },
+        support::runner(),
         SourceFile {
             path: "stream.fx".into(),
             text: BASE.into(),
@@ -411,11 +410,7 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
 #[test]
 fn migration_keeps_event_ordinals_and_root_effects_separate() {
     let release = Release::compile(&[
-        SourceFile {
-            path: "game.fx".into(),
-            text: include_str!("../../std/game.fx").into(),
-            is_mod: false,
-        },
+        support::runner(),
         SourceFile {
             path: "log.fx".into(),
             text: r#"
@@ -514,11 +509,7 @@ fn capture(bias:i32) {
 }
 "#;
     let base = Release::compile(&[
-        SourceFile {
-            path: "game.fx".into(),
-            text: include_str!("../../std/game.fx").into(),
-            is_mod: false,
-        },
+        support::runner(),
         SourceFile {
             path: "store.fx".into(),
             text: "module store : sim\nvar n:i32=2".into(),
@@ -627,11 +618,7 @@ fn pending_event_fields_are_checked_before_converters_and_can_expire_while_drain
     use faux_pipeline::evolution::{Error, Migration, Revision};
     use std::time::{Duration, Instant};
     let base = Release::compile(&[
-        SourceFile {
-            path: "game.fx".into(),
-            text: include_str!("../../std/game.fx").into(),
-            is_mod: false,
-        },
+        support::runner(),
         SourceFile {
             path: "notice.fx".into(),
             text: r#"

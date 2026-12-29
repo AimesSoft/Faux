@@ -1,4 +1,7 @@
 //! 共享世界按独立入口冻结执行路径。用 --features faux-vm/count 核对实际分派。
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, library::complete};
 use faux_exec::{abi::Binding, ir::Program, reference::FrameMeter};
 use faux_native::{
@@ -65,7 +68,7 @@ system launch in p { start later() }
         if extra {
             text.push_str("system add in p { n += 1 }\n");
         }
-        let files = complete(vec![SourceFile { path: "t.fx".into(), text, is_mod: false }]);
+        let files = complete(vec![support::runner(), SourceFile { path: "t.fx".into(), text, is_mod: false }]);
         let artifacts = faux::emit_artifacts(&files).unwrap();
         let script = serde_json::from_value(json!({"frames": 3})).unwrap();
         let load = || faux_pipeline::load_modules(artifacts.clone(), files.len(), &script).unwrap();

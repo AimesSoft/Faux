@@ -2,6 +2,9 @@
 //! 该版本必须落选、退到仍然正确的版本，报告指到那条修改；依赖仍成立的版本留在全速版。
 //! 每个用例都把本体加模组的共享世界与 exec 逐帧对照。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, library::complete};
 use faux_exec::{
     abi::{Binding, Fact},
@@ -81,7 +84,7 @@ fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
     let host = SourceFile { path: "base.fx".into(), text: host.into(), is_mod: false };
     let addon = SourceFile { path: "addon.fx".into(), text: addon.into(), is_mod: true };
     let script: Script = serde_json::from_value(serde_json::json!({"frames": frames})).unwrap();
-    let base = complete(vec![host.clone()]);
+    let base = complete(vec![support::runner(), host.clone()]);
     let baseline = load_modules(faux::emit_artifacts(&base).unwrap(), base.len(), &script).unwrap();
     let mut both = base.clone();
     both.push(addon);

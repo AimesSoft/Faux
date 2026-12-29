@@ -126,6 +126,10 @@ pub(super) fn has_distance_pair(program: &Program, region: &Region) -> bool {
     })
 }
 
+#[cfg(test)]
+#[path = "../../../compiler/tests/support/mod.rs"]
+mod support;
+
 #[test]
 fn pair_fusion_checks_the_actual_body_and_each_coordinate() {
     use crate::delivery::{Executable, Profile};
@@ -157,6 +161,7 @@ fn sum() -> i32 {
     value
 }"#;
     let release = faux_pipeline::release::Release::compile(&faux::library::complete(vec![
+        support::runner(),
         faux::SourceFile {
             text: source.into(),
             path: "metric.fx".into(),

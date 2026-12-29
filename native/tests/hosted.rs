@@ -1,4 +1,7 @@
 #![recursion_limit = "256"]
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux_exec::{ir::Program, reference::{FrameMeter, Session as Oracle}};
 use faux_native::program::{Image, lower_all_native_hosted, run::{Library, Session}};
 use std::{fs, path::PathBuf, process::Command};
@@ -2814,8 +2817,8 @@ patch inspect on reader {
     let dir = std::env::temp_dir().join(format!("nat-shared-signed-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    faux::emit::write(&[std_core.clone(), host.clone()], &dir.join("base")).unwrap();
-    faux::emit::write(&[std_core, host, addon], &dir.join("mod")).unwrap();
+    faux::emit::write(&[support::runner(), std_core.clone(), host.clone()], &dir.join("base")).unwrap();
+    faux::emit::write(&[support::runner(), std_core, host, addon], &dir.join("mod")).unwrap();
     let read_art = |sub: &str, name: &str| {
         faux::core::decode(&fs::read_to_string(dir.join(sub).join(name)).unwrap()).unwrap()
     };
@@ -2979,8 +2982,8 @@ patch boost on delta { add 15 }
     let dir = std::env::temp_dir().join(format!("nat-hosted-bundle-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    faux::emit::write(&[std_core.clone(), host.clone()], &dir.join("base")).unwrap();
-    faux::emit::write(&[std_core, host, addon], &dir.join("mod")).unwrap();
+    faux::emit::write(&[support::runner(), std_core.clone(), host.clone()], &dir.join("base")).unwrap();
+    faux::emit::write(&[support::runner(), std_core, host, addon], &dir.join("mod")).unwrap();
     let read_art = |sub: &str, name: &str| {
         faux::core::decode(&fs::read_to_string(dir.join(sub).join(name)).unwrap()).unwrap()
     };

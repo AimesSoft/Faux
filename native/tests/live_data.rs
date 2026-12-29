@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::model::Projection;
 use faux_native::delivery::{Executable, Instance, Profile};
@@ -6,14 +9,6 @@ use faux_pipeline::{
     release::Release,
 };
 use serde_json::json;
-
-fn components() -> SourceFile {
-    SourceFile {
-        path: "std/game.fx".into(),
-        text: include_str!("../../std/game.fx").into(),
-        is_mod: false,
-    }
-}
 
 fn profiles(name: &str, base: &str, edit: &str, run: impl Fn(&mut Instance, &Release, &Release)) {
     run_profiles(name, vec![], base, edit, run)
@@ -130,7 +125,7 @@ fn rate() { data.live.confidence += 1 }
 fn component_aliases_preserve_birth_and_installation_until_replaced() {
     run_profiles(
         "entities",
-        vec![components()],
+        vec![support::runner()],
         r#"
 module links : sim
 use std.game.*
@@ -429,7 +424,7 @@ fn upgrade(old:LegacyBatch)->Batch {
 fn component_closure_masks_conversion_fault_until_its_last_binding_is_removed() {
     run_profiles(
         "entity-callbacks",
-        vec![components()],
+        vec![support::runner()],
         r#"
 module events : sim
 use std.game.*
@@ -495,7 +490,7 @@ fn clear() { owner.remove::<Hook>() }
 #[test]
 fn removing_base_roots_keeps_old_and_new_access_plans_at_their_own_ids() {
     let source = faux::library::complete(vec![
-        components(),
+        support::runner(),
         SourceFile {
             path: "shared.fx".into(),
             text: r#"
@@ -580,7 +575,7 @@ fn compute() {
 fn cyclic_graph_keeps_sparse_birth_ids_aliases_and_shared_updates_after_restart() {
     run_profiles(
         "cycle",
-        vec![components()],
+        vec![support::runner()],
         r#"
 module graph : sim
 use std.game.*
@@ -843,7 +838,7 @@ fn scale(n:i32)->i32 { n*10 }
 fn the_last_live_component_can_block_an_earlier_root_conversion() {
     run_profiles(
         "component-check",
-        vec![components()],
+        vec![support::runner()],
         r#"
 module goods : sim
 use std.game.*
