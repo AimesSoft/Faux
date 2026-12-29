@@ -703,6 +703,10 @@ impl Engine {
         #[cfg(not(feature = "portable"))]
         let portable = false;
         let mut mutable = std::collections::BTreeSet::new();
+        // 原生函数的操作不在字节码中，不能据此把共享资源当成常量。
+        if code.funcs.iter().any(|f| f.ops.is_empty()) {
+            mutable.extend(code.cfg.resources.keys());
+        }
         for func in &code.funcs {
             for (pc, op) in func.ops.iter().enumerate() {
                 if let Ins::Resource(place, key) = op

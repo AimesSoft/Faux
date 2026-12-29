@@ -4,7 +4,7 @@ use faux_exec::{
     number::NumericOp,
 };
 use serde::{Deserialize, Serialize};
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 pub(crate) type Reg = usize;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -263,6 +263,11 @@ impl Code {
     pub fn set_leaf_cache(&mut self, enabled: bool) {
         self.leaf_cache = enabled;
     }
+    /// 只列实际生成解释指令的函数。原生入口只有调用窗口和签名。
+    pub fn bytecode_entries(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.funcs.iter().filter(|f| !f.ops.is_empty()).map(|f| (f.name.as_str(), f.ops.len()))
+    }
+
     /// 装载时优化过的区域。
     pub fn optimized(&self) -> impl Iterator<Item = &str> {
         self.funcs.iter().filter(|func| func.optimized).map(|func| func.name.as_str())
@@ -543,7 +548,7 @@ fn compile_base(text: &str) -> Result<Code, String> {
             core.push('\n');
         }
     }
-    let mut code = compile_inner(&core.parse()?, false)?;
+    let mut code = compile_inner(&core.parse()?, false, &BTreeSet::new())?;
     for func in &mut code.funcs {
         for (pc, site) in func.sites.iter().enumerate() {
             let key = format!("{} {site}", func.name);
@@ -780,9 +785,14 @@ fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     Ok(image)
 }
 pub fn compile(source: &Program) -> Result<Code, String> {
-    compile_inner(source, true)
+    compile_inner(source, true, &BTreeSet::new())
 }
-fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
+/// 构造共享世界和 ABI 元数据。冻结的原生函数不降级为指令。
+pub fn prepare_entries(source: &Program, native: &BTreeSet<String>) -> Result<Code, String> {
+    compile_inner(source, true, native)
+}
+
+fn compile_inner(source: &Program, _canonical: bool, native: &BTreeSet<String>) -> Result<Code, String> {
     source.check()?;
     let entries: Names<_> = source.regions.keys().cloned().zip(0..).collect();
     // 恢复表只需挂起点上的槽。普通函数不构造全区域的活跃槽和到达定义。
@@ -796,23 +806,13 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             .map(|(key, ty)| (key, ty))
             .chain(header.slots.iter())
             .collect();
-        let regs: Names<_> = slots
-            .iter()
-            .map(|(key, _)| (*key).clone())
-            .zip(0..)
-            .collect();
-        let targets: Names<_> = region
-            .steps
-            .iter()
-            .map(|step| step.site.to_string())
-            .zip(0..)
-            .collect();
-        let mut resume_slots = vec![vec![]; region.steps.len()];
-        let mut resume_points = vec![false; region.steps.len()];
+        let count = if native.contains(name) { 0 } else { region.steps.len() };
+        let mut resume_slots = vec![vec![]; count];
+        let mut resume_points = vec![false; count];
         let suspendable = suspending.contains(name);
-        if suspendable {
+        if suspendable && count != 0 {
             let live = faux_exec::live::analyze(source, region);
-            for pc in 0..region.steps.len() {
+            for pc in 0..count {
                 if live.suspends(pc) {
                     resume_points[pc + 1] = true;
                     resume_slots[pc + 1] = live.saved(pc).iter().cloned().collect();
@@ -831,13 +831,28 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             sites: vec![],
             labels: vec![],
             ops: vec![],
-            direct: vec![None; region.steps.len()],
+            direct: vec![None; count],
             resume_slots,
             resume_points,
             suspendable,
             optimized: false,
             resume: vec![],
         };
+        if count == 0 {
+            funcs.push(function);
+            continue;
+        }
+        let regs: Names<_> = slots
+            .iter()
+            .map(|(key, _)| (*key).clone())
+            .zip(0..)
+            .collect();
+        let targets: Names<_> = region
+            .steps
+            .iter()
+            .map(|step| step.site.to_string())
+            .zip(0..)
+            .collect();
         for (pc, step) in region.steps.iter().enumerate() {
             let reg = |key: &String| regs[key];
             let addr = |key: &String| targets[key];
@@ -893,7 +908,7 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         #[cfg(feature = "portable")]
         portable_enabled: true,
         #[cfg(feature = "portable")]
-        whole: if _canonical { crate::machine::whole::link(source) } else { vec![] },
+        whole: if _canonical && native.is_empty() { crate::machine::whole::link(source) } else { vec![] },
         base_ids: None,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),

@@ -3,7 +3,7 @@
 //! 管线确定：同一份执行形、同一组遍得到逐字节相同的字节码。预算按确定的工作量计（优化形
 //! 指令数），超出预算或遇到尚未支持的构造的函数保留执行形降级的版本，并在报告里写明原因。
 
-use crate::code::{Code, compile};
+use crate::code::{Code, compile, prepare_entries};
 use faux_exec::{abi::Names, ir::Program, resume::digest};
 use faux_mid::ir::Module;
 use serde::{Deserialize, Serialize};
@@ -77,9 +77,9 @@ pub fn compile_optimized(program: &Program, passes: Passes, budget: Budget) -> R
     compile_beside(program, passes, budget, &BTreeSet::new())
 }
 
-/// 编译会话并在装载时优化，`native` 里的区域由原生版执行：它们只供内联，自己保留执行形降级。
+/// 编译会话并在装载时优化，`native` 里的区域由原生版执行：它们只保留原生入口描述。
 pub fn compile_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>) -> Result<(Code, Report), String> {
-    optimize(program, compile(program)?, passes, budget, native)
+    optimize(program, prepare_entries(program, native)?, passes, budget, native)
 }
 
 /// 缓存键：会话身份（规范执行形全文的摘要）、中端版本、字节码编码版本、portable 特性开关，加上遍和预算。
@@ -112,14 +112,17 @@ pub fn compile_cached(program: &Program, passes: Passes, budget: Budget, dir: &P
 pub fn compile_cached_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>, dir: &Path)
     -> Result<(Code, Report, bool), String>
 {
-    let canonical = compile(program)?;
+    let canonical = prepare_entries(program, native)?;
+    if canonical.bytecode_entries().next().is_none() {
+        return Ok((canonical, Report::default(), false));
+    }
     let path = dir.join(format!("{}.vmc", cache_key_beside(program, canonical.version, passes, budget, native)));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok((code, report)) = read_cache(canonical, &bytes)
     {
         return Ok((code, report, true));
     }
-    let (code, report) = optimize(program, compile(program)?, passes, budget, native)?;
+    let (code, report) = optimize(program, prepare_entries(program, native)?, passes, budget, native)?;
     let body = [serde_json::to_vec(&report).unwrap(), b"\n".to_vec(), code.bytes()].concat();
     let file = [digest(&body).into_bytes(), b"\n".to_vec(), body].concat();
     std::fs::create_dir_all(dir).map_err(|error| format!("无法创建缓存目录：{error}"))?;
@@ -153,6 +156,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
     -> Result<(Code, Report), String>
 {
     let mut report = Report::default();
+    if code.bytecode_entries().next().is_none() {
+        return Ok((code, report));
+    }
     let built = faux_mid::build::module(program)?;
     report.work = program.regions.keys().map(|name| size(&built, name)).sum();
     if report.work > budget.session {

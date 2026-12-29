@@ -799,7 +799,7 @@ fn run() -> Result<(), String> {
                     "load_work": report.work, "load_cache_hit": hit, "load_ms": start.elapsed().as_millis()}));
                 code
             }
-            None => faux_vm::compile(program)?,
+            None => faux_vm::prepare_entries(program, &native_regions(plan))?,
         };
         // 会话编号本体段在前：本体身份沿用镜像构建时的编号，模组新增的接在后面。
         if let Some(base) = image.base_ids() {

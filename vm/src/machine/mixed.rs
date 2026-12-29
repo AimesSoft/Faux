@@ -729,6 +729,7 @@ impl Code {
                 Binding::CheckedCode(name) => {
                     let region = session.target(name)?;
                     let (source, dest) = (&self.funcs[target], &self.funcs[region]);
+                    if dest.ops.is_empty() { return Err(format!("解释入口缺少字节码：{name}")); }
                     if source.params != dest.params || source.types[..source.params] != dest.types[..dest.params]
                         || source.result != dest.result || source.owner != dest.owner || source.lower != dest.lower
                     { return Err(format!("解释入口与发布签名或层契约不符：{}", key.region)); }
@@ -750,6 +751,11 @@ impl Code {
                 _ => return Err(format!("根或排队入口须使用基础计费键：{}", key.region)),
             };
             if route.replace(resolved).is_some() { return Err(format!("重复的混合入口：{}", key.region)); }
+        }
+        for (index, func) in self.funcs.iter().enumerate() {
+            if func.ops.is_empty() && routes[index][0].is_none() && view_routes[index][0].is_none() {
+                return Err(format!("原生入口缺少冻结绑定：{}", func.name));
+            }
         }
         // 发布时每个区域只登记所属模块那个域的入口；中立模块和模拟域的纯函数也会被表现代码调用，沿用同一份。
         for (view, sim) in view_routes.iter_mut().zip(&routes) {

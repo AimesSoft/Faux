@@ -321,7 +321,7 @@ fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, Stri
     }
 }
 
-/// 按冻结的独立入口计划优化字节码，保留区域内调用槽等路径需要的执行形。
+/// 共享世界的签名和布局始终存在。只给计划中的解释入口生成指令。
 fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
     let native = native_regions(plan);
     let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
@@ -507,6 +507,11 @@ impl AotModule {
 
     pub fn program(&self) -> &Program {
         &self.program
+    }
+
+    /// 实际生成字节码的函数及各自的指令数。
+    pub fn bytecode_entries(&self) -> BTreeMap<&str, usize> {
+        self.code.bytecode_entries().collect()
     }
 
     /// 由解释器执行的独立入口，及其字节码是否经过装载时优化。

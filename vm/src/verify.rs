@@ -51,6 +51,10 @@ impl Code {
         }
         let sites = self.inlinable_sites();
         for (index, (func, decl)) in image.funcs.iter().zip(&self.funcs).enumerate() {
+            if decl.ops.is_empty() {
+                if func != decl { return Err(format!("原生入口描述不符：{}", decl.name)); }
+                continue;
+            }
             if func.optimized {
                 self.check_optimized(func, decl, &sites[index])?;
                 continue;
@@ -75,7 +79,7 @@ impl Code {
             }
         }
         for func in &image.funcs {
-            image.flow(func)?
+            if !func.ops.is_empty() { image.flow(func)?; }
         }
         Ok(())
     }
