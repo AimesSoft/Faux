@@ -1,0 +1,157 @@
+use super::*;
+
+#[test]
+fn only_matching_scalar_windows_share_and_the_pool_does_not_pin_them() {
+    use WordLayout::{Bool, Int};
+    let link = |inputs: &[WordLayout], result| {
+        Transfer::link(
+            inputs.iter().copied().map(Carry::Word).collect(),
+            Carry::Word(result),
+        )
+    };
+    let first = link(&[Int, Bool], Int);
+    let duplicate = link(&[Int, Bool], Int);
+    assert!(Rc::ptr_eq(&first, &duplicate));
+    for other in [
+        link(&[Bool, Int], Int),
+        link(&[Int, Bool], Bool),
+        link(&[Int], Int),
+    ] {
+        assert!(!Rc::ptr_eq(&first, &other));
+    }
+    let place = || Transfer::link(vec![Carry::Place("i32".into())], Carry::Word(Int));
+    assert!(!Rc::ptr_eq(&place(), &place()));
+    let weak = Rc::downgrade(&first);
+    drop((first, duplicate));
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn the_same_adapter_preserves_next_and_uses_each_versions_own_registers() {
+    let source = include_str!("../../../../../exec/samples/default.exec")
+        .replace("body:0 - Yield\n", "")
+        .replace("body.pause:0 - Yield\n", "")
+        .replace("old.next:0", "overwrite:0 - Int [\"y\",100]\nold.next:0");
+    let old = compile_text(&source).unwrap();
+    let mut new =
+        compile_text(&source.replace("old:0 - Int [\"v\",1]", "old:0 - Int [\"v\",4]")).unwrap();
+    // 同一参数顺序，但新版的两个物理寄存器对调。层的 next 只覆盖 x，保留最初的 y。
+    let function = new.funcs.iter_mut().find(|f| f.name == "old").unwrap();
+    Rc::make_mut(&mut function.registers).entries.swap(0, 1);
+    fn link(code: &Code) -> (MixedSession<'_>, Rc<std::cell::OnceCell<MixedCode>>) {
+        let plan = SessionPlan {
+            session: code.cfg.session.clone(),
+            entries: vec![(
+                faux_exec::abi::EntryKey {
+                    kind: EntryKind::Root,
+                    meter: Meter::Base,
+                    domain: Domain::Sim,
+                    region: "main".into(),
+                    instance: vec![],
+                },
+                Binding::Signed("root".into()),
+            )],
+        };
+        let target = Rc::new(std::cell::OnceCell::new());
+        let entry = target.clone();
+        let session = code
+            .mixed_session_with_backend(&plan, |_| {
+                let entry = entry.clone();
+                Some(Rc::new(move |context, _| {
+                    let mut result = [0];
+                    context.region().interpret_words(
+                        entry.get().unwrap(),
+                        false,
+                        &[3, 5],
+                        &mut result,
+                    )?;
+                    Ok(MixedNativeOutcome::Returned(json!(result[0])))
+                }))
+            })
+            .unwrap();
+        target.set(session.link_code("old").unwrap()).ok().unwrap();
+        (session, target)
+    }
+    let (mut first, a) = link(&old);
+    let (mut second, b) = link(&new);
+    let (a, b) = (a.get().unwrap(), b.get().unwrap());
+    assert!(Rc::ptr_eq(&a.transfer, &b.transfer));
+    assert!(a.contiguous && !b.contiguous);
+    let check = |session: &mut MixedSession<'_>, expected: u64| {
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter {
+            budget: 20,
+            fuel: 20,
+        };
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        let outcome = frame.enter_root(&entry).unwrap().unwrap();
+        assert!(matches!(outcome, MixedOutcome::Returned(value) if value == expected));
+        frame.rollback();
+        assert!(meter.budget < 20 && meter.fuel < 20);
+    };
+    check(&mut first, 9);
+    check(&mut second, 12);
+    check(&mut first, 9);
+}
+#[test]
+fn the_actual_domain_and_meter_determine_if_a_stub_enters_the_vm() {
+    use faux_exec::abi::EntryKey;
+    let code = compile_text(include_str!("../../../../../exec/samples/default.exec")).unwrap();
+    let call = |domain, meter| EntryKey {
+        kind: EntryKind::Call,
+        meter,
+        domain,
+        region: "echo".into(),
+        instance: vec![],
+    };
+    let plan = SessionPlan {
+        session: code.cfg.session.clone(),
+        entries: vec![
+            (
+                call(Domain::Sim, Meter::Base),
+                Binding::CheckedCode("echo".into()),
+            ),
+            (
+                call(Domain::View, Meter::Base),
+                Binding::Signed("other".into()),
+            ),
+            (
+                call(Domain::View, Meter::Inherited),
+                Binding::CheckedCode("echo".into()),
+            ),
+        ],
+    };
+    let mut session = code
+        .mixed_session_with_backend(&plan, |_| {
+            Some(Rc::new(|_, _| Ok(MixedNativeOutcome::Returned(json!(77)))))
+        })
+        .unwrap();
+    let entry = session.link_code("echo").unwrap();
+    let mut meter = FrameMeter {
+        budget: 30,
+        fuel: 30,
+    };
+    for view in [false, true, false] {
+        let frame = if view {
+            session
+                .begin_view(0, 0, vec![], &mut meter, vec![])
+                .unwrap()
+        } else {
+            session.begin(0, vec![], &mut meter).unwrap()
+        };
+        for metered in [true, false] {
+            let mut ctx = MixedRegionContext {
+                driver: &mut frame.session.driver,
+                metered,
+                owner: None,
+            };
+            let mut output = [0];
+            let vm = !view || metered;
+            assert_eq!(ctx.calls_vm(&entry, metered), vm);
+            ctx.interpret_words(&entry, metered, &[5], &mut output)
+                .unwrap();
+            assert_eq!(output, [if vm { 5 } else { 77 }]);
+        }
+        frame.rollback();
+    }
+}

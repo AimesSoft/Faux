@@ -1302,35 +1302,40 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         let mut from = 0;
         let mut places = places.into_iter();
         let mut locals = Vec::new();
-        let (words, general) = match &target.params {
-            // SAFETY: 同步桩的输入窗口在返回前只读。链接已核对字数，零参数走通用路径。
-            InterpretedParams::Words(n) => (unsafe { std::slice::from_raw_parts(params, *n) }, &[][..]),
-            InterpretedParams::General(list) => (&[][..], list.as_slice()),
-        };
-        let args: Vec<_> = general.iter().enumerate().map(|(index, (layout, width, place))| {
-            let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
-            if *place {
-                from += super::hosted::guards::PLACE_WORDS;
-                return match places.next().unwrap() {
-                    PlaceArgument::World(place) => Arg::Place(place),
-                    PlaceArgument::Local(words) => {
-                        let width = self.codec.words(layout);
-                        locals.push((layout, words, width));
-                        Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
-                    }
-                };
-            }
-            let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
-            from += width;
-            if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
-        }).collect();
         let (layout, width) = &target.result;
         let result = unsafe { std::slice::from_raw_parts_mut(result, *width) };
-        // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
+        // 从进入区域的上下文重新借出驱动，期间不使用原有的世界和账本。
         let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
+        let _span = (faux_vm::count::ENABLED && (target.jit || context.calls_vm(&target.code, metered)))
+            .then(|| target._data.profile.enter());
         if target.jit { faux_vm::count::machine_edge(true); }
-        let inputs = words.chunks_exact(1).map(Arg::Words).chain(args);
-        let back = context.interpret(&target.code, metered, inputs, result)?;
+        let back = match &target.params {
+            InterpretedParams::Words(n) => {
+                // SAFETY: 同步桩的输入窗口在返回前只读。链接已核对字数，零参数走通用路径。
+                let words = unsafe { std::slice::from_raw_parts(params, *n) };
+                context.interpret_words(&target.code, metered, words, result)?
+            }
+            InterpretedParams::General(list) => {
+                let args: Vec<_> = list.iter().enumerate().map(|(index, (layout, width, place))| {
+                    let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
+                    if *place {
+                        from += super::hosted::guards::PLACE_WORDS;
+                        return match places.next().unwrap() {
+                            PlaceArgument::World(place) => Arg::Place(place),
+                            PlaceArgument::Local(words) => {
+                                let width = self.codec.words(layout);
+                                locals.push((layout, words, width));
+                                Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
+                            }
+                        };
+                    }
+                    let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
+                    from += width;
+                    if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
+                }).collect();
+                context.interpret(&target.code, metered, args.into_iter(), result)?
+            }
+        };
         if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
         }

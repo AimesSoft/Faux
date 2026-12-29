@@ -46,7 +46,7 @@ for i in 0..4 { v = v + 1 }
         ("via_bool".to_owned(), 5, json!(7)),
         ("record".to_owned(), -3, json!(-3)),
     ];
-    for n in [8, 32, 33] {
+    for n in [8, 32, 33, 63, 64, 65] {
         let names = (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
         let params = names
             .iter()

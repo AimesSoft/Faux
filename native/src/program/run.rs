@@ -1860,9 +1860,6 @@ impl HostedFrame<'_> {
             if matches!(operation, INTERPRET | INTERPRET_PLACES) {
                 let mut texts = TextPool { session, dynamic: dynamic_texts };
                 let target = &session.interpreted[args.index];
-                // 桩也能进入本版的普通原生入口。以本次计量归属解析的目标为准。
-                let _span = (faux_vm::count::ENABLED && (target.jit || target.code.counted_vm(args.install != 0)))
-                    .then(|| target._data.profile.enter());
                 let places = if operation == INTERPRET { Ok(vec![]) } else {
                     unsafe { target.places(world, &session.entries[args.entry].lowering, args.input) }
                 };

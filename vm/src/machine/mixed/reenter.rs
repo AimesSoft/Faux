@@ -7,10 +7,8 @@ use crate::{code::{Register, WordLayout, word_layout}, opt::Shape};
 /// 可从区域里进入的解释函数。参数和返回值能平铺成字的直接按字传，其余按执行形的值传。
 pub struct MixedCode {
     target: usize,
-    params: Vec<Carry>,
-    result: Carry,
-    #[cfg(feature = "count")]
-    vm: [bool; 2],
+    transfer: Rc<Transfer>,
+    contiguous: bool,
 }
 
 enum Carry {
@@ -33,6 +31,67 @@ impl Carry {
     }
 }
 
+// 此表仅供同一进程 ABI 下的同步、按值、原生到 VM 调用。两个计量入口
+// 使用相同的 u64 窗口。目标、寄存器分配、预算和原始实参保存在各自的计划或帧中。
+struct Transfer {
+    params: Vec<Carry>,
+    result: Carry,
+    word_arity: Option<usize>,
+}
+
+impl Transfer {
+    fn link(params: Vec<Carry>, result: Carry) -> Rc<Self> {
+        let word_arity = params.iter().all(|p| matches!(p, Carry::Word(_))).then_some(params.len());
+        let transfer = Self { params, result, word_arity };
+        let (Some(_), &Carry::Word(result)) = (word_arity, &transfer.result) else {
+            return Rc::new(transfer);
+        };
+        // 短表在链接时逐项核对参数和结果。弱引用不延长程序或描述符的寿命。
+        thread_local! {
+            static POOL: std::cell::RefCell<Vec<std::rc::Weak<Transfer>>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        POOL.with_borrow_mut(|pool| {
+            pool.retain(|entry| entry.strong_count() != 0);
+            for entry in pool.iter().filter_map(std::rc::Weak::upgrade) {
+                if matches!(entry.result, Carry::Word(layout) if layout == result)
+                    && entry.word_arity == word_arity
+                    && entry.params.iter().zip(&transfer.params).all(|(a, b)|
+                        matches!((a,b), (Carry::Word(x), Carry::Word(y)) if x == y))
+                {
+                    return entry;
+                }
+            }
+            let entry = Rc::new(transfer);
+            if pool.len() == 64 { pool.remove(0); }
+            pool.push(Rc::downgrade(&entry));
+            entry
+        })
+    }
+
+    fn prefix(&self, func: &Function) -> bool {
+        self.word_arity == Some(func.params)
+            && self.params.iter().enumerate().all(|(i, param)|
+                matches!((param, func.registers.entries.get(i)),
+                    (Carry::Word(x), Some(Register::Word(j, y))) if x == y && i == *j))
+    }
+
+    fn load_prefix(&self, frame: &mut Frame, words: &[u64]) {
+        let banks = frame.regs.active();
+        banks.words[..words.len()].copy_from_slice(words);
+        let (whole, rest) = (words.len() / 64, words.len() % 64);
+        banks.live[..whole].fill(!0);
+        if rest != 0 { banks.live[whole] |= (1 << rest) - 1; }
+        // next 需要原始窗口，不能让后来的寄存器写入影响它。
+        if let Some(window) = &mut frame.window {
+            let slots = Rc::make_mut(window);
+            for ((slot, carry), bits) in slots.iter_mut().zip(&self.params).zip(words) {
+                let Carry::Word(layout) = carry else { unreachable!() };
+                *slot = layout.decode(*bits);
+            }
+        }
+    }
+}
+
 pub enum MixedCodeArg<'a> {
     Words(&'a [u64]),
     Value(Value),
@@ -51,21 +110,13 @@ pub struct MixedReturn {
 }
 
 impl MixedCode {
-    /// 同步桩也能进入原生执行形。仅统计真正切换到解释指令的入口。
-    pub fn counted_vm(&self, _metered: bool) -> bool {
-        #[cfg(feature = "count")]
-        { self.vm[usize::from(_metered)] }
-        #[cfg(not(feature = "count"))]
-        { false }
-    }
-
     /// 只接受逐个按单字传入的标量。即使只占一个字，记录和位置也有各自的传法。
     pub fn word_arity(&self) -> Option<usize> {
-        self.params.iter().all(|p| matches!(p, Carry::Word(_))).then_some(self.params.len())
+        self.transfer.word_arity
     }
 
     /// 第 `index` 个参数是否按字传。
-    pub fn flat(&self, index: usize) -> bool { !matches!(self.params[index], Carry::Value) }
+    pub fn flat(&self, index: usize) -> bool { !matches!(self.transfer.params[index], Carry::Value) }
 }
 
 impl MixedSession<'_> {
@@ -78,28 +129,48 @@ impl MixedSession<'_> {
         if func.types[..func.params].iter().any(|ty| !matches!(ty, Ty::Value(_) | Ty::Inout(_) | Ty::ReadOnly(_))) {
             return Err(format!("区域里调用解释函数只传值和位置：{region}"));
         }
-        Ok(MixedCode {
-            target,
-            #[cfg(feature = "count")]
-            vm: std::array::from_fn(|i| self.driver.resolve_call(target, (i != 0).then_some(target)).1.is_none()),
-            params: func.types[..func.params].iter().map(|ty| Carry::of(ty, cfg)).collect(),
-            result: Carry::of(&Ty::Value(func.result.clone()), cfg),
-        })
+        let transfer = Transfer::link(
+            func.types[..func.params].iter().map(|ty| Carry::of(ty, cfg)).collect(),
+            Carry::of(&Ty::Value(func.result.clone()), cfg),
+        );
+        // 两个域和两种计量方式可能重定向到不同函数。只有每种布局都连续时才能整段写入。
+        let contiguous = [&self.driver.routes, &self.view_calls].into_iter().all(|routes| {
+            [false, true].into_iter().all(|metered| {
+                let index = routes.as_ref().map_or(target, |r| r.resolve(target, metered).0);
+                transfer.prefix(&self.driver.code.funcs[index])
+            })
+        });
+        Ok(MixedCode { target, transfer, contiguous })
     }
 }
 
 impl MixedRegionContext<'_, '_> {
+    /// 仅在调用时检查实际域的路由。同一通用桩也可能转入另一个原生入口。
+    pub fn calls_vm(&self, code: &MixedCode, metered: bool) -> bool {
+        self.driver.resolve_call(code.target, metered.then_some(code.target)).1.is_none()
+    }
+
+    /// 同步调用期间借用原生标量窗口。寄存器顺序不同时仍按各自的槽号接收。
+    pub fn interpret_words(&mut self, code: &MixedCode, metered: bool, words: &[u64],
+        result: &mut [u64]) -> Result<MixedReturn, Failure>
+    {
+        assert_eq!(code.word_arity(), Some(words.len()));
+        let owner = metered.then(|| self.owner.unwrap_or(code.target));
+        let (prefix, rest) = if code.contiguous { (Some(words), &[][..]) } else { (None, words) };
+        self.driver.run_code(code, owner, prefix, rest.chunks_exact(1).map(MixedCodeArg::Words), result)
+    }
+
     /// 执行到返回。调用者已计过这次调用的费，也查过可写实参互不重叠。能按字传的返回值写进 `result`，否则作为值交回。
     pub fn interpret<'a>(&mut self, code: &MixedCode, metered: bool, args: impl Iterator<Item = MixedCodeArg<'a>>,
         result: &mut [u64]) -> Result<MixedReturn, Failure>
     {
         let owner = metered.then(|| self.owner.unwrap_or(code.target));
-        self.driver.run_code(code, owner, args, result)
+        self.driver.run_code(code, owner, None, args, result)
     }
 }
 
 impl Driver<'_> {
-    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, args: impl Iterator<Item = MixedCodeArg<'a>>,
+    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, args: impl Iterator<Item = MixedCodeArg<'a>>,
         result: &mut [u64]) -> Result<MixedReturn, Failure>
     {
         let (target, native) = self.resolve_call(code.target, owner);
@@ -107,8 +178,9 @@ impl Driver<'_> {
         self.serial += 1;
         let mut frame = self.reuse_frame(target, self.serial, owner, false);
         let func = &self.code.funcs[target];
+        if let Some(words) = prefix { code.transfer.load_prefix(&mut frame, words); }
         let mut locals = Vec::new();
-        for (reg, (arg, carry)) in args.zip(&code.params).enumerate() {
+        for (reg, (arg, carry)) in args.zip(&code.transfer.params).enumerate() {
             let slot = match (arg, carry) {
                 (MixedCodeArg::Words(words), Carry::Word(layout)) => {
                     if frame.window.is_none() && matches!(func.registers.entries[reg], Register::Word(_, own) if own == *layout) {
@@ -146,7 +218,7 @@ impl Driver<'_> {
         if let Some((activation, ..)) = locals.first() { self.world.leave(*activation); }
         let locals = back;
         // 沿用 Slot::value 和 WordLayout::encode 的截断、符号扩展与布尔规范化。
-        if let (SegmentExit::Returned(Slot::Cell(bits), func, src), Carry::Word(word)) = (&exit, &code.result)
+        if let (SegmentExit::Returned(Slot::Cell(bits), func, src), Carry::Word(word)) = (&exit, &code.transfer.result)
             && let Ty::Value(ty) = &self.code.funcs[*func].types[*src]
         {
             let scalar = match (word, ty.as_str()) {
@@ -159,12 +231,12 @@ impl Driver<'_> {
                 return Ok(MixedReturn { value: None, locals });
             }
         }
-        if let (SegmentExit::Returned(Slot::Flat(flat), ..), Carry::Record(_)) = (&exit, &code.result) {
+        if let (SegmentExit::Returned(Slot::Flat(flat), ..), Carry::Record(_)) = (&exit, &code.transfer.result) {
             result.copy_from_slice(&flat.words);
             return Ok(MixedReturn { value: None, locals });
         }
         let value = exit.value(self.code);
-        match &code.result {
+        match &code.transfer.result {
             Carry::Word(layout) => result[0] = layout.encode(value),
             Carry::Record(shape) => { opt::record_words(shape, &value, result); }
             Carry::Value => return Ok(MixedReturn { value: Some(value), locals }),
@@ -173,3 +245,6 @@ impl Driver<'_> {
         Ok(MixedReturn { value: None, locals })
     }
 }
+
+#[cfg(test)]
+mod tests;
