@@ -143,16 +143,29 @@ pub fn compile_image(
     let short_key = &key[..key.len().min(24)];
     let dylib_path = cache_dir.join(format!("faux_aot_{short_key}.{}", std::env::consts::DLL_EXTENSION));
 
-    if dylib_path.exists() {
+    let cached = || -> Result<AotArtifact, String> {
         let canonical = dylib_path
             .canonicalize()
             .map_err(|err| format!("无法解析缓存动态库路径：{err}"))?;
         let library = unsafe { Library::open(&canonical) }?;
-        return Ok(AotArtifact {
+        Ok(AotArtifact {
             library: Rc::new(library),
             path: canonical,
             cache_hit: true,
-        });
+        })
+    };
+    if dylib_path.exists() {
+        return cached();
+    }
+
+    // 同一进程的多个实例和不同进程都可能同时首次请求同一份代码。
+    // 每个内容键只允许一个构建者，命中已发布文件的读者不需要缓存写权限。
+    let writer = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(cache_dir.join(format!(".faux_aot_{short_key}.lock")))
+        .map_err(|err| format!("无法打开 AOT 缓存锁：{err}"))?;
+    writer.lock().map_err(|err| format!("无法锁定 AOT 缓存项：{err}"))?;
+    if dylib_path.exists() {
+        return cached();
     }
 
     let clang_bin = find_clang()?;
@@ -230,18 +243,16 @@ pub fn compile_image(
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("clang 编译原生程序失败：{stderr}"));
         }
-        if let Err(err) = fs::rename(&tmp_dylib, &dylib_path) {
-            if !dylib_path.exists() {
-                fs::copy(&tmp_dylib, &dylib_path)
-                    .map_err(|copy_err| format!("无法落盘 AOT 动态库：{err} / {copy_err}"))?;
-            }
-        }
+        // 临时目录就在缓存目录中。只有完整库可以出现在读者使用的路径上。
+        fs::rename(&tmp_dylib, &dylib_path)
+            .map_err(|err| format!("无法发布 AOT 动态库：{err}"))?;
         dylib_path
             .canonicalize()
             .map_err(|err| format!("无法找到已生成的动态库：{err}"))
     })();
     let _ = fs::remove_dir_all(&build_dir);
     let canonical = result?;
+    drop(writer);
     let library = unsafe { Library::open(&canonical) }?;
     Ok(AotArtifact {
         library: Rc::new(library),

@@ -1072,3 +1072,43 @@ fn frame_input_reaches_views_but_not_independent_host_calls() {
     drop(module);
     fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn concurrent_builders_share_one_complete_artifact_in_the_same_cache() {
+    let cache = unique_cache_dir("concurrent");
+    let barrier = std::sync::Barrier::new(4);
+    let results = std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let base = faux_pipeline::release::Release::compile(&[SourceFile {
+                        path: "parallel.fx".into(),
+                        text: "module parallel : sim\nfn read(n:i32)->i32 { n+1 }".into(),
+                        is_mod: false,
+                    }])
+                    .unwrap();
+                    let loaded = base.load_program(Default::default()).unwrap();
+                    let name = "parallel::read";
+                    barrier.wait();
+                    let app = AotModule::compile_program(
+                        &loaded.program,
+                        &[name.into()],
+                        &[],
+                        &cache,
+                    )?;
+                    let value = app
+                        .session(None)?
+                        .invoke(name, &[json!(6)], FrameMeter { budget: 500, fuel: 500 })?
+                        .unwrap();
+                    assert_eq!(value, Some(json!(7)));
+                    Ok::<_, String>((app.artifact().cache_hit, app.artifact().path.clone()))
+                })
+            })
+            .collect::<Vec<_>>();
+        workers.into_iter().map(|work| work.join().unwrap().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|(hit, _)| !hit).count(), 1);
+    assert!(results.iter().all(|(_, path)| path == &results[0].1));
+    assert!(fs::read_dir(&cache).unwrap().all(|item| !item.unwrap().file_type().unwrap().is_dir()));
+    fs::remove_dir_all(cache).unwrap();
+}
