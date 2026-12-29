@@ -256,3 +256,99 @@ fn sample()->i32 { uses<i32> = 1; uses<bool> = 7; read() }"]);
     dangling["stateArgs"][0][0] = json!(4294967295u32);
     assert!(edit(dangling).err().unwrap().contains("状态实参"));
 }
+
+fn derived(release: &Release, name: &str) -> Value {
+    let owner = release.inspect(name).unwrap();
+    let id = owner["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|site| site["references"].as_array().unwrap())
+        .find_map(|name| name.as_str().filter(|n| n.contains("#derived")))
+        .unwrap();
+    release.inspect(id).unwrap()
+}
+
+#[test]
+fn anonymous_origins_follow_their_introduction_not_the_order_of_lowering() {
+    let base = release(&["module closure : sim
+fn other(n:i32) -> i32 { n }
+fn apply(n:i32) -> i32 { let f = fn(x:i32) { x + 1 }; f(n) }"]);
+    let original = derived(&base, "closure::apply");
+    let changed = restore(
+        base.edit(
+            &json!([{"revise":"closure::other","body":"{ let g = fn(y:i32) { y * 2 }; g(n) }"}]),
+        )
+        .unwrap(),
+    );
+    let unchanged = derived(&changed, "closure::apply");
+    assert_eq!(original["origin"], unchanged["origin"]);
+    assert_ne!(
+        original["origin"],
+        derived(&changed, "closure::other")["origin"]
+    );
+    let branch = |n: i32| {
+        restore(base.edit(&json!([{"revise":"closure::apply","body":format!("{{ let f = fn(x:i32) {{ x + {n} }}; f(n) }}")}])).unwrap())
+    };
+    let a = branch(2);
+    let b = branch(3);
+    let left = derived(&a, "closure::apply");
+    let right = derived(&b, "closure::apply");
+    assert_eq!(left["id"], right["id"]);
+    assert_ne!(left["origin"], right["origin"]);
+    assert_ne!(left["origin"], original["origin"]);
+    assert_eq!(a.impact(&b)["reintroduced"], json!([left["id"]]));
+    let owner = a.inspect("closure::apply").unwrap();
+    assert_eq!(
+        owner["origin"],
+        base.inspect("closure::apply").unwrap()["origin"]
+    );
+    assert_ne!(owner["introducedBody"], owner["editableBody"]);
+    assert_eq!(
+        owner["introducedBody"],
+        base.inspect("closure::apply").unwrap()["editableBody"]
+    );
+    let previous = restore(
+        a.edit(&json!([{"revise":"closure::apply","body":owner["introducedBody"]}]))
+            .unwrap(),
+    );
+    let result =
+        serde_json::to_value(previous.observe("closure::apply", &[json!(2)]).unwrap()).unwrap();
+    assert_eq!(result["result"], 3);
+}
+
+#[test]
+fn rebuilding_identical_code_under_another_origin_affects_its_dependents() {
+    let base = release(&[COUNTER, GROWTH, BONUS]);
+    let next = restore(
+        base.edit(&json!([
+            {"remove":"growth"},{"remove":"bonus"},
+            {"add":GROWTH,"path":"replacement.fx"},
+            {"add":BONUS,"path":"missing/2.fx"}
+        ]))
+        .unwrap(),
+    );
+    let report = base.impact(&next);
+    assert_eq!(
+        report["reintroduced"],
+        json!(["bonus::tip", "growth::scale", "growth::wrap"])
+    );
+    assert_eq!(
+        report["affected"],
+        json!([
+            "bonus::tip",
+            "counter::step",
+            "growth::scale",
+            "growth::wrap"
+        ])
+    );
+    assert_eq!(
+        next.inspect("counter::step").unwrap()["origin"],
+        base.inspect("counter::step").unwrap()["origin"]
+    );
+    let revised = restore(
+        base.edit(&json!([{"revise":"growth::scale","body":"{ x*3 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(base.impact(&revised)["reintroduced"], json!([]));
+}

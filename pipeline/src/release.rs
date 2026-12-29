@@ -14,7 +14,10 @@ use faux::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 mod batch;
 mod fields;
@@ -35,6 +38,7 @@ pub struct Release {
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
     version: String,
+    origins: Arc<BTreeMap<String, Value>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -153,12 +157,15 @@ impl Release {
             introductions,
         };
         let version = digest(&serde_json::to_vec(&archive).map_err(|e| e.to_string())?);
-        Ok(Self {
+        let mut release = Self {
             archive,
             order,
             dispatch: linked.dispatch,
             version,
-        })
+            origins: Arc::default(),
+        };
+        release.origins = Arc::new(release.definition_origins()?);
+        Ok(release)
     }
 
     pub fn encode(&self) -> Check<String> {

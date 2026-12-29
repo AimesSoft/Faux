@@ -70,6 +70,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 `revise` 在原词法环境中替换完整的块。函数签名、类型、状态根和子句的参数保持原样，外部实现不可修改。同一批可以修订多个体。新发布物保留初次引入时的语法和绑定来源，重复修订不累计旧版本。
 
+`inspect` 的 `introducedBody` 保留具名函数或子句最初的块，`editableBody` 是当前块。匿名函数以引入它的体及语法位置区分，在其他函数中插入匿名函数不会改变它的来源。整块修订会重新引入块中的匿名函数。`impact` 用 `reintroduced` 单列同名异源的定义与成员，`changed` 比较类型化定义内容。
+
 ```sh
 cat > "$out/revisions" <<'JSON'
 [

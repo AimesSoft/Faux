@@ -103,10 +103,40 @@ impl Release {
         ))
     }
 
-    pub(super) fn origin(&self, at: usize, ordinal: Value) -> Check<Value> {
-        let change = self.source_identity(at)?;
-        let package = &self.modules()[at].pkg;
-        Ok(json!({"change":change,"ordinal":ordinal,"module":package,"path":self.syntax()[at].0}))
+    // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
+    // 另一个体内新增匿名函数而变化，不能拿来标识某个匿名函数。
+    pub(super) fn definition_origins(&self) -> Check<BTreeMap<String, Value>> {
+        let mut origins = BTreeMap::new();
+        let mut changes = vec![];
+        for (at, module) in self.modules().iter().enumerate() {
+            let change = self.source_identity(at)?;
+            let (path, file) = &self.syntax()[at];
+            for (ordinal, id) in revision::definition_order(module).enumerate() {
+                let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
+                if let Some(derived) = id.derivation() {
+                    let mut owner = &*derived.owner;
+                    while let Some(parent) = owner.derivation() {
+                        owner = &parent.owner;
+                    }
+                    // 替换整个具名体会重新引入其中的匿名函数。不同分支即便
+                    // 分到相同的语法节点号，也必须核对这一次引入它们的体。
+                    let body = syntax::editable_body(file, owner);
+                    let bytes =
+                        serde_json::to_vec(&(&change, owner, body)).map_err(|e| e.to_string())?;
+                    origin["change"] = json!(digest(&bytes));
+                    origin["ordinal"] = json!(derived.node);
+                    origin["owner"] = json!(key(&derived.owner));
+                }
+                origins.insert(key(id), origin);
+            }
+            changes.push(change);
+        }
+        for (name, field) in self.fields() {
+            let at = field.package;
+            origins.insert(name,json!({"change":changes[at],"application":"default","ordinal":field.ordinal,
+                "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0}));
+        }
+        Ok(origins)
     }
 
     fn definitions(&self) -> BTreeMap<String, (&Id, Value)> {
@@ -143,6 +173,9 @@ impl Release {
                     .or_default()
                     .insert(key(&choice.site.decl));
             }
+        }
+        for (name, field) in self.fields() {
+            users.entry(name).or_default().insert(key(field.owner));
         }
         for patch in self.patches() {
             users
@@ -226,13 +259,17 @@ impl Release {
             .enumerate()
             .find(|(_, m)| m.pkg == id.pkg)
             .unwrap();
-        let ordinal = revision::definition_order(&self.modules()[at])
-            .position(|d| d == id)
-            .unwrap();
+        let file = &self.syntax()[at].1;
+        let introduced = self
+            .archive
+            .introductions
+            .get(&id.pkg)
+            .map_or(file, |initial| &initial.file);
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":self.origin(at,json!(ordinal))?,"members":members,"editableBody":self.editable_body(at,id),
+            "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id),
+            "introducedBody":syntax::editable_body(introduced,id),
             "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }
@@ -252,6 +289,16 @@ impl Release {
             .keys()
             .filter(|id| before.contains_key(*id) && before[*id] != after[*id])
             .collect::<Vec<_>>();
+        let reintroduced = next
+            .origins
+            .iter()
+            .filter_map(|(id, origin)| {
+                self.origins
+                    .get(id)
+                    .is_some_and(|old| old != origin)
+                    .then_some(id)
+            })
+            .collect::<Vec<_>>();
         let (users, _) = self.dependencies();
         let (new_users, unknown) = next.dependencies();
         let mut affected = BTreeSet::new();
@@ -259,6 +306,7 @@ impl Release {
             .iter()
             .chain(&removed)
             .chain(&changed)
+            .chain(&reintroduced)
             .copied()
             .cloned()
             .collect::<Vec<_>>();
@@ -279,6 +327,6 @@ impl Release {
             }
         }
         json!({"base":self.version(),"target":next.version(),"added":added,"removed":removed,
-            "changed":changed,"affected":affected,"unknown":unknown})
+            "changed":changed,"reintroduced":reintroduced,"affected":affected,"unknown":unknown})
     }
 }

@@ -17,13 +17,6 @@ impl Release {
             .functions
             .get(region)
             .ok_or_else(|| format!("优化形没有此区域：{region}"))?;
-        let mut origins = BTreeMap::new();
-        for (i, module) in self.modules().iter().enumerate() {
-            let identity = self.source_identity(i)?;
-            for (ordinal, id) in revision::definition_order(module).enumerate() {
-                origins.insert(key(id),json!({"change":identity,"ordinal":ordinal,"module":module.pkg,"path":self.syntax()[i].0}));
-            }
-        }
         let source = |site: &Site| {
             let Ok((owner, raw, path)) =
                 serde_json::from_str::<(String, String, Value)>(&site.node)
@@ -46,7 +39,7 @@ impl Release {
                 .find(|p| key(&p.id) == owner)
                 .map(|p| json!({"target":p.target,"advice":p.advice}));
             json!({"site":site,"owner":owner,"key":anchor,"path":path,
-                "origin":origins.get(&owner),"location":location,"layers":layers,"clause":clause})
+                "origin":self.origins.get(&owner),"location":location,"layers":layers,"clause":clause})
         };
         let mut frames = Vec::new();
         for (i, frame) in function.frames.iter().enumerate() {

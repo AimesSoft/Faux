@@ -118,22 +118,17 @@ pub(super) fn extract(file: &File, body: &Block) -> EditableBody {
     }
 }
 
-impl Release {
-    pub(super) fn editable_body(&self, index: usize, id: &Id) -> Option<EditableBody> {
-        if id.derivation().is_some() {
-            return None;
-        }
-        let file = &self.syntax()[index].1;
-        let (name, number) = revision::clause(&id.name);
-        let body = file.decls.iter().find_map(|decl| match &decl.kind {
-            DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
-                routine.body.as_ref()
-            }
-            DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
-            _ => None,
-        })?;
-        Some(extract(file, body))
+pub(super) fn editable_body(file: &File, id: &Id) -> Option<EditableBody> {
+    if id.derivation().is_some() {
+        return None;
     }
+    let (name, number) = revision::clause(&id.name);
+    let body = file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Routine(routine) if routine.name.join(".") == id.name => routine.body.as_ref(),
+        DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
+        _ => None,
+    })?;
+    Some(extract(file, body))
 }
 
 impl Input {

@@ -254,7 +254,7 @@ impl Release {
             Ok(rows) => (rows, None),
             Err(why) => (vec![], Some(why)),
         };
-        let origin = self.origin(field.package, json!(field.ordinal))?;
+        let origin = &self.origins[name];
         let revision = digest(&serde_json::to_vec(field.member).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
