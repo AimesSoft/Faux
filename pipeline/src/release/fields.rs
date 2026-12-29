@@ -257,6 +257,7 @@ impl Release {
     /// 在初始状态运行一次独立的参考工作。只记录已提交的持久根写入。
     pub fn observe(&self, entry: &str, args: &[Value]) -> Check<Observation> {
         let loaded = Arc::new(self.analysis_program()?);
+        loaded.message_entry(entry)?;
         let config = &loaded.program.config;
         let mut session = Session::new(&loaded.program)?;
         // 独立执行只观察本次工作，结束后丢弃它发出的采用请求。
@@ -313,8 +314,7 @@ impl Release {
     }
 
     pub(super) fn analysis_program(&self) -> Check<Loaded> {
-        let script = serde_json::from_value(json!({"frames":0})).map_err(|e| e.to_string())?;
-        self.load(&script)
+        self.load_program(Default::default())
     }
 
     pub(super) fn inspect_field(&self, name: &str) -> Check<Value> {

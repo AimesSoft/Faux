@@ -231,3 +231,58 @@ fn mixed() {
         ]
     );
 }
+
+#[test]
+fn offline_observation_checks_root_identity_and_copyable_inputs_and_results() {
+    let release = base(
+        r#"module ledger : sim
+struct Box { hooks:[escaping fn(i32)->i32] }
+struct Balance { amount:i32 }
+var balance:Balance=default
+private fn secret()->i32 { balance.amount=7; balance.amount }
+fn exported()->i32 { secret() }
+task pending() { balance.amount=1; yield; balance.amount=2 }
+fn dispatch(box:Box) -> i32 { box.hooks[0](1) }
+fn action() -> Box {
+    let bias = 10
+    let f:escaping fn(i32)->i32=fn(x:i32){x+bias}
+    Box{hooks:[f]}
+}
+"#,
+    );
+    let release = release
+        .edit(&json!([{"add":"module rules : sim\npatch wrap on ledger.exported { around { next()+1 } }"}]))
+        .unwrap();
+    let report = release.inspect("ledger::action").unwrap();
+    let inner = report["anonymous"][0].as_str().unwrap();
+    for entry in ["ledger::secret", "rules::wrap", inner] {
+        let reason = release.observe(entry, &[]).unwrap_err();
+        assert!(
+            reason.contains("无效的根入口") && reason.contains(entry),
+            "{reason}"
+        );
+    }
+    for (entry, args) in [
+        ("ledger::action", vec![]),
+        ("ledger::dispatch", vec![json!({"hooks":[]})]),
+        ("ledger::dispatch", vec![json!({"hooks":[{"$closure":1}]})]),
+    ] {
+        let reason = release.observe(entry, &args).unwrap_err();
+        assert!(
+            reason.contains("不能按值复制") && reason.contains(entry),
+            "{reason}"
+        );
+    }
+    for (entry, writer, result, suspended) in [
+        ("ledger::exported", "ledger::secret", json!(8), false),
+        ("ledger::pending", "ledger::pending", Value::Null, true),
+    ] {
+        let log = release.observe(entry, &[]).unwrap();
+        assert_eq!(json!(log)["suspended"], suspended);
+        assert_eq!(json!(log)["result"], result);
+        let report = release
+            .inspect_observed("ledger::Balance.amount", &log)
+            .unwrap();
+        assert_eq!(owners(&report["writers"]["observed"]["writes"]), [writer]);
+    }
+}

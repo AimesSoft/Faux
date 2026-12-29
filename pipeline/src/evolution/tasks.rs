@@ -104,11 +104,7 @@ impl<V> Default for Tasks<V> {
 }
 
 fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
-    let region = loaded
-        .value_entry(entry, true)
-        .ok_or_else(|| format!("未知子任务入口 {entry}"))?;
-    super::registration::message_layouts(loaded, entry, &region.header.signature, |_, _| {})
-        .map_err(|why| why.to_string())?;
+    let region = loaded.message_entry(entry)?;
     let args: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let params = &region.header.signature.params;
     if args.len() != params.len() || params.iter().zip(&args).any(|((_,ty),v)|

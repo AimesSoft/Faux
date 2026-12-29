@@ -29,7 +29,19 @@ struct Contract {
     members: Names<Value>,
 }
 
-/// 注册消息和序列化子任务的共同值边界。闭包、帧快照和存档票不能
+impl Loaded {
+    /// 离线观察和子任务只接收可以脱离原实例单独传送的值。
+    pub(crate) fn message_entry(&self, name: &str) -> Result<&faux_exec::ir::Region, String> {
+        let region = self
+            .value_entry(name, true)
+            .ok_or_else(|| format!("无效的根入口 {name}"))?;
+        message_layouts(self, name, &region.header.signature, |_, _| {})
+            .map_err(|error| error.to_string())?;
+        Ok(region)
+    }
+}
+
+/// 注册消息、离线观察和序列化子任务的共同值边界。闭包、帧快照和存档票不能
 /// 在没有原实例、代次与寿命信息的情况下从普通 JSON 值恢复。
 pub(super) fn message_layouts(
     loaded: &Loaded,
