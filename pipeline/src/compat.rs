@@ -68,7 +68,8 @@ impl Ledger<'_> {
         let mut names = std::collections::BTreeMap::new();
         for slot in slots {
             let prior = lineage::BindingId { owner: owner.clone(), slot: slot.key.clone() };
-            if owner.derivation().is_none() && !slot.key.contains(['@', '$']) { continue; }
+            if owner.derivation().is_none() && !slot.key.contains(['@', '$'])
+                && !lineage::fallbacks(&self.0.artifact).any(|tree| &tree.decl == target) { continue; }
             let later = lineage::follow(prior, steps, |step| &step.bindings)
                 .map_err(|error| format!("捕获 `{}`：{error}", slot.key))?;
             if later.owner != *target { return Err(format!("捕获 `{}` 已不在目标声明中", slot.key)); }
@@ -233,22 +234,26 @@ fn api_issues(old: &Interface, new: &Interface) -> Vec<String> {
     issues
 }
 
-fn capture_issues(hosts: &[Publication], decl: Scope<'_>, anchor: &str, required: &[Slot]) -> Vec<String> {
+fn capture_issues(hosts: &[Publication], decl: Subject<'_>, anchor: &str, required: &[Slot]) -> Vec<String> {
     if required.is_empty() { return vec![]; }
-    let visible = if let Some(parent) = hosts.iter().flat_map(|host| &host.artifact.patches)
-        .find(|patch| &patch.id == decl.id) {
+    let member = |id: &Id, name: &str| {
+        let added = hosts.iter().flat_map(|host| &host.artifact.extensions)
+            .filter(|extension| &extension.target == id).flat_map(|extension| &extension.members);
+        find_decl(hosts, id).into_iter().flat_map(|decl| &decl.members)
+            .chain(added).find(|member| member.name == name).map(|member| &member.ty)
+    };
+    let visible = if let Subject::Fallback(tree) = decl {
+        lineage::visible_fallback_slots(tree, anchor, member)
+    } else if let Some(parent) = hosts.iter().flat_map(|host| &host.artifact.patches)
+        .find(|patch| &patch.id == decl.id()) {
         let subject = find_scope(hosts, &parent.target.decl).and_then(|scope| {
             let selection = scope.nodes().find(|node| node.key == parent.target.key)?;
             let value = &selection.edges.first()?.child;
             scope.nodes().find(|node| node.key == *value).map(|node| &node.ty)
         });
-        lineage::visible_patch_slots(parent, anchor, subject, |id, name| {
-            let added = hosts.iter().flat_map(|host| &host.artifact.extensions)
-                .filter(|extension| &extension.target == id).flat_map(|extension| &extension.members);
-            find_decl(hosts, id).into_iter().flat_map(|decl| &decl.members)
-                .chain(added).find(|member| member.name == name).map(|member| &member.ty)
-        })
+        lineage::visible_patch_slots(parent, anchor, subject, member)
     } else {
+        let Subject::Scope(decl) = decl else { unreachable!() };
         lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id))
     };
     required.iter().filter_map(|slot| match visible.iter().find(|current| current.key == slot.key) {
@@ -291,12 +296,30 @@ fn find_decl<'a>(hosts: &'a [Publication], id: &Id) -> Option<&'a Decl> {
     hosts.iter().flat_map(|host| &host.artifact.decls).find(|decl| decl.id == *id)
 }
 
-fn find_scope<'a>(hosts: &'a [Publication], id: &Id) -> Option<Scope<'a>> {
-    hosts.iter().flat_map(|host| lineage::scopes(&host.artifact)).find(|scope| scope.id == id)
+#[derive(Clone, Copy)]
+enum Subject<'a> { Scope(Scope<'a>), Fallback(&'a VariantFallback) }
+
+impl<'a> Subject<'a> {
+    fn id(self) -> &'a Id {
+        match self { Self::Scope(scope) => scope.id, Self::Fallback(tree) => &tree.decl }
+    }
+    fn nodes(self) -> impl Iterator<Item = &'a Node> {
+        let (defaults, body) = match self {
+            Self::Scope(scope) => (scope.default_nodes, scope.body),
+            Self::Fallback(tree) => (&[][..], Some(&tree.body)),
+        };
+        defaults.iter().chain(body.into_iter().flat_map(|body| &body.nodes))
+    }
 }
 
-fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) -> Option<Interface> {
+fn find_scope<'a>(hosts: &'a [Publication], id: &Id) -> Option<Subject<'a>> {
+    hosts.iter().flat_map(|host| lineage::scopes(&host.artifact).map(Subject::Scope)
+        .chain(lineage::fallbacks(&host.artifact).map(Subject::Fallback))).find(|scope| scope.id() == id)
+}
+
+fn anchored_api(hosts: &[Publication], decl: Subject<'_>, anchor: Option<&str>) -> Option<Interface> {
     let Some(anchor) = anchor.filter(|anchor| *anchor != "$entry") else {
+        let Subject::Scope(decl) = decl else { return None };
         if let Some(owner) = find_decl(hosts, decl.id) { return Some(owner.api.clone()); }
         let body = decl.body?;
         let result = decl.nodes().find(|node| node.key == body.root)?.ty.clone();

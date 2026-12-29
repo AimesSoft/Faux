@@ -161,3 +161,50 @@ patch tip on growth.wrap at #spot {around(x){next(x)+host.z}}";
         6
     );
 }
+
+#[test]
+fn fallback_slots_keep_their_own_lexical_binding_when_the_extension_moves() {
+    let extension = "module tax : sim
+use quote.*
+extend Status { Extra(n:i32) else {let fee=n+1;Status.Standard(#cost twice(fee))} }
+patch replace_issue on quote.issue { replace(n) { Status.Extra(n+1) } }
+fn twice(n:i32)->i32 { n*2 }";
+    let child = "module more : sim
+patch tip on quote.Status.Extra at #cost {around(x){next(x)+host.n+host.fee}}";
+    let input = files(&[HOST, extension, child]);
+    let root = Release::compile(&input).unwrap();
+    assert_eq!(
+        root.instantiate()
+            .unwrap()
+            .invoke("quote::read", &[json!(1)])
+            .unwrap(),
+        11
+    );
+    let mut graph = faux::emit_artifacts(&input).unwrap();
+    let module = graph.pop().unwrap();
+    let old = published(graph, &[]);
+    let later = extension.replace("extend Status", "fn new_fn()->i32{0}\nextend Status");
+    let new = published(faux::emit_artifacts(&files(&[HOST, &later])).unwrap(), &old);
+    let report = report_modules(&old, &new, module.clone());
+    assert!(
+        report.shape.is_empty(),
+        "{}",
+        serde_json::to_string(&report).unwrap()
+    );
+    report.composition.unwrap().unwrap();
+    let moved = Ledgers(&new).translate(module.clone(), "2").unwrap();
+    let actual = faux::emit_artifacts(&files(&[HOST, &later, child]))
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(moved.patches, actual.patches);
+    assert_eq!(moved.imports, actual.imports);
+    let invalid = extension
+        .replace("Extra(n:i32)", "Extra(k:i32)")
+        .replace("let fee=n+1", "let fee=k+1");
+    let now = published(
+        faux::emit_artifacts(&files(&[HOST, &invalid])).unwrap(),
+        &old,
+    );
+    assert!(Ledgers(&now).translate(module, "2").is_err());
+}
