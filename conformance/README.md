@@ -7,25 +7,34 @@
 驱动脚本不会自动编译被测实现。完整测试包含多次操作同一会话的用例，需要 `fauxc` 和 `faux-web` 导出的会话动态库。以 Linux 为例，在仓库根目录运行下面的命令。
 
 ```sh
-cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
-cargo build --locked --release --manifest-path compiler/Cargo.toml -p faux-web
-python3 conformance/run.py --session-lib compiler/target/release/libfaux_web.so
+cargo build --locked --offline --release --manifest-path compiler/Cargo.toml -p faux -p faux-web
+python3 conformance/run.py
 ```
 
-macOS 上将库文件名换成 `libfaux_web.dylib`，Windows 上换成 `faux_web.dll`。只跑不涉及 `control.json` 的用例时，构建 `fauxc` 即可。也可以指定其他实现和会话驱动。
+默认使用 `CARGO_TARGET_DIR` 下的 `release/fauxc`，未设置时从 `compiler/target` 查找。会话库取编译器同目录的 `libfaux_web.so`（macOS 上为 `libfaux_web.dylib`，Windows 上为 `faux_web.dll`），也兼容省去 `_web` 的旧文件名。只跑不涉及 `control.json` 的用例时，构建 `fauxc` 即可。
+
+关闭默认特性后，用 `--runner` 为命令行和内置会话驱动显式提供运行器。两者使用同一份源码。没有可选库的源码树也能单独执行 `general/*`。
 
 ```sh
-python3 conformance/run.py 'queries/*'
+cargo build --locked --offline --release --manifest-path compiler/Cargo.toml -p faux -p faux-web --no-default-features
+python3 conformance/run.py --runner std/game.fx
+python3 conformance/run.py 'general/*'
+```
+
+还可选取用例或指定其他实现和会话驱动。
+
+```sh
+python3 conformance/run.py 'queries/*' --runner std/game.fx
 python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path/to/session-adapter
 ```
 
 超时、崩溃、未匹配到任何用例或观察结果不符时返回非零退出码。脚本的进程超时属于测试失败，不等同于运行规范中的外壳放弃（`abandoned`）。
 
-除参考解释器外，本测试集也被 `pipeline/compare.py`（装载管线逐帧对照）、`formal/samples/emit_compare.py`（Lean 4 核心形参考实现对照）、`native/program_verify.py`（LLVM 原生后端对照）和 `formal-front/compare.py`（Lean 4 对照前端）复用。
+除参考解释器外，本测试集也被 `pipeline/compare.py`（装载管线逐帧对照）、`formal/samples/emit_compare.py`（Lean 4 核心形参考实现对照）、`native/program_verify.py`（LLVM 原生后端对照）和 `formal-front/compare.py`（Lean 4 对照前端）复用。前三个对照脚本和 `conformance/compare_core.py` 也接受 `--runner std/game.fx`。运行 `pipeline/compare.py` 核对现有二进制时加 `--no-build`，防止自动重建覆盖所选配置。Lean 对照限于参考实现已定义的子集。
 
 ## 用例目录与契约格式
 
-每个用例目录是一个完整程序。驱动按固定顺序向被测命令行传入 `std/core.fx`、`std/shell.fx`、`host.fx`、按文件名排序的 `--mod mod_*.fx`，再附带 `run.txt` 里的单行参数（按 shell 词法切分，不经过 shell 执行）。
+每个用例目录是一个完整程序。驱动按固定顺序传入显式提供的运行器（如有）、`std/core.fx`、`std/shell.fx`（如存在）、`host.fx`、按文件名排序的 `--mod mod_*.fx`，再附带 `run.txt` 里的单行参数（按 shell 词法切分，不经过 shell 执行）。默认构建的编译器和会话库按引入关系补齐内嵌模块。
 
 `expect.txt` 为 JSON，只声明必须满足的可观察契约，不比对整段标准输出：
 
@@ -39,7 +48,7 @@ python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path
 
 三条 `frames/*/control.json` 用例（`load-atomic`、`ready-retry`、`retry-input`）在同一会话内连续执行检查点建立、`retry`、预期失败的 `bad-load` 与 `snapshot` 读取。由于命令行工具目前没有交互式会话命令，`session.py` 在独立子进程中通过标准库 `ctypes` 调用同版本共享库的公开请求 ABI 完成核对（可用 `--session-lib` 指定库路径）。
 
-测试其他后端时，通过 `--session-driver` 指定适配器：它接收用例目录路径，输出初始检查点以及每次 `retry`/`snapshot` 后的状态组成的 JSON 数组。这类用例不能用重启进程代替会话内重试。
+测试其他后端时，可通过 `--session-driver` 指定适配器。它只接收用例目录路径，自行选择运行器，输出初始检查点以及每次 `retry`/`snapshot` 后的状态组成的 JSON 数组。这类用例不能用重启进程代替会话内重试。
 
 ## 语义依据与测试约定
 

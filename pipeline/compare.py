@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', '/tmp/N10-target'))
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'conformance'))
-from run import equal
+from run import equal, host_files, session_command, session_library
 
 
 def invoke(args, *, timeout):
@@ -48,10 +48,10 @@ def uses_new_core(value):
     return isinstance(value, list) and any(map(uses_new_core, value))
 
 
-def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-pipeline', *, timeout=240):
+def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-pipeline', *, timeout=240, runner=None):
     run_command = partial(invoke, timeout=timeout)
     sources = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
-    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
+    full = [*host_files(case, runner), *(token for mod in sources[1:] for token in ('--mod', mod))]
     expectation = json.loads((case / 'expect.txt').read_text())
     rule = expectation.get('reject', [None, None, None])[-1]
     checked = run_command([compiler, *full])
@@ -125,10 +125,10 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
         if state['fault'] is not None:
             break
     if controls.exists():
-        session_lib = compiler.with_name('libfaux_web.dylib' if sys.platform == 'darwin' else 'libfaux_web.so')
+        session_lib = session_library(compiler)
         if not session_lib.is_file():
             return '未支持', '缺 compiler 会话动态库'
-        replay = run_command([sys.executable, ROOT / 'conformance/session.py', session_lib, case])
+        replay = run_command(session_command(session_lib, case, runner))
         if replay.returncode:
             return '未支持', '参考会话回放失败：' + replay.stderr.strip()
         observed.extend(json.loads(replay.stdout)[1:])
@@ -161,9 +161,12 @@ def main():
     parser.add_argument('--report', type=Path)
     parser.add_argument('--compiler', type=Path, default=TARGET/'release/fauxc')
     parser.add_argument('--pipeline', type=Path, default=TARGET/'release/faux-pipeline')
+    parser.add_argument('--runner', type=Path, help='向编译器和会话驱动显式提供运行器模块')
     parser.add_argument('--no-build', action='store_true')
     parser.add_argument('--timeout', type=int, default=240, help='单次子进程运行上限（秒）')
     args = parser.parse_args()
+    if args.runner:
+        args.runner = args.runner.resolve(strict=True)
     if args.timeout <= 0:
         parser.error('--timeout 必须大于零')
     for package in (() if args.no_build else ('compiler', 'pipeline')):
@@ -176,7 +179,7 @@ def main():
         for engine in ('管线', 'Lean'):
             with tempfile.TemporaryDirectory(prefix='N10-case-') as tmp:
                 try:
-                    result[engine] = compare(case.parent, Path(tmp), args.lean, args.compiler, engine, args.pipeline, timeout=args.timeout)
+                    result[engine] = compare(case.parent, Path(tmp), args.lean, args.compiler, engine, args.pipeline, timeout=args.timeout, runner=args.runner)
                 except subprocess.TimeoutExpired as error:
                     result[engine] = '未支持', f'{Path(error.cmd[0]).name} 运行超时（{error.timeout} 秒）'
         name = str(case.parent.relative_to(ROOT/'conformance'))

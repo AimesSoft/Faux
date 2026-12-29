@@ -40,14 +40,12 @@ FORMAL = Path(__file__).resolve().parents[1]
 ROOT = FORMAL.parent
 SUITE = ROOT / 'conformance'
 TMPROOT = Path(tempfile.mkdtemp(prefix='emit_compare-'))
-STD_NAMES = ['core.fx', 'shell.fx']
-STANDARD = [FORMAL.parent / 'std' / name for name in STD_NAMES]
 SCRIPT_DEFAULTS = {'inputs': [], 'budget': 10000000, 'fuel': 5000000, 'depth': 1024}
 allowed = {'逐帧一致', '前端按预期拒绝', '装载按预期拒绝'}
 
 sys.path.insert(0, str(SUITE))
 sys.dont_write_bytecode = True
-from run import equal, matches  # noqa: E402
+from run import equal, matches, session_command, session_library, standard_files  # noqa: E402
 
 
 def rule_matches(rule, message):
@@ -232,8 +230,8 @@ def compare_snapshots(reference, actual):
 def compare(case, options):
     files, sources = case_files(case)
     expect = json.loads((case / 'expect.txt').read_text(encoding='utf-8'))
-    std_emit = [] if options.standalone else STANDARD
-    std = STANDARD
+    std = standard_files(options.runner)
+    std_emit = [] if options.standalone else std
     work = workdir_for(case)
 
     # 1. 前端发射。
@@ -275,16 +273,10 @@ def compare(case, options):
     # 3. 逐帧 / 逐控制点比较。
     reference, error = None, ''
     if (case / 'control.json').exists():
-        driver = SUITE / 'session.py'
-        # 会话驱动要 compiler/web 产出的 cdylib；conformance/run.py 默认找 libfaux，两种名字都试。
-        candidates = [options.compiler.with_name(name)
-                      for name in ({'darwin': ['libfaux.dylib', 'libfaux_web.dylib'],
-                                    'win32': ['faux.dll', 'faux_web.dll']}
-                                   .get(sys.platform, ['libfaux.so', 'libfaux_web.so']))]
-        library = next((path for path in candidates if path.exists()), None)
-        if library is None:
-            return '参考机未运行', f'缺少会话库：{" 或 ".join(map(str, candidates))}'
-        proc = run([sys.executable, driver, library, case])
+        library = session_library(options.compiler)
+        if not library.is_file():
+            return '参考机未运行', f'缺少会话库：{library}'
+        proc = run(session_command(library, case, options.runner))
         if proc.returncode:
             return '参考机未运行', '会话驱动：' + (last_line(proc.stderr) or f'退出码 {proc.returncode}')
         try:
@@ -316,12 +308,15 @@ def compare(case, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('compiler', type=Path)
+    parser.add_argument('--runner', type=Path, help='向编译器和会话驱动显式提供运行器模块')
     parser.add_argument('--standalone', action='store_true',
                         help='仅发射宿主和模组；参考机仍使用标准库')
     parser.add_argument('--pattern', default='*',
                         help='只跑名字匹配该 glob 的用例（调试用，默认全部）')
     options = parser.parse_args()
     options.compiler = options.compiler.resolve(strict=True)
+    if options.runner:
+        options.runner = options.runner.resolve(strict=True)
     options.lean = FORMAL / '.lake' / 'build' / 'bin' / ('fauxcore.exe' if sys.platform == 'win32'
                                                          else 'fauxcore')
     if not options.lean.exists():

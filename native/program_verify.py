@@ -16,7 +16,7 @@ TARGET = Path(os.environ.get('CARGO_TARGET_DIR', NATIVE / 'target')) / os.enviro
 
 
 sys.path.insert(0, str(ROOT))
-from conformance.run import equal, expected_rejection, field, verify
+from conformance.run import equal, expected_rejection, field, host_files, verify
 from pipeline.compare import faults
 
 
@@ -29,9 +29,9 @@ def invoke(*args, timeout=20):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
-def run_case(case, compiler, program, budget, delivery=False):
+def run_case(case, compiler, program, budget, delivery=False, runner=None):
     try:
-        return compare_case(case, compiler, program, budget, delivery)
+        return compare_case(case, compiler, program, budget, delivery, runner)
     except subprocess.TimeoutExpired as error:
         return str(case.relative_to(ROOT / 'conformance')), ['超时', str(error.cmd[0])]
 
@@ -114,13 +114,13 @@ def check_delivery(row, modes, source, expect):
                 raise ValueError(f'{key} {name} 与源码执行不同，{actual[name]!r} ≠ {value!r}')
 
 
-def compare_case(case, compiler, program, budget, delivery=False):
+def compare_case(case, compiler, program, budget, delivery=False, runner=None):
     name = case.relative_to(ROOT / 'conformance')
     mods = sorted(case.glob('mod_*.fx'))
     if mods and not delivery:
         return str(name), ['有模组']
     source = case / 'host.fx'
-    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', source]
+    full = host_files(case, runner)
     result = invoke(compiler, *full, *(arg for mod in mods for arg in ('--mod', mod)))
     expect = json.loads((case / 'expect.txt').read_text())
     if result.returncode:
@@ -151,7 +151,7 @@ def compare_case(case, compiler, program, budget, delivery=False):
                   budget=budget, fuel=5000000, depth=1024)
     if delivery:
         script.write_text(json.dumps(config))
-        files = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', source.name]
+        files = [*full[:-1], source.name]
         # 部分根模块在获得接口实现前无法单独构成合法程序。
         # 用独立前端找出首个合法前缀。交付器构建或选版失败时不能重选前缀。
         required = 0
@@ -203,7 +203,7 @@ def compare_case(case, compiler, program, budget, delivery=False):
             except (IndexError, ValueError, KeyError, TypeError) as error:
                 return str(name), ['失败', str(error), row]
         return str(name), ['增量一致' if incremental else '全原生一致', row]
-    sources = full if invoke(compiler, source).returncode else [source]
+    sources = full if runner or invoke(compiler, source).returncode else [source]
     emitted = invoke(compiler, 'emit', *sources, '-o', out)
     if emitted.returncode:
         return str(name), ['发射失败', emitted.stderr.strip()]
@@ -235,15 +235,18 @@ def main():
     target = TARGET
     parser.add_argument('--compiler', type=Path, default=target / 'fauxc')
     parser.add_argument('--program', type=Path, default=target / 'program')
+    parser.add_argument('--runner', type=Path, help='向编译器和交付器显式提供运行器模块')
     parser.add_argument('--delivery', action='store_true', help='从完整发布物逐帧对照两种交付配置，包含扩展包')
     parser.add_argument('--budget', type=int, default=200000000)
     parser.add_argument('--report', type=Path, default=None)
     args = parser.parse_args()
+    if args.runner:
+        args.runner = args.runner.resolve(strict=True)
     if args.report is None:
         args.report = OUTPUT / ('delivery.json' if args.delivery else 'conformance.json')
     cases = sorted(path.parent for path in (ROOT / 'conformance').glob('*/*/run.txt'))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget, args.delivery), cases))
+        rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget, args.delivery, args.runner), cases))
     counts = dict(Counter(row[0] for row in rows.values()))
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(dict(budget=args.budget, counts=counts, cases=rows), ensure_ascii=False, indent=2) + '\n')

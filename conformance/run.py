@@ -3,6 +3,7 @@ import argparse
 import collections
 import fnmatch
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -12,7 +13,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DEFAULT = ROOT / 'compiler/target/release/fauxc'
+TARGET = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'compiler/target'))
+DEFAULT = TARGET / 'release' / ('fauxc.exe' if os.name == 'nt' else 'fauxc')
 RULES = {
     'interface-signature': '实现方法.*签名.*不符', 'duplicate-impl': '实现冲突', 'interface-bound': '不满足接口约束',
     'polymorphic-recursion': '多态递归的类型实参不同构',
@@ -88,9 +90,34 @@ def expected_rejection(expect, returncode, stderr):
     return False
 
 
+def standard_files(runner=None):
+    # 显式运行器沿用补库时的宿主顺序。无可选库的源码树仍能跑普通程序。
+    files = [runner] if runner else []
+    files.append(ROOT / 'std/core.fx')
+    shell = ROOT / 'std/shell.fx'
+    if shell.is_file():
+        files.append(shell)
+    return files
+
+
+def host_files(case, runner=None):
+    return [*standard_files(runner), case / 'host.fx']
+
+
+def session_library(compiler):
+    names = {'darwin': ('libfaux_web.dylib', 'libfaux.dylib'),
+             'win32': ('faux_web.dll', 'faux.dll')}.get(sys.platform, ('libfaux_web.so', 'libfaux.so'))
+    current, legacy = (compiler.with_name(name) for name in names)
+    return legacy if not current.is_file() and legacy.is_file() else current
+
+
+def session_command(library, case, runner=None):
+    return [sys.executable, HERE / 'session.py', library, case, *(['--runner', runner] if runner else [])]
+
+
 def run(case, expect, options):
     mods = sorted(case.glob('mod_*.fx'))
-    files = [ROOT / 'std' / name for name in ('core.fx', 'shell.fx')] + [case / 'host.fx']
+    files = host_files(case, options.runner)
     args = shlex.split((case / 'run.txt').read_text())
     command = [str(options.fauxc), 'run', *files, *(arg for mod in mods for arg in ('--mod', mod)), *args]
     proc = subprocess.run(command, capture_output=True, text=True, timeout=options.timeout, cwd=case)
@@ -102,7 +129,7 @@ def run(case, expect, options):
     verify(snapshot, expect)
     if (case / 'control.json').exists():
         command = ([str(options.session_driver), str(case)] if options.session_driver else
-                   [sys.executable, str(HERE / 'session.py'), str(options.session_lib), str(case)])
+                   session_command(options.session_lib, case, options.runner))
         proc = subprocess.run(command, capture_output=True, text=True, timeout=options.timeout)
         if proc.returncode:
             raise ValueError(proc.stderr.strip() or f'会话驱动退出码 {proc.returncode}')
@@ -119,11 +146,14 @@ def main():
     parser.add_argument('pattern', nargs='?', default='*', help='分类/用例 glob')
     parser.add_argument('--fauxc', type=Path, default=DEFAULT)
     parser.add_argument('--session-lib', type=Path)
+    parser.add_argument('--runner', type=Path, help='向编译器和内置会话驱动显式提供运行器模块')
     parser.add_argument('--session-driver', type=Path, help='其他后端的会话适配器')
     parser.add_argument('--timeout', type=float, default=60)
     options = parser.parse_args()
     options.fauxc = options.fauxc.resolve()
-    options.session_lib = (options.session_lib or options.fauxc.with_name({'darwin':'libfaux.dylib','win32':'faux.dll'}.get(sys.platform,'libfaux.so'))).resolve()
+    if options.runner:
+        options.runner = options.runner.resolve(strict=True)
+    options.session_lib = (options.session_lib or session_library(options.fauxc)).resolve()
     counts = collections.Counter()
     failed = 0
     for case in sorted(HERE.glob('*/*')):
