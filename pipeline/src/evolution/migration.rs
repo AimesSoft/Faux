@@ -94,9 +94,7 @@ impl Migration {
         resources: &Names<Value>,
         entities: &BTreeMap<u64, Names<Value>>,
     ) -> Result<MigratedState, Error> {
-        self.migrate_state_with(old, next, resources, entities, |entry, value| {
-            run_reference(next, entry, value)
-        })
+        self.migrate_state_with(old, next, resources, entities, reference_runner(next))
     }
 
     /// 一份映射对应一个声明。组件转换对每个实际安装各运行一次，空实体仍保留出生号。
@@ -217,9 +215,7 @@ impl Migration {
         next: &Loaded,
         resources: &Names<Value>,
     ) -> Result<Names<Value>, Error> {
-        self.migrate_with(old, next, resources, |entry, value| {
-            run_reference(next, entry, value)
-        })
+        self.migrate_with(old, next, resources, reference_runner(next))
     }
 
     /// 各后端只负责隔离执行已审查的函数。源布局、传递效果与结果校验由此处共享。
@@ -649,21 +645,28 @@ fn validate_converter<'a>(
     Ok(input)
 }
 
-fn run_reference(next: &Loaded, entry: &str, value: &Value) -> Result<Value, Error> {
+/// 首次实际转换时才检查并装载程序。纯函数在批内复用隔离会话，每次独立计量。
+fn reference_runner(next: &Loaded) -> impl FnMut(&str, &Value) -> Result<Value, Error> + '_ {
     let program = &next.program;
-    let mut isolated = Session::new(program).map_err(Error::Failed)?;
-    let meter = FrameMeter {
-        budget: program.config.budget,
-        fuel: program.config.fuel,
-    };
-    isolated
-        .root_values(entry, std::slice::from_ref(value), 0, false, meter)
-        .map_err(Error::Failed)?
-        .map_err(|fault| {
-            Error::Failed(format!(
-                "迁移 {entry} 在 {} 故障：{:?}",
-                fault.site, fault.kind
-            ))
-        })?
-        .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+    let mut isolated = None;
+    move |entry, value| {
+        let session = match &mut isolated {
+            Some(session) => session,
+            None => isolated.insert(Session::new(program).map_err(Error::Failed)?),
+        };
+        let meter = FrameMeter {
+            budget: program.config.budget,
+            fuel: program.config.fuel,
+        };
+        session
+            .root_values(entry, std::slice::from_ref(value), 0, false, meter)
+            .map_err(Error::Failed)?
+            .map_err(|fault| {
+                Error::Failed(format!(
+                    "迁移 {entry} 在 {} 故障：{:?}",
+                    fault.site, fault.kind
+                ))
+            })?
+            .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+    }
 }

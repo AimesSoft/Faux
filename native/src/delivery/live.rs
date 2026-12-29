@@ -245,15 +245,20 @@ impl Instance {
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
         }
+        // 同一批只装载一次候选。迁移函数已经过纯度检查，每次调用独立计量，
+        // 会话不接管宿主、旧状态或邮箱，也不携带到最终发布的实例中。
+        let mut isolated = None;
         let migrated = migration.migrate_state_with(
             old,
             next,
             &state.resources,
             &state.entities,
             |entry, value| {
-                // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
-                let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
-                isolated
+                let session = match &mut isolated {
+                    Some(session) => session,
+                    None => isolated.insert(plan.candidate.session(None).map_err(Error::Failed)?),
+                };
+                session
                     .invoke(entry, std::slice::from_ref(value), self.meter())
                     .map_err(Error::Failed)?
                     .map_err(|fault| {
@@ -265,6 +270,7 @@ impl Instance {
                     .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
             },
         )?;
+        drop(isolated);
         let mut bound = Bound::new(plan.candidate.clone(), None)?;
         let mut error = None;
         bound

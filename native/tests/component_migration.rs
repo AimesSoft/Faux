@@ -3,15 +3,14 @@ use faux_exec::model::Projection;
 use faux_native::delivery::{Executable, Instance, Profile};
 use faux_pipeline::{
     evolution::{Error, Migration, Revision},
-    release::Release,
+    release::{Change, Release},
 };
 use serde_json::json;
 
 const OLD: &str = include_str!("../../examples/evolving/sensor.fx");
 const NEXT: &str = include_str!("../../examples/evolving/sensor_update.fx");
 
-#[test]
-fn component_relocations_keep_aliases_conversions_renew_installations_and_discard_drops_closures() {
+fn versions() -> (Release, Change, Release) {
     let sources = faux::library::complete(vec![
         SourceFile {
             path: "base.fx".into(),
@@ -29,6 +28,69 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         .change(&json!([{"remove":"sensor"},{"add":NEXT}]))
         .unwrap();
     let next = base.derive(&change).unwrap();
+    (base, change, next)
+}
+
+#[test]
+fn batch_conversion_reads_every_installation_at_the_publish_boundary() {
+    const ROWS: u64 = 128;
+    let (base, change, next) = versions();
+    let revision = Revision::from_release(&next).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-component-batch-{}", std::process::id()));
+    let reading = "sensor::Reading";
+    let migration = Migration::default()
+        .convert(reading, reading, "sensor::scale")
+        .relocate("sensor::Marker", "sensor::Label")
+        .discard("sensor::Tag");
+    let mut reference = base.instantiate().unwrap();
+    let plan = reference
+        .prepare_change(&base, &change, &revision, migration.clone())
+        .unwrap();
+    let inputs: Vec<_> = (0..ROWS)
+        .map(|n| {
+            let id = reference.invoke("sensor::create", &[json!(n)]).unwrap();
+            (n, id.as_u64().unwrap())
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    reference.adopt(&plan).unwrap();
+    eprintln!("reference {ROWS} rows {:?}", started.elapsed());
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(executable).unwrap();
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        for &(n, id) in &inputs {
+            assert_eq!(live.invoke("sensor::create", &[json!(n)]).unwrap(), id);
+        }
+        faux_vm::count::start();
+        let started = std::time::Instant::now();
+        live.adopt(&plan).unwrap();
+        let elapsed = started.elapsed();
+        let stats = faux_vm::count::take();
+        eprintln!("{profile:?} {ROWS} rows {elapsed:?}");
+        if faux_vm::count::ENABLED {
+            match profile {
+                Profile::Interpreter => {
+                    assert_eq!(stats.regions["sensor::scale"], stats.ops);
+                    assert!(stats.ops >= ROWS && stats.ops % ROWS == 0);
+                }
+                Profile::Jit => assert!(stats.ops == 0 && stats.native_calls == ROWS, "{stats:?}"),
+            }
+        }
+        for &(n, id) in &inputs {
+            let value = live.component_handle(id, reading, &[]).unwrap();
+            let other = reference.component_handle(id, reading, &[]).unwrap();
+            assert_eq!(live.resolve(&value), reference.resolve(&other));
+            assert_eq!(live.resolve(&value).unwrap(), json!({"value": n * 100}));
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn component_relocations_keep_aliases_conversions_renew_installations_and_discard_drops_closures() {
+    let (base, change, next) = versions();
     let revision = Revision::from_release(&next).unwrap();
     let cache = std::env::temp_dir().join(format!("faux-component-changes-{}", std::process::id()));
     let reading = "sensor::Reading";
