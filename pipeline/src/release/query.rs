@@ -232,7 +232,7 @@ impl Release {
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":self.origin(at,json!(ordinal))?,"members":members,
+            "origin":self.origin(at,json!(ordinal))?,"members":members,"editableBody":self.editable_body(at,id),
             "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }

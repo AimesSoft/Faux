@@ -20,6 +20,7 @@ mod fields;
 mod inline;
 mod query;
 mod revision;
+mod syntax;
 pub use fields::Observation;
 use revision::{BodyEdit, Introductions};
 
@@ -131,6 +132,9 @@ impl Release {
             f.implicit || f.module.is_empty() || f.uses.iter().any(|u| u.path.is_empty())
         }) {
             return Err("发布物需要具名的显式模块".into());
+        }
+        for (path, file) in &files {
+            syntax::validate(file).map_err(|why| format!("{path}: {why}"))?;
         }
         revision::validate(&files, &introductions)?;
         let modules = faux::emit_syntax(files.clone()).map_err(|errors| errors.join("\n"))?;

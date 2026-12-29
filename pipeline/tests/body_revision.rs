@@ -181,3 +181,78 @@ patch add on pricing.price at #quote { around(n) { next(n)+3 } }";
         serde_json::to_value(next.observe("pricing::price", &[json!(8)]).unwrap()).unwrap();
     assert_eq!(answer["result"], 7);
 }
+
+#[test]
+fn structured_blocks_are_rebound_in_the_target_and_reject_duplicate_or_missing_nodes() {
+    let donor = release(&["module math : sim
+var calls:i32 = 100
+fn compute(n:i32) -> i32 { let bonus = n*2; calls + bonus }
+fn other(value:i32) -> i32 { value }"]);
+    let target = release(&[COUNTER]);
+    let body = donor.inspect("math::compute").unwrap()["editableBody"].clone();
+    let adopt = |body: Value| target.edit(&json!([{"revise":"counter::step","body":body}]));
+    let installed = restore(adopt(body.clone()).unwrap());
+    assert_eq!(call(&installed), 2);
+    assert_eq!(
+        installed.inspect("counter::step").unwrap()["origin"],
+        target.inspect("counter::step").unwrap()["origin"]
+    );
+    let mut changed = body.clone();
+    let number = changed
+        .pointer_mut("/block/stmts/0/kind/Let/value/kind/Binary/right/kind/Int")
+        .unwrap();
+    assert_eq!(*number, "2");
+    *number = json!("9");
+    assert_eq!(call(&adopt(changed).unwrap()), 9);
+    let mut duplicate = body.clone();
+    duplicate["block"]["stmts"][0]["id"] = duplicate["block"]["id"].clone();
+    assert!(adopt(duplicate).err().unwrap().contains("节点号重复"));
+    let mut missing = body.clone();
+    missing["block"]["stmts"][0]["id"] = json!(0);
+    assert!(adopt(missing).err().unwrap().contains("节点号必须为正"));
+    assert!(adopt(donor.inspect("math::other").unwrap()["editableBody"].clone()).is_err());
+    assert_eq!(call(&target), 2);
+}
+
+#[test]
+fn malformed_module_identity_is_rejected_before_lowering() {
+    let base = release(&[COUNTER]);
+    let (_, mut file) = faux::parse_sources(&[source(GROWTH, 1)])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let total = file.nodes;
+    file.nodes = 1;
+    let why = base.edit(&json!([{"module":file}])).err().unwrap();
+    assert!(why.contains("节点号重复或越界"), "{why}");
+    file.nodes = total;
+    let mut malformed = json!(file);
+    malformed["decls"][0]["kind"]["Routine"]["name"] = json!([]);
+    assert!(
+        base.edit(&json!([{"module":malformed}]))
+            .err()
+            .unwrap()
+            .contains("路径")
+    );
+    assert_eq!(call(&base), 2);
+}
+
+#[test]
+fn generic_state_arguments_follow_relocated_expression_numbers() {
+    let base = release(&["module cache : sim
+var uses<T>:i32 = 0
+fn read()->i32 { uses<i32> }
+fn alternate()->i32 { uses<bool> }
+fn sample()->i32 { uses<i32> = 1; uses<bool> = 7; read() }"]);
+    let body = base.inspect("cache::alternate").unwrap()["editableBody"].clone();
+    assert_eq!(body["stateArgs"].as_array().unwrap().len(), 1);
+    let edit = |body: Value| base.edit(&json!([{"revise":"cache::read","body":body}]));
+    let revised = restore(edit(body.clone()).unwrap());
+    for (release, expected) in [(&base, 1), (&revised, 7)] {
+        let answer = serde_json::to_value(release.observe("cache::sample", &[]).unwrap()).unwrap();
+        assert_eq!(answer["result"], expected);
+    }
+    let mut dangling = body;
+    dangling["stateArgs"][0][0] = json!(4294967295u32);
+    assert!(edit(dangling).err().unwrap().contains("状态实参"));
+}

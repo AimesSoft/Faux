@@ -1,0 +1,175 @@
+//! 结构化块的节点号只在该块内有效。移入另一个声明时先分配新号，
+//! 再在目标的参数、局部变量、控制流和类型环境中重新解析绑定。
+use super::*;
+use ast::{Block, DeclKind, File, NodeId, Type};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct EditableBody {
+    block: Block,
+    #[serde(default)]
+    state_args: Vec<(NodeId, Type)>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Input {
+    Text(String),
+    Structured(EditableBody),
+}
+
+// AST 线协议的 id 均是文件内定义，只有 Site::Node 是另一份文件里的目标号。
+// 语法树中同号复用会破坏类型与名称解析对节点的唯一索引。
+fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId) -> Check<NodeId>) -> Check<()> {
+    match value {
+        Value::Object(fields) => {
+            if let Some(id) = fields.get_mut("id") {
+                let number: NodeId =
+                    serde_json::from_value(id.clone()).map_err(|e| e.to_string())?;
+                if number.0 == 0 {
+                    return Err("节点号必须为正".into());
+                }
+                *id = json!(visit(number)?);
+            }
+            for (key, value) in fields {
+                if key == "Node" && value.get("whole").is_some() {
+                    continue;
+                }
+                if matches!(
+                    key.as_str(),
+                    "name"
+                        | "module"
+                        | "path"
+                        | "target"
+                        | "callee"
+                        | "iface"
+                        | "stage"
+                        | "registry"
+                        | "scrutinee"
+                        | "ty"
+                        | "was"
+                ) && let Value::Array(path) = value
+                    && (path.is_empty()
+                        || path
+                            .iter()
+                            .any(|name| name.as_str().is_none_or(str::is_empty)))
+                {
+                    return Err(format!("语法中的路径为空或无效：{key}"));
+                }
+                nodes(value, visit)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                nodes(item, visit)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn validate(file: &File) -> Check<()> {
+    if !matches!(file.domain.as_str(), "sim" | "view" | "gpu" | "any") {
+        return Err(format!("未知声明域：{}", file.domain));
+    }
+    if file
+        .applications
+        .iter()
+        .any(|(at, _)| *at > file.decls.len())
+    {
+        return Err("声明展开位置越界".into());
+    }
+    for decl in &file.decls {
+        match &decl.kind {
+            DeclKind::Routine(routine) if decl.external == routine.body.is_some() => {
+                return Err("函数体与外部声明不符".into());
+            }
+            DeclKind::Patch(patch) if patch.advice.is_empty() => {
+                return Err("补丁至少需要一个操作子句".into());
+            }
+            _ => {}
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut tree = serde_json::to_value(file).map_err(|e| e.to_string())?;
+    nodes(&mut tree, &mut |id| {
+        if id.0 > file.nodes || !used.insert(id) {
+            return Err(format!("节点号重复或越界：{}", id.0));
+        }
+        Ok(id)
+    })?;
+    if file.state_args.keys().any(|id| !used.contains(id)) {
+        return Err("状态实参缺少目标节点".into());
+    }
+    Ok(())
+}
+
+pub(super) fn extract(file: &File, body: &Block) -> EditableBody {
+    let mut state_args = vec![];
+    faux::walk::block(body, &mut |_| {}, &mut |expr| {
+        if let Some(ty) = file.state_args.get(&expr.id) {
+            state_args.push((expr.id, ty.clone()));
+        }
+    });
+    EditableBody {
+        block: body.clone(),
+        state_args,
+    }
+}
+
+impl Release {
+    pub(super) fn editable_body(&self, index: usize, id: &Id) -> Option<EditableBody> {
+        if id.derivation().is_some() {
+            return None;
+        }
+        let file = &self.syntax()[index].1;
+        let (name, number) = revision::clause(&id.name);
+        let body = file.decls.iter().find_map(|decl| match &decl.kind {
+            DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
+                routine.body.as_ref()
+            }
+            DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
+            _ => None,
+        })?;
+        Some(extract(file, body))
+    }
+}
+
+impl Input {
+    pub(super) fn insert(&self, file: &mut File, target: &str) -> Check<Block> {
+        match self {
+            Input::Text(text) => {
+                let tokens = faux::lexer::lex(text)
+                    .map_err(|e| format!("{target}:{}:{}: {}", e.pos.line, e.pos.col, e.message))?;
+                faux::parser::parse_body(tokens, file)
+                    .map_err(|e| format!("{target}:{}:{}: {}", e.pos.line, e.pos.col, e.message))
+            }
+            Input::Structured(body) => {
+                let mut tree = serde_json::to_value(body).map_err(|e| e.to_string())?;
+                let mut mapped = BTreeMap::new();
+                nodes(&mut tree, &mut |old| {
+                    file.nodes = file.nodes.checked_add(1).ok_or("节点号耗尽")?;
+                    let new = NodeId(file.nodes);
+                    if mapped.insert(old, new).is_some() {
+                        return Err(format!("节点号重复：{}", old.0));
+                    }
+                    Ok(new)
+                })?;
+                let result: EditableBody =
+                    serde_json::from_value(tree).map_err(|e| e.to_string())?;
+                for (id, ty) in result.state_args {
+                    let destination = *mapped.get(&id).ok_or("状态实参引用不存在的节点")?;
+                    if file.state_args.insert(destination, ty).is_some() {
+                        return Err("同一位置的状态实参重复".into());
+                    }
+                }
+                let restored = extract(file, &result.block);
+                if restored.state_args.len() != body.state_args.len() {
+                    return Err("状态实参没有绑定到表达式".into());
+                }
+                Ok(result.block)
+            }
+        }
+    }
+}

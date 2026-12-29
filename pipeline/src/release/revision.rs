@@ -7,7 +7,7 @@ use ast::{Advice, Block, DeclKind, File, Site};
 #[serde(deny_unknown_fields)]
 pub(super) struct BodyEdit {
     revise: String,
-    body: String,
+    body: syntax::Input,
     #[serde(default)]
     targets: BTreeMap<String, String>,
 }
@@ -95,6 +95,7 @@ pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check
         .map(|(_, file)| (file.module.join("."), file))
         .collect::<BTreeMap<_, _>>();
     for (pkg, initial) in introductions {
+        syntax::validate(&initial.file)?;
         let file = current
             .get(pkg)
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
@@ -112,13 +113,17 @@ pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check
     Ok(())
 }
 
-fn clause(name: &str) -> (&str, usize) {
+pub(super) fn clause(name: &str) -> (&str, usize) {
     name.rsplit_once('@')
         .and_then(|(base, n)| Some((base, n.parse::<usize>().ok()?.checked_sub(1)?)))
         .unwrap_or((name, 0))
 }
 
-fn same_body(left: &Block, right: &Block) -> Check<bool> {
+fn same_body(
+    left: &Block,
+    right: &Block,
+    args: &std::collections::HashMap<ast::NodeId, ast::Type>,
+) -> Check<bool> {
     fn plain(tree: &mut Value) {
         match tree {
             Value::Object(fields) => {
@@ -130,26 +135,22 @@ fn same_body(left: &Block, right: &Block) -> Check<bool> {
             _ => {}
         }
     }
-    let mut left = serde_json::to_value(left).map_err(|e| e.to_string())?;
-    let mut right = serde_json::to_value(right).map_err(|e| e.to_string())?;
+    let with_types = |block: &Block| {
+        let mut types = vec![];
+        faux::walk::block(block, &mut |_| {}, &mut |expr| {
+            types.push(args.get(&expr.id))
+        });
+        serde_json::to_value((block, types)).map_err(|e| e.to_string())
+    };
+    let mut left = with_types(left)?;
+    let mut right = with_types(right)?;
     plain(&mut left);
     plain(&mut right);
     Ok(left == right)
 }
 
 fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
-    let tokens = faux::lexer::lex(&edit.body).map_err(|e| {
-        format!(
-            "{}:{}:{}: {}",
-            edit.revise, e.pos.line, e.pos.col, e.message
-        )
-    })?;
-    let body = faux::parser::parse_body(tokens, file).map_err(|e| {
-        format!(
-            "{}:{}:{}: {}",
-            edit.revise, e.pos.line, e.pos.col, e.message
-        )
-    })?;
+    let body = edit.body.insert(file, &edit.revise)?;
     let (name, number) = clause(&id.name);
     let previous = file
         .decls
@@ -164,7 +165,7 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
             _ => None,
         })
         .ok_or_else(|| format!("没有可修订的函数或子句体：{}", edit.revise))?;
-    if same_body(previous, &body)? {
+    if same_body(previous, &body, &file.state_args)? {
         return Err(format!("重复修订：{}", edit.revise));
     }
     discard_args(previous, &mut file.state_args);
