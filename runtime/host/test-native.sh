@@ -93,3 +93,6 @@ fi
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
 sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
 "$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" "$tmp/trial"
+if [ "${1:-}" = static ]; then
+    sh runtime/host/tests/self_reopen.sh "$tmp/notebook" "$target"
+fi
