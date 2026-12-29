@@ -301,7 +301,10 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
         patch_interface(&patch.api, clause)?;
         if matches!(patch.advice, Advice::Add { .. } | Advice::Scale { .. } | Advice::AtLeast { .. } | Advice::AtMost { .. }) {
-            if patch.body.is_some() { return Err("调整通知不能带函数体".into()); }
+            if let Some(body) = &patch.body && (Some(&body.root) != patch.when.as_ref()
+                || crate::link::guard_nodes(patch)?.len() != body.nodes.len()) {
+                return Err("调整通知不能带函数体".into());
+            }
             crate::lower::adjustments(&[patch]).map_err(|error| format!("{}：{error}", key(&patch.id)))?;
         }
         if matches!(patch.advice, Advice::Computed { .. }) {
@@ -327,7 +330,10 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 }
                 pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
             }
-            if seen.len() != body.nodes.len() { return Err("调整量有多余节点".into()); }
+            let guard = crate::link::guard_nodes(patch)?;
+            if !seen.is_disjoint(&guard) || seen.len() + guard.len() != body.nodes.len() {
+                return Err("调整量与条件重叠或有多余节点".into());
+            }
         }
         if let Some(body) = &patch.body {
             tree(linked, &body.nodes)?;

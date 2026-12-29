@@ -683,12 +683,16 @@ impl Code {
                     expect(*right, &value("i64"))?;
                     set(*dst, value("i64"))?;
                 }
-                Adjust(dst, src, coefficients) => {
+                Adjust(dst, src, coefficients, conditional) => {
                     let Ty::Value(ty) = read(*src)? else {
                         return Err(bad());
                     };
                     use faux_exec::number::{Coefficient, Number};
                     let number = Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?).ok_or_else(bad)?;
+                    for (test, term) in conditional {
+                        expect(*test, &value("bool"))?;
+                        if term.parse(number).is_none() { return Err(bad()); }
+                    }
                     if coefficients[..2].iter().any(Option::is_none)
                         || coefficients.iter().flatten().any(|text| match number {
                             Number::Integer { .. } => text.parse::<num_bigint::BigInt>().is_err(),

@@ -2322,8 +2322,19 @@ impl Driver<'_> {
                             .ok_or(Fault::Overflow)?;
                         store_word!(dst, sum as u64);
                     }
-                    Adjust(dst, src, coefficients) => {
-                        let result = numeric::adjust(number(*src), &val!(src), coefficients)?;
+                    Adjust(dst, src, coefficients, conditional) => {
+                        let number = number(*src);
+                        let result = if conditional.is_empty() {
+                            numeric::adjust(number, &val!(src), coefficients)?
+                        } else {
+                            let [Some(delta), Some(scale), floor, cap] = coefficients else { unreachable!() };
+                            let exact = |text: &String| text.parse().unwrap();
+                            number.adjust_enabled(
+                                &val!(src), &exact(delta), &exact(scale), floor.as_ref().map(exact), cap.as_ref().map(exact),
+                                conditional.iter().filter(|(flag, _)| regs.integer(*flag) != 0)
+                                    .map(|(_, n)| n.parse(number).unwrap()),
+                            )?
+                        };
                         store!(dst, Slot::data(result, &func.types[*dst]));
                     }
                     Arithmetic32(dst, kind, left, right) => {

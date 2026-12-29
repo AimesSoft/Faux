@@ -142,7 +142,8 @@ enum StepPlan {
     Snapshot,
     EntityComponent(String, bool, Option<u64>),
     TryRead,
-    Adjust(Layout, Layout, Box<[Option<faux_exec::number::Coefficient>; 4]>),
+    Adjust(Layout, Layout, Box<[Option<faux_exec::number::Coefficient>; 4]>,
+        Vec<faux_exec::number::Adjustment<faux_exec::number::Coefficient>>),
     ProbeComponent(String),
     Field {
         id: u32,
@@ -705,12 +706,15 @@ impl BridgePlan {
                     }
                     Op::Component(_, born, name) => StepPlan::EntityComponent(name.clone(), false, Some(*born)),
                     Op::TryRead(..) => StepPlan::TryRead,
-                    Op::Adjust { dst, src, delta, scale, floor, cap } => {
+                    Op::Adjust { dst, src, delta, scale, floor, cap, conditional } => {
                         let parse = |s: &String| s.parse().map_err(|_| format!("调整系数无效：{s}"));
+                        let number = Number::of(&typed(src)?).ok_or("调整目标不是数值")?;
+                        let terms = conditional.iter().map(|(_, term)| term.parse(number).ok_or("条件调整系数无效"))
+                            .collect::<Result<Vec<_>, _>>()?;
                         StepPlan::Adjust(typed(src)?, typed(dst)?, Box::new([
                             Some(parse(delta)?), Some(parse(scale)?),
                             floor.as_ref().map(parse).transpose()?, cap.as_ref().map(parse).transpose()?,
-                        ]))
+                        ]), terms)
                     }
                     Op::ProbeComponent(_, _, name) => StepPlan::ProbeComponent(name.clone()),
                     Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
@@ -1918,10 +1922,16 @@ unsafe extern "C" fn bridge(
                 _ => unreachable!("冻结表值与执行形不符"),
             }
         }
-        StepPlan::Adjust(src, dst, terms) => {
+        StepPlan::Adjust(src, dst, terms, conditional) => {
+            // 原生 scratch 与解释器 flags 都由这条指令的条件表确定长度。
+            if right != conditional.len() as u64 || (right != 0 && extra.is_null()) {
+                return 5;
+            }
             let [Some(delta), Some(scale), floor, cap] = terms.as_ref() else { unreachable!() };
             let value = decode_word(src, left);
-            match Number::of(src).unwrap().adjust_integer(&value, delta, scale, floor.clone(), cap.clone()) {
+            let active = conditional.iter().enumerate().filter(|(i, _)| unsafe { *extra.add(*i) } != 0)
+                .map(|(_, term)| term.clone());
+            match Number::of(src).unwrap().adjust_enabled(&value, delta, scale, floor.clone(), cap.clone(), active) {
                 Ok(value) => encode_word(dst, &value),
                 Err(_) => return 1,
             }

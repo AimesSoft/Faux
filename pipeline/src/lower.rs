@@ -1378,23 +1378,62 @@ impl Builder<'_> {
         Ok(id)
     }
     fn adjusted(&mut self, id: &str, src: String, patches: &[&c::Patch]) -> Check<String> {
-        let (delta, scale, floor, cap) = adjustments(patches)?;
+        use faux_exec::number::Adjustment;
+        let fixed = patches.iter().filter(|p| p.when.is_none()).copied().collect::<Vec<_>>();
+        let (delta, scale, floor, cap) = adjustments(&fixed)?;
         let kind = self.slot(&src)?;
-        if !matches!(&kind, Ty::Value(layout) if Number::of(&self.pool.layouts[layout]).is_some()) {
-            return Err("调整目标不是数值".into());
-        }
+        let Ty::Value(layout) = &kind else { return Err("调整目标不是数值".into()); };
+        let number = Number::of(&self.pool.layouts[layout]).ok_or("调整目标不是数值")?;
+        // 没有通知命中时，要保留浮点原值的负零、非有限值和 NaN 负载。
+        let any = if fixed.is_empty() && matches!(number, Number::F32 | Number::F64) {
+            Some(self.literal(id, "bool", json!(false))?)
+        } else { None };
+        let mut conditional = vec![];
         for patch in patches {
+            // 原值求出后，按声明顺序逐项判断和计费，最终只执行一次精确调整。
+            let guard = if let Some(root) = &patch.when {
+                let flag = self.clause_expression(patch, root, &Env::new(), Env::new())?;
+                let (delta, scale, floor, cap) = adjustments(&[patch])?;
+                let term = if delta.0.is_none() {
+                    Adjustment::Add(delta.to_string())
+                } else {
+                    match patch.advice {
+                        c::Advice::Add { .. } => Adjustment::Add(delta.to_string()),
+                        c::Advice::Scale { .. } => Adjustment::Scale(scale.to_string()),
+                        c::Advice::AtLeast { .. } => Adjustment::AtLeast(floor.unwrap().to_string()),
+                        c::Advice::AtMost { .. } => Adjustment::AtMost(cap.unwrap().to_string()),
+                        _ => return Err("调整量未求出".into()),
+                    }
+                };
+                conditional.push((flag.clone(), term));
+                let branch = self.region.steps.len();
+                self.emit(id, Op::Branch(flag.clone(), String::new(), String::new()));
+                Some((branch, flag))
+            } else { None };
             let mut path = self.path.clone();
             path.push(json!({"patch":patch.id}));
             self.emit_at(json!([key(&patch.id), "$adjust", path]).to_string(), |site| Op::Charge(site.clone()));
+            if let Some(flag) = &any { self.emit(id, Op::Const(flag.clone(), json!(true))); }
+            if let Some((branch, flag)) = guard {
+                let join = self.region.steps.len();
+                self.emit(id, Op::Mark);
+                self.region.steps[branch].op = Op::Branch(flag, self.label(branch + 1), self.label(join));
+            }
         }
-        let dst = self.temp(kind);
-        self.emit(id, Op::Adjust {
-            dst: dst.clone(), src,
-            delta: delta.to_string(), scale: scale.to_string(),
-            floor: floor.map(|n| n.to_string()), cap: cap.map(|n| n.to_string()),
-        });
-        Ok(dst)
+        let adjust = |builder: &mut Self| {
+            let dst = builder.temp(kind.clone());
+            builder.emit(id, Op::Adjust {
+                dst: dst.clone(), src: src.clone(),
+                delta: delta.to_string(), scale: scale.to_string(),
+                floor: floor.map(|n| n.to_string()), cap: cap.map(|n| n.to_string()),
+                conditional,
+            });
+            Ok(dst)
+        };
+        match any {
+            Some(flag) => self.choose(id, flag, kind.clone(), adjust, |_| Ok(src.clone())),
+            None => adjust(self),
+        }
     }
 }
 pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(Coefficient, Coefficient, Option<Coefficient>, Option<Coefficient>)> {
@@ -1524,7 +1563,7 @@ impl Builder<'_> {
         call: Option<(&c::Plan, &Names<String>)>,
         binding: Option<&str>,
     ) -> Check<String> {
-        let Some(index) = patches.iter().position(|patch| patch.body.is_some()) else {
+        let Some(index) = patches.iter().position(|patch| !patch.advice.is_adjustment()) else {
             let value =
                 if let Some((plan, window)) = call {
                     let result = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
@@ -2585,7 +2624,7 @@ impl Builder<'_> {
                         key(&patch.target.decl) == self.source && patch.target.key == id
                     })
                     .collect::<Vec<_>>();
-                if patches.iter().any(|patch| patch.body.is_some()) {
+                if patches.iter().any(|patch| !patch.advice.is_adjustment()) {
                     let exclusive = target.api.params.iter()
                         .filter(|slot| slot.mode == c::Mode::Inout)
                         .map(|slot| window[&slot.key].clone()).collect::<Vec<_>>();
@@ -3902,12 +3941,12 @@ pub fn lower(
         let layers: Vec<_> = linked
             .patches
             .iter()
-            .filter(|p| p.target.decl == d.id && p.target.key == "$entry" && p.body.is_some())
+            .filter(|p| p.target.decl == d.id && p.target.key == "$entry" && !p.advice.is_adjustment())
             .collect();
         let adjustments = linked
             .patches
             .iter()
-            .filter(|p| p.target.decl == d.id && p.target.key == "$entry" && p.body.is_none())
+            .filter(|p| p.target.decl == d.id && p.target.key == "$entry" && p.advice.is_adjustment())
             .collect::<Vec<_>>();
         let mut api = d.api.clone();
         instantiate(&mut api.result, &types);

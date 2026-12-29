@@ -1784,16 +1784,19 @@ impl Driver<'_, '_> {
                         scale,
                         floor,
                         cap,
+                        conditional,
                     } => {
                         let exact = |text: &String| text.parse().unwrap();
                         let number =
                             crate::number::Number::of(&cfg.layouts[data(ty(src))]).unwrap();
-                        let value = number.adjust_integer(
+                        let value = number.adjust_enabled(
                             &val(src),
                             &exact(delta),
                             &exact(scale),
                             floor.as_ref().map(exact),
                             cap.as_ref().map(exact),
+                            conditional.iter().filter(|(id, _)| val(id) == true)
+                                .map(|(_, n)| n.parse(number).unwrap()),
                         )?;
                         write = Some((dst, Operand::Data(value)));
                     }

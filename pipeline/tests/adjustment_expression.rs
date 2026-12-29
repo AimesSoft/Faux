@@ -150,10 +150,130 @@ fn cycles_involving_multiple_combined_initializers_are_load_errors() {
 patch one on batch.base { add batch.width }
 patch two on batch.width { add batch.base }",
     ]);
-    let result = Release::compile(&files).and_then(|program| program.load_program(Default::default()));
+    let result =
+        Release::compile(&files).and_then(|program| program.load_program(Default::default()));
     let error = result.err().expect("cycle was accepted");
     assert!(
         error.contains("调整量") && error.contains("cycle::"),
         "{error}"
     );
+}
+
+#[test]
+fn dynamic_adjustments_read_the_post_call_world_and_merge_once() {
+    let host = "module batch : sim
+var enabled:bool=false
+var selector:i32=0
+fn select(n:i32){selector=n}
+fn invoke()->i8 { enabled=not enabled; 127 }
+fn total()->i32 { if invoke()==127 { 1 } else { 0 } }
+fn balance(n:i32)->i32 { if n<0 { return 1 }; #sum (n+1) }
+fn price()->i32 { balance(selector) }";
+    let updates = "module more : sim
+use batch.*
+const inc:i8=4
+patch one when enabled on invoke { add inc+1 }
+patch two when enabled on invoke { add -5 }
+patch three when selector>0 on balance { scale 3, add 7 }
+patch four when selector==2 on balance { at_most 20 }
+patch five when selector==2 on balance { at_least 33 }
+patch six when selector<0 on balance { add 13 }
+patch seven when selector>0 on balance at expr #sum { add 1 }";
+    let files = sources(&[host, updates]);
+    let release = restored(Release::compile(&files).unwrap());
+    let mut service = release.instantiate().unwrap();
+    let mut reference = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    for (n, result) in [(0, 1), (1, 30), (2, 20), (-1, 14), (0, 1)] {
+        reference
+            .call("batch.select", vec![Product::Int(n)])
+            .unwrap();
+        service.invoke("batch::select", &[json!(n)]).unwrap();
+        for (name, value) in [("price", result), ("total", 1)] {
+            let source = reference.call(&format!("batch.{name}"), vec![]).unwrap();
+            assert_eq!(source, Product::Int(value.into()));
+            assert_eq!(
+                service.invoke(&format!("batch::{name}"), &[]).unwrap(),
+                value
+            );
+        }
+    }
+}
+
+#[test]
+fn guard_only_faults_when_selected_and_late_effect_changes_are_rejected() {
+    let host = "module batch : sim
+var level:i32=0
+fn safe()->bool { level>0 }
+fn cost(n:i32)->i32 { n+1 }
+fn total()->i32 { cost(1) }
+fn increase(){ level+=1 }";
+    let guards = "module extra : sim
+use batch.*
+patch test when safe() on total at call cost { add 1, scale 2 }";
+    let update = "module bad : sim
+patch impure on batch.safe { before { batch.level+=1 } }";
+    let program = restored(Release::compile(&sources(&[host, guards])).unwrap());
+    let mut service = program.instantiate().unwrap();
+    assert_eq!(service.invoke("batch::total", &[]).unwrap(), 2);
+    service.invoke("batch::increase", &[]).unwrap();
+    assert_eq!(service.invoke("batch::total", &[]).unwrap(), 6);
+    let mut modules = program.modules().to_vec();
+    modules.push(faux::emit_artifacts(&sources(&[host, update])).unwrap()[1].clone());
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let error = load(modules, &script).err().expect("late write accepted");
+    assert!(
+        error.contains("when") && error.contains("extra::test"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_pure_dynamic_condition_on_computed_adjustments_survives_freezing() {
+    let host = "module batch : sim
+const offset:i32=2
+const folded:i32=3
+fn total()->i32 { folded }
+fn yes()->bool { true }";
+    let guards = "module extra : sim
+use batch.*
+patch test when yes() on folded { add offset+1, scale 2 }";
+    let program = restored(Release::compile(&sources(&[host, guards])).unwrap());
+    assert_eq!(run(&program), 12);
+    let disabled = restored(
+        program
+            .edit(&json!([{"revise":"batch::yes","body":"{ false }"}]))
+            .unwrap(),
+    );
+    assert_eq!(run(&disabled), 3);
+    let staged = restored(
+        disabled
+            .edit(&json!([{"revise":"extra::test","condition":true,"body":"{ not yes() }"}]))
+            .unwrap(),
+    );
+    assert_eq!(run(&staged), 12);
+}
+
+#[test]
+fn skipping_every_adjustment_preserves_non_finite_float_values() {
+    let host = "module batch : sim
+var active:bool=false
+fn update(){active=true}
+fn raw()->f64 { 1.0/0.0 }
+fn total()->i32 { if raw()>2.0 { 1 } else { 0 } }";
+    let patch = "module extra : sim
+patch check when batch.active on batch.raw { add 0.0 }";
+    let files = sources(&[host, patch]);
+    let mut reference = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    let mut service = restored(Release::compile(&files).unwrap())
+        .instantiate()
+        .unwrap();
+    assert_eq!(
+        reference.call("batch.total", vec![]).unwrap(),
+        Product::Int(1)
+    );
+    assert_eq!(service.invoke("batch::total", &[]).unwrap(), 1);
+    reference.call("batch.update", vec![]).unwrap();
+    service.invoke("batch::update", &[]).unwrap();
+    assert!(reference.call("batch.total", vec![]).is_err());
+    assert!(service.invoke("batch::total", &[]).is_err());
 }

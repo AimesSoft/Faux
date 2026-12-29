@@ -179,10 +179,24 @@ fn clause_body<'a>(scope: Scope<'a>, patch: &'a Patch) -> Check<&'a Body> {
 fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: Option<&Names<Slot>>, original: &StageAction<'_>) -> Flow<Value> {
     let base = |locals: &mut Locals| original(locals, arguments.cloned().unwrap_or_default());
     if layers.is_empty() { return base(locals); }
-    let Some(index) = layers.iter().position(|patch| patch.body.is_some()) else {
-        let (delta, scale, floor, cap) = crate::lower::adjustments(layers)?;
+    let Some(index) = layers.iter().position(|patch| !patch.advice.is_adjustment()) else {
+        let original = base(locals)?;
+        let mut active = Vec::new();
+        for patch in layers {
+            if let Some(root) = &patch.when {
+                let body = clause_body(scope, patch)?;
+                let condition = Scope { owner: &patch.id, body, next: None, ..scope };
+                if evaluate(condition, root, locals)? != Value::Bool(true) { continue; }
+            }
+            if matches!(patch.advice, Advice::Computed { .. }) {
+                return Err(format!("{} 的调整量依赖尚未求出的常量", key(&patch.id)).into());
+            }
+            active.push(*patch);
+        }
+        if active.is_empty() { return Ok(original); }
+        let (delta, scale, floor, cap) = crate::lower::adjustments(&active)?;
         let number = crate::lower::number(&layers[0].api.result).ok_or("阶段调整需要数值")?;
-        return adjust_literal(number, &base(locals)?, &delta, &scale, floor, cap)
+        return adjust_literal(number, &original, &delta, &scale, floor, cap)
             .map_err(|fault| format!("阶段调整失败：{fault:?}").into());
     };
     let patch = layers[index];
@@ -223,7 +237,6 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
             let mapped = advice(locals, Some(&value))?;
             Ok(if patch.advice == Advice::Map { mapped } else { value })
         }
-        Advice::Computed { .. } => Err(format!("{} 的调整量依赖尚未求出的常量", key(&patch.id)).into()),
         _ => Err("阶段节点通知种类不符".into()),
     }
 }
@@ -842,7 +855,8 @@ fn computed_amounts(linked: &mut Linked, tables: &Tables) -> Check<(bool, Option
         let patch = &linked.patches[index];
         let Advice::Computed { op } = patch.advice else { continue; };
         let body = patch.body.as_ref().ok_or("调整通知缺少常量表达式")?;
-        if let Some(dependency) = body.nodes.iter().find_map(|node| match &node.op {
+        let guard = guard_nodes(patch)?;
+        if let Some(dependency) = body.nodes.iter().filter(|node| !guard.contains(node.key.as_str())).find_map(|node| match &node.op {
             Op::Constant { id } if linked.decls[&key(id)].initial.is_none() => Some(id),
             _ => None,
         }) {
@@ -856,9 +870,13 @@ fn computed_amounts(linked: &mut Linked, tables: &Tables) -> Check<(bool, Option
         })?;
         let number = crate::lower::number(&patch.api.result).ok_or("调整量要求数值类型")?;
         let raw = number.from_literal(&amount).ok_or("调整量不是合法的数值")?;
+        let remaining = patch.when.as_ref().map(|root| Body {
+            root: root.clone(),
+            nodes: body.nodes.iter().filter(|node| guard.contains(node.key.as_str())).cloned().collect(),
+        });
         let patch = &mut linked.patches[index];
         patch.advice = op.literal(literal(number, raw));
-        patch.body = None;
+        patch.body = remaining;
         progress = true;
     }
     Ok((progress, missing))

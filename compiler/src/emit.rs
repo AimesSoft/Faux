@@ -2444,9 +2444,6 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if number > 0 {
                 id.name = format!("{}@{}", id.name, number + 1)
             }
-            if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. }) {
-                return Err(format!("{path}:{}: 数值修改的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
-            }
             let mut condition = None;
             let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
                 let op = match op {
@@ -2455,14 +2452,22 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     ast::Adjust::AtLeast => Adjustment::AtLeast,
                     ast::Adjust::AtMost => Adjustment::AtMost,
                 };
-                match checked.literals.get(&(file, amount.id)) {
+                let mut tree = ctx.tree(file, api.result.clone());
+                tree.clause = Some(id.clone());
+                let (advice, root) = match checked.literals.get(&(file, amount.id)) {
                     Some(crate::code::Value::Int(value)) => (op.literal(json!(value)), None),
                     Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
                         let n = crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?;
                         (op.literal(n), None)
                     }
-                    _ => (Advice::Computed { op }, ctx.initializers(file, std::iter::once(amount))?),
-                }
+                    _ => (Advice::Computed { op }, Some(tree.expr(amount, false)?)),
+                };
+                let guard = when.map(|test| tree.expr(test, false)).transpose()?;
+                condition = guard.map(|index| tree.nodes[index].key.clone());
+                let body = root.or(guard).map(|index| Body {
+                    root: tree.nodes[index].key.clone(), nodes: tree.nodes,
+                });
+                (advice, body)
             } else {
                 let mut tree = Tree {
                     clause: Some(id.clone()),

@@ -109,7 +109,7 @@ pub(crate) enum Ins {
     Const(Reg, serde_json::Value),
     Add(Reg, Reg, Reg),
     Add64(Reg, Reg, Reg),
-    Adjust(Reg, Reg, [Option<String>; 4]),
+    Adjust(Reg, Reg, [Option<String>; 4], #[serde(default)] Vec<(Reg, faux_exec::number::Adjustment<String>)>),
     Arithmetic32(Reg, IntArithmetic, Reg, Reg),
     Numeric(Reg, NumericOp, Reg, Reg),
     Convert(Reg, Reg),
@@ -658,6 +658,11 @@ pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
                 each(*key);
             }
         }
+        Adjust(left, right, _, conditional) => {
+            each(*left);
+            each(*right);
+            for (test, _) in conditional { each(*test); }
+        }
         EntityComponent(left, right, ..)
         | ProbeComponent(left, right, _)
         | AdvanceEntity(left, right)
@@ -666,7 +671,6 @@ pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
         | AdvanceArray(left, right, _)
         | RegistryLookup(left, right, _)
         | Convert(left, right)
-        | Adjust(left, right, _)
         | Copy(left, right)
         | Move(left, right)
         | Local(left, right)
@@ -959,6 +963,7 @@ pub(crate) fn instruction(
             scale,
             floor,
             cap,
+            conditional,
         } => Ins::Adjust(
             reg(dst),
             reg(src),
@@ -968,6 +973,7 @@ pub(crate) fn instruction(
                 floor.clone(),
                 cap.clone(),
             ],
+            conditional.iter().map(|(flag, term)| (reg(flag),term.clone())).collect(),
         ),
         Arithmetic32(dst, kind, left, right) => {
             Ins::Arithmetic32(reg(dst), *kind, reg(left), reg(right))

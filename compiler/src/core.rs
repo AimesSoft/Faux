@@ -711,6 +711,13 @@ pub enum Advice {
     ExtraCase { pattern: Pattern },
 }
 
+impl Advice {
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self, Self::Add { .. } | Self::Scale { .. } | Self::AtLeast { .. }
+            | Self::AtMost { .. } | Self::Computed { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Patch {

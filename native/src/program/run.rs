@@ -2703,18 +2703,24 @@ impl Context<'_> {
                     scale,
                     floor,
                     cap,
+                    conditional,
                 } => {
+                    // 原生入口在 scratch 顺序放入每个条件，right 是本次传入的字数。
+                    if right != conditional.len() as u64 || (right != 0 && extra.is_null()) {
+                        return Err(5u32);
+                    }
                     let layout = ty(src);
                     let exact = |text: &String| text.parse().unwrap();
                     let value = self.codec.decode(layout, &self.raw(layout, left));
-                    let value = Number::of(&self.codec.layouts[layout])
-                        .unwrap()
-                        .adjust_integer(
+                    let number = Number::of(&self.codec.layouts[layout]).unwrap();
+                    let value = number.adjust_enabled(
                             &value,
                             &exact(delta),
                             &exact(scale),
                             floor.as_ref().map(exact),
                             cap.as_ref().map(exact),
+                            conditional.iter().enumerate().filter(|(i, _)| unsafe { *extra.add(*i) } != 0)
+                                .map(|(_, (_, n))| n.parse(number).unwrap()),
                         )
                         .map_err(|_| 1u32)?;
                     Some(self.value(self.codec.to_value(ty(dst), &value)))

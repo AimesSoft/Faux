@@ -496,8 +496,9 @@ fn reads(op: &Op) -> Vec<&Id> {
         | Jump(_)
         | Back(_)
         | Todo => vec![],
-        Adjust { src, .. }
-        | Convert(_, src)
+        Adjust { src, conditional, .. } => std::iter::once(src)
+            .chain(conditional.iter().map(|(flag, _)| flag)).collect(),
+        Convert(_, src)
         | Emit(_, src)
         | ProbeComponent(_, src, _)
         | ProbeComponentPlace(_, src, ..)

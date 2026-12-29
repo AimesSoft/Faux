@@ -1009,11 +1009,16 @@ impl Program {
                     scale,
                     floor,
                     cap,
+                    conditional,
                 } => {
                     let Ty::Value(layout) = read(src)? else {
                         return Err("调整需要数值".into());
                     };
                     let number = Number::of(&cfg.layouts[layout]).ok_or("调整布局不是数值")?;
+                    for (flag, term) in conditional {
+                        expect(flag, value("bool"))?;
+                        require(term.parse(number).is_some(), "条件调整系数与数值布局不符")?;
+                    }
                     for coefficient in [delta, scale].into_iter().chain(floor).chain(cap) {
                         require(
                             if matches!(number, Number::Integer { .. }) { coefficient.parse::<num_bigint::BigInt>().is_ok() }

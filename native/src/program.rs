@@ -1290,6 +1290,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 .map(|callee| callee.header.signature.params.len())
                 .chain(region.steps.iter().filter_map(|step| match &step.op {
                     Op::PackRecord(_, fields) => Some(fields.len()),
+                    Op::Adjust { conditional, .. } => Some(conditional.len()),
                     Op::AdvanceQuery(_, fields, _) => Some(fields.len()),
                     Op::ExternCall(_, _, args, _) => Some(args.len()),
                     _ => None,
@@ -2004,7 +2005,6 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 | Case(dst, src, _)
                 | Read(dst, src)
                 | TryRead(dst, src)
-                | Adjust { dst, src, .. }
                 | TakeLocal(dst, src)
                 | IsCase(dst, src, _)
                 | PackSum(dst, _, src)
@@ -2040,6 +2040,17 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let index = body.get(index);
                     let out = body.slots[dst].clone();
                     body.bridge(pc as i128, &place, &index, Some(&out));
+                }
+                Adjust { dst, src, conditional, .. } => {
+                    let value = body.get(src);
+                    let out = body.slots[dst].clone();
+                    let temporary = body.scratch.clone();
+                    for (index, (flag, _)) in conditional.iter().enumerate() {
+                        let enabled = body.get(flag);
+                        let cell = body.fun.offset(&temporary, &word(index));
+                        body.fun.store(&cell, &enabled);
+                    }
+                    body.bridge_args(pc as i128, &value, &word(conditional.len()), Some(&out), &temporary);
                 }
                 PackRecord(dst, fields) => {
                     let temporary = body.scratch.clone();

@@ -38,6 +38,8 @@ pub enum Op {
         scale: String,
         floor: Option<String>,
         cap: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditional: Vec<(Id, crate::number::Adjustment<String>)>,
     },
     Add(Id, Id, Id),
     Add64(Id, Id, Id),
