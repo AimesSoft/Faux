@@ -309,6 +309,26 @@ patch adjust on notes.line at #cost { around(n) { next(n)+host.value } }";
             Product::Int(expected.into())
         );
     }
+    let nested = compiled(&[host, notes, adjust]);
+    let result = &nested[2].patches[0].api.captures[0];
+    assert_eq!(result.key, "$result");
+    assert_eq!(result.mode, faux::core::Mode::Ref);
+    for item in 0..3 {
+        let mut invalid = nested.clone();
+        let capture = &mut invalid[2].patches[0].api.captures[0];
+        match item {
+            0 => capture.mode = faux::core::Mode::Inout,
+            1 => {
+                capture.ty = faux::core::Ty::Prim {
+                    name: "bool".into(),
+                }
+            }
+            _ => capture.key = "$reserved".into(),
+        }
+        let script = serde_json::from_value(json!({"frames":0})).unwrap();
+        let diagnostic = load(invalid, &script).err().unwrap();
+        assert!(diagnostic.contains("槽身份不合法"), "{diagnostic}");
+    }
     for invalid in ["value += 1", "next()", "return value"] {
         let illegal = format!(
             "module wrong : sim\npatch bad on bill.charge {{ after(value) {{ {invalid} }} }}"
