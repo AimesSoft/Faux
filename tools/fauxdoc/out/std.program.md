@@ -1,0 +1,220 @@
+# `std.program`
+
+执行域：`sim`
+
+## 目录
+
+- [函数](#section-fn)
+  - [`current_program`](#fn-current_program)（`extern`）
+  - [`inspect_definition`](#fn-inspect_definition)（`extern`）
+  - [`observe_field`](#fn-observe_field)（`extern`）
+  - [`inspect_frames`](#fn-inspect_frames)（`extern`）
+  - [`build_change`](#fn-build_change)（`extern`）
+  - [`revise_definition`](#fn-revise_definition)（`extern`）
+  - [`patch_integer`](#fn-patch_integer)（`extern`）
+  - [`analyze_change`](#fn-analyze_change)（`extern`）
+  - [`request_adoption`](#fn-request_adoption)（`extern`）
+  - [`request_migration`](#fn-request_migration)（`extern`）
+  - [`adoption_result`](#fn-adoption_result)（`extern`）
+  - [`forget_result`](#fn-forget_result)（`extern`）
+  - [`read_property`](#fn-read_property)（`extern`）
+
+<a id="section-fn"></a>
+## 函数
+
+<a id="fn-current_program"></a>
+### `extern fn` `current_program`
+
+```fx
+extern fn current_program() -> Text
+```
+
+- 外部声明：`extern`
+
+- 返回：`Text`
+
+<a id="fn-inspect_definition"></a>
+### `extern fn` `inspect_definition`
+
+```fx
+extern fn inspect_definition(id: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `id` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-observe_field"></a>
+### `extern fn` `observe_field`
+
+```fx
+extern fn observe_field(id: Text, limit: i32) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `id` | 值 | `Text` | — |
+| `limit` | 值 | `i32` | — |
+
+- 返回：`Text`
+
+<a id="fn-inspect_frames"></a>
+### `extern fn` `inspect_frames`
+
+```fx
+extern fn inspect_frames(region: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `region` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-build_change"></a>
+### `extern fn` `build_change`
+
+```fx
+extern fn build_change(edits: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `edits` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-revise_definition"></a>
+### `extern fn` `revise_definition`
+
+```fx
+extern fn revise_definition(id: Text, body: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `id` | 值 | `Text` | — |
+| `body` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-patch_integer"></a>
+### `extern fn` `patch_integer`
+
+```fx
+extern fn patch_integer(id: Text, target: Text, site: Text, operation: Text, value: i32) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `id` | 值 | `Text` | — |
+| `target` | 值 | `Text` | — |
+| `site` | 值 | `Text` | — |
+| `operation` | 值 | `Text` | — |
+| `value` | 值 | `i32` | — |
+
+- 返回：`Text`
+
+<a id="fn-analyze_change"></a>
+### `extern fn` `analyze_change`
+
+```fx
+extern fn analyze_change(change: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `change` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-request_adoption"></a>
+### `extern fn` `request_adoption`
+
+```fx
+extern fn request_adoption(change: Text) -> i64
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `change` | 值 | `Text` | — |
+
+- 返回：`i64`
+
+<a id="fn-request_migration"></a>
+### `extern fn` `request_migration`
+
+```fx
+extern fn request_migration(change: Text, migration: Text) -> i64
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `change` | 值 | `Text` | — |
+| `migration` | 值 | `Text` | — |
+
+- 返回：`i64`
+
+<a id="fn-adoption_result"></a>
+### `extern fn` `adoption_result`
+
+```fx
+extern fn adoption_result(request: i64) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `request` | 值 | `i64` | — |
+
+- 返回：`Text`
+
+<a id="fn-forget_result"></a>
+### `extern fn` `forget_result`
+
+```fx
+extern fn forget_result(request: i64)
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `request` | 值 | `i64` | — |
+
+<a id="fn-read_property"></a>
+### `extern fn` `read_property`
+
+```fx
+extern fn read_property(document: Text, pointer: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `document` | 值 | `Text` | — |
+| `pointer` | 值 | `Text` | — |
+
+- 返回：`Text`

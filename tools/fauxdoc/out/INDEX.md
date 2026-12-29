@@ -1,20 +1,23 @@
 # Faux 文档索引
 
-共收录 **26** 个模块、**426** 项声明（执行域分布：`any` 24 · `sim` 2）。
+共收录 **31** 个模块、**474** 项声明（执行域分布：`any` 24 · `sim` 7）。
 
 ## 模块列表
 
 | 模块 | 执行域 | 声明数 | 分类构成 | 摘要 |
 | --- | --- | ---: | --- | --- |
+| [`std.assets`](std.assets.md) | `sim` | 12 | 结构 2 · 函数 10 | — |
 | [`std.bits`](std.bits.md) | `any` | 14 | 接口 1 · 接口实现 8 · 函数 5 | — |
 | [`std.canvas`](std.canvas.md) | `any` | 17 | 结构 1 · 函数 16 | — |
+| [`std.channel`](std.channel.md) | `sim` | 5 | 结构 1 · 唯一结构 1 · 函数 3 | — |
 | [`std.cloth`](std.cloth.md) | `any` | 12 | 结构 5 · 函数 7 | — |
 | [`std.collections`](std.collections.md) | `any` | 18 | 结构 2 · 函数 16 | — |
 | [`std.color`](std.color.md) | `any` | 17 | 结构 2 · 函数 15 | — |
-| [`std.core`](std.core.md) | `any` | 26 | 接口 1 · 函数 25 | — |
+| [`std.core`](std.core.md) | `any` | 30 | 接口 1 · 函数 29 | — |
 | [`std.game`](std.game.md) | `sim` | 21 | 接口 2 · 结构 3 · 接口实现 1 · 注册表 2 · 模块状态 1 · 函数 10 · 声明形式 2 | — |
 | [`std.grid`](std.grid.md) | `any` | 9 | 结构 1 · 函数 8 | — |
 | [`std.hash`](std.hash.md) | `any` | 9 | 函数 9 | — |
+| [`std.io`](std.io.md) | `sim` | 9 | 枚举 2 · 函数 7 | — |
 | [`std.list`](std.list.md) | `any` | 25 | 函数 25 | — |
 | [`std.machine`](std.machine.md) | `any` | 2 | 函数 2 | — |
 | [`std.math`](std.math.md) | `any` | 23 | 函数 23 | — |
@@ -22,10 +25,12 @@
 | [`std.names`](std.names.md) | `any` | 12 | 结构 3 · 函数 9 | — |
 | [`std.noise`](std.noise.md) | `any` | 14 | 结构 1 · 函数 13 | — |
 | [`std.path`](std.path.md) | `any` | 11 | 函数 11 | — |
+| [`std.program`](std.program.md) | `sim` | 13 | 函数 13 | — |
 | [`std.random`](std.random.md) | `any` | 22 | 结构 3 · 函数 19 | — |
 | [`std.rig`](std.rig.md) | `any` | 16 | 结构 2 · 函数 14 | — |
 | [`std.shell`](std.shell.md) | `sim` | 7 | 结构 2 · 唯一结构 1 · 函数 4 | — |
 | [`std.stats`](std.stats.md) | `any` | 10 | 结构 1 · 函数 9 | — |
+| [`std.tasks`](std.tasks.md) | `sim` | 5 | 枚举 2 · 函数 3 | — |
 | [`std.text`](std.text.md) | `any` | 29 | 函数 29 | — |
 | [`std.tide`](std.tide.md) | `any` | 0 | — | — |
 | [`std.toys`](std.toys.md) | `any` | 6 | 函数 6 | — |
@@ -38,14 +43,14 @@
 | 类别 | 数量 |
 | --- | ---: |
 | [接口](#index-interface) | 4 |
-| [结构](#index-struct) | 37 |
-| [唯一结构](#index-unique-struct) | 1 |
-| [枚举](#index-enum) | 1 |
+| [结构](#index-struct) | 40 |
+| [唯一结构](#index-unique-struct) | 2 |
+| [枚举](#index-enum) | 5 |
 | [接口实现](#index-impl) | 9 |
 | [注册表](#index-registry) | 2 |
 | [常量](#index-const) | 3 |
 | [模块状态](#index-var) | 1 |
-| [函数](#index-fn) | 366 |
+| [函数](#index-fn) | 406 |
 | [声明形式](#index-form) | 2 |
 
 <a id="index-interface"></a>
@@ -57,9 +62,12 @@
 - [`Event`](std.game.md#interface-event) — [`std.game`](std.game.md)
 
 <a id="index-struct"></a>
-### 结构（37）
+### 结构（40）
 
+- [`TextAsset`](std.assets.md#struct-textasset) — [`std.assets`](std.assets.md)
+- [`ByteAsset`](std.assets.md#struct-byteasset) — [`std.assets`](std.assets.md)
 - [`Canvas`](std.canvas.md#struct-canvas) — [`std.canvas`](std.canvas.md)
+- [`ChannelEvent`](std.channel.md#struct-channelevent) — [`std.channel`](std.channel.md)
 - [`Strand`](std.cloth.md#struct-strand) — [`std.cloth`](std.cloth.md)
 - [`Capsule`](std.cloth.md#struct-capsule) — [`std.cloth`](std.cloth.md)
 - [`Seam`](std.cloth.md#struct-seam) — [`std.cloth`](std.cloth.md)
@@ -98,14 +106,19 @@
 - [`Body`](std.voxel.md#struct-body) — [`std.voxel`](std.voxel.md)
 
 <a id="index-unique-struct"></a>
-### 唯一结构（1）
+### 唯一结构（2）
 
+- [`ChannelTicket`](std.channel.md#unique-struct-channelticket) — [`std.channel`](std.channel.md)
 - [`SaveTicket`](std.shell.md#unique-struct-saveticket) — [`std.shell`](std.shell.md)
 
 <a id="index-enum"></a>
-### 枚举（1）
+### 枚举（5）
 
+- [`Submission`](std.io.md#enum-submission) — [`std.io`](std.io.md)
+- [`Completion`](std.io.md#enum-completion) — [`std.io`](std.io.md)
 - [`Ease`](std.motion.md#enum-ease) — [`std.motion`](std.motion.md)
+- [`Child`](std.tasks.md#enum-child) — [`std.tasks`](std.tasks.md)
+- [`ChildResult`](std.tasks.md#enum-childresult) — [`std.tasks`](std.tasks.md)
 
 <a id="index-impl"></a>
 ### 接口实现（9）
@@ -139,8 +152,18 @@
 - [`components`](std.game.md#var-components) — [`std.game`](std.game.md)
 
 <a id="index-fn"></a>
-### 函数（366）
+### 函数（406）
 
+- [`pack_count`](std.assets.md#fn-pack_count) — [`std.assets`](std.assets.md)
+- [`pack_name`](std.assets.md#fn-pack_name) — [`std.assets`](std.assets.md)
+- [`pack_digest`](std.assets.md#fn-pack_digest) — [`std.assets`](std.assets.md)
+- [`path_count`](std.assets.md#fn-path_count) — [`std.assets`](std.assets.md)
+- [`pack_path`](std.assets.md#fn-pack_path) — [`std.assets`](std.assets.md)
+- [`asset_status`](std.assets.md#fn-asset_status) — [`std.assets`](std.assets.md)
+- [`asset_text`](std.assets.md#fn-asset_text) — [`std.assets`](std.assets.md)
+- [`asset_bytes`](std.assets.md#fn-asset_bytes) — [`std.assets`](std.assets.md)
+- [`read_text`](std.assets.md#fn-read_text) — [`std.assets`](std.assets.md)
+- [`read_bytes`](std.assets.md#fn-read_bytes) — [`std.assets`](std.assets.md)
 - [`bit_and`](std.bits.md#fn-bit_and) — [`std.bits`](std.bits.md)
 - [`bit_or`](std.bits.md#fn-bit_or) — [`std.bits`](std.bits.md)
 - [`bit_xor`](std.bits.md#fn-bit_xor) — [`std.bits`](std.bits.md)
@@ -162,6 +185,9 @@
 - [`sparkline`](std.canvas.md#fn-sparkline) — [`std.canvas`](std.canvas.md)
 - [`bar`](std.canvas.md#fn-bar) — [`std.canvas`](std.canvas.md)
 - [`table`](std.canvas.md#fn-table) — [`std.canvas`](std.canvas.md)
+- [`channel_available`](std.channel.md#fn-channel_available) — [`std.channel`](std.channel.md)
+- [`channel_ticket`](std.channel.md#fn-channel_ticket) — [`std.channel`](std.channel.md)
+- [`send_message`](std.channel.md#fn-send_message) — [`std.channel`](std.channel.md)
 - [`cloth`](std.cloth.md#fn-cloth) — [`std.cloth`](std.cloth.md)
 - [`Cloth.hang`](std.cloth.md#fn-cloth-hang) — [`std.cloth`](std.cloth.md)
 - [`Cloth.step`](std.cloth.md#fn-cloth-step) — [`std.cloth`](std.cloth.md)
@@ -208,6 +234,10 @@
 - [`sin_turns`](std.core.md#fn-sin_turns) — [`std.core`](std.core.md)
 - [`cos_turns`](std.core.md#fn-cos_turns) — [`std.core`](std.core.md)
 - [`format`](std.core.md#fn-format) — [`std.core`](std.core.md)
+- [`text_len`](std.core.md#fn-text_len) — [`std.core`](std.core.md)
+- [`text_take`](std.core.md#fn-text_take) — [`std.core`](std.core.md)
+- [`text_drop`](std.core.md#fn-text_drop) — [`std.core`](std.core.md)
+- [`text_contains`](std.core.md#fn-text_contains) — [`std.core`](std.core.md)
 - [`print`](std.core.md#fn-print) — [`std.core`](std.core.md)
 - [`Array.len`](std.core.md#fn-array-len) — [`std.core`](std.core.md)
 - [`Array.first`](std.core.md#fn-array-first) — [`std.core`](std.core.md)
@@ -252,6 +282,13 @@
 - [`hash_text`](std.hash.md#fn-hash_text) — [`std.hash`](std.hash.md)
 - [`seed_from`](std.hash.md#fn-seed_from) — [`std.hash`](std.hash.md)
 - [`fraction`](std.hash.md#fn-fraction) — [`std.hash`](std.hash.md)
+- [`read_file`](std.io.md#fn-read_file) — [`std.io`](std.io.md)
+- [`write_file`](std.io.md#fn-write_file) — [`std.io`](std.io.md)
+- [`tcp_exchange`](std.io.md#fn-tcp_exchange) — [`std.io`](std.io.md)
+- [`unix_millis`](std.io.md#fn-unix_millis) — [`std.io`](std.io.md)
+- [`poll_io`](std.io.md#fn-poll_io) — [`std.io`](std.io.md)
+- [`cancel_io`](std.io.md#fn-cancel_io) — [`std.io`](std.io.md)
+- [`pending_io`](std.io.md#fn-pending_io) — [`std.io`](std.io.md)
 - [`numbers`](std.list.md#fn-numbers) — [`std.list`](std.list.md)
 - [`filled`](std.list.md#fn-filled) — [`std.list`](std.list.md)
 - [`Array.last`](std.list.md#fn-array-last) — [`std.list`](std.list.md)
@@ -353,6 +390,19 @@
 - [`round_up`](std.path.md#fn-round_up) — [`std.path`](std.path.md)
 - [`round_down`](std.path.md#fn-round_down) — [`std.path`](std.path.md)
 - [`half_floor`](std.path.md#fn-half_floor) — [`std.path`](std.path.md)
+- [`current_program`](std.program.md#fn-current_program) — [`std.program`](std.program.md)
+- [`inspect_definition`](std.program.md#fn-inspect_definition) — [`std.program`](std.program.md)
+- [`observe_field`](std.program.md#fn-observe_field) — [`std.program`](std.program.md)
+- [`inspect_frames`](std.program.md#fn-inspect_frames) — [`std.program`](std.program.md)
+- [`build_change`](std.program.md#fn-build_change) — [`std.program`](std.program.md)
+- [`revise_definition`](std.program.md#fn-revise_definition) — [`std.program`](std.program.md)
+- [`patch_integer`](std.program.md#fn-patch_integer) — [`std.program`](std.program.md)
+- [`analyze_change`](std.program.md#fn-analyze_change) — [`std.program`](std.program.md)
+- [`request_adoption`](std.program.md#fn-request_adoption) — [`std.program`](std.program.md)
+- [`request_migration`](std.program.md#fn-request_migration) — [`std.program`](std.program.md)
+- [`adoption_result`](std.program.md#fn-adoption_result) — [`std.program`](std.program.md)
+- [`forget_result`](std.program.md#fn-forget_result) — [`std.program`](std.program.md)
+- [`read_property`](std.program.md#fn-read_property) — [`std.program`](std.program.md)
 - [`rng`](std.random.md#fn-rng) — [`std.random`](std.random.md)
 - [`Rng.next`](std.random.md#fn-rng-next) — [`std.random`](std.random.md)
 - [`Rng.fork`](std.random.md#fn-rng-fork) — [`std.random`](std.random.md)
@@ -399,6 +449,9 @@
 - [`tally`](std.stats.md#fn-tally) — [`std.stats`](std.stats.md)
 - [`Tally.add`](std.stats.md#fn-tally-add) — [`std.stats`](std.stats.md)
 - [`Tally.deviation`](std.stats.md#fn-tally-deviation) — [`std.stats`](std.stats.md)
+- [`start_child`](std.tasks.md#fn-start_child) — [`std.tasks`](std.tasks.md)
+- [`poll_child`](std.tasks.md#fn-poll_child) — [`std.tasks`](std.tasks.md)
+- [`cancel_child`](std.tasks.md#fn-cancel_child) — [`std.tasks`](std.tasks.md)
 - [`Text.codes`](std.text.md#fn-text-codes) — [`std.text`](std.text.md)
 - [`text_from_codes`](std.text.md#fn-text_from_codes) — [`std.text`](std.text.md)
 - [`Text.len`](std.text.md#fn-text-len) — [`std.text`](std.text.md)

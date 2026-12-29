@@ -44,10 +44,10 @@
 每个字符的编号，按先后排列。
 
 ```fx
-extern fn Text.codes(self: Text) -> [i32]
+extern fn Text.codes(self: Text) -> [i32] pure
 ```
 
-- 外部声明：`extern`
+- 外部声明：`extern` · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
@@ -61,10 +61,10 @@ extern fn Text.codes(self: Text) -> [i32]
 `codes` 的反面。不是合法字符编号的数换成 `�`。
 
 ```fx
-extern fn text_from_codes(codes: [i32]) -> Text
+extern fn text_from_codes(codes: [i32]) -> Text pure
 ```
 
-- 外部声明：`extern`
+- 外部声明：`extern` · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |

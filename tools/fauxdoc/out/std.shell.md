@@ -71,7 +71,7 @@ extern fn SaveSlot.custom(path: Text) -> SaveSlot
 <a id="fn-snapshot"></a>
 ### `extern fn` `snapshot`
 
-取下当前的全部状态，供存档使用。
+捕获可持久化的状态。模块级 transient var 不写入存档。
 
 ```fx
 extern fn snapshot() -> WorldSnapshot
