@@ -1,6 +1,7 @@
 //! 编译、选版不借用正在运行的实例。完成后在原线程联接本地调用窗口。
 use super::{Error, Executable, Instance, Migration, Plan, Release};
 use crate::delivery::{Selected, Selection};
+use faux_vm::{Code, PreparedCode};
 use std::{rc::Rc, sync::Arc, thread};
 
 /// 等待期间旧工作和新请求仍可执行。丢弃票据会放弃候选，不会在后台发布。
@@ -10,7 +11,7 @@ pub struct Preparation {
     current: Rc<Executable>,
     retained: crate::delivery::Retained,
     migration: Migration,
-    worker: thread::JoinHandle<Result<(Release, Selected, Vec<String>), String>>,
+    worker: thread::JoinHandle<Result<(Release, Selected<PreparedCode>, Vec<String>), String>>,
 }
 
 impl Preparation {
@@ -23,6 +24,9 @@ impl Preparation {
             .worker
             .join()
             .map_err(|_| Error::Unavailable("后台编译线程异常退出".into()))?
+            .map_err(Error::Unavailable)?;
+        let selected = selected
+            .map_code(PreparedCode::finish)
             .map_err(Error::Unavailable)?;
         let candidate =
             Executable::link(self.current.base.clone(), release, self.retained, selected)
@@ -61,7 +65,9 @@ impl Instance {
                     &events,
                 ));
                 drop(events);
-                let selected = selection.compute(&next, loaded)?;
+                let selected = selection
+                    .compute(&next, loaded)?
+                    .map_code(Code::into_prepared)?;
                 Ok((next, selected, blockers))
             })
             .map_err(|e| Error::Unavailable(e.to_string()))?;

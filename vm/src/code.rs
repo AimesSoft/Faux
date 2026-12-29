@@ -1,3 +1,5 @@
+mod transfer;
+pub use transfer::PreparedCode;
 use faux_exec::{
     abi::{Names, QueryAccess, Ty},
     ir::{Builtin, Config, IntArithmetic, Op, Program, Site},
@@ -21,7 +23,7 @@ pub(crate) enum WordLayout {
     Signed,
     Unsigned,
 }
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RegisterLayout {
     pub entries: Vec<Register>,
     pub words: usize,

@@ -300,6 +300,47 @@ fn concurrent_preparations_keep_the_original_owner_and_generation() {
 }
 
 #[test]
+fn asynchronous_edits_preserve_constants_resume_windows_and_old_aot_entries() {
+    both("async-windows", BASE, |app| {
+        let mut i = Instance::shared(app.clone()).unwrap();
+        let changed = app.release().edit(&json!([
+            {"revise":"counter::later","body":"{ let n = amount() + 5; yield; count += n }"},
+            {"add":"module notice : sim\nstruct Data { code:i32, label:Text }\nfn make(n:i32)->Data { Data { code:n, label:\"读数\" } }"}
+        ])).unwrap();
+        let pending = i
+            .prepare_async(changed.clone(), Default::default())
+            .unwrap();
+        i.invoke("counter::tick", &[]).unwrap();
+        let plan = pending.finish().unwrap();
+        let name = "counter::later";
+        let report = plan.report();
+        assert!(report.aot.contains("counter::amount"));
+        match report.profile {
+            Profile::Interpreter => assert!(report.bytecode[name] > 0),
+            Profile::Jit => assert!(report.compiled.contains(name) && report.bytecode.is_empty()),
+        }
+        i.adopt(plan).unwrap();
+        assert_eq!(
+            i.invoke("notice::make", &[json!(9)]).unwrap(),
+            json!({"code":9,"label":"读数"})
+        );
+        assert!(i.work(name, &[]).unwrap().is_none());
+        let revert = i
+            .prepare_async(app.release().clone(), Default::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(revert.report().compiled.is_empty() && revert.report().bytecode.is_empty());
+        assert!(matches!(i.adopt(&revert), Err(Error::Blocked(_))));
+        check(&i, &changed, 1, 1);
+        i.drain_once().unwrap();
+        check(&i, &changed, 1, 7);
+        i.adopt(revert).unwrap();
+        check(&i, app.release(), 2, 7);
+    });
+}
+
+#[test]
 fn a_suspended_blocker_names_each_waiting_caller_and_its_active_child() {
     both(
         "suspended-chain",

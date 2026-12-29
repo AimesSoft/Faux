@@ -222,7 +222,7 @@ impl Executable {
         base: Rc<Baseline>,
         release: Release,
         retained: Retained,
-        selected: Selected,
+        selected: Selected<Code>,
     ) -> Result<Self, String> {
         let start = Instant::now();
         let Selected {
@@ -230,7 +230,8 @@ impl Executable {
             image,
             batch,
             generated: entries,
-            mut report,
+            report,
+            code,
         } = selected;
         let batch = batch.map(|b| {
             let emitted = entries
@@ -252,15 +253,6 @@ impl Executable {
             }
         }
         let library = Library::overlay(base.library.clone(), generated.clone());
-        let (code, trace) = interpreter_code(&loaded.program, &image, loaded.backend_plan().unwrap())?;
-        report.frames.extend(trace.frames);
-        report.bytecode = code
-            .bytecode_entries()
-            .map(|(name, n)| (name.to_owned(), n))
-            .collect();
-        if report.profile == Profile::Jit && !report.bytecode.is_empty() {
-            return Err("JIT 发布仍有未实现入口".into());
-        }
         let mut executable = Self {
             base,
             release,
@@ -327,12 +319,31 @@ struct Selection {
     next: Arc<AtomicUsize>,
 }
 
-struct Selected {
+struct Selected<C> {
     loaded: Loaded,
     image: Image,
     batch: Option<crate::jit::Batch>,
     generated: Names<(usize, Version)>,
     report: Report,
+    code: C,
+}
+
+impl<C> Selected<C> {
+    // 只有跨线程准备需要转换单线程共享的寄存器布局和常量。
+    fn map_code<D>(self, transfer: impl FnOnce(C) -> Result<D, String>) -> Result<Selected<D>, String> {
+        let start = Instant::now();
+        let code = transfer(self.code)?;
+        let mut report = self.report;
+        report.prepare_ns += start.elapsed().as_nanos();
+        Ok(Selected {
+            loaded: self.loaded,
+            image: self.image,
+            batch: self.batch,
+            generated: self.generated,
+            report,
+            code,
+        })
+    }
 }
 
 impl Selection {
@@ -380,7 +391,7 @@ impl Selection {
             .map_err(|_| "JIT 符号编号溢出".into())
     }
 
-    fn compute(self, release: &Release, mut loaded: Loaded) -> Result<Selected, String> {
+    fn compute(self, release: &Release, mut loaded: Loaded) -> Result<Selected<Code>, String> {
         let start = Instant::now();
         let profile = self.profile;
         let domains = infer_domains(&loaded);
@@ -508,6 +519,15 @@ impl Selection {
         report.trace_revisions(&self.original, release, &loaded)?;
         report.hosted_layouts = image.selected_layouts();
         report.frames = image.selected_frames(&mut report.aot_inlines)?;
+        let (code, trace) = interpreter_code(&loaded.program, &image, loaded.backend_plan().unwrap())?;
+        report.frames.extend(trace.frames);
+        report.bytecode = code
+            .bytecode_entries()
+            .map(|(name, n)| (name.to_owned(), n))
+            .collect();
+        if report.profile == Profile::Jit && !report.bytecode.is_empty() {
+            return Err("JIT 发布仍有未实现入口".into());
+        }
         report.prepare_ns = start.elapsed().as_nanos();
         Ok(Selected {
             loaded,
@@ -515,6 +535,7 @@ impl Selection {
             batch,
             generated,
             report,
+            code,
         })
     }
 }
