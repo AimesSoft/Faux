@@ -843,7 +843,7 @@ pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
         .map(|(id, _)| id.clone()).collect::<Vec<_>>();
     for id in ready {
         let decl = linked.decls.get_mut(&id).unwrap();
-        let owner = linked.root_templates.get(&id).map_or(&decl.id, |(template, _)| template);
+        let owner = linked.root_templates.get(&id).map_or(&decl.id, |t| &t.declaration);
         if linked.patches.iter().any(|p| &p.target.decl == owner && p.target.key == "$entry" && p.body.is_some()) {
             // 后置、替换和包围通知可能引入别的常量甚至注册表依赖。
             // 不能让其他初值先读到没有织入的字面量。
@@ -857,7 +857,7 @@ pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
 /// 把模组对一个初值的数值调整算进去。
 fn compose_constant(linked: &mut Linked, id: &str) -> Check<()> {
     let decl = linked.decls.get_mut(id).unwrap();
-    let owner = linked.root_templates.get(id).map_or(&decl.id, |(template, _)| template);
+    let owner = linked.root_templates.get(id).map_or(&decl.id, |t| &t.declaration);
     let patches = linked.patches.iter().filter(|patch|
         &patch.target.decl == owner && patch.target.key == "$entry").collect::<Vec<_>>();
     if patches.is_empty() { return Ok(()); }
@@ -933,8 +933,9 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
         let mut failure = None;
         for id in &pending {
             // 具体根有独立的初值，选择器仍指向模板声明，与泛型函数采用相同的类型实参替换。
-            let instance = linked.root_templates.get(id).map(|(template, arg)| {
-                crate::lower::specialized(linked, &linked.decls[&key(template)], std::slice::from_ref(arg))
+            let instance = linked.root_templates.get(id).map(|template| {
+                let decl = &linked.decls[&key(&template.declaration)];
+                crate::lower::specialized(linked, decl, std::slice::from_ref(&template.argument))
             }).transpose()?;
             let decl = instance.as_ref().map_or(&linked.decls[id], |i| &i.decl);
             let layers = linked.patches.iter().filter(|p|

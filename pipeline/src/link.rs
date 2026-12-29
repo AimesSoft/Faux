@@ -14,11 +14,19 @@ pub trait IdentityLedger {
 }
 /// 编号布局和规范键映到实际的注册表、生成器及执行登记的声明。
 pub(crate) type EntrySources = Names<Names<[String; 3]>>;
+
+/// 泛型状态有模板、具体实参和投影后真正存储的类型。后者还可能依赖其他模块的声明。
+pub(crate) struct RootTemplate {
+    pub declaration: Id,
+    pub argument: Ty,
+    pub result: Ty,
+}
+
 pub struct Linked {
     pub decls: Names<Decl>,
     /// 有定义层的折叠初值只有在最后一个依赖已求出后才对其他初值可见。
     pub(crate) pending_literals: Names<serde_json::Value>,
-    pub(crate) root_templates: Names<(Id, Ty)>,
+    pub(crate) root_templates: Names<RootTemplate>,
     pub(crate) entry_sources: EntrySources,
     pub(crate) rules: Vec<faux::instances::Rule>,
     pub(crate) closures: Names<(Id, Vec<Ty>)>,
@@ -481,19 +489,10 @@ pub fn link_modules(
         }
     }
     let instances = faux::program_instances(&artifacts)?;
-    let mut root_templates = Names::new();
-    for (id, arg) in instances.roots {
-        let mut root = decls[&key(&id)].clone();
-        let param = root.generics.remove(0);
-        root.api.result = faux::instances::instantiate(&root.api.result, &[(param.name().into(), arg.clone())].into());
-        root.id = id.specialized(&arg);
-        root_templates.insert(key(&root.id), (id, arg));
-        decls.insert(key(&root.id), root);
-    }
     let mut linked = Linked {
         decls,
         pending_literals: Names::new(),
-        root_templates,
+        root_templates: Names::new(),
         entry_sources: Names::new(),
         rules,
         dispatch: instances.dispatch,
@@ -505,6 +504,19 @@ pub fn link_modules(
         domains,
         changes,
     };
+    for (declaration, argument) in instances.roots {
+        let mut root = linked.decls[&key(&declaration)].clone();
+        let param = root.generics.remove(0);
+        let bindings = Names::from([(param.name().into(), argument.clone())]);
+        crate::lower::instantiate(&mut root.api.result, &bindings);
+        linked.project(&mut root.api.result)?;
+        root.id = declaration.specialized(&argument);
+        let name = key(&root.id);
+        linked.root_templates.insert(name.clone(), RootTemplate {
+            declaration, argument, result: root.api.result.clone(),
+        });
+        linked.decls.insert(name, root);
+    }
     crate::composition::check(&linked, &artifacts)?;
     linked.verify_effects(&artifacts)?;
     crate::stage::compose_constants(&mut linked)?;

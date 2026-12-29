@@ -51,6 +51,73 @@ fn reopen(release: Release) -> Release {
 }
 
 #[test]
+fn projected_state_uses_the_chosen_associated_type_and_tracks_its_origin() {
+    let host = r#"module lattice : sim
+interface Key { type Out }
+struct Slot {}
+var table<T:Key>:Map<i32,T.Out> = Map()
+var total<T:Key>:i32=1
+"#;
+    let binding = r#"module mapping : sim
+use lattice.*
+struct Reading { n:i32 }
+impl Key for Slot { type Out=Reading }
+fn seed() { table<Slot>[1]=Reading{n:4} }
+fn get()->i32 { if let item=table<Slot>[1]? { item.n } else { 0 } }
+fn charge(n:i32)->i32 { total<Slot>+=n; total<Slot> }
+"#;
+    let base = reopen(Release::compile(&[source(host), source(binding)]).unwrap());
+    let change = base
+        .change(&json!([{"remove":"mapping"},{"add":binding.replace("n:4","n:9")}]))
+        .unwrap();
+    let next = reopen(base.derive(&change).unwrap());
+    let table = "lattice::table<lattice.Slot>";
+    let counter = "lattice::total<lattice.Slot>";
+    let reset = Migration::default().initialize(table);
+    let candidate = Revision::from_release(&next).unwrap();
+    let mut reference = base.instantiate().unwrap();
+    reference.invoke("mapping::seed", &[]).unwrap();
+    assert_eq!(reference.invoke("mapping::charge", &[json!(8)]).unwrap(), 9);
+    blocked(
+        reference.prepare_change(&base, &change, &candidate, Migration::default()),
+        table,
+        "mapping::Reading",
+    );
+    assert_eq!(reference.invoke("mapping::get", &[]).unwrap(), 4);
+    let plan = reference
+        .prepare_change(&base, &change, &candidate, reset.clone())
+        .unwrap();
+    reference.adopt(&plan).unwrap();
+    assert_eq!(reference.invoke("mapping::get", &[]).unwrap(), 0);
+    assert_eq!(reference.value(counter), Some(json!(9)));
+    let dir = std::env::temp_dir().join(format!("faux-assoc-state-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        live.invoke("mapping::seed", &[]).unwrap();
+        assert_eq!(live.invoke("mapping::charge", &[json!(8)]).unwrap(), 9);
+        let before = live.handle(table, &[]).unwrap();
+        let stable = live.handle(counter, &[]).unwrap();
+        blocked(
+            live.prepare_async(next.clone(), Migration::default()),
+            table,
+            "mapping::Reading",
+        );
+        assert_eq!(live.generation(), 0);
+        assert_eq!(live.invoke("mapping::get", &[]).unwrap(), 4);
+        live.adopt(live.prepare(next.clone(), reset.clone()).unwrap())
+            .unwrap();
+        assert_eq!(live.resolve(&before), Err(Error::Stale));
+        assert_eq!(live.resolve(&stable).unwrap(), 9);
+        assert_eq!(live.invoke("mapping::get", &[]).unwrap(), 0);
+        live.invoke("mapping::seed", &[]).unwrap();
+        assert_eq!(live.invoke("mapping::get", &[]).unwrap(), 9);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn replacing_an_argument_requires_a_mapping_only_for_its_concrete_roots() {
     let base = reopen(Release::compile(&[source(STORAGE), source(ENTRY), source(STABLE)]).unwrap());
     let change = base

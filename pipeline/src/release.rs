@@ -43,7 +43,7 @@ pub struct Release {
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
     /// 装配时已有的实际状态根及其实参。重新打开归档时从类型图恢复。
-    pub(crate) root_templates: Arc<BTreeMap<String, (Id, faux::core::Ty)>>,
+    pub(crate) root_templates: Arc<BTreeMap<String, crate::link::RootTemplate>>,
     conditions: Arc<faux::emit::PatchConditions>,
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
