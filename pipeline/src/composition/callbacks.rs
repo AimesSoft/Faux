@@ -63,7 +63,7 @@ pub(super) fn check(nodes: &[Node], api: Option<&Interface>, root: Option<&str>)
             } else {
                 api.params.iter().find(|s| s.key == name)
             };
-            if declaration.is_some_and(|s| borrowed(&s.ty) && !borrowed(&node.ty)) {
+            if declaration.is_some_and(|s| s.ty != node.ty) {
                 return Err(error(node, "读取时不能改变逃逸性"));
             }
         }
@@ -164,19 +164,23 @@ pub(super) fn accepts(param: &Slot, source: &Ty) -> bool {
 
 // 旧模块与同一个基础版本号仍可由不同作者独立编译。对照当前宿主的声明和
 // 具体调用所用的实参包，以免只按旧通知自己的接口判断回调的寿命。
-pub(super) fn captures(patch: &Patch, owner: &Interface) -> Check<()> {
+pub(super) fn captures(patch: &Patch, owner: faux::lineage::Scope<'_>) -> Check<()> {
     for captured in &patch.api.captures {
         if matches!(captured.ty, Ty::Fn(_))
             && let Some(slot) = owner
+                .api
                 .params
                 .iter()
-                .chain(&owner.captures)
+                .chain(&owner.api.captures)
+                .chain(owner.nodes().filter_map(|node| match &node.op {
+                    Op::Bind { slot } | Op::Alias { slot } => Some(slot),
+                    _ => None,
+                }))
                 .find(|s| s.key == captured.key)
-            && borrowed(&slot.ty)
-            && !borrowed(&captured.ty)
+            && slot.ty != captured.ty
         {
             return Err(format!(
-                "{}：捕获不能延长不逃逸的函数值 {} 的寿命",
+                "{}：捕获 {} 的函数签名改变，不能沿用原有不逃逸约定",
                 key(&patch.id),
                 slot.key
             ));
@@ -202,8 +206,12 @@ pub(super) fn call(patch: &Patch, nodes: &[Node], anchor: &Node) -> Check<()> {
         return Err("调用缺少实参包".into());
     };
     for param in &patch.api.params {
-        if !borrowed(&param.ty) && slots.iter().any(|s| s.key == param.key && borrowed(&s.ty)) {
-            return Err(error(anchor, "不能通过调用通知延长寿命"));
+        if matches!(param.ty, Ty::Fn(_))
+            && !slots
+                .iter()
+                .any(|s| s.key == param.key && s.ty == param.ty && s.mode == param.mode)
+        {
+            return Err(error(anchor, "的调用通知签名与实参包不符"));
         }
     }
     Ok(())

@@ -294,7 +294,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             }
         }
         let host = linked.decls.get(&key(&patch.target.decl));
-        if let Some(owner) = host.map(|d| &d.api).or_else(|| clause.map(|p| &p.api)) {
+        if let Some(owner) = host.map(faux::lineage::Scope::from).or_else(|| clause.map(Into::into)) {
             callbacks::captures(patch, owner)?;
         }
         if patch.target.key == "$entry" { continue; }

@@ -180,3 +180,50 @@ fn advice_cannot_keep_an_older_call_window_contract() {
         .remove(0);
     rejected(modules, "调用");
 }
+
+#[test]
+fn captured_local_uses_its_own_contract_even_when_shadowing_a_parameter() {
+    let service = "module service : sim
+        fn sync()->i32 {13}
+        fn run(cb:fn()->i32)->i32 {let old=cb(); let cb=fn(){7};old+#trigger sync()}
+        fn entry()->i32 {let x=42;run(fn(){x})}";
+    let rule = RULE
+        .replace("on service.run", "on service.run at #trigger")
+        .replace("BODY", "start later(host.cb)");
+    let files = [source(service, false), source(&rule, true)];
+    let release = Release::compile(&files).unwrap();
+    let mut app = release.instantiate().unwrap();
+    assert_eq!(app.invoke("service::entry", &[]).unwrap(), 55);
+    app.drain_once().unwrap();
+    assert_eq!(app.invoke("rule::read", &[]).unwrap(), 7);
+    let mut modules = emit_artifacts(&files).unwrap();
+    let shorter = service.replace("let cb=", "let cb:fn()->i32=");
+    modules[0] = emit_artifacts(&[source(&shorter, false)])
+        .unwrap()
+        .remove(0);
+    rejected(modules, "捕获");
+}
+
+#[test]
+fn changing_a_nested_callback_lifetime_rechecks_both_sides_of_a_call() {
+    for (service, rule, reason) in [
+        ("module service : sim
+          fn anchor() {}
+          fn run(cb:fn()->i32, f:fn(fn()->i32)->i32) { #here anchor() }",
+         "module observer : sim
+          var value:i32=0
+          patch log on service.run at #here {before{value=host.f(host.cb)}}", "捕获"),
+        ("module service : sim
+          fn anchor(pass:fn(fn()->i32)->i32) {}
+          fn run(cb:fn()->i32, f:fn(fn()->i32)->i32) { #here anchor(f) }",
+         "module observer : sim
+          var value:i32=0
+          patch log on service.run at #here {around(handler){value=handler(host.cb);next(handler)}}", "调用"),
+    ] {
+        let mut modules = emit_artifacts(&[source(service,false),source(rule,true)]).unwrap();
+        Revision::from_modules(modules.clone(),1).unwrap();
+        let changed = service.replace(":fn(fn",":fn(escaping fn");
+        modules[0]=emit_artifacts(&[source(&changed,false)]).unwrap().remove(0);
+        rejected(modules,reason);
+    }
+}
