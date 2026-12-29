@@ -8,6 +8,15 @@ use std::{path::Path, rc::Rc};
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     execution_id: String,
+    // 旧的无工程检查点只有执行身份，该身份已经包含程序版本与预算配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(
+        default,
+        rename = "projectRevision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    project_revision: Option<String>,
     generation: u64,
     #[serde(default)]
     revision: u64,
@@ -54,8 +63,12 @@ impl Instance {
             return Err(Error::Blocked(blockers));
         }
         let world = session.export_save().map_err(Error::Failed)?;
+        let release = self.current_release();
+        let project = release.project_revision();
         Ok(Checkpoint {
             execution_id: self.executable().report().execution_id.clone(),
+            version: project.map(|_| release.version().to_owned()),
+            project_revision: project.map(str::to_owned),
             generation: self.generation,
             revision: self.revision,
             last_io: self.io.as_ref().map_or(0, |io| io.last_id()),
@@ -67,7 +80,14 @@ impl Instance {
 
     /// 重新启动同一执行配置。旧进程的句柄、回调和采用计划不属于此实例。
     pub fn restore(executable: Rc<Executable>, saved: Checkpoint) -> Result<Self, Error> {
-        if executable.report().execution_id != saved.execution_id {
+        let release = executable.release();
+        if executable.report().execution_id != saved.execution_id
+            || saved.project_revision.as_deref() != release.project_revision()
+            || match saved.version.as_deref() {
+                Some(version) => version != release.version(),
+                None => release.project_revision().is_some(),
+            }
+        {
             return Err(Error::Stale);
         }
         if saved.world.dropped_tasks != 0 || !saved.world.timers.is_empty() {

@@ -38,6 +38,7 @@ pub struct Trial {
     instance: Instance<'static>,
     owner: Arc<()>,
     base_generation: u64,
+    base: Option<(String, Option<String>)>,
     migration: Migration,
     replay: Option<(u64, Replay)>,
     unhandled: Arc<Mutex<Option<String>>>,
@@ -178,6 +179,7 @@ impl Instance<'_> {
             instance,
             owner: self.owner.clone(),
             base_generation: self.generation,
+            base: plan.base.clone(),
             migration: plan.migration.clone(),
             replay: None,
             unhandled,
@@ -195,7 +197,10 @@ impl Instance<'_> {
         if !Arc::ptr_eq(&self.owner, &trial.owner) {
             return Err(Error::Invalid);
         }
-        if self.generation != trial.base_generation || trial.generation() != 0 {
+        if self.generation != trial.base_generation
+            || self.revision.publication() != trial.base
+            || trial.generation() != 0
+        {
             return Err(Error::Stale);
         }
         trial.check(Ok(()))?;

@@ -26,8 +26,12 @@ impl Revision {
     }
 
     pub fn report(&self) -> Value {
-        json!({"profile":"Reference", "execution_id":self.loaded().program.config.session,
-            "version":self.release.as_deref().map(Release::version)})
+        let mut report = json!({"profile":"Reference", "execution_id":self.loaded().program.config.session,
+            "version":self.release.as_deref().map(Release::version)});
+        if let Some(release) = self.release() {
+            release.stamp(&mut report);
+        }
+        report
     }
 }
 

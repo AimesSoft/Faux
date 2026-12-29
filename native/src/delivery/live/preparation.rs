@@ -9,6 +9,7 @@ pub struct Preparation {
     owner: Arc<()>,
     generation: u64,
     base: String,
+    base_project: Option<String>,
     baseline: Rc<Baseline>,
     migration: Migration,
     worker: thread::JoinHandle<Result<(Release, Selected<PreparedCode>, Vec<String>), String>>,
@@ -34,6 +35,7 @@ impl Preparation {
             owner: self.owner,
             generation: self.generation,
             base: self.base,
+            base_project: self.base_project,
             migration: self.migration,
             candidate: Rc::new(candidate),
             observed: None,
@@ -43,6 +45,16 @@ impl Preparation {
 }
 
 impl Instance {
+    pub fn prepare_project_async(
+        &self,
+        base: &Release,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<Preparation, Error> {
+        self.current_release().check_project_target(base, next)?;
+        self.prepare_async(next.clone(), migration)
+    }
+
     /// 固定提交者和基础版本，后台检查事件窗口。只有既有闭包存储又在移动类型时
     /// 丢弃字段才携带存储快照。计划不保留快照，采用时按最新值重查阻塞者。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
@@ -80,6 +92,7 @@ impl Instance {
             generation: self.generation,
             // 后台持有用于检查的定义。原线程只保留联接所需的基础库和版本号。
             base: current.release().version().into(),
+            base_project: current.release().project_revision().map(str::to_owned),
             baseline: current.base.clone(),
             migration,
             worker,

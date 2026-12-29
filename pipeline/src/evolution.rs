@@ -268,6 +268,16 @@ impl Revision {
                 == other.release.as_deref().map(Release::version)
     }
 
+    // 工作选定的是一次发布，程序相同也可能有多个不同的源码快照。
+    fn publication(&self) -> Option<(String, Option<String>)> {
+        self.release().map(|r| {
+            (
+                r.version().to_owned(),
+                r.project_revision().map(str::to_owned),
+            )
+        })
+    }
+
     pub fn modules(&self) -> &[Artifact] {
         &self.definition.modules
     }
@@ -277,6 +287,7 @@ impl Revision {
 pub struct Plan<'p> {
     owner: Arc<()>,
     generation: u64,
+    base: Option<(String, Option<String>)>,
     next: Cow<'p, Revision>,
     blockers: Vec<String>,
     migration: Migration,
@@ -301,6 +312,7 @@ impl Plan<'_> {
         Plan {
             owner: self.owner,
             generation: self.generation,
+            base: self.base,
             next: Cow::Owned(self.next.into_owned()),
             migration: self.migration,
             blockers: self.blockers,
@@ -539,6 +551,11 @@ impl<'p> Instance<'p> {
         if next.parent_len != self.revision.modules().len() || !next.extends(&self.revision) {
             return Err(Error::Conflict("目标必须从当前版本直接派生".into()));
         }
+        if let (Some(base), Some(target)) = (self.current_release(), next.release())
+            && base.project_revision().is_some()
+        {
+            target.check_project_base(base).map_err(Error::Conflict)?;
+        }
         Ok(self.plan(next, migration))
     }
 
@@ -568,6 +585,7 @@ impl<'p> Instance<'p> {
         Plan {
             owner: self.owner.clone(),
             generation: self.generation,
+            base: self.revision.publication(),
             next: Cow::Borrowed(next),
             blockers,
             migration,
@@ -580,6 +598,7 @@ impl<'p> Instance<'p> {
             return Err(Error::Invalid);
         }
         if self.generation != plan.generation
+            || self.revision.publication() != plan.base
             || plan
                 .preview
                 .as_ref()

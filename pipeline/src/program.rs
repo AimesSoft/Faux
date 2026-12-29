@@ -45,8 +45,12 @@ pub fn root_index(instance: &impl LiveProgram, entities: BTreeMap<u64, Names<Str
         .iter()
         .map(|(name, (ty, _))| (name, ty))
         .collect();
-    json!({"version":instance.program().map(Release::version),"generation":instance.generation(),
-           "resources":resources,"entities":entities})
+    let mut result = json!({"version":instance.program().map(Release::version),"generation":instance.generation(),
+           "resources":resources,"entities":entities});
+    if let Some(release) = instance.program() {
+        release.stamp(&mut result);
+    }
+    result
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -319,7 +323,8 @@ fn request(instance: &mut impl LiveProgram, request: Request) -> Result<(), Erro
     let current = instance
         .program()
         .ok_or_else(|| Error::Unavailable("没有完整发布物".into()))?;
-    if change.base() != current.version() {
+    if change.base() != current.version() || change.project_revision() != current.project_revision()
+    {
         return Err(Error::Stale);
     }
     let next = current.derive(&change).map_err(Error::Conflict)?;
@@ -458,6 +463,9 @@ fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>) {
         value["id"] = json!(id);
         value["generation"] = json!(instance.generation());
         value["version"] = json!(instance.program().map(Release::version));
+        if let Some(release) = instance.program() {
+            release.stamp(&mut value);
+        }
         instance.inbox().mail().results.insert(id, value);
     }
 }

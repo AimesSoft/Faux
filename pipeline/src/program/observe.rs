@@ -89,13 +89,17 @@ impl Monitor {
             field: field.into(),
             limit,
         });
-        Ok(json!({"status":"Pending","version":program.version(),"field":field,"limit":limit}))
+        let mut reply =
+            json!({"status":"Pending","version":program.version(),"field":field,"limit":limit});
+        program.stamp(&mut reply);
+        Ok(reply)
     }
 
     pub(super) fn annotate(&self, field: &str, mut report: Value) -> Value {
         if let Some(window) = &self.window
             && window.watch.field == field
             && report["version"] == window.report["version"]
+            && report["projectRevision"] == window.report["projectRevision"]
         {
             let mut observed = window.report.clone();
             observed["segments"] = json!(window.samples);
@@ -120,10 +124,13 @@ impl Monitor {
         self.window = (watch.limit > 0).then(|| {
             let previous = capture(instance, &watch.field);
             let (execution_id, profile) = instance.execution();
-            let report = json!({"source":"live","scope":"committedChanges","field":watch.field,
+            let mut report = json!({"source":"live","scope":"committedChanges","field":watch.field,
                 "version":instance.program().map(Release::version),"generation":instance.generation(),
                 "executionId":execution_id,"profile":profile,
                 "startRevision":instance.state_revision(),"limit":watch.limit});
+            if let Some(release) = instance.program() {
+                release.stamp(&mut report);
+            }
             Window {
                 watch,
                 start: instance.state_revision(),

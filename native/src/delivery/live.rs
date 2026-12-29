@@ -55,6 +55,7 @@ pub struct Plan {
     owner: Arc<()>,
     generation: u64,
     base: String,
+    base_project: Option<String>,
     observed: Option<u64>,
     candidate: Rc<Executable>,
     migration: Migration,
@@ -333,6 +334,17 @@ impl Instance {
         (blockers, state)
     }
 
+    /// 按提交者读取时的 (程序版本, 工程修订) 复核整批工程编辑。
+    pub fn prepare_project(
+        &self,
+        base: &Release,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<Plan, Error> {
+        self.current_release().check_project_target(base, next)?;
+        self.prepare(next.clone(), migration)
+    }
+
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
         let migration = migration.bind_origins(self.current_release(), &next)?;
         let candidate = self
@@ -355,6 +367,7 @@ impl Instance {
             owner: self.owner.clone(),
             generation: self.generation,
             base: self.current_release().version().to_owned(),
+            base_project: self.current_release().project_revision().map(str::to_owned),
             observed: None,
             candidate: Rc::new(candidate),
             migration,
@@ -370,6 +383,7 @@ impl Instance {
         }
         if self.generation != plan.generation
             || plan.base != self.current_release().version()
+            || plan.base_project.as_deref() != self.current_release().project_revision()
             || plan.observed.is_some_and(|r| r != self.revision)
         {
             return Err(Error::Stale);

@@ -15,6 +15,7 @@ impl Instance {
         let saves = std::mem::take(saves);
         let batch = SaveBatch {
             version: Some(self.bound.executable.release().version()),
+            project_revision: self.bound.executable.release().project_revision(),
             generation: self.generation,
             commit: self.revision,
             format: "fauxsave-v1",

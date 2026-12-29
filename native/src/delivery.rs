@@ -68,6 +68,8 @@ impl Default for Profile {
 #[derive(Serialize)]
 pub struct Report {
     pub version: String,
+    #[serde(rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
     /// 当前定义与执行配置的共同身份，两种策略相同。
     pub execution_id: String,
     pub profile: Profile,
@@ -166,6 +168,7 @@ struct Baseline {
     catalog: StaticBundle,
     library: Rc<Library>,
     source: Option<SourceImage>,
+    // 镜像核验和失效分析需要原始定义。工程快照只由当前发布版本持有。
     release: Release,
     limits: ExecutionLimits,
     depth: u64,
@@ -226,7 +229,7 @@ impl Executable {
             catalog,
             library: artifact.library,
             source: Some(SourceImage::open(&artifact.path)?),
-            release: release.clone(),
+            release: release.without_project(),
             limits,
             depth,
         });
@@ -272,7 +275,7 @@ impl Executable {
             catalog,
             library: Rc::new(library),
             source: None,
-            release: release.clone(),
+            release: release.without_project(),
             limits,
             depth,
         });
@@ -488,6 +491,7 @@ impl Selection {
             .collect();
         let mut report = Report {
             version: release.version().into(),
+            project_revision: release.project_revision().map(str::to_owned),
             baseline: self.original.version().into(),
             revisions: Names::new(),
             revision_paths: Names::new(),

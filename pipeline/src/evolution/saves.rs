@@ -6,6 +6,8 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct SaveRequest {
     pub version: Option<String>,
+    #[serde(rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
     pub generation: u64,
     pub commit: u64,
     pub index: usize,
@@ -18,6 +20,7 @@ pub struct SaveRequest {
 
 pub struct SaveBatch<'a> {
     pub version: Option<&'a str>,
+    pub project_revision: Option<&'a str>,
     pub generation: u64,
     pub commit: u64,
     pub format: &'static str,
@@ -46,6 +49,7 @@ impl SaveBatch<'_> {
         };
         SaveRequest {
             version: self.version.map(str::to_owned),
+            project_revision: self.project_revision.map(str::to_owned),
             generation: self.generation,
             commit: self.commit,
             index,
@@ -68,6 +72,7 @@ impl Instance<'_> {
         let transient = &self.revision.loaded.program.config.transient;
         let batch = SaveBatch {
             version: self.revision.release().map(|r| r.version()),
+            project_revision: self.revision.release().and_then(|r| r.project_revision()),
             generation: self.generation,
             commit: self.state_revision,
             format: "reference-values",

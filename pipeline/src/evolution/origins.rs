@@ -199,7 +199,36 @@ impl Revision {
     }
 }
 
+impl Release {
+    /// 工程批次必须来自当前发布记录。即使执行语义相同，也不能重用另一份文件的偏移。
+    pub fn check_project_target(&self, base: &Release, next: &Release) -> Result<(), Error> {
+        let source = self
+            .project_revision()
+            .ok_or_else(|| Error::Conflict("实例没有源码工程".into()))?;
+        if base.version() != self.version() || base.project_revision() != Some(source) {
+            return Err(Error::Stale);
+        }
+        next.check_project_base(base).map_err(Error::Conflict)
+    }
+}
+
 impl Instance<'_> {
+    /// 由已核验的工程快照准备采用。正常的迁移与排空检查在预演和采用时仍会执行。
+    pub fn prepare_project(
+        &self,
+        base: &Release,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<Plan<'static>, Error> {
+        let current = self
+            .current_release()
+            .ok_or_else(|| Error::Conflict("实例没有完整发布物".into()))?;
+        current.check_project_target(base, next)?;
+        let revision = Revision::from_release(next)?;
+        let migration = migration.bind_origins(current, next)?;
+        Ok(self.plan(&revision, migration).into_owned())
+    }
+
     /// 用已固定的发布物和变更重新派生完整候选。允许同批撤销和引入多个模块。
     pub fn prepare_change<'r>(
         &self,
@@ -208,9 +237,10 @@ impl Instance<'_> {
         next: &'r Revision,
         migration: Migration,
     ) -> Result<Plan<'r>, Error> {
-        if self
-            .current_release()
-            .is_some_and(|r| r.version() != base.version())
+        if self.current_release().and_then(Release::project_revision) != base.project_revision()
+            || self
+                .current_release()
+                .is_some_and(|r| r.version() != base.version())
             || self.revision.definition.hosts != base.hosts()
             || self.revision.modules() != base.modules()
         {
@@ -218,9 +248,9 @@ impl Instance<'_> {
         }
         let target = base.derive(change).map_err(Error::Conflict)?;
         if (self.current_release().is_some() && next.release.is_none())
+            || next.release().and_then(Release::project_revision) != target.project_revision()
             || next
-                .release
-                .as_ref()
+                .release()
                 .is_some_and(|r| r.version() != target.version())
             || target.modules() != next.modules()
             || target.hosts() != next.definition.hosts
