@@ -9,6 +9,8 @@
 - **悬停文档（Hover）**：展示 `fx` 代码签名块、所属模块/域、`was` 旧名与 `///` 文档注释，并为 Faux 内建类型（`i32`/`fix`/`Entity`/`Array`/`Map` 等）与常用函数（`spawn`/`destroy`/`emit`/`query1`～`query4`/`pairs`/`inputs`/`events`/`schedule`）提供中文说明。
 - **上下文感知补全（Completion）**：`.` 后补全结构体字段、类型方法、枚举变体与模块导出；`#` 后补全锚点；`at ` / `>` 后补全结构选择器步骤；普通位置补全关键字、内建类型/值及同模块与已导入符号。
 
+已有发布物可通过 [faux-pipeline 的 LSP 服务](../../pipeline/README.md#编辑器查询与预检) 查询版本、定义、内联帧和字段写入者，或预检变更。此扩展只负责源文件，不自动启动发布物服务。
+
 ## 安装与打包
 
 在 VS Code 的「扩展」视图中选择「从 VSIX 安装」，指向本目录生成的 `faux-language-0.2.0.vsix`，打开 `.fx` 文件即可生效。
@@ -32,8 +34,8 @@ python3 package.py
 
 ```json
 {
-  "base": ["game/model.fx", "game/weather.fx"],
-  "mods": ["mods/stormage.fx"]
+  "base": ["examples/evolving/service.fx"],
+  "mods": ["examples/evolving/rule.fx", "examples/evolving/correction.fx"]
 }
 ```
 

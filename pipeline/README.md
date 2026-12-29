@@ -100,3 +100,37 @@ JSON
 ```
 
 `writers.possible` 来自赋值与投影的静态分析，`writers.unknown` 保留别名、可写参数、外部和间接调用等未知范围。`writers.observed` 无记录时为 `null`。示例记录中只有 `panel::edit` 写入输入框。观察仅限指定版本、给定参数和独立参考实例从初值开始的一次根工作，覆盖持久位置赋值与部分容器操作。故障时不导出观察，挂起时不继续推进。跨版本记录会被拒绝。
+
+## 编辑器查询与预检
+
+在 LSP 客户端配置 `faux-pipeline release lsp 发布物路径`，例如 `"$tool" release lsp "$out/pab"`。该进程通过标准输入输出接收 LSP 消息。每条消息使用以字节计数的 `Content-Length` 和 UTF-8 JSON。初始化响应的 `executeCommandProvider` 列出可用命令。
+
+通过 `workspace/executeCommand` 先发 `{"command":"faux.program","arguments":[]}` 取得版本和目录。其余命令的 `arguments` 是只含一个对象的数组。对象带上刚取得的 `version`，以及下表中的字段。
+
+| 命令 | 参数 | 返回 |
+| --- | --- | --- |
+| `faux.inspect` | `name`，查字段时可附 `observation` | 同 `release inspect`，观察来自同版本的 `release observe` |
+| `faux.frames` | `region` | 同 `release frames`，含内联调用位置和生效子句 |
+| `faux.preview` | `edits`，可选 `name` | 检查派生与参考装载，返回 `change`、`impact` 和候选的 `inspect` 结果 `candidate` |
+
+下面是一条请求的 JSON 正文。发送前把 `version` 换成目录给出的实际值。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "workspace/executeCommand",
+  "params": {
+    "command": "faux.preview",
+    "arguments": [{
+      "version": "版本",
+      "name": "policy::increase",
+      "edits": [{"patch":"policy::increase","target":"rule::weight","op":"add","value":1}]
+    }]
+  }
+}
+```
+
+服务只读，每个命令重新装入该路径的发布物。若文件已换成另一版，旧查询返回 `-32801`，`error.data.version` 给出当前版本。候选不合法返回 `-32803`。把成功响应的 `result.change` 作为文件交给 `release derive` 可发布候选。预检没有访问运行实例，活动工作、状态迁移和后端可用性由实例采用流程检查。
+
+可用 `cargo test --locked --offline --manifest-path pipeline/Cargo.toml --test release_lsp` 重跑真实子进程交互。

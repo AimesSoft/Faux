@@ -105,7 +105,7 @@ const BUILTIN_VALUES = new Map([
     `query${n}`,
     {
       sig: `extern fn query${n}<${['A', 'B', 'C', 'D'].slice(0, n).map(t => `${t}: Component`).join(', ')}>()`,
-      doc: `标准库 \`std.game\`：按 ${n} 列组件查询实体。\`C\` 只读，\`&C\` 可写，\`C?\` 可选，\`not C\` 排除，例如 \`for (id, reef, store) in query2::<Reef, &Store>()\`。`,
+      doc: `标准库 \`std.game\`：按 ${n} 列组件查询实体。\`C\` 只读，\`&C\` 可写，\`C?\` 可选，\`not C\` 排除，例如 \`for (id, channel, store) in query2::<Channel, &Store>()\`。`,
     },
   ]),
   ['pairs', { sig: 'extern fn pairs(query)', doc: '标准库 `std.game`：遍历一个查询里互异的实体对，例如 `pairs(query1::<Position>())`。' }],
@@ -1834,7 +1834,7 @@ class WorkspaceIndex {
     const enclosing = doc.decls.find(d => line >= d.range.start.line && line <= d.range.end.line);
     if (!enclosing) return env;
 
-    // 1. Parse parameters from signature (e.g. `fn plant(kind: Id<Reefs>, cell: Cell)`)
+    // 1. Parse parameters from signature (e.g. `fn attach(key: i32, encoding: Id<Encodings>)`)
     const sigMatch = /\(([^)]*)\)/.exec(enclosing.signature || '');
     if (sigMatch) {
       for (const rawParam of sigMatch[1].split(',')) {
@@ -1872,7 +1872,7 @@ class WorkspaceIndex {
           const t = stripTypeName(reg.symbol.entryType);
           if (t) env.set(m[1], t);
         } else {
-          // `let reef = id[Reef]?` or `alias store = id[Store]?`
+          // `let channel = id[Channel]?` or `alias store = id[Store]?`
           const comp = this._findDeclByName(doc, text.slice(m.index).match(/\[\s*([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s*\]/u)?.[1] || '');
           if (comp.length) env.set(m[1], comp[0].symbol.name);
         }
@@ -2059,7 +2059,7 @@ class WorkspaceIndex {
     const direct = this._findDeclByName(doc, full);
     if (direct.length) return direct;
 
-    // 2. Module-qualified: split into modulePrefix + symbolName (e.g. `tidegarden.commands.plant` or `std.shell.SaveSlot` or `wgpu.gfx.Color.rgb`)
+    // 2. Module-qualified: split into modulePrefix + symbolName (e.g. `stream.commands.attach` or `std.shell.SaveSlot` or `wgpu.gfx.Color.rgb`)
     for (let split = parts.length - 1; split >= 1; split--) {
       const modPrefix = parts.slice(0, split).join('.');
       const symRest = parts.slice(split).join('.');
@@ -2167,7 +2167,7 @@ class WorkspaceIndex {
       if (targetHits.length) return targetHits;
     }
 
-    // If chain has multiple parts (e.g. `a.b.Sym`, `Type.method`, `Enum.Variant`, `var.field`, `economy.nutrients`)
+    // If chain has multiple parts (e.g. `a.b.Sym`, `Type.method`, `Enum.Variant`, `var.field`, `metrics.credit`)
     if (prefixChain.length >= 2) {
       const qualified = this._resolveQualifiedPath(doc, prefixChain);
       if (qualified.length) return qualified;
@@ -2358,7 +2358,7 @@ class WorkspaceIndex {
 
       const matchesPrefix = name => !prefix || name.startsWith(prefix);
 
-      // 3a. Module prefix or imported module alias (e.g. `shell.` or `tidegarden.data.`)
+      // 3a. Module prefix or imported module alias (e.g. `shell.` or `stream.data.`)
       let targetModName = null;
       if (this._docsInModule(qualifierStr).length > 0) {
         targetModName = qualifierStr;
@@ -2403,7 +2403,7 @@ class WorkspaceIndex {
         }
       }
 
-      // 3b. Type name directly (e.g. `Command.`, `Color.`, `Array.`, `Reef.`)
+      // 3b. Type name directly (e.g. `Command.`, `Color.`, `Array.`, `Channel.`)
       const lastQual = qualifierParts[qualifierParts.length - 1];
       for (const mem of this._findMembersOfType(doc, lastQual)) {
         const label = mem.symbol.shortName || mem.symbol.name;
@@ -2418,7 +2418,7 @@ class WorkspaceIndex {
         }
       }
 
-      // 3c. Local variable or module state receiver (e.g. `reef.`, `economy.`)
+      // 3c. Local variable or module state receiver (e.g. `channel.`, `metrics.`)
       const localTypes = this._collectLocalTypes(doc, line);
       const curType = this._typeOfChain(doc, localTypes, qualifierParts);
       if (curType) {
