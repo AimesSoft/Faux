@@ -11,10 +11,19 @@ project() {
     shift
     faux_release project "$op" "$tmp/store" "$@"
 }
-project build examples/evolving service.fx --mods rule.fx correction.fx > /dev/null
+mkdir "$tmp/input"
+for file in service rule correction; do
+    cp "examples/evolving/$file.fx" "$tmp/input/"
+done
+# 故障前写入同一持久根，下一次接收消息时也会检查这一段已经回滚。
+printf '\nfn broken(n:i32)->i32 { connection.total += 100; 14/n }\n' >> "$tmp/input/service.fx"
+project build "$tmp/input" service.fx --mods rule.fx correction.fx > /dev/null
 project export "$tmp/base" > "$tmp/base.id"
 project checkout "$tmp/draft" > /dev/null
-printf '\r\n// 只增加注释\r\n' >> "$tmp/draft/rule.fx"
+{
+    printf '// 只增加注释\r\n'
+    cat "$tmp/input/service.fx"
+} > "$tmp/draft/service.fx"
 project publish "$tmp/draft" > /dev/null
 project export "$tmp/notes" > "$tmp/notes.id"
 project export "$tmp/detached" --structured > /dev/null
@@ -39,6 +48,14 @@ printf '{"version":"%s"}\n' "$(field version notes)" > "$tmp/bare.id"
 prepare 0 bare notes > "$tmp/attach"
 prepare 1 base edited > "$tmp/stale"
 prepare 1 notes edited > "$tmp/change"
+# 故障所在行只有 ASCII。用原文字节单独计算行、列和起始字节。
+location() {
+    LC_ALL=C awk 'index($0, "14/n") {col = index($0, "14/n"); print NR ":" col ":" bytes + col - 1; exit}
+                  {bytes += length($0) + 1}' "$tmp/$1/service.fx"
+}
+original=$(location input)
+annotated=$(location draft)
+test "$original" != "$annotated"
 test -n "$(field version base)"
 test "$(field version base)" = "$(field version notes)"
 test "$(field version base)" != "$(field version edited)"
@@ -51,6 +68,7 @@ test "$(field projectRevision base)" != "$(field projectRevision notes)"
     runtime/host/tests/project.c "$tmp/symbols.c" "$tmp/program.o" "$tmp/hosted.o" \
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/app"
 mkdir "$tmp/away"
-mv "$tmp/store" "$tmp/draft" "$tmp/later" "$tmp/away/"
+mv "$tmp/input" "$tmp/store" "$tmp/draft" "$tmp/later" "$tmp/away/"
 PATH=/missing "$tmp/app" "$tmp/base" "$tmp/catalog.json" "$tmp/detached" "$tmp/comment" "$tmp/stale" "$tmp/change" \
-    "$(field projectRevision base)" "$(field projectRevision notes)" "$(field projectRevision edited)" "$tmp/attach"
+    "$(field projectRevision base)" "$(field projectRevision notes)" "$(field projectRevision edited)" "$tmp/attach" \
+    "$(field version base)" "$(field version edited)" "$original" "$annotated"

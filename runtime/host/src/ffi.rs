@@ -112,14 +112,16 @@ fn status(err: &Error) -> u32 {
 
 // 输入不合法和实例不匹配都使用 v1 的 FAUX_INVALID。只在这里区分原因，
 // 避免把 JSON、指针或配置错误误报成另一个实例的计划。
-enum Failure {
+#[derive(Debug)]
+pub(super) enum Failure {
     Input(&'static str, String),
-    Runtime(Error),
+    Runtime(Error, Value),
 }
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::Runtime(error)
+        let diagnostic = error.diagnostic();
+        Self::Runtime(error, diagnostic)
     }
 }
 
@@ -136,7 +138,7 @@ unsafe fn respond(out: *mut Buffer, f: impl FnOnce() -> Result<Value, Failure>) 
     }
     let (code, result) = match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => (0, v),
-        Ok(Err(Failure::Runtime(e))) => (status(&e), e.diagnostic()),
+        Ok(Err(Failure::Runtime(e, diagnostic))) => (status(&e), diagnostic),
         Ok(Err(Failure::Input(input, error))) => (
             status(&Error::Invalid),
             json!({"status":"Invalid","input":input,"error":error}),
@@ -459,11 +461,13 @@ unsafe extern "C" fn dispatch<const TYPED: bool>(
                     callback(handler, context, request)
                 })
                 .map_err(|error| match (error, operation) {
-                    (Error::Invalid, Some((id, source, action))) => Failure::Input(
-                        "operation",
-                        format!("操作 {id} 来自 {source}，请用 {action} 交付结果"),
-                    ),
-                    (error, _) => Failure::Runtime(error),
+                    (Failure::Runtime(Error::Invalid, _), Some((id, source, action))) => {
+                        Failure::Input(
+                            "operation",
+                            format!("操作 {id} 来自 {source}，请用 {action} 交付结果"),
+                        )
+                    }
+                    (error, _) => error,
                 })
         })
     }

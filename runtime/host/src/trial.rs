@@ -88,22 +88,24 @@ impl Branch {
         .map_err(Error::Failed)
     }
 
-    pub fn status(&self) -> Value {
-        let migration = Migration::default();
-        let (program, generation, blockers, stored) = match &self.engine {
+    pub fn publication(&self) -> (&Release, u64) {
+        match &self.engine {
             Engine::Reference(t) => (
                 t.current_release().expect("宿主试验持有发布物"),
                 t.generation(),
-                t.blockers(),
-                t.stored_blockers(&migration),
             ),
             #[cfg(feature = "native")]
-            Engine::Native(t) => (
-                t.current_release(),
-                t.generation(),
-                t.blockers(),
-                t.stored_blockers(&migration),
-            ),
+            Engine::Native(t) => (t.current_release(), t.generation()),
+        }
+    }
+
+    pub fn status(&self) -> Value {
+        let migration = Migration::default();
+        let (program, generation) = self.publication();
+        let (blockers, stored) = match &self.engine {
+            Engine::Reference(t) => (t.blockers(), t.stored_blockers(&migration)),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => (t.blockers(), t.stored_blockers(&migration)),
         };
         let mut info = json!({"version":program.version(),"generation":generation,"blockers":blockers,
                 "stored_blockers":stored, "base_generation":self.base_generation,
@@ -168,11 +170,7 @@ impl Branch {
     }
 
     pub fn check_generation(&self, live: u64) -> Result<(), Error> {
-        let generation = match &self.engine {
-            Engine::Reference(t) => t.generation(),
-            #[cfg(feature = "native")]
-            Engine::Native(t) => t.generation(),
-        };
+        let (_, generation) = self.publication();
         if live != self.base_generation || generation != 0 {
             return Err(Error::Stale);
         }

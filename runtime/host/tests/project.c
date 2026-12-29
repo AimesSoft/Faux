@@ -2,26 +2,82 @@
 
 static const char *receive = "{\"invoke\":{\"entry\":\"service::receive\",\"args\":[\"two\"]}}";
 
+typedef struct {
+    const char *version;
+    const char *source;
+    const char *location;
+} Publication;
+
+/* Match fields of this object only, skipping nested records and escaped strings. */
+static const char *field(const char *json, const char *key) {
+    assert(json && *json == '{');
+    int depth = 0;
+    for (const char *p = json; *p; ++p) {
+        if (*p == '{' || *p == '[') { ++depth; }
+        if ((*p == '}' || *p == ']') && --depth == 0) { break; }
+        if (*p != '"') { continue; }
+        if (depth == 1 && !strncmp(p, key, strlen(key))) { return p + strlen(key); }
+        for (++p; *p != '"'; ++p) {
+            assert(*p);
+            if (*p == '\\') { ++p; assert(*p); }
+        }
+    }
+    return NULL;
+}
+
+static void check_string(const char *value, const char *expected) {
+    if (!expected) { assert(!value); return; }
+    size_t len = strlen(expected);
+    assert(len && value && *value == '"' && !strncmp(value + 1, expected, len));
+    assert(value[1 + len] == '"');
+}
+
+static void identity(const char *json, Publication expected) {
+    check_string(field(json, "\"version\":"), expected.version);
+    check_string(field(json, "\"projectRevision\":"), expected.source);
+}
+
+static void check_number(const char *value, unsigned long expected) {
+    char *end;
+    assert(value && strtoul(value, &end, 10) == expected);
+    assert(end != value && (*end == ',' || *end == '}'));
+}
+
+static void fault(const char *trial, Publication expected, unsigned generation) {
+    char request[160];
+    int size = snprintf(request, sizeof(request),
+        trial ? "{\"trial_work\":{\"id\":%s,\"entry\":\"service::broken\",\"args\":[0]}}"
+              : "{\"invoke\":{\"entry\":\"service::broken\",\"args\":[0]}}", trial);
+    assert(size > 0 && (size_t)size < sizeof(request));
+    char *error = response(request, FAUX_FAULT);
+    check_string(field(error, "\"status\":"), "Fault");
+    identity(error, expected);
+    check_number(field(error, "\"generation\":"), generation);
+    const char *detail = field(error, "\"fault\":");
+    check_string(field(detail, "\"kind\":"), "DivideZero");
+    identity(detail, expected);
+    const char *location = field(detail, "\"projectSource\":");
+    if (expected.source) {
+        unsigned long line, column, start;
+        assert(sscanf(expected.location, "%lu:%lu:%lu", &line, &column, &start) == 3);
+        check_number(field(detail, "\"line\":"), line);
+        check_number(field(detail, "\"column\":"), column);
+        check_string(field(location, "\"path\":"), "service.fx");
+        const char *range = field(location, "\"range\":");
+        check_number(field(range, "\"start\":"), start);
+        check_number(field(range, "\"end\":"), start + strlen("14/n"));
+    } else {
+        assert(!location);
+    }
+    free(error);
+}
+
 static void revision(const char *id) {
     char key[128];
     int size = snprintf(key, sizeof(key), "\"projectRevision\":\"%s\"", id);
     assert(*id && size > 0 && (size_t)size < sizeof(key));
     contains("\"status\"", key, 1);
     contains("\"project\"", key, 1);
-}
-
-static void adopt(FauxBuffer query, const char *base, const char *next) {
-    FauxBuffer plan = command(view(query));
-    assert(plan.len && plan.len <= 20);
-    if (base) { revision(base); }
-    else { expect("\"project\"", FAUX_UNAVAILABLE, NULL, NULL); }
-    char request[128];
-    int size = snprintf(request, sizeof(request), "{\"adopt_plan\":{\"id\":%.*s}}",
-                        (int)plan.len, (const char *)plan.data);
-    api->release(plan);
-    assert(size > 0 && (size_t)size < sizeof(request));
-    expect(request, FAUX_OK, NULL, NULL);
-    revision(next);
 }
 
 static void reject(FauxBuffer query) {
@@ -38,31 +94,56 @@ static char *query_id(const char *op, const char *id) {
 }
 
 /* The receiving host has no parser. Reuse its checked plan for an isolated trial. */
-static void try_project(FauxBuffer query, const char *base, const char *next) {
+static char *start_trial(FauxBuffer query, char token[21]) {
     FauxBuffer plan = command(view(query));
     assert(plan.len && plan.len <= 20);
-    char token[21] = {0};
     memcpy(token, plan.data, plan.len);
+    token[plan.len] = 0;
     api->release(plan);
-    char *trial = query_id("trial_plan", token);
+    return query_id("trial_plan", token);
+}
+
+static void adopt(FauxBuffer query, Publication base, Publication next) {
+    char token[21];
+    char *trial = start_trial(query, token);
+    if (base.source) { revision(base.source); }
+    else { expect("\"project\"", FAUX_UNAVAILABLE, NULL, NULL); }
+    /* Same P and g. Only S distinguishes the trial from live work. */
+    fault(trial, next, 0);
+    fault(NULL, base, 0);
+    free(query_id("release", trial));
+    free(trial);
+    free(query_id("adopt_plan", token));
+    revision(next.source);
+    fault(NULL, next, 1);
+}
+
+static void try_project(FauxBuffer query, Publication base, Publication next) {
+    char token[21];
+    char *trial = start_trial(query, token);
+    /* Both programs reuse the same machine code for the failing entry. */
+    fault(NULL, base, 1);
+    fault(trial, next, 0);
     char work[160];
     int size = snprintf(work, sizeof(work),
         "{\"trial_work\":{\"id\":%s,\"entry\":\"service::receive\",\"args\":[\"two\"]}}", trial);
     assert(size > 0 && (size_t)size < sizeof(work));
     contains(work, "\"value\":17", 1);
     contains(work, "\"value\":24", 1);
-    revision(base);
+    revision(base.source);
     free(query_id("promote", trial));
     free(trial);
-    revision(next);
+    revision(next.source);
+    fault(NULL, next, 2);
 }
 
 int main(int argc, char **argv) {
     api = faux_host_api(1);
-    assert(argc == 11 && api && api->open_linked && !api->open_package);
+    assert(argc == 15 && api && api->open_linked && !api->open_package);
     FauxBuffer base = read_file(argv[1]), catalog = read_file(argv[2]), bare = read_file(argv[3]), result;
     FauxBuffer comment = read_file(argv[4]), stale = read_file(argv[5]), change = read_file(argv[6]);
-    const char *first = argv[7], *notes = argv[8], *edited = argv[9];
+    Publication first = {argv[11], argv[7], argv[13]}, notes = {argv[11], argv[8], argv[14]};
+    Publication edited = {argv[12], argv[9], argv[14]}, detached = {argv[11], NULL, NULL};
     FauxBuffer attach = read_file(argv[10]);
 
     assert(api->open(view(base), &host, &result) == FAUX_OK);
@@ -93,7 +174,7 @@ int main(int argc, char **argv) {
     open_revision(view(base), view(annotated), view(catalog), FAUX_OK);
     initial_report();
     contains("\"status\"", "\"generation\":0", 1);
-    revision(notes);
+    revision(notes.source);
     same_output("\"export\"", annotated);
     expect(receive, FAUX_OK, "5", NULL);
     api->close(host);
@@ -104,19 +185,19 @@ int main(int argc, char **argv) {
     expect("\"project\"", FAUX_UNAVAILABLE, NULL, NULL);
     contains("\"status\"", "\"projectRevision\"", 0);
     expect(receive, FAUX_OK, "5", NULL);
-    adopt(attach, NULL, notes);
+    adopt(attach, detached, notes);
     initial_report();
     same_output("\"export\"", annotated);
     expect(receive, FAUX_OK, "10", NULL);
     api->close(host);
     open_revision(view(bare), view(annotated), view(catalog), FAUX_OK);
-    revision(notes);
+    revision(notes.source);
     same_output("\"export\"", annotated);
     api->close(host);
 
     open_record(view(base), ",\"resume\":", span(saved), view(catalog), FAUX_OK);
     contains("\"status\"", "\"generation\":1", 1);
-    revision(notes);
+    revision(notes.source);
     same_output("\"export\"", annotated);
     char *after = selection();
     assert(!strcmp(before, after));
@@ -134,13 +215,13 @@ int main(int argc, char **argv) {
 
     /* Keep the complete current archive, but pair it with the other revision in state. */
     char *state = strstr(saved, "\"state\":\"");
-    assert(state && strlen(first) == strlen(notes));
+    assert(state && strlen(first.source) == strlen(notes.source));
     const char *key = "\\\"projectRevision\\\":\\\"";
     char *revision_in_state = strstr(state, key);
     assert(revision_in_state);
     revision_in_state += strlen(key);
-    assert(!strncmp(revision_in_state, notes, strlen(notes)));
-    memcpy(revision_in_state, first, strlen(first));
+    assert(!strncmp(revision_in_state, notes.source, strlen(notes.source)));
+    memcpy(revision_in_state, first.source, strlen(first.source));
     open_record(view(base), ",\"resume\":", span(saved), view(catalog), FAUX_STALE);
 
     free(saved);
