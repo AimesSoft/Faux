@@ -2,7 +2,27 @@
 //! 工作队列、外调、持久根和恢复后的计算均不能依赖它。
 use super::*;
 
+impl Signature {
+    /// 由宿主按值进入时，参数及返回都要能脱离原工作。
+    pub fn has_local_handles(&self, layouts: &BTreeSet<Id>) -> bool {
+        !layouts.is_empty() && (layouts.contains(&self.result) || self.params.iter().any(|(_,ty)| {
+            matches!(ty, Ty::Value(id) | Ty::Inout(id) | Ty::ReadOnly(id) | Ty::Maybe(id) if layouts.contains(id))
+        }))
+    }
+}
+
 impl Config {
+    /// 票据已由执行形检查禁止装进复合值，快照则可以在同段内组合和解构。
+    pub fn work_local_layouts(&self) -> BTreeSet<Id> {
+        let mut local = self.snapshot_layouts();
+        local.extend(
+            self.layouts
+                .iter()
+                .filter_map(|(id, layout)| (*layout == Layout::SaveTicket).then(|| id.clone())),
+        );
+        local
+    }
+
     /// 反向遍历，包含空集合的元素和未选中的分支。递归布局只访问一次。
     pub fn snapshot_layouts(&self) -> BTreeSet<Id> {
         let mut pending: Vec<_> = self

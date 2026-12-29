@@ -220,6 +220,7 @@ pub struct EventWindow {
 pub struct Session<'a> {
     program: ProgramRef<'a>,
     addresses: Arc<Addresses<'a>>,
+    local_handles: Arc<std::collections::BTreeSet<Id>>,
     pub world: World,
     pub frame: u64,
     pub events: Vec<Event>,
@@ -262,6 +263,7 @@ impl<'a> Session<'a> {
         program.check()?;
         Ok(Self {
             addresses: Arc::new(addresses(&program)),
+            local_handles: Arc::new(program.config.work_local_layouts()),
             world: World::new(&program.config),
             frame: 0,
             events: vec![],
@@ -662,6 +664,9 @@ impl<'a> Session<'a> {
             (self.clone(), (**task).clone())
         } else {
             let region = program.regions.get(target).ok_or("根入口不存在")?;
+            if region.header.signature.has_local_handles(&self.local_handles) {
+                return Err(format!("根入口 {target} 不能传递世界快照或存档票据"));
+            }
             let params = &region.header.signature.params;
             if params.len() != values.len() {
                 return Err("根入口参数个数不符".into());

@@ -45,6 +45,9 @@ impl Loaded {
             return None;
         }
         let region = self.program.regions.get(entry)?;
+        if region.header.signature.has_local_handles(&self.local_handles) {
+            return None;
+        }
         region
             .header
             .signature

@@ -81,3 +81,62 @@ fn frame_roots_keep_their_existing_snapshot_scope() {
     assert_eq!(snapshot.timers[0].args["n"], 7);
     assert_eq!(session.timers().len(), 3);
 }
+
+#[test]
+fn host_cannot_export_a_raw_snapshot_or_reenter_with_one() {
+    let files = [SourceFile {
+        path: "local.fx".into(),
+        is_mod: false,
+        text: r#"module std.shell : sim
+extern struct WorldSnapshot
+extern fn snapshot()->WorldSnapshot
+struct Item { old:WorldSnapshot }
+enum Envelope { Captured(Item), Skip }
+var n:i32=0
+fn early()->WorldSnapshot { n+=1; snapshot() }
+fn pack()->Envelope { Envelope.Captured(Item { old:early() }) }
+fn use_item(item:Envelope) { n+=10 }
+fn run()->i32 { use_item(pack()); n }"#
+            .into(),
+    }];
+    let release = Release::compile(&files).unwrap();
+    let release = Release::decode(&release.encode().unwrap()).unwrap();
+    let loaded = release.load_program(Default::default()).unwrap();
+    let mut session = Session::new(&loaded.program).unwrap();
+    let mut live = release.instantiate().unwrap();
+    for (name, args) in [
+        ("std.shell::early", vec![]),
+        ("std.shell::pack", vec![]),
+        ("std.shell::use_item", vec![serde_json::json!({"Skip":{}})]),
+    ] {
+        assert!(loaded.value_entry(name, false).is_none(), "{name}");
+        assert!(matches!(live.invoke(name, &args), Err(Error::Failed(_))));
+        let work = live.begin("test").unwrap();
+        assert!(matches!(work.submit(name), Err(Error::Failed(_))));
+        let meter = FrameMeter {
+            budget: 100,
+            fuel: 100,
+        };
+        let message = session
+            .root_values(name, &args, 0, false, meter)
+            .unwrap_err();
+        assert!(message.contains("快照"), "{message}");
+    }
+    assert_eq!(live.invoke("std.shell::run", &[]).unwrap(), 11);
+    assert_eq!(
+        session
+            .root_values(
+                "std.shell::run",
+                &[],
+                0,
+                false,
+                FrameMeter {
+                    budget: 100,
+                    fuel: 100
+                }
+            )
+            .unwrap()
+            .unwrap(),
+        Some(11.into())
+    );
+}

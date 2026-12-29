@@ -175,6 +175,7 @@ pub struct Loaded {
     views: Vec<String>,
     linked: Linked,
     tables: stage::Tables,
+    local_handles: std::collections::BTreeSet<String>,
     qualified_snapshot: std::sync::OnceLock<std::collections::HashSet<String>>,
     backend: Option<(SessionPlan, BackendFacts)>,
 }
@@ -314,6 +315,7 @@ pub fn load_program(
         }
     }
     Ok(Loaded {
+        local_handles: program.config.work_local_layouts(),
         program,
         changes,
         systems,
