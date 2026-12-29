@@ -13,6 +13,8 @@ fn resembles(op: &Op, expr: &Expr) -> bool {
         }
         Op::MatchOn { .. } => matches!(expr.kind, ExprKind::Match { .. }),
         Op::Field { .. } => matches!(expr.kind, ExprKind::Field { .. }),
+        Op::Resource { .. } => matches!(expr.kind, ExprKind::Name(_) | ExprKind::Field { .. }),
+        Op::Component { .. } => matches!(expr.kind, ExprKind::Index { .. }),
         Op::Binary { .. } => matches!(expr.kind, ExprKind::Binary { .. }),
         Op::Lit { .. } => matches!(
             expr.kind,
@@ -82,7 +84,9 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
             .map_or_else(|| format!("e{}", expr.id.0), |s| s.to_string());
         if whole {
             key.push_str("$expr");
-        } else if matches!(op, Op::Field { .. }) && !labels.contains_key(&expr.id) {
+        } else if matches!(op, Op::Field { .. } | Op::Resource { .. } | Op::Component { .. })
+            && !labels.contains_key(&expr.id)
+        {
             // 值的投影直接在表达式上求值，位置投影另有一个读取节点。
             result.push((format!("{key}$read"), expr.pos));
         }

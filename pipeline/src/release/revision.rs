@@ -286,7 +286,7 @@ fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
         let edge = node.edges.first()?;
         return nodes.into_iter().find(|child| child.key == edge.child);
     }
-    Some(fields::read_field(node, &nodes).unwrap_or(node))
+    Some(fields::read_place(node, &nodes).unwrap_or(node))
 }
 
 // CallFn 的操作码没有目标。重绑时只核对取得函数值的计算，不能根据签名

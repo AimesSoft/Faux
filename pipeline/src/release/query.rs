@@ -88,6 +88,25 @@ pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     (output.into_iter().collect(), unknown)
 }
 
+// 位置被一次值读取包住时，反向查询与修订追踪都指向该读取。
+// 赋值、借用和继续投影直接引用位置，不得把它们改为值。
+pub(super) fn site_references(node: &Node, nodes: &[&Node]) -> (Vec<String>, Option<&'static str>) {
+    if matches!(node.op, Op::Resource { .. } | Op::Component { .. })
+        && nodes.iter().any(|n| {
+            n.op == Op::Load && n.edges.first().is_some_and(|e| e.child == node.key)
+                && fields::read_place(n, nodes).is_some()
+        })
+    {
+        return (vec![], None);
+    }
+    if node.op == Op::Load
+        && let Some(place) = fields::read_place(node, nodes)
+    {
+        return references(place);
+    }
+    references(node)
+}
+
 impl Release {
     /// 对同一版本只读预检。检查候选的执行形，但不创建实例或准备执行后端。
     /// 失败报告与 build_change 一致，保留可供作者显式重绑的位置。
@@ -230,8 +249,9 @@ impl Release {
         let mut unknown = Vec::new();
         for (name, (id, _)) in self.definitions() {
             let guard = self.conditions.get(id);
-            for node in self.nodes(id) {
-                let (deps, open) = references(node);
+            let nodes = self.nodes(id);
+            for node in &nodes {
+                let (deps, open) = site_references(node, &nodes);
                 if let Some(kind) = open {
                     unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }
@@ -298,7 +318,7 @@ impl Release {
                 users.entry(key(id)).or_default().insert(name.clone());
             }
             for node in &nodes {
-                let (references, open) = references(node);
+                let (references, open) = site_references(node, &nodes);
                 if let Some(kind) = open {
                     unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }
@@ -447,7 +467,7 @@ impl Release {
             let (name_of_patch, ordinal) = revision::clause(&target.name);
             for node in &nodes {
                 let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));
-                let (mut deps, _) = references(node);
+                let (mut deps, _) = site_references(node, &nodes);
                 deps.extend(fields::mentioned(node, &nodes));
                 if (!condition || ordinal == 0) && !member_bodies.contains_key(owner)
                     && deps.iter().any(|dep| dep == name) {

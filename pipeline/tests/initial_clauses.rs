@@ -302,3 +302,93 @@ fn read()->i32 { count<i32>*10+count<bool> }",
         );
     }
 }
+
+#[test]
+fn querying_one_resource_read_names_the_editable_value_and_never_retargets_another_root() {
+    let source = "module config : sim
+var count:i32=3
+var other:i32=9
+fn read()->i32 {count}
+fn tagged()->i32 { #fee count }
+fn put(n:i32){count=n}";
+    let root = base(source);
+    let info = root.inspect("config::count").unwrap();
+    for target in ["config::read", "config::tagged"] {
+        let uses = info["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|site| site["owner"] == target)
+            .collect::<Vec<_>>();
+        assert_eq!(uses.len(), 1, "{info}");
+        let site = uses[0];
+        let patch = json!([{"patch":"extras::fee","target":site["owner"],"key":site["key"],"op":"add","value":2}]);
+        let revised = root.edit(&patch).unwrap_or_else(|e| panic!("{patch} {e}"));
+        let mut instance = revised.instantiate().unwrap();
+        assert_eq!(instance.invoke(target, &[]).unwrap(), 5);
+        instance.invoke("config::put", &[json!(6)]).unwrap();
+        assert_eq!(instance.invoke(target, &[]).unwrap(), 8);
+        let mut revise = json!([{"revise":target,"body":"{ #fee other }"}]);
+        let report = revised
+            .preview_with_conflicts(&revise)
+            .err()
+            .unwrap_or_else(|| panic!("silent rebind {target}"));
+        let proposal = report["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["valid"] == true)
+            .unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(proposal["references"], json!(["config::other"]));
+        revise[0]["targets"] = proposal["targets"].clone();
+        let moved = edited(&revised, revise);
+        assert_eq!(
+            moved.instantiate().unwrap().invoke(target, &[]).unwrap(),
+            11
+        );
+        let mut anonymous = json!([{"revise":target,"body":"{ count }"}]);
+        let report = moved.preview_with_conflicts(&anonymous).err().unwrap();
+        let proposal = report["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["valid"] == true)
+            .unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(proposal["references"], json!(["config::count"]));
+        anonymous[0]["targets"] = proposal["targets"].clone();
+        assert_eq!(
+            edited(&moved, anonymous)
+                .instantiate()
+                .unwrap()
+                .invoke(target, &[])
+                .unwrap(),
+            5
+        );
+    }
+    assert_eq!(read(&root), 3);
+}
+
+#[test]
+fn a_tag_on_a_generic_resource_read_keeps_its_type_argument() {
+    let source = "module config : sim
+var count<T>:i32=1
+fn read()->i32 {#fee count<i32>}
+fn run()->i32 {count<i32> = 3; count<bool> = 9; read()}";
+    let program = base(source);
+    let with_fee = edited(
+        &program,
+        json!([{"patch":"more::fee","target":"config::read","key":"fee","op":"add","value":2}]),
+    );
+    let run = |p: &Release| p.instantiate().unwrap().invoke("config::run", &[]).unwrap();
+    assert_eq!(run(&with_fee), 5);
+    let mut edit = json!([{"revise":"config::read","body":"{ #fee count<bool> }"}]);
+    let conflict = with_fee.preview_with_conflicts(&edit).err().unwrap();
+    let candidate = conflict["selectors"][0]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["valid"] == true && c["key"] == "fee")
+        .unwrap_or_else(|| panic!("{conflict}"));
+    edit[0]["targets"] = candidate["targets"].clone();
+    assert_eq!(run(&edited(&with_fee, edit)), 11);
+}

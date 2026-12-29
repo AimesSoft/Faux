@@ -56,8 +56,8 @@ pub(super) fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
 }
 
 // 从值读取字段时，临时记录的绑定和读取都在同一个表达式里。
-// 普通位置读取则只有 Load 一层。两种形式都按实际字段核对目标。
-pub(super) fn read_field<'a>(node: &'a Node, nodes: &[&'a Node]) -> Option<&'a Node> {
+// 普通位置读取则只有 Load 一层。按实际字段、状态或组件核对目标。
+pub(super) fn read_place<'a>(node: &'a Node, nodes: &[&'a Node]) -> Option<&'a Node> {
     let input = |n: &Node, i: usize| {
         let edge = n.edges.get(i)?;
         nodes.iter().copied().find(|child| child.key == edge.child)
@@ -82,13 +82,13 @@ pub(super) fn read_field<'a>(node: &'a Node, nodes: &[&'a Node]) -> Option<&'a N
     if read.op != Op::Load || read.edges.first()?.r#use != faux::core::Use::Forward {
         return None;
     }
-    let field = input(read, 0)?;
+    let place = input(read, 0)?;
     if let Some(slot) = temporary
-        && (!internal(read) || !matches!(&input(field, 0)?.op, Op::LocalPos { slot: local } if *local == slot.key))
+        && (!internal(read) || !matches!(&input(place, 0)?.op, Op::LocalPos { slot: local } if *local == slot.key))
     {
         return None;
     }
-    matches!(field.op, Op::Field { .. }).then_some(field)
+    matches!(place.op, Op::Field { .. } | Op::Resource { .. } | Op::Component { .. }).then_some(place)
 }
 
 fn internal(node: &Node) -> bool {
@@ -100,13 +100,13 @@ fn field_use(node: &Node, nodes: &[&Node]) -> Option<String> {
     if matches!(node.op, Op::Field { .. }) {
         if nodes.iter().any(|n| {
             n.op == Op::Load && n.edges.first().is_some_and(|edge| edge.child == node.key)
-                && (internal(node) || read_field(n, nodes).is_some())
+                && (internal(node) || read_place(n, nodes).is_some())
         }) {
             return None;
         }
         return projected(node, nodes);
     }
-    projected(read_field(node, nodes)?, nodes)
+    projected(read_place(node, nodes)?, nodes)
 }
 
 pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
@@ -304,7 +304,7 @@ impl Release {
         for (owner, field) in self.fields() {
             let nodes = self.member_nodes(&field);
             for node in &nodes {
-                if query::references(node)
+                if query::site_references(node, &nodes)
                     .0
                     .into_iter()
                     .chain(mentioned(node, &nodes))
@@ -480,7 +480,7 @@ impl Release {
             .iter()
             .map(|node| {
                 let mut item = json!(node);
-                let (mut deps, open) = query::references(node);
+                let (mut deps, open) = query::site_references(node, &nodes);
                 if let Some(kind) = open {
                     unresolved.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }

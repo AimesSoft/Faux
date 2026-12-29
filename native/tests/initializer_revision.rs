@@ -404,3 +404,61 @@ patch count on batch.value { add batch.width+1, scale 2 }";
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_program_can_patch_one_state_read_without_adjusting_the_stored_value() {
+    let text = r#"module bill : sim
+use std.program.*
+var ticket:i64=0
+var count:i32=2
+fn shown()->i32 {count}
+fn raw()->i32 {count}
+fn put(n:i32){count=n}
+fn adjust()->i32 {
+    let report=inspect_definition("bill::count")
+    var at=0
+    loop {
+        let use_site=read_property(report,"/uses/"+format(at))
+        let owner=read_property(use_site,"/owner")
+        if owner=="bill::shown" {
+            ticket=request_adoption(patch_integer("more::fee",owner,read_property(use_site,"/key"),"add",3))
+            break
+        }
+        if owner==read_property("{}","/owner") {return 0}
+        at+=1
+    }
+    shown()
+}
+fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
+    let base = Release::compile(&[SourceFile {
+        path: "absent/state.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-state-read-{}", std::process::id()));
+    let build = |release, profile| {
+        let exe = Executable::build_program(release, Default::default(), &root, profile).unwrap();
+        assert!(exe.report().bytecode.is_empty() && exe.report().compiled.is_empty());
+        Instance::new(exe).unwrap()
+    };
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = build(base.clone(), profile);
+        instance.invoke("bill::put", &[json!(12)]).unwrap();
+        assert_eq!(instance.invoke("bill::adjust", &[]).unwrap(), 12);
+        assert_eq!(instance.invoke("bill::status", &[]).unwrap(), "Adopted");
+        assert!(instance.executable().report().aot.contains("bill::raw"));
+        let mut full = build(instance.current_release().clone(), Profile::default());
+        full.invoke("bill::put", &[json!(12)]).unwrap();
+        for (name, expected) in [("bill::shown", 15), ("bill::raw", 12)] {
+            assert_eq!(instance.invoke(name, &[]).unwrap(), expected);
+            assert_eq!(full.invoke(name, &[]).unwrap(), expected);
+        }
+        instance.invoke("bill::put", &[json!(20)]).unwrap();
+        assert_eq!(instance.invoke("bill::shown", &[]).unwrap(), 23);
+        adopt(&mut instance, json!([{"remove":"more"}]));
+        assert_eq!(instance.invoke("bill::shown", &[]).unwrap(), 20);
+        assert!(instance.executable().report().aot.contains("bill::shown"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
