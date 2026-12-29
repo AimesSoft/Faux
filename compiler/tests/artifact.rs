@@ -261,3 +261,25 @@ fn identity_point(p: Point) -> Point {
     let id_body = find_body("identity_point");
     assert!(!id_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Store)));
 }
+
+#[test]
+fn cyclic_patch_guards_report_a_conflict_and_shared_constants_are_not_cycles() {
+    let source = |value: &str| faux::SourceFile {
+        path: "conditional.fx".into(),
+        is_mod: false,
+        text: format!("module changes : sim
+const flag:bool = {value}
+const other:bool = flag
+fn total()->i32 {{ 1 }}
+patch maybe when flag and other on total {{ add 1 }}"),
+    };
+    for value in ["flag", "other"] {
+        let file = source(value);
+        let err = faux::emit_artifacts(&[file]).err().unwrap().join("\n");
+        assert!(err.contains("循环依赖的常量 `flag`"), "{err}");
+    }
+    for (value, count) in [("false", 0), ("true", 1)] {
+        let items = faux::emit_artifacts(&[source(value)]).unwrap();
+        assert_eq!(items[0].patches.len(), count);
+    }
+}

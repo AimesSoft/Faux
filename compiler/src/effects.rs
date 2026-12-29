@@ -114,21 +114,40 @@ struct Analysis<'src> {
 }
 
 /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
-pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Option<bool> {
-    match &expr.kind {
-        ExprKind::Bool(value) => Some(*value),
-        ExprKind::Unary { op: UnOp::Not, operand } => known(program, res, file, operand).map(|value| !value),
-        ExprKind::Binary { op: BinOp::And, left, right } => Some(known(program, res, file, left)? && known(program, res, file, right)?),
-        ExprKind::Binary { op: BinOp::Or, left, right } => Some(known(program, res, file, left)? || known(program, res, file, right)?),
-        _ => {
-            let Some(Target::Sym(id)) = res.refs.get(&(file, expr.id)) else { return None };
-            let symbol = &res.symbols[id.0];
-            match &program.files[symbol.file].1.decls[symbol.decl].kind {
-                DeclKind::Const { value, .. } if symbol.file == file => known(program, res, file, value),
-                _ => None,
+// 条件内逐个记下常量的值。表内已有条目但尚无结果时，引用回到了正在求值的初值。
+fn condition(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Result<Option<bool>, SymId> {
+    fn eval(program: &Program, res: &Resolution, file: usize, expr: &Expr,
+            results: &mut HashMap<SymId, Option<Option<bool>>>) -> Result<Option<bool>, SymId> {
+        Ok(match &expr.kind {
+            ExprKind::Bool(value) => Some(*value),
+            ExprKind::Unary { op: UnOp::Not, operand } => eval(program, res, file, operand, results)?.map(|v| !v),
+            ExprKind::Binary { op: BinOp::And, left, right } => match eval(program, res, file, left, results)? {
+                Some(true) => eval(program, res, file, right, results)?,
+                other => other,
+            },
+            ExprKind::Binary { op: BinOp::Or, left, right } => match eval(program, res, file, left, results)? {
+                Some(false) => eval(program, res, file, right, results)?,
+                other => other,
+            },
+            _ => {
+                let Some(Target::Sym(id)) = res.refs.get(&(file, expr.id)) else { return Ok(None) };
+                let symbol = &res.symbols[id.0];
+                let DeclKind::Const { value, .. } = &program.files[symbol.file].1.decls[symbol.decl].kind
+                    else { return Ok(None) };
+                if symbol.file != file { return Ok(None); }
+                if let Some(value) = results.get(id) { return value.ok_or(*id); }
+                results.insert(*id, None);
+                let known = eval(program, res, file, value, results)?;
+                results.insert(*id, Some(known));
+                known
             }
-        }
+        })
     }
+    eval(program, res, file, expr, &mut HashMap::new())
+}
+
+pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Option<bool> {
+    condition(program, res, file, expr).ok().flatten()
 }
 
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
@@ -140,6 +159,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     let mut parts = Vec::new();
     let mut consts = Vec::new();
     let mut guards = Vec::new();
+    let mut guard_diagnostics = Vec::new();
     let mut fallback_roots = Vec::new();
     let mut synchronous = Vec::new();
 
@@ -216,7 +236,14 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     };
                     // 以补丁声明为词法宿主的节点变更也必须向外传播。
                     let host_part = graph.entry(key).or_default();
-                    if patch.when.as_ref().and_then(|expr| known(program, res, file, expr)) != Some(false) {
+                    let enabled = patch.when.as_ref().and_then(|expr| {
+                        condition(program, res, file, expr).unwrap_or_else(|id| {
+                            guard_diagnostics.push(Diagnostic { file, pos: expr.pos,
+                                message: format!("补丁的 `when` 使用循环依赖的常量 `{}`", res.symbols[id.0].name) });
+                            None
+                        })
+                    });
+                    if enabled != Some(false) {
                         host_part.edges.push(Edge { key: Key::Decl(sym()), args: None });
                     }
                     graph.entry(Key::Decl(sym())).or_default();
@@ -376,6 +403,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
     checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
         .map(|(index, _)| (SymId(index), summaries[&Key::Decl(SymId(index))].world)).collect();
+    checked.diagnostics.extend(guard_diagnostics);
     checked.diagnostics.extend(suspension_diagnostics);
     checked.diagnostics.extend(function_diagnostics);
     for (key, file, pos) in pure_lambdas {
