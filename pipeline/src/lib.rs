@@ -243,6 +243,14 @@ pub fn load_modules_with_options(
             overlay.push(json!([patch.id, anchor, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
         }
         let mut causes = layers.iter().cloned().collect::<BTreeSet<_>>();
+        // 区域形状已包含实际调用目标，此处保留派发变化与修改来源的对应。
+        for choice in &linked.dispatch {
+            let owner = &choice.site.decl;
+            if roots.get(owner).copied().unwrap_or(owner) == &decl.id {
+                causes.insert(key(&choice.implementation));
+                overlay.push(json!(["dispatch", choice]));
+            }
+        }
         for (source, anchor, variant, tag) in fallback_uses.get(id).into_iter().flatten() {
             let member = linked.decls[variant].members.iter().find(|member| &member.name == tag).unwrap();
             let (cause, fallback) = if let Some(tree) = &member.fallback_tree {

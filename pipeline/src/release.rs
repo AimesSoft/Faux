@@ -25,6 +25,7 @@ const LANGUAGE: &str = "faux.core.1";
 pub struct Release {
     archive: Archive,
     order: Vec<Id>,
+    dispatch: Vec<faux::core::Dispatch>,
     version: String,
 }
 
@@ -135,6 +136,7 @@ impl Release {
         Ok(Self {
             archive,
             order,
+            dispatch: linked.dispatch,
             version,
         })
     }

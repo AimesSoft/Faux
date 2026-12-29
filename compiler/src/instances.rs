@@ -43,6 +43,13 @@ pub fn instantiate(ty: &Ty, bindings: &Bindings) -> Ty {
 }
 
 pub fn matches(rule: &Rule, actual: &Ty, assumptions: &[Proof], rules: &[Rule]) -> Option<Bindings> {
+    // 一条具体实现遮蔽同一接口在此接收者上的泛型实现。在未知类型实参
+    // 上保留泛型规则，到每次实例化时重新选择。同级多解仍由装载器拒绝。
+    if !rule.0.is_empty() && rules.iter().any(|other| {
+        other.0.is_empty() && other.1.iface == rule.1.iface && &other.1.for_type == actual
+    }) {
+        return None;
+    }
     match_with(rule, actual, assumptions, rules, &mut vec![])
 }
 

@@ -17,6 +17,7 @@ pub struct Linked {
     pub order: Vec<String>,
     pub patches: Vec<Patch>,
     pub changes: Vec<Change>,
+    pub dispatch: Vec<Dispatch>,
     pub mods: Vec<String>,
     pub domains: Names<Domain>,
 }
@@ -480,6 +481,7 @@ pub fn link_modules(
     let mut linked = Linked {
         decls,
         rules,
+        dispatch: instances.dispatch,
         closures: instances.closures.into_iter()
             .map(|(id, types)| (crate::lower::region_key(&id, &types), (id, types))).collect(),
         order,

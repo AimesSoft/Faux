@@ -31,6 +31,7 @@ struct Loader<'a> {
     active: Vec<Frame<'a>>,
     closures: BTreeMap<(Key, String), (Id, Vec<Ty>)>,
     roots: BTreeMap<Key, (Id, Ty)>,
+    dispatch: BTreeMap<(Anchor, String), Dispatch>,
 }
 
 pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
@@ -44,6 +45,7 @@ pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, S
 pub struct Instances {
     pub closures: Vec<(Id, Vec<Ty>)>,
     pub roots: Vec<(Id, Ty)>,
+    pub dispatch: Vec<Dispatch>,
 }
 
 pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
@@ -74,7 +76,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
     }).collect();
     let mut loader = Loader {
         patches, calls, reaches: BTreeMap::new(),
-        roots: BTreeMap::new(),
+        roots: BTreeMap::new(), dispatch: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
@@ -90,7 +92,11 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         .filter_map(|member| member.fallback_tree.as_ref()) {
         loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
     }
-    Ok(Instances { closures: loader.closures.into_values().collect(), roots: loader.roots.into_values().collect() })
+    Ok(Instances {
+        closures: loader.closures.into_values().collect(),
+        roots: loader.roots.into_values().collect(),
+        dispatch: loader.dispatch.into_values().collect(),
+    })
 }
 
 fn failure(site: Option<&Source>, message: String) -> String {
@@ -255,6 +261,14 @@ impl<'a> Loader<'a> {
                         let rule = &self.rules[index];
                         let id = rule.1.methods.get(&method.name)
                             .ok_or_else(|| failure(site, format!("找不到接口方法 `{}`", method.name)))?;
+                        if let Some(owner) = owner {
+                            let site = Anchor { decl: owner.clone(), key: node.key.clone() };
+                            self.dispatch.insert((site.clone(), serde_json::to_string(&ty).unwrap()), Dispatch {
+                                site, iface: method.iface.clone(), receiver: ty,
+                                implementation: self.identities[index].clone(),
+                                method: id.clone(), requires_no_exact: !rule.0.is_empty(),
+                            });
+                        }
                         let edge = self.active.last().map(|_| InstanceEdge::Method { rule: index, receiver: method.self_type.clone() });
                         (id.clone(), rule.0.iter().map(|param| bindings[param.name()].clone()).collect(), edge)
                     }

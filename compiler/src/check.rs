@@ -140,6 +140,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         store_roots: HashMap::new(),
         node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
+        projections: vec![],
     };
     let mut c = checker();
     for file in 0..program.files.len() {
@@ -181,11 +182,13 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
                 woven.file_decls();
             }
         }
+        woven.check_projections();
         for mut diagnostic in woven.diagnostics {
             diagnostic.message = format!("织入后：{}", diagnostic.message);
             c.diagnostics.push(diagnostic);
         }
     }
+    c.check_projections();
     for (file, pos, caller, iface, ty) in std::mem::take(&mut c.bounds) {
         let ty = c.resolve(&ty);
         let satisfied = ty == Ty::Error || source_terms(c.res, &ty).is_some_and(|terms| {
@@ -337,6 +340,7 @@ struct Checker<'a> {
     uniques: Vec<(usize, NodeId, Pos)>,
     held: HashSet<(usize, NodeId)>,
     bindings: Vec<Binding>,
+    projections: Vec<(usize, Pos, Ty, Ty)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -430,6 +434,10 @@ impl<'a> Checker<'a> {
             },
             Ty::Associated(owner, iface, name) => {
                 let owner = self.resolve(owner);
+                // 类型形参的接口由每个实参单独选择，不能在泛型定义中提前固定为兜底实现。
+                if matches!(owner, Ty::Param(_)) {
+                    return Ty::Associated(Box::new(owner), *iface, name.clone());
+                }
                 self.implementations(&owner).into_iter().find(|(implementation, _)| implementation.iface == *iface)
                     .and_then(|(implementation, types)| implementation.assoc.iter().find(|(item, _)| item == name).map(|(_, ty)| instantiate(ty, &types)))
                     .map_or_else(|| Ty::Associated(Box::new(owner), *iface, name.clone()), |ty| self.shallow(&ty))
@@ -578,7 +586,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_projections(&mut self) {
+        for (file, pos, got, want) in std::mem::take(&mut self.projections) {
+            self.file = file;
+            if !self.unify(&got, &want) {
+                let (got, want) = (self.show(&got), self.show(&want));
+                self.error(pos, format!("这里需要 `{want}`，实际是 `{got}`"));
+            }
+        }
+    }
+
     fn mismatch(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        // 例如 f(1) 返回 T.Item，字面量到语句结束才定型，届时才能选择具体实现。
+        if [got, want].iter().any(|ty| matches!(self.shallow(ty), Ty::Associated(owner, ..)
+            if matches!(self.shallow(&owner), Ty::Var(_)))) {
+            self.projections.push((self.file, pos, got.clone(), want.clone()));
+            return;
+        }
         let (got, want) = (self.show(got), self.show(want));
         self.error(pos, format!("这里需要 `{want}`，实际是 `{got}`"));
     }

@@ -283,6 +283,18 @@ pub struct MethodTarget {
     pub self_type: Ty,
 }
 
+/// 已实例化方法的选择及其否定前提。对同一锚点，接收者不同可以有不同选择。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dispatch {
+    pub site: Anchor,
+    pub iface: Id,
+    pub receiver: Ty,
+    pub implementation: Id,
+    pub method: Id,
+    pub requires_no_exact: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Exit {

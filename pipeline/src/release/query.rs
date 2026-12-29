@@ -90,6 +90,14 @@ impl Release {
                 }
             }
         }
+        for choice in &self.dispatch {
+            for source in [&choice.method, &choice.implementation] {
+                users
+                    .entry(key(source))
+                    .or_default()
+                    .insert(key(&choice.site.decl));
+            }
+        }
         for patch in self.patches() {
             users
                 .entry(key(&patch.id))
@@ -129,6 +137,16 @@ impl Release {
                 }
             }
         }
+        let dispatch = self
+            .dispatch
+            .iter()
+            .filter(|choice| {
+                &choice.site.decl == id
+                    || &choice.iface == id
+                    || &choice.implementation == id
+                    || &choice.method == id
+            })
+            .collect::<Vec<_>>();
         let mut layers = Vec::new();
         for patch_id in &self.order {
             let patch = self.patches().find(|p| &p.id == patch_id).unwrap();
@@ -161,7 +179,7 @@ impl Release {
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":{"change":change,"ordinal":ordinal,"module":id.pkg,"path":self.syntax()[at].0},
-            "sites":sites,"uses":uses,"layers":layers,"unknown":unknown}),
+            "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }
 
