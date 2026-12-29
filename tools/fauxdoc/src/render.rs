@@ -187,6 +187,10 @@ fn render_site(site: &Site, ctx: &LinkContext) -> String {
                 .join(" > ");
             inline_code(&text)
         }
+        Site::Node { id, whole } => {
+            let kind = if *whole { "expr" } else { "call" };
+            inline_code(&format!("{kind} node {}", id.0))
+        }
         Site::Position(pos) => inline_code(&format!("@{}:{}", pos.line, pos.col)),
     }
 }
