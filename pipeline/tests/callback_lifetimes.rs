@@ -1,0 +1,182 @@
+//! 装载旧模块时重查回调的使用，不能只依赖生成模块时的检查。
+use faux::{SourceFile, core::Artifact, emit_artifacts};
+use faux_pipeline::{evolution::Revision, link::link, release::Release};
+use serde_json::json;
+
+fn source(text: &str, is_mod: bool) -> SourceFile {
+    SourceFile {
+        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        text: text.into(),
+        is_mod,
+    }
+}
+
+const SERVICE: &str = "module service : sim
+fn forward(cb:fn()->i32)->i32 { cb() }
+fn run(cb:fn()->i32)->i32 { forward(cb) }
+fn entry()->i32 { let x=42; run(fn(){x}) }";
+
+const RULE: &str = "module rule : sim
+var history:i32=0
+fn direct(cb:fn()->i32)->i32 { cb() }
+fn pass(n:i32, cb:fn()->i32)->i32 { n + cb() }
+fn read()->i32 { history }
+task later(cb:fn()->i32){ history=cb() }
+action delay(cb:fn()->i32){ history=cb() }
+patch watch on service.run { before { BODY } }";
+
+// 先生成允许保留回调的模块，再把契约还原为旧版曾发射的不逃逸形式。
+// 导入、声明、捕获和读取仍一致，装载器只能从使用位置发现问题。
+fn borrowed(files: &[SourceFile]) -> Vec<Artifact> {
+    let modules = emit_artifacts(files).unwrap();
+    let encoded = serde_json::to_string(&modules)
+        .unwrap()
+        .replace("\"escaping\":true", "\"escaping\":false");
+    serde_json::from_str(&encoded).unwrap()
+}
+
+fn rejected(modules: Vec<Artifact>, reason: &str) {
+    for error in [
+        link(modules.clone(), None).err(),
+        Revision::from_modules(modules, 1)
+            .err()
+            .map(|e| e.to_string()),
+    ] {
+        let error = error.expect("旧模块不应保留借来的回调");
+        assert!(
+            error.contains("不逃逸") && error.contains(reason),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn loaded_module_checks_the_use_of_local_and_captured_callbacks() {
+    for (body, reason) in [
+        ("let cache=host.cb", "只能调用"),
+        ("let cache=[host.cb]", "只能调用"),
+        ("start later(host.cb)", "排队"),
+        ("schedule(delay(host.cb),frames:1)", "排队"),
+    ] {
+        let rule = RULE.replace("BODY", body);
+        let service = SERVICE.replace("run(cb:fn", "run(cb:escaping fn");
+        let modules = borrowed(&[source(&service, false), source(&rule, true)]);
+        rejected(modules, reason);
+        let direct = rule
+            .replace(
+                "patch watch on service.run { before",
+                "fn run(cb:escaping fn()->i32)",
+            )
+            .replace("host.cb", "cb");
+        let direct = direct.strip_suffix(" }").unwrap();
+        rejected(borrowed(&[source(direct, false)]), reason);
+    }
+}
+
+#[test]
+fn changes_and_revisions_preserve_synchronous_forwarding_only() {
+    let base = Release::compile(&[source(SERVICE, false)]).unwrap();
+    let rule = RULE.replace("BODY", "history=host.cb()+pass(1,host.cb)");
+    let added = base.edit(&json!([{"add":rule}])).unwrap();
+    let edit = json!([{"revise":"rule::watch","body":"{ let f=direct; history=f(host.cb) }"}]);
+    let revised = added.edit(&edit).unwrap();
+    for (version, expected) in [(added, 85), (revised, 42)] {
+        let reopened = Release::decode(&version.encode().unwrap()).unwrap();
+        for body in [
+            "start later(host.cb)",
+            "schedule(delay(host.cb),frames:1)",
+            "let a=[host.cb]",
+        ] {
+            for error in [
+                base.edit(&json!([{"add":RULE.replace("BODY",body)}])).err(),
+                reopened
+                    .edit(&json!([{"revise":"rule::watch","body":format!("{{ {body} }}")}]))
+                    .err(),
+            ] {
+                let error = error.unwrap();
+                assert!(error.contains("不逃逸"), "{error}");
+            }
+        }
+        let mut app = reopened.instantiate().unwrap();
+        assert_eq!(app.invoke("service::entry", &[]).unwrap(), 42);
+        assert_eq!(app.invoke("rule::read", &[]).unwrap(), expected);
+    }
+}
+
+#[test]
+fn queued_next_distinguishes_ready_inputs_captures_and_synchronous_entry_advice() {
+    for (kind, queue) in [
+        ("task", "start later(named)"),
+        ("action", "schedule(later(named),frames:1)"),
+    ] {
+        let service = format!(
+            "module queue : sim
+            var value:i32=0
+            fn read()->i32{{value}}
+            fn named()->i32 {{ 7 }}
+            {kind} later(cb:fn()->i32) {{ value=cb() }}
+            fn submit(cb:escaping fn()->i32) {{ {queue} }}
+            fn run() {{ let x=42; submit(fn(){{x}}) }}"
+        );
+        let ext = "module observer : sim
+            patch replace_it on queue.submit at call later { around(ready) { next(host.cb) } }";
+        let files = [source(&service, false), source(ext, true)];
+        rejected(borrowed(&files), "排队");
+        for (src, rule, expected) in [
+            (service.clone(), ext.to_owned(), 42),
+            (
+                service.replace("escaping ", ""),
+                ext.replace("host.cb", "ready"),
+                7,
+            ),
+            (
+                service.replace("escaping ", ""),
+                ext.replace("submit at call later", "later"),
+                7,
+            ),
+        ] {
+            let app = Release::compile(&[source(&src, false), source(&rule, true)]).unwrap();
+            let mut instance = app.instantiate().unwrap();
+            instance.call("queue::run").unwrap();
+            assert_eq!(instance.invoke("queue::read", &[]).unwrap(), 0);
+            for _ in 0..2 {
+                instance.drain_once().unwrap();
+            }
+            assert_eq!(instance.invoke("queue::read", &[]).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn independently_compiled_patch_cannot_extend_a_host_callback_lifetime() {
+    let service = "module service : sim
+        fn sync() {}
+        fn run(cb:escaping fn()->i32) { #trigger sync() }";
+    let rule = RULE
+        .replace("on service.run", "on service.run at #trigger")
+        .replace("BODY", "start later(host.cb)");
+    let mut modules = emit_artifacts(&[source(service, false), source(&rule, true)]).unwrap();
+    Revision::from_modules(modules.clone(), 1).unwrap();
+    let shorter = service.replace("escaping ", "");
+    modules[0] = emit_artifacts(&[source(&shorter, false)])
+        .unwrap()
+        .remove(0);
+    rejected(modules, "捕获");
+}
+
+#[test]
+fn advice_cannot_keep_an_older_call_window_contract() {
+    let service = "module service : sim
+        fn sync(callback:escaping fn()->i32) {}
+        fn run(cb:escaping fn()->i32) { #trigger sync(cb) }";
+    let rule = "module rule : sim
+        task later(callback:fn()->i32) {}
+        patch observe on service.run at #trigger {around(f){start later(f);next(f)} }";
+    let mut modules = emit_artifacts(&[source(service, false), source(rule, true)]).unwrap();
+    Revision::from_modules(modules.clone(), 1).unwrap();
+    let shorter = service.replace("callback:escaping fn", "callback:fn");
+    modules[0] = emit_artifacts(&[source(&shorter, false)])
+        .unwrap()
+        .remove(0);
+    rejected(modules, "调用");
+}

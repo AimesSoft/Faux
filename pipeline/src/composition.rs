@@ -2,6 +2,8 @@ use crate::link::{Check, Linked, key};
 use faux::core::*;
 use std::collections::BTreeSet;
 
+mod callbacks;
+
 fn binding(name: &str) -> Check<()> {
     if name.is_empty() || name.starts_with('$') || name.contains('.') {
         Err(format!("槽身份不合法：{name}"))
@@ -159,7 +161,7 @@ fn signature<'a>(nodes: &'a [Node], call: &Node) -> Check<&'a FunctionType> {
     Ok(signature)
 }
 
-fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
+fn tree(linked: &Linked, nodes: &[Node], api: Option<&Interface>, root: Option<&str>) -> Check<()> {
     for node in nodes {
         valid_type(&node.ty)?;
         match &node.op {
@@ -198,7 +200,7 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
             _ => (),
         }
     }
-    Ok(())
+    callbacks::check(nodes, api, root)
 }
 
 pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
@@ -208,14 +210,14 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
     }
     for decl in linked.decls.values() {
         interface(&decl.api)?;
-        tree(linked, &decl.default_nodes)?;
-        if let Some(body) = &decl.body { tree(linked, &body.nodes)?; }
+        tree(linked, &decl.default_nodes, Some(&decl.api), None)?;
+        if let Some(body) = &decl.body { tree(linked, &body.nodes, Some(&decl.api), Some(&body.root))?; }
         for member in &decl.members {
             if let Some(api) = &member.api { interface(api)?; }
             valid_type(&member.ty)?;
             if let Some(fallback) = &member.fallback_tree {
                 fallback.payload.iter().flatten().try_for_each(slot)?;
-                tree(linked, &fallback.body.nodes)?;
+                tree(linked, &fallback.body.nodes, None, Some(&fallback.body.root))?;
             }
         }
     }
@@ -262,7 +264,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             }
         }
         if let Some(body) = &patch.body {
-            tree(linked, &body.nodes)?;
+            tree(linked, &body.nodes, Some(&patch.api), Some(&body.root))?;
             for node in &body.nodes {
                 if let Op::Next { replace } = &node.op {
                     let mut seen = BTreeSet::new();
@@ -271,7 +273,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                     for (index, (name, edge)) in replace.iter().zip(&node.edges).enumerate() {
                         let param = patch.api.params.iter().find(|slot| &slot.key == name).ok_or("下层替换参数不存在")?;
                         let source = crate::stage::node(&body.nodes, &edge.child)?;
-                        if !seen.insert(name) || source.ty != param.ty { return Err("下层替换重复或类型不符".into()); }
+                        if !seen.insert(name) || !callbacks::accepts(param, &source.ty) { return Err("下层替换重复或类型不符".into()); }
                         if param.mode == Mode::Inout { positions.push(index); }
                         if param.mode == Mode::Own {
                             let owned = match &source.op {
@@ -291,8 +293,11 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 }
             }
         }
-        if patch.target.key == "$entry" { continue; }
         let host = linked.decls.get(&key(&patch.target.decl));
+        if let Some(owner) = host.map(|d| &d.api).or_else(|| clause.map(|p| &p.api)) {
+            callbacks::captures(patch, owner)?;
+        }
+        if patch.target.key == "$entry" { continue; }
         let (nodes, anchor) = host.into_iter().flat_map(|decl| {
                 std::iter::once(decl.default_nodes.as_slice())
                     .chain(decl.body.iter().map(|body| body.nodes.as_slice()))
@@ -318,6 +323,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 return Err("语句锚点没有参数或结果".into());
             }
         } else if patch.api.result != anchor.ty { return Err("补丁结果与锚点类型不同".into()); }
+        callbacks::call(patch, nodes, anchor)?;
         if anchor.op == Op::CallFn && patch.api.params != signature(nodes, anchor)?.call_slots() {
             return Err("补丁参数与函数值调用签名不同".into());
         }
