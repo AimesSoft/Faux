@@ -88,8 +88,8 @@ fn ready_background_plan_keeps_only_the_batches_it_actually_selected() {
         text: "module stamp : sim\nfn value()->i32 { 4 }".into(),
     }])
     .unwrap();
-    let base = Executable::build_program(src.clone(), Default::default(), &dir, Profile::Jit)
-        .unwrap();
+    let base =
+        Executable::build_program(src.clone(), Default::default(), &dir, Profile::Jit).unwrap();
     let insert = |name: &str, n: i32| {
         src.edit(&json!([{"add":format!("module {name} : sim\nfn score()->i32 {{ stamp.value()+{n} }}")}]))
             .unwrap()
@@ -116,5 +116,98 @@ fn ready_background_plan_keeps_only_the_batches_it_actually_selected() {
     assert_eq!(online.invoke("kept::score", &[]).unwrap(), 5);
     drop(online);
     assert_eq!(watchers.0.live_batches(), 0);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn active_calls_keep_their_own_host_while_the_publishing_thread_unloads() {
+    use faux_pipeline::evolution::Error;
+    use faux_runtime::Value;
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+    let dir = std::env::temp_dir().join(format!("faux-call-reload-{}", std::process::id()));
+    let package = dir.join("app");
+    let base = Release::compile(&[SourceFile {
+        path: "account.fx".into(),
+        is_mod: false,
+        text: "module account : sim\nvar total:i32=0\nfn credit(n:i32)->i32 { total+=n; total }"
+            .into(),
+    }])
+    .unwrap();
+    let changes = base
+        .edit(&json!([{"add":r#"module worker : sim
+        extern fn rate()->i32
+        fn post(divisor:i32)->i32 { account.credit(rate()) / divisor }
+    "#}]))
+        .unwrap();
+    let exe = Executable::build_program(base, Default::default(), &dir, Profile::Jit).unwrap();
+    let publisher = Instance::new(exe.prepare(changes).unwrap()).unwrap();
+    let watch = publisher.watch();
+    let compiled = &publisher.executable().report().compiled.clone();
+    publisher.executable().export(&package).unwrap();
+    let (entered, paused) = mpsc::channel();
+    let limit = Duration::from_secs(30);
+    thread::scope(|scope| {
+        let mut resume = Vec::new();
+        for rate in 1..=4u64 {
+            let package = &package;
+            let entered = entered.clone();
+            let (go, wait) = mpsc::channel();
+            resume.push(go);
+            scope.spawn(move || {
+                let loaded = Executable::load(package, Profile::Jit).unwrap();
+                assert_eq!(&loaded.report().reused_jit, compiled);
+                assert!(loaded.report().compiled.is_empty());
+                let mut session = Instance::new(loaded).unwrap();
+                let count = Arc::new(AtomicUsize::new(0));
+                let callback_count = count.clone();
+                let wait = Mutex::new(wait);
+                let owner = thread::current().id();
+                session.set_extern_handler(Some(Arc::new(move |name, _| {
+                    if name != "worker::rate" {
+                        return None;
+                    }
+                    if thread::current().id() != owner {
+                        return Some(Err("回调进入了错误的宿主线程".into()));
+                    }
+                    if callback_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        entered.send(rate).unwrap();
+                        wait.lock().unwrap().recv_timeout(limit).unwrap();
+                    }
+                    Some(Ok(Value::Word(rate)))
+                })));
+                for i in 1..=32 {
+                    assert_eq!(
+                        session.invoke("worker::post", &[json!(1)]).unwrap(),
+                        rate * i
+                    );
+                    assert!(matches!(
+                        session.work("worker::post", &[json!(0)]),
+                        Err(Error::Fault(_))
+                    ));
+                    assert_eq!(session.snapshot().resources["account::total"], rate * i);
+                }
+                assert_eq!(count.load(Ordering::SeqCst), 64);
+            });
+        }
+        drop(entered);
+        let mut rates: Vec<_> = (0..4)
+            .map(|_| paused.recv_timeout(limit).unwrap())
+            .collect();
+        rates.sort();
+        assert_eq!(rates, [1, 2, 3, 4]);
+        drop(publisher);
+        assert!(!watch.alive());
+        assert_eq!(watch.live_batches(), 1);
+        for go in resume {
+            go.send(()).unwrap();
+        }
+    });
+    assert_eq!(watch.live_batches(), 0);
     fs::remove_dir_all(dir).unwrap();
 }
