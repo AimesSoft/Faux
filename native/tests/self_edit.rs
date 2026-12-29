@@ -218,6 +218,12 @@ fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically()
     let tip = change("bonus::tip", "add", 3);
     let earlier = base.derive(&tip).unwrap();
     let other = earlier.change(&json!([{"remove":"bonus"}])).unwrap();
+    let changed_source = include_str!("../../examples/evolving/self_edit.fx")
+        .replace("fn score(n: i32) -> i32 { n + 1 }", "fn score(n: i32) -> i32 { n + 51 }");
+    let replacement = base
+        .change(&json!([{"remove":"notebook"},{"add":changed_source}]))
+        .unwrap();
+    let replacement = serde_json::to_string(&replacement).unwrap();
     let cache = std::env::temp_dir().join(format!("faux-order-{}", std::process::id()));
     for (changes, expected) in [
         ([twice.clone(), tip.clone()], 10),
@@ -234,6 +240,8 @@ fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically()
                 json!(["invalid"]),
                 json!([documents[0], documents[0]]),
                 json!([documents[0], serde_json::to_string(&other).unwrap()]),
+                json!([documents[0], replacement]),
+                json!([replacement, documents[1]]),
             ] {
                 assert_eq!(call(issue, &[malformed]), 2);
                 assert_eq!(call("notebook::version", &[]), base.version());

@@ -474,25 +474,31 @@ impl Release {
         files.extend(added);
         let anchors = batch::apply(self, &mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;
-        // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
-        for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {
-            let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
-                continue;
-            };
-            let imports = revision::dependencies(&result, now);
-            if let Some(name) = revision::dependencies(self, old)
-                .intersection(&removed)
-                .find(|name| imports.contains(*name))
-            {
-                return Err(format!("{} 仍依赖已撤销的 {}", old.pkg, name));
-            }
-        }
+        self.check_dependencies(&result, &removed)?;
         result.check_anchors(anchors)?;
         self.check_targets(&result, &removed, &targets)?;
         if self.version == result.version {
             return Err("重复变更".into());
         }
         Ok(result)
+    }
+
+    fn check_dependencies(&self, result: &Release, removed: &BTreeSet<String>) -> Check<()> {
+        if removed.is_empty() { return Ok(()); }
+        // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
+        for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {
+            let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
+                continue;
+            };
+            let imports = revision::dependencies(result, now);
+            if let Some(name) = revision::dependencies(self, old)
+                .intersection(removed)
+                .find(|name| imports.contains(*name))
+            {
+                return Err(format!("{} 仍依赖已撤销的 {}", old.pkg, name));
+            }
+        }
+        Ok(())
     }
 
     fn complete<'a>(&'a self, module: &'a Artifact) -> &'a Artifact {

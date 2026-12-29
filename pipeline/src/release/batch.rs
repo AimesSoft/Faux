@@ -5,7 +5,7 @@ use ast::{Advice, DeclKind};
 
 impl Release {
     /// 独立分发的变更必须绑定同一基础版本。按调用者给出的包序合并，
-    /// 对整批重新检查一次，不用本机可用的标准库改写已固定的依赖。
+    /// 保留各份变更的绑定，不用本机可用的标准库改写已固定的依赖。
     pub fn derive_batch(&self, changes: &[Change]) -> Check<Self> {
         self.preview_batch(changes).map(|(_, next)| next)
     }
@@ -13,7 +13,8 @@ impl Release {
     /// 产生可保存、查询或申请采用的有序变更。与 derive_batch 共享整批检查。
     pub fn preview_batch(&self, changes: &[Change]) -> Check<(Change, Self)> {
         let mut all = Vec::new();
-        for change in changes {
+        let mut removals = BTreeMap::new();
+        for (i, change) in changes.iter().enumerate() {
             if change.base() != self.version() {
                 return Err("变更预期的基础版本不符".into());
             }
@@ -22,10 +23,32 @@ impl Release {
                 return Err("缺少变更".into());
             }
             document::check_value(change.edits(), 1)?;
+            for pkg in edits.iter().filter_map(|e| e.get("remove")?.as_str()) {
+                removals.insert(pkg, i);
+            }
             all.extend_from_slice(edits);
         }
         let edits = Value::Array(all);
         let next = self.apply_edits(&edits)?;
+        if changes.len() > 1 {
+            // 在整批检查前，新增子句不在基础程序的选择器表中。只检查
+            // 合并结果会把它直接编到另一份变更重建的声明或同名调用上。
+            for (i, change) in changes.iter().enumerate() {
+                let part = self.derive(change)?;
+                let inherited = self
+                    .modules()
+                    .iter()
+                    .filter(|m| removals.get(m.pkg.as_str()) != Some(&i))
+                    .map(|m| m.pkg.clone())
+                    .collect();
+                part.check_targets(&next, &inherited, &Default::default())?;
+                let removed_elsewhere = removals.iter()
+                    .filter(|(_, owner)| **owner != i)
+                    .map(|(pkg, _)| (*pkg).to_owned())
+                    .collect();
+                part.check_dependencies(&next, &removed_elsewhere)?;
+            }
+        }
         Ok((Change { base: self.version.clone(), edits }, next))
     }
 }

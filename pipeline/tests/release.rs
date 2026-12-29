@@ -457,3 +457,65 @@ fn wide_replacement_is_editable_executable_and_republishable() {
     assert_eq!(result(&base), 0);
     assert_eq!(result(&next), 528);
 }
+
+#[test]
+fn merging_bound_changes_preserves_targets_and_dependencies_of_new_modules() {
+    let text = "module counter : sim
+fn f(n:i32)->i32 {n+1}
+fn g(n:i32)->i32 {n+51}
+fn step(n:i32)->i32 {#spot f(n)}";
+    let base = restored(Release::compile(&[source(text, false)]).unwrap());
+    let tip=base.change(&json!([{"patch":"bonus::tip","target":"counter::step","key":"spot","op":"add","value":3}])).unwrap();
+    let call = base.change(&json!([{"add":"module bonus : sim\npatch tip on counter.step at #spot {around(x){next(x)+3}}"}])).unwrap();
+    let later = base
+        .change(&json!([{"add":"module bonus : sim\nfn use_f(n:i32)->i32{counter.f(n)+3}"}]))
+        .unwrap();
+    let boundary = base
+        .change(&json!([{"patch":"bonus::tip","target":"counter::f","op":"add","value":3}]))
+        .unwrap();
+    let swap = base
+        .change(&json!([{"remove":"counter"},{"add":text.replace("n+1","n+51")}]))
+        .unwrap();
+    let revise = base
+        .change(&json!([{"revise":"counter::step","body":"{ #spot g(n) }"}]))
+        .unwrap();
+    let adjusted = base
+        .change(&json!([{"revise":"counter::step","body":"{ #spot f(n+1) }"}]))
+        .unwrap();
+    for (change, name) in [
+        (&tip, "counter::step"),
+        (&call, "counter::step"),
+        (&later, "bonus::use_f"),
+        (&boundary, "counter::step"),
+    ] {
+        let published = restored(base.derive(change).unwrap());
+        assert_eq!(run(&published, name, 1), 5);
+        for pair in [
+            [change.clone(), swap.clone()],
+            [swap.clone(), change.clone()],
+        ] {
+            let why = base.preview_batch(&pair).err().unwrap();
+            assert!(why.contains("bonus") && why.contains("counter"), "{why}");
+        }
+    }
+    for change in [tip, call] {
+        for pair in [
+            [change.clone(), revise.clone()],
+            [revise.clone(), change.clone()],
+        ] {
+            let why = base.preview_batch(&pair).err().unwrap();
+            assert!(why.contains("bonus::tip") && why.contains("spot"), "{why}");
+        }
+        let (ordered, next) = base.preview_batch(&[change, adjusted.clone()]).unwrap();
+        assert_eq!(run(&restored(next), "counter::step", 1), 6);
+        assert_eq!(
+            run(
+                &restored(base.derive(&ordered).unwrap()),
+                "counter::step",
+                1
+            ),
+            6
+        );
+    }
+    assert_eq!(run(&base, "counter::step", 1), 2);
+}
