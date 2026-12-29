@@ -286,3 +286,87 @@ fn action() -> Box {
         assert_eq!(owners(&report["writers"]["observed"]["writes"]), [writer]);
     }
 }
+
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
+#[test]
+fn component_writes_follow_actual_installations_and_ignore_absent_components() {
+    let text = r#"module schedule : sim
+use std.game.*
+struct Scan { amount:i32 }
+struct Batch { received:[Scan] }
+impl Component for Batch {}
+struct Empty { count:i32 }
+impl Component for Empty {}
+fn assign(row:Entity) { row.add(Batch{received:[Scan{amount:1}]}) }
+fn clear(row:Entity) { row.add(Batch{received:[]}) }
+fn remove(row:Entity) { row.remove::<Batch>() }
+fn drop_row(row:Entity) { destroy(row) }
+fn sample() {
+    let row=spawn()
+    let other=spawn(Empty{ count:2 })
+    remove(row)
+    assign(row)
+    clear(row)
+    remove(row)
+    remove(row)
+    assign(row)
+    drop_row(other)
+    drop_row(row)
+}
+"#;
+    let release = Release::compile(&faux::library::complete(vec![
+        support::runner(),
+        SourceFile {
+            path: "schedule.fx".into(),
+            text: text.into(),
+            is_mod: false,
+        },
+    ]))
+    .unwrap();
+    let log = release.observe("schedule::sample", &[]).unwrap();
+    let deep = release
+        .inspect_observed("schedule::Scan.amount", &log)
+        .unwrap();
+    let possible = owners(&deep["writers"]["possible"]);
+    for name in ["assign", "clear", "remove", "drop_row"] {
+        assert!(
+            possible.contains(&format!("schedule::{name}")),
+            "{possible:?}"
+        );
+    }
+    // 初次安装、替换撤下的旧安装、再次安装和最后销毁。空数组不包含 Scan。
+    let events = &deep["writers"]["observed"]["writes"];
+    assert_eq!(
+        owners(events),
+        [
+            "schedule::assign",
+            "schedule::clear",
+            "schedule::assign",
+            "schedule::drop_row"
+        ]
+    );
+    let batch = release
+        .inspect_observed("schedule::Batch.received", &log)
+        .unwrap();
+    let events = &batch["writers"]["observed"]["writes"];
+    assert_eq!(
+        owners(events),
+        [
+            "schedule::assign",
+            "schedule::clear",
+            "schedule::clear",
+            "schedule::remove",
+            "schedule::assign",
+            "schedule::drop_row"
+        ]
+    );
+    let installation = |i: usize| &events[i]["write"]["place"]["root"]["Component"];
+    assert_eq!(installation(0)[1], "schedule::Batch");
+    assert_eq!(installation(0), installation(1));
+    assert_eq!(installation(2), installation(3));
+    assert_eq!(installation(4), installation(5));
+    assert_ne!(installation(0), installation(2));
+    assert_ne!(installation(2), installation(4));
+}

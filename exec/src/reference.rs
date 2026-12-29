@@ -1116,6 +1116,11 @@ impl Driver<'_, '_> {
                         writes.push(changed);
                     }
                 };
+                let components = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, entity, kind: Option<&Id>| {
+                    if let Some(writes) = log {
+                        observe::components(writes, &frame.region, &step.site, world, cfg, entity, kind);
+                    }
+                };
                 // 整段故障时观察与写入一起丢弃。空表删除和空数组 pop 只在下方实际取出值时记。
                 if self.observed.is_some() {
                     let destination = match &step.op {
@@ -1467,15 +1472,22 @@ impl Driver<'_, '_> {
                         state.serial += 1;
                         write = Some((dst, Operand::Data(json!(state.world.spawn()?))));
                     }
-                    Destroy(entity) => state.world.destroy(val(entity).as_u64().unwrap()),
-                    Attach(entity, key, src) => {
-                        state
-                            .world
-                            .attach(val(entity).as_u64().unwrap(), key, &val(src), cfg)?
+                    Destroy(entity) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, None);
+                        state.world.destroy(born);
                     }
-                    DetachEntity(entity, key) => state
-                        .world
-                        .detach_entity(val(entity).as_u64().unwrap(), key)?,
+                    Attach(entity, key, src) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, Some(key));
+                        state.world.attach(born, key, &val(src), cfg)?;
+                        components(&mut self.observed, &mut state.world, born, Some(key));
+                    }
+                    DetachEntity(entity, key) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, Some(key));
+                        state.world.detach_entity(born, key)?;
+                    }
                     EntityComponent(dst, entity, key, _) => {
                         write = Some((
                             dst,
@@ -1913,9 +1925,13 @@ impl Driver<'_, '_> {
                         .world
                         .reorder(&place(dst), matches!(step.op, Clear(..)))?,
                     Install(born, key, src) => {
-                        state.world.install(*born, key, &val(src), cfg)?
+                        state.world.install(*born, key, &val(src), cfg)?;
+                        components(&mut self.observed, &mut state.world, *born, Some(key));
                     }
-                    Detach(born, key) => state.world.detach(*born, key)?,
+                    Detach(born, key) => {
+                        components(&mut self.observed, &mut state.world, *born, Some(key));
+                        state.world.detach(*born, key)?;
+                    }
                     Open(dst, key) => {
                         write = Some((
                             dst,

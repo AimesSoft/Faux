@@ -2,6 +2,36 @@
 //! 容器局部修改只影响命中的元素。观察结果不保存业务值或闭包环境。
 use super::*;
 
+// 同名组件替换会先撤下旧安装，再写入新安装。两次观察使用各自的见证，
+// 不把不存在的组件当作已删除的位置。
+pub(super) fn components(
+    writes: &mut Vec<ObservedWrite>,
+    region: &Id,
+    site: &Site,
+    world: &mut World,
+    cfg: &Config,
+    entity: u64,
+    kind: Option<&Id>,
+) {
+    let roots = match kind {
+        Some(key) => world.component(entity, key).into_iter().collect::<Vec<_>>(),
+        None => world
+            .roots()
+            .filter(|(root, _)| matches!(root, Root::Component(id, ..) if *id == entity))
+            .map(|(root, _)| root.clone())
+            .collect(),
+    };
+    for root in roots {
+        let Root::Component(_, key, _) = &root else {
+            unreachable!()
+        };
+        let ty = &cfg.components[key];
+        let mut write = ObservedWrite::at(region, site, Place { root, path: vec![] });
+        write.visit(cfg, ty, &world.read(&write.place).unwrap());
+        writes.push(write);
+    }
+}
+
 impl ObservedWrite {
     pub(super) fn at(region: &Id, site: &Site, place: Place) -> Self {
         Self {

@@ -324,6 +324,11 @@ impl Release {
         };
         let layout = key(field.owner);
         let owners = enclosing(field, &fields);
+        let in_components = self
+            .modules()
+            .iter()
+            .flat_map(|m| &m.decls)
+            .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
         let mut uses = self.member_uses(name);
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
@@ -335,7 +340,12 @@ impl Release {
                     if mentioned(node, &nodes).iter().any(|s| s == name) {
                         uses.push(site());
                     }
-                    if assigns(&nodes, node, name, &owners) {
+                    let changes = match &node.op {
+                        Op::Install { id } | Op::Remove { id } => owners.contains(id),
+                        Op::Destroy => in_components,
+                        _ => assigns(&nodes, node, name, &owners),
+                    };
+                    if changes {
                         possible.push(site());
                     }
                     if matches!(&node.op, Op::Arguments { .. })
