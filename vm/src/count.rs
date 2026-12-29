@@ -11,6 +11,36 @@ use serde::Serialize;
 /// 当前构建是否包含运行计数器。
 pub const ENABLED: bool = cfg!(feature = "count");
 
+/// 进入已物化的 JIT 区域。挂起后的重新进入单列，不增加跨界调用数。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct JitVisits {
+    pub calls: u64,
+    pub resumes: u64,
+}
+
+/// 会话在解析机器码符号后绑定，未启用计数的构建不保存名字。
+pub struct JitEntry {
+    #[cfg(feature = "count")]
+    name: Option<Box<str>>,
+}
+
+impl JitEntry {
+    pub fn link(_name: &str, _jit: bool) -> Self {
+        Self {
+            #[cfg(feature = "count")]
+            name: _jit.then(|| _name.into()),
+        }
+    }
+
+    #[inline]
+    pub fn visit(&self, _resume: bool) {
+        #[cfg(feature = "count")]
+        if let Some(name) = &self.name {
+            imp::visit(name, _resume);
+        }
+    }
+}
+
 /// 一次计数的结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {
@@ -30,6 +60,8 @@ pub struct Stats {
     pub native_ns: u64,
     /// 按区域分的操作数，只列非零项。
     pub regions: std::collections::BTreeMap<String, u64>,
+    /// 包含宿主根、同后端调用与继续执行。只列真正进入机器码的区域。
+    pub jit_regions: std::collections::BTreeMap<String, JitVisits>,
 }
 
 #[cfg(feature = "count")]
@@ -56,6 +88,7 @@ mod imp {
         jit_to_aot: u64,
         vm_ns: u64,
         native_ns: u64,
+        jit_regions: BTreeMap<String, super::JitVisits>,
         by_func: Vec<u64>,
         names: Vec<String>,
         previous: BTreeMap<String, u64>,
@@ -66,7 +99,7 @@ mod imp {
     thread_local! {
         static STATE: RefCell<State> = RefCell::new(State {
             on: false, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
-            vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
+            vm_ns: 0, native_ns: 0, jit_regions: BTreeMap::new(), by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
         });
     }
 
@@ -74,7 +107,7 @@ mod imp {
         STATE.with_borrow_mut(|state| {
             *state = State {
                 on: true, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
-                vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
+                vm_ns: 0, native_ns: 0, jit_regions: BTreeMap::new(), by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
             };
         });
     }
@@ -91,7 +124,7 @@ mod imp {
             }
             Stats { ops: state.ops, native_calls: state.native_calls, native_to_vm: state.native_to_vm, vm_to_native: state.vm_to_native, vm_ns: state.vm_ns,
                 aot_to_jit: state.aot_to_jit, jit_to_aot: state.jit_to_aot,
-                native_ns: state.native_ns, regions }
+                native_ns: state.native_ns, regions, jit_regions: std::mem::take(&mut state.jit_regions) }
         })
     }
 
@@ -160,6 +193,17 @@ mod imp {
             if state.on {
                 if to_native { state.vm_to_native += 1; } else { state.native_to_vm += 1; }
             }
+        });
+    }
+
+    pub(super) fn visit(name: &str, resume: bool) {
+        STATE.with_borrow_mut(|state| {
+            if !state.on { return; }
+            let visits = match state.jit_regions.get_mut(name) {
+                Some(counts) => counts,
+                None => state.jit_regions.entry(name.into()).or_default(),
+            };
+            if resume { visits.resumes += 1; } else { visits.calls += 1; }
         });
     }
 

@@ -12,7 +12,7 @@ pub(super) const FAULT: u32 = 44;
 #[repr(C)]
 pub(super) struct Stub {
     data: hosted::Entry,
-    edge: extern "C" fn() -> u32,
+    edge: unsafe extern "C" fn(*const Stub) -> u32,
     failure: extern "C" fn(*const rt::RegionContextV2, *const Stub, u64, u32) -> u32,
     bridge: Option<Bridge>,
 }
@@ -55,6 +55,7 @@ pub(super) struct Bridge {
     entry: Entry,
     leaf: Option<rt::RegionEntryV2>,
     machine: Rc<crate::jit::Machine>,
+    jit: faux_vm::count::JitEntry,
     targets: Vec<Option<(rt::RegionEntryV2, hosted::Entry)>>,
 }
 
@@ -141,6 +142,7 @@ impl Bridge {
             entry,
             leaf,
             machine: machine.clone(),
+            jit: faux_vm::count::JitEntry::link(name, true),
             targets,
         })
     }
@@ -203,6 +205,7 @@ extern "C" fn enter(context: *const rt::RegionContextV2, data: *mut c_void) -> u
         let mut site = 0;
         // 非空父激活使生成代码无需 LEAVE。此类入口不会创建可逃逸位置。
         faux_vm::count::machine_edge(true);
+        bridge.jit.visit(false);
         let status = (bridge.entry)(
             ptr::from_mut(&mut active).cast(),
             meter.as_mut_ptr(),
@@ -267,7 +270,7 @@ pub(in crate::program) fn leaf_adapter(index: usize) -> crate::ir::Fun {
     let stub = load(&mut fun, &call, offset_of!(hosted::Call, entry), PTR);
     if faux_vm::count::ENABLED {
         let edge = load(&mut fun, &stub, offset_of!(Stub, edge), PTR);
-        fun.indirect(&edge, &Sig(STATUS, vec![]), &[]);
+        fun.indirect(&edge, &Sig(STATUS, vec![PTR]), &[&stub]);
     }
     let args = load(&mut fun, &call, offset_of!(hosted::Call, params), PTR);
     let out = load(&mut fun, &call, offset_of!(hosted::Call, result), PTR);
@@ -313,7 +316,9 @@ pub(in crate::program) fn leaf_adapter(index: usize) -> crate::ir::Fun {
     fun
 }
 
-extern "C" fn record_edge() -> u32 {
+unsafe extern "C" fn record_edge(stub: *const Stub) -> u32 {
+    // SAFETY: 只有同批次的标量叶入口调用，当前会话持有描述符与所选机器码。
+    unsafe { (*stub).bridge.as_ref().unwrap().jit.visit(false) };
     faux_vm::count::machine_edge(true);
     0
 }

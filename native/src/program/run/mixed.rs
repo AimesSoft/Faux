@@ -255,6 +255,7 @@ struct Linked {
     layouts: Rc<Shapes>,
     steps: Vec<StepPlan>,
     callees: OnceCell<Vec<Option<MixedEntry>>>,
+    jit: faux_vm::count::JitEntry,
     machine_edges: Vec<Option<bool>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
@@ -532,6 +533,7 @@ impl MixedTable<'_> {
         }).collect();
         Ok(Linked {
             entry: self.library.entry(index)?,
+            jit: faux_vm::count::JitEntry::link(name, sites.is_some()),
             machine_edges,
             saved: plan.saved,
             params: plan.params,
@@ -945,6 +947,7 @@ impl Linked {
             child: None,
             meter: &raw mut meter,
         };
+        let resumed = matches!(window, Window::Resume(..));
         let args: Vec<_> = match window {
             Window::Resume(saved, returned) => {
                 let mut args: Vec<u64> = saved.iter().map(|slot| match slot {
@@ -984,6 +987,7 @@ impl Linked {
         let activation = call.context.activation();
         let mut site = 0;
         let mut result = 0;
+        self.jit.visit(resumed);
         let status = unsafe {
             (self.entry)(
                 ptr::from_mut(&mut call).cast(),

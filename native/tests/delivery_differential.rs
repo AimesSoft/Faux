@@ -380,6 +380,7 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
             assert_eq!(expected[3].roots["stream::total"], 28);
             assert_eq!(expected[4].roots["stream::total"], 58);
         }
+        let mut edges = (0, 0);
         for (label, exe) in [
             ("full", &full),
             ("interpreted", &interpreted),
@@ -388,10 +389,37 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
             faux_vm::count::start();
             let actual = native(exe, work);
             let counts = faux_vm::count::take();
-            if label != "interpreted" {
-                assert_eq!(counts.ops, 0);
-            } else if counts.native_calls != 0 {
-                assert!(counts.ops > 0, "{scenario} must run changed code");
+            if faux_vm::count::ENABLED {
+                let report = exe.report();
+                assert!(counts.regions.keys().all(|name| report.bytecode.contains_key(name)));
+                assert!(counts.jit_regions.keys().all(|name| report.compiled.contains(name)));
+                match label {
+                    "interpreted" => {
+                        assert!(counts.ops > 0, "{scenario} must run changed code");
+                        edges = (counts.native_to_vm, counts.vm_to_native);
+                    }
+                    "JIT" => {
+                        assert_eq!(counts.ops, 0);
+                        assert_eq!((counts.aot_to_jit, counts.jit_to_aot), edges, "{scenario}");
+                        assert!(!counts.jit_regions.is_empty(), "{scenario}");
+                        if scenario == "recursive and indirect" {
+                            // 七次递归中的调用、一次捕获环境中的调用和一次函数值调用。
+                            assert_eq!(counts.jit_regions["stream::step"].calls, 9);
+                            assert_eq!(counts.jit_regions["stream::step#layer1"].calls, 9);
+                            assert_eq!(edges, (9, 0));
+                        }
+                        if scenario == "new task" {
+                            let visits = &counts.jit_regions["update::inserted"];
+                            assert_eq!((visits.calls, visits.resumes), (1, 1));
+                            assert_eq!(edges, (5, 2));
+                        }
+                    }
+                    _ => {
+                        assert_eq!(counts.ops, 0);
+                        assert!(counts.jit_regions.is_empty());
+                        assert!(counts.native_calls > 0);
+                    }
+                }
             }
             for (index, (a, b)) in expected.iter().zip(actual.iter()).enumerate() {
                 if a != b {

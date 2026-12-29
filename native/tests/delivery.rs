@@ -57,8 +57,18 @@ fn separate_implementations_preserve_nested_clause_and_reuse() {
             let stats = faux_vm::count::take();
             if profile == Profile::Jit || expected == 2 {
                 assert_eq!(stats.ops, 0);
-            } else if stats.native_calls > 0 {
+            } else if faux_vm::count::ENABLED {
                 assert!(stats.ops > 0);
+            }
+            if faux_vm::count::ENABLED && profile == Profile::Jit && expected != 2 {
+                assert_eq!(stats.jit_regions["counter::step"].calls, 1);
+                assert_eq!(stats.jit_regions["growth::scale"].calls, 1);
+                for name in stats.jit_regions.keys() {
+                    let report = exe.report();
+                    assert!(report.compiled.contains(name) || report.reused_jit.contains(name));
+                }
+            } else {
+                assert!(stats.jit_regions.is_empty());
             }
             assert!(exe.report().aot.contains("counter::independent"));
         }
@@ -175,8 +185,11 @@ patch call on base.target { around(x) { base.other(x) } }";
         faux_vm::count::start();
         assert_eq!(invoke(&changed, "base::outer", 3), 14);
         let stats = faux_vm::count::take();
-        let n = u64::from(mode == Profile::Interpreter && stats.native_calls != 0);
-        let j = u64::from(mode == Profile::Jit && stats.native_calls != 0);
+        let n = u64::from(mode == Profile::Interpreter && faux_vm::count::ENABLED);
+        let j = u64::from(mode == Profile::Jit && faux_vm::count::ENABLED);
+        if j > 0 {
+            assert_eq!(stats.jit_regions["base::target"].calls, 1);
+        }
         assert_eq!((stats.aot_to_jit, stats.jit_to_aot), (j, j), "{stats:?}");
         assert_eq!(
             (stats.native_to_vm, stats.vm_to_native),
@@ -453,6 +466,7 @@ patch change on arithmetic.term { replace(x,n,divisor) {
                     }
                     if i == 2 && expected.is_ok() && faux_vm::count::ENABLED {
                         assert_eq!((count.aot_to_jit, count.jit_to_aot), (2, 0));
+                        assert_eq!(count.jit_regions["arithmetic::term"].calls, 2);
                     }
                 }
             }
