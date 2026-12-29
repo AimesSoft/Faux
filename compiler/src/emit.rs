@@ -2394,6 +2394,8 @@ pub struct FormRegistration {
 
 #[derive(Default)]
 pub struct ReleaseBindings {
+    /// 使用方模块 → 扩展成员 → 声明该成员的模块。与拥有类型的模块分开。
+    pub extension_uses: BTreeMap<String, BTreeMap<Id, String>>,
     pub conditions: PatchConditions,
     /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
@@ -2458,6 +2460,43 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         names: Default::default(),
         derived: Default::default(),
     };
+    if let Some(bindings) = &mut bindings {
+        let mut record = |file: usize, owner: SymId, name: &str, provider: &str| {
+            let pkg = program.files[file].1.module.join(".");
+            if pkg != provider {
+                let mut member = ctx.id(owner);
+                member.name.push('.');
+                member.name.push_str(name);
+                bindings.extension_uses.entry(pkg).or_default().insert(member, provider.to_owned());
+            }
+        };
+        let mut field = |file, owner, name: &str| {
+            if let Some(provider) = sigs.fields[&owner].iter().find(|f| f.name == name).and_then(|f| f.added_by.as_ref()) {
+                record(file, owner, name, provider);
+            }
+        };
+        for (file, owner, name) in &checked.extension_fields {
+            field(*file, *owner, name);
+        }
+        // 关联位置在类型检查时定下，展开到使用方之前绑定在实现所在模块。
+        for (id, implementation) in &sigs.implementations {
+            if let Some(store) = &implementation.store {
+                for pair in store.steps.windows(2) {
+                    if let Type::Record(owner) = pair[0].1 {
+                        field(res.symbols[id.0].file, owner, &pair[1].0);
+                    }
+                }
+            }
+        }
+        // 嵌套模式、附加分支和已折叠的变体构造都沿用名称解析的绑定。
+        for (&(file, _), target) in &res.refs {
+            if let Target::Variant(owner, name) = target
+                && let Some(provider) = sigs.variants[owner].iter().find(|v| v.name == *name).and_then(|v| v.added_by.as_ref())
+            {
+                record(file, *owner, name, provider);
+            }
+        }
+    }
     let mut artifacts = vec![];
     let mut indices = HashMap::new();
     for (file, (path, module)) in program.files.iter().enumerate() {

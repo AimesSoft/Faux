@@ -78,6 +78,8 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    /// 显式读写或构造的扩展字段。初始化表达式可能会在发射时折叠成值。
+    pub(crate) extension_fields: HashSet<(usize, SymId, Name)>,
     pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
     pub(crate) stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
@@ -112,6 +114,7 @@ impl Checked {
 pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
     let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
     let checker = || Checker {
+        extension_fields: HashSet::new(),
         program,
         res: resolution,
         sigs,
@@ -252,7 +255,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
-        effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+        extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -312,6 +315,7 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    extension_fields: HashSet<(usize, SymId, Name)>,
     stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
     store_roots: HashMap<(usize, NodeId), Target>,
@@ -1672,7 +1676,10 @@ impl<'a> Checker<'a> {
         let (base_ty, access) = self.infer(base);
         match self.shallow(&base_ty) {
             Ty::Record(id) => match self.sigs.fields[&id].iter().find(|field| &field.name == name) {
-                Some(field) => (field.ty.clone(), access),
+                Some(field) => {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    (field.ty.clone(), access)
+                }
                 None => self.bad(pos, format!("`{}` 没有字段 `{name}`", self.show(&base_ty))),
             },
             Ty::Wrap(inner) | Ty::Sat(inner) if name == "value" => (*inner, Access::Value),
@@ -1868,7 +1875,11 @@ impl<'a> Checker<'a> {
                 self.error(value.pos, format!("字段 `{name}` 写了两次"));
             }
             match declared.iter().find(|field| &field.name == name) {
-                Some(field) => { self.check(value, &field.ty); self.require_independent(value); }
+                Some(field) => {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    self.check(value, &field.ty);
+                    self.require_independent(value);
+                }
                 None => self.error(value.pos, format!("`{}` 没有字段 `{name}`", self.res.symbols[id.0].name)),
             }
         }
@@ -2062,6 +2073,7 @@ impl<'a> Checker<'a> {
                     && let Some(field) = self.sigs.fields[&id].iter().find(|field| &field.name == name)
                     && matches!(self.shallow(&field.ty), Ty::Function { .. })
                 {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
                     let ty = field.ty.clone();
                     self.types.insert((self.file, callee.id), ty.clone());
                     self.access.insert((self.file, callee.id), access);

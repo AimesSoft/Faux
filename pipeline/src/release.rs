@@ -49,6 +49,7 @@ pub struct Release {
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
     forms: Arc<faux::emit::FormBindings>,
+    extension_uses: Arc<BTreeMap<String, BTreeMap<Id, String>>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
@@ -225,6 +226,7 @@ impl Release {
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
             forms: Arc::new(bindings.forms),
+            extension_uses: Arc::new(bindings.extension_uses),
             version,
             origins: Arc::default(),
         };
@@ -512,6 +514,16 @@ impl Release {
             let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
                 continue;
             };
+            // 成员仍拼作原名，但贡献包可能已经换名，不能只求两份包依赖的交集。
+            if let Some(previous) = self.extension_uses.get(&old.pkg)
+                && let Some(current) = result.extension_uses.get(&old.pkg)
+            {
+                for (member, provider) in previous {
+                    if removed.contains(provider) && let Some(next) = current.get(member) {
+                        return Err(format!("{} 仍依赖已撤销的 {provider}，成员 {} 由 {next} 重新引入", old.pkg, key(member)));
+                    }
+                }
+            }
             let imports = revision::unconfirmed_dependencies(result, now, moved);
             if let Some(name) = revision::dependencies(self, old)
                 .intersection(removed)

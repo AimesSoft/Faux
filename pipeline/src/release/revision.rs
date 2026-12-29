@@ -104,6 +104,7 @@ pub(super) fn unconfirmed_dependencies(
         )
         .filter(|id| id.pkg != module.pkg)
         .map(|id| id.pkg.clone())
+        .chain(release.extension_uses.get(&module.pkg).into_iter().flat_map(|uses| uses.values().cloned()))
         .collect()
 }
 
