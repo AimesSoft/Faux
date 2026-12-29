@@ -35,7 +35,7 @@ pub struct Stats {
 #[cfg(feature = "count")]
 mod imp {
     use super::Stats;
-    use std::{cell::RefCell, time::Instant};
+    use std::{cell::RefCell, collections::BTreeMap, time::Instant};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Owner {
@@ -58,6 +58,7 @@ mod imp {
         native_ns: u64,
         by_func: Vec<u64>,
         names: Vec<String>,
+        previous: BTreeMap<String, u64>,
         seen: u64,
         last: Option<usize>,
     }
@@ -65,7 +66,7 @@ mod imp {
     thread_local! {
         static STATE: RefCell<State> = RefCell::new(State {
             on: false, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
-            vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], seen: 0, last: None,
+            vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
         });
     }
 
@@ -73,7 +74,7 @@ mod imp {
         STATE.with_borrow_mut(|state| {
             *state = State {
                 on: true, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
-                vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], seen: 0, last: None,
+                vm_ns: 0, native_ns: 0, by_func: vec![], names: vec![], previous: BTreeMap::new(), seen: 0, last: None,
             };
         });
     }
@@ -82,13 +83,12 @@ mod imp {
         STATE.with_borrow_mut(|state| {
             switch_in(state, Owner::Outside);
             state.on = false;
-            let regions = state
-                .by_func
-                .iter()
-                .enumerate()
-                .filter(|(_, count)| **count != 0)
-                .map(|(func, count)| (state.names.get(func).cloned().unwrap_or_else(|| func.to_string()), *count))
-                .collect();
+            let mut regions = std::mem::take(&mut state.previous);
+            for (name, count) in state.names.iter().zip(&state.by_func) {
+                if *count != 0 {
+                    *regions.entry(name.clone()).or_default() += count;
+                }
+            }
             Stats { ops: state.ops, native_calls: state.native_calls, native_to_vm: state.native_to_vm, vm_to_native: state.vm_to_native, vm_ns: state.vm_ns,
                 aot_to_jit: state.aot_to_jit, jit_to_aot: state.jit_to_aot,
                 native_ns: state.native_ns, regions }
@@ -118,9 +118,18 @@ mod imp {
                 return;
             }
             settle(state, count);
-            if state.by_func.len() < code.funcs.len() {
-                state.by_func.resize(code.funcs.len(), 0);
-                state.names = code.funcs.iter().map(|func| func.name.clone()).collect();
+            if state.last != Some(func) {
+                if state.by_func.len() < code.funcs.len() {
+                    state.by_func.resize(code.funcs.len(), 0);
+                    state.names.resize_with(code.funcs.len(), String::new);
+                }
+                // 下一次工作可能换了程序，同一函数号不一定还是原区域。
+                let name = &code.funcs[func].name;
+                if state.names[func] != *name {
+                    let prior = std::mem::replace(&mut state.names[func], name.clone());
+                    let count = std::mem::take(&mut state.by_func[func]);
+                    if count != 0 { *state.previous.entry(prior).or_default() += count; }
+                }
             }
             state.last = Some(func);
         })
@@ -131,6 +140,8 @@ mod imp {
         STATE.with_borrow_mut(|state| {
             if state.on {
                 settle(state, count);
+                // 下一次进入可能属于另一个驱动器，不能跨会话相减分派计数。
+                state.last = None;
             }
         })
     }
@@ -200,3 +211,22 @@ mod imp {
 
 pub(crate) use imp::{Owner, crossing, flush, native_call, seen, switch};
 pub use imp::{machine_edge, start, take};
+
+#[cfg(all(feature = "count", test))]
+#[test]
+fn counters_in_different_sessions_and_revisions_have_independent_baselines() {
+    let mut code = crate::compile_text(include_str!("../loads/query.exec")).unwrap();
+    let name = code.funcs[0].name.clone();
+    start();
+    seen(&code, 0, 300);
+    flush(304);
+    seen(&code, 0, 0);
+    flush(7);
+    code.funcs[0].name = "updated".into();
+    seen(&code, 0, 5);
+    flush(6);
+    let stats = take();
+    assert_eq!(stats.ops, 12);
+    assert_eq!(stats.regions[&name], 11);
+    assert_eq!(stats.regions["updated"], 1);
+}
