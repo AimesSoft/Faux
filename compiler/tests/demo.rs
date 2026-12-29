@@ -1,5 +1,7 @@
 //! 整条链路的验收：从源码到运行结果。
 
+mod support;
+
 use faux::run::Session;
 use faux::{SourceFile, build};
 
@@ -15,7 +17,7 @@ fn stream(mods: &[&str]) -> Session {
 
 /// 一段独立的程序，模块名 `t`。
 fn program(text: &str, patch: &str) -> Session {
-    let mut sources = vec![];
+    let mut sources = vec![support::runner()];
     sources.push(SourceFile { path: "t.fx".into(), text: format!("module t : sim; use std.game.*\nphase p\n{text}"), is_mod: false });
     if !patch.is_empty() {
         sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim; use std.game.*\nuse t.*\n{patch}"), is_mod: true });

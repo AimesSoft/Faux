@@ -1,3 +1,5 @@
+mod support;
+
 use faux::{SourceFile, build, run::Session};
 
 fn input(text: &str) -> SourceFile {
@@ -36,7 +38,7 @@ fn apply() -> i32 {
 
 #[test]
 fn scheduling_consumes_the_same_records_with_and_without_forms() {
-    let files = [input("module app : sim
+    let files = [support::runner(), input("module app : sim
 use std.game.*
 var result: i32 = 0
 define Phases.p = Phase { before: [], after: [] }

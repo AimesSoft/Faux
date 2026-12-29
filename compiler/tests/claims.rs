@@ -1,3 +1,5 @@
+mod support;
+
 use faux::{SourceFile, code::Value, emit_artifacts, library, run::Session};
 
 fn file(module: &str, body: &str) -> SourceFile {
@@ -183,11 +185,7 @@ fn qualified_host_operations_obey_source_claims() {
 
 #[test]
 fn column_contracts_follow_bound_access_even_with_an_ordinary_entity_in_scope() {
-    let runtime = SourceFile {
-        path: "std/game.fx".into(),
-        text: include_str!("../../std/game.fx").into(),
-        is_mod: false,
-    };
+    let runtime = support::runner();
     let files = |body: &str| {
         library::complete(vec![
             runtime.clone(),

@@ -1,3 +1,5 @@
+mod support;
+
 use faux::{SourceFile, build, run::Session};
 
 fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
@@ -8,6 +10,7 @@ fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
     text.push_str("\nphase p\n");
     text.push_str(body);
     let mut files = vec![
+        support::runner(),
         SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
         SourceFile { path: "shell.fx".into(), text: include_str!("../../std/shell.fx").into(), is_mod: false },
         SourceFile { path: "host.fx".into(), text, is_mod: false },

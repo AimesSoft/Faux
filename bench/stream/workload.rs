@@ -21,5 +21,11 @@ pub fn sources(mods: &[&str]) -> Vec<SourceFile> {
         assert!(MODS.contains(name), "未知扩展 {name}");
         read(name, true)
     });
-    faux::library::complete(hosts.chain(addons).collect())
+    // 同一流处理负载也能用于不嵌入运行器的工具链。
+    let protocol = (!faux::library::MODULES.iter().any(|(name, _)| *name == "game")).then(|| SourceFile {
+        path: "std/game.fx".into(),
+        text: std::fs::read_to_string(root.join("../../std/game.fx")).unwrap(),
+        is_mod: false,
+    });
+    faux::library::complete(protocol.into_iter().chain(hosts).chain(addons).collect())
 }

@@ -46,7 +46,7 @@ impl Drop for TempDir {
 }
 
 fn std_sources() -> Vec<SourceFile> {
-    ["core.fx", "shell.fx"]
+    ["core.fx", "shell.fx", "game.fx"]
         .into_iter()
         .map(|name| {
             let path = format!("{ROOT}/../std/{name}");
@@ -783,6 +783,7 @@ system step_counter in tick {
     let fauxc = env!("CARGO_BIN_EXE_fauxc");
     let core_fx = format!("{ROOT}/../std/core.fx");
     let shell_fx = format!("{ROOT}/../std/shell.fx");
+    let game_fx = format!("{ROOT}/../std/game.fx");
 
     // 第 1 次运行：推进 3 帧（帧 0、1、2），在第 2 帧 input 阶段写盘到 cli_slot。
     let run1 = Command::new(fauxc)
@@ -790,6 +791,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--save-dir",
             save_dir.to_str().unwrap(),
@@ -816,6 +818,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--save-dir",
             save_dir.to_str().unwrap(),
@@ -848,6 +851,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--load-save",
             save_file.to_str().unwrap(),

@@ -1,3 +1,5 @@
+mod support;
+
 use faux::code::Value;
 use faux::run::{Session, quote};
 use faux::{Built, SourceFile, build};
@@ -9,6 +11,7 @@ const CORE: &str = include_str!("../../std/core.fx");
 
 fn sources(text: &str, patches: &[&str]) -> Vec<SourceFile> {
     let mut sources = vec![
+        support::runner(),
         SourceFile { path: "core.fx".into(), text: CORE.into(), is_mod: false },
         SourceFile { path: "t.fx".into(), text: text.into(), is_mod: false },
     ];

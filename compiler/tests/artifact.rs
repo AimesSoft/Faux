@@ -1,3 +1,5 @@
+mod support;
+
 use faux::core::{decode, encode};
 use std::{fs, path::Path};
 
@@ -112,6 +114,7 @@ fn lean_samples_round_trip() {
 fn emit_artifacts_matches_disk_emission_in_memory() {
     let dir = std::env::temp_dir().join(format!("faux-mem-artifacts-{}", std::process::id()));
     let sources = [
+        support::runner(),
         faux::SourceFile {
             path: "host.fx".into(),
             is_mod: false,
@@ -126,6 +129,7 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
     let in_memory = faux::emit_artifacts(&sources).unwrap();
     faux::emit::write(&sources, &dir).unwrap();
     let from_disk = [
+        decode(&fs::read_to_string(dir.join("std.game.json")).unwrap()).unwrap(),
         decode(&fs::read_to_string(dir.join("host.json")).unwrap()).unwrap(),
         decode(&fs::read_to_string(dir.join("addon.json")).unwrap()).unwrap(),
     ];
