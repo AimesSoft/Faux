@@ -7,7 +7,9 @@ use faux_exec::{
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Lease, Migration, Registration, Replay, Revision, reference_id},
+    evolution::{
+        Error, Instance, Lease, Migration, Registration, Replay, ReplayLayouts, Revision, reference_id,
+    },
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -15,7 +17,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
 
 mod backend;
@@ -217,6 +222,7 @@ struct Borrow {
 
 struct RequestBatch {
     version: String,
+    layouts: Arc<ReplayLayouts>,
     generation: u64,
     items: Vec<faux_exec::reference::HostRequest>,
 }
@@ -231,6 +237,7 @@ fn work_result(value: Option<Value>) -> Value {
 pub struct Host {
     release: Release,
     instance: Backend,
+    layouts: Arc<ReplayLayouts>,
     entries: BTreeMap<String, Entry>,
     requests: Vec<RequestBatch>,
     output: Vec<String>,
@@ -262,7 +269,9 @@ impl Host {
 
     fn new(release: Release, instance: Backend) -> Self {
         let entries = instance.entries(&release);
+        let layouts = Arc::new(ReplayLayouts::new(instance.loaded(), Some(&release)));
         Self {
+            layouts,
             release,
             instance,
             entries,
@@ -403,6 +412,7 @@ impl Host {
         if generation != self.instance.generation() {
             self.instance.synchronize(&mut self.release);
             self.entries = self.instance.entries(&self.release);
+            self.layouts = Arc::new(ReplayLayouts::new(self.instance.loaded(), Some(&self.release)));
         }
         self.plans.refresh(&self.instance);
         requests?;
@@ -425,6 +435,7 @@ impl Host {
             batch.items.extend(items);
         } else {
             self.requests.push(RequestBatch {
+                layouts: self.layouts.clone(),
                 version: self.release.version().to_owned(),
                 generation,
                 items,
@@ -456,7 +467,7 @@ impl Host {
                         if typed {
                             value["version"] = json!(batch.version);
                             value["generation"] = json!(batch.generation);
-                            value["layout"] = item.layout();
+                            value["layout"] = batch.layouts.request(&item);
                         }
                         value["call"] = Value::String(item.call);
                         value["args"] = Value::Array(item.args);

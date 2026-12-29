@@ -22,6 +22,8 @@ struct Request<'a> {
 struct Layout<'a> {
     params: &'a [String],
     result: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -67,13 +69,15 @@ impl Worker {
                 for (command, format) in queue {
                     let handler = format.map(|format| {
                         let output = notify.clone();
+                        let layouts = host.layouts.clone();
                         let callback: TypedHandler<Value> = Arc::new(move |site, args| {
                             let request = Request {
                                 args,
                                 entry: site.name,
-                                layout: matches!(format, Format::Typed).then_some(Layout {
+                                layout: matches!(format, Format::Typed).then(|| Layout {
                                     params: site.params,
                                     result: site.result,
+                                    schema: layouts.schema(site.name, site.params, site.result),
                                 }),
                             };
                             let bytes = match serde_json::to_vec(&request) {
@@ -139,4 +143,40 @@ impl Drop for Worker {
             let _ = thread.join();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn typed_callback_and_outbox_report_the_same_published_layout_as_inspection() {
+    use faux_pipeline::release::Release;
+    use serde_json::json;
+    let release = Release::compile(&[faux::SourceFile {
+        path: "messages.fx".into(),
+        is_mod: false,
+        text: "module messages : sim
+enum State { Draft, Final }
+extern fn deliver(s:State)
+fn send(s:State) { deliver(s) }"
+            .into(),
+    }])
+    .unwrap();
+    let layout = release.inspect("messages::deliver").unwrap()["externalLayouts"][0].clone();
+    assert!(layout["schema"].is_string());
+    let (mut worker, _) = Worker::spawn(move || Host::open(release)).unwrap();
+    let send = || Command::Invoke {
+        entry: "messages::send".into(),
+        args: vec![json!({"$tag":1})],
+    };
+    worker
+        .dispatch(send(), Some(Format::Typed), |bytes| {
+            let item: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(item["layout"], layout);
+            Ok(json!({}))
+        })
+        .unwrap();
+    worker.dispatch(send(), None, |_| unreachable!()).unwrap();
+    let messages = worker
+        .dispatch(Command::TypedRequests, None, |_| unreachable!())
+        .unwrap();
+    assert_eq!(messages[0]["layout"], layout);
 }

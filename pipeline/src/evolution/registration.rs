@@ -24,6 +24,12 @@ struct Contract {
     origin: Value,
     domain: Domain,
     signature: Signature,
+    graph: LayoutGraph,
+}
+
+/// 逻辑消息与外调重放共用。只记录签名可达的布局、声明和编号来源。
+#[derive(Default, PartialEq, Eq, serde::Serialize)]
+struct LayoutGraph {
     layouts: Names<Layout>,
     order: Names<Vec<String>>,
     members: Names<Value>,
@@ -51,8 +57,6 @@ pub(super) fn message_layouts(
     signature: &Signature,
     mut visit: impl FnMut(&str, &Layout),
 ) -> Result<(), Error> {
-    let config = &loaded.program.config;
-    let mut seen = std::collections::BTreeSet::new();
     let mut pending = vec![&signature.result];
     for (_, arg) in &signature.params {
         let Ty::Value(ty) = arg else {
@@ -62,11 +66,7 @@ pub(super) fn message_layouts(
     }
 
     // 即使样本恰为空数组，也必须检查元素、映射键、和型的所有分支及其声明身份。
-    while let Some(ty) = pending.pop() {
-        if !seen.insert(ty) {
-            continue;
-        }
-        let layout = &config.layouts[ty];
+    for (ty, layout) in reachable(loaded, pending) {
         if ty.starts_with("$fn:")
             || matches!(layout, Layout::Snapshot | Layout::SaveTicket)
             || loaded
@@ -80,13 +80,30 @@ pub(super) fn message_layouts(
             )));
         }
         visit(ty, layout);
-        match layout {
-            Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item),
-            Layout::Map(key, item) => pending.extend([key, item]),
-            _ => pending.extend(layout.member_types()),
-        }
     }
     Ok(())
+}
+
+fn reachable<'a>(
+    loaded: &'a Loaded,
+    mut pending: Vec<&'a String>,
+) -> impl Iterator<Item = (&'a str, &'a Layout)> {
+    let mut seen = std::collections::BTreeSet::new();
+    std::iter::from_fn(move || {
+        loop {
+            let ty = pending.pop()?;
+            if !seen.insert(ty) {
+                continue;
+            }
+            let layout = &loaded.program.config.layouts[ty];
+            match layout {
+                Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item),
+                Layout::Map(key, item) => pending.extend([key, item]),
+                _ => pending.extend(layout.member_types()),
+            }
+            return Some((ty.as_str(), layout));
+        }
+    })
 }
 
 impl Contract {
@@ -111,43 +128,79 @@ impl Contract {
             origin,
             domain: loaded.linked.domains[&decl.id.pkg].clone(),
             signature: signature.clone(),
-            layouts: Names::new(),
-            order: Names::new(),
-            members: Names::new(),
-            registrations: Names::new(),
+            graph: LayoutGraph::default(),
         };
-        let config = &loaded.program.config;
         message_layouts(loaded, name, signature, |ty, layout| {
-            if let Some(order) = config.order.get(ty) {
-                result.order.insert(ty.to_owned(), order.clone());
-            }
-            if let Some(release) = release {
-                let mut record = |id: &str| {
-                    if let Some(origin) = release.definition_origin(id) {
-                        result.members.insert(id.to_owned(), origin.clone());
-                    }
-                };
-                record(ty);
-                // 同名登记替换后，旧消息中的编号不能再交给另一个声明。
-                if let Some(bindings) = loaded.linked.entry_sources.get(ty) {
-                    for names in bindings.values() {
-                        for id in names {
-                            record(id);
-                        }
-                    }
-                    result.registrations.insert(ty.to_owned(), bindings.clone());
-                }
-                // 记录和变体均可由独立包扩展。相同的负载布局不能代替扩展的引入身份。
-                if let Some(decl) = loaded.linked.decls.get(ty) {
-                    for member in &decl.members {
-                        record(&format!("{ty}.{}", member.name));
-                    }
-                }
-            }
-            result.layouts.insert(ty.to_owned(), layout.clone());
+            result.graph.insert(loaded, release, ty, layout);
         })?;
         Ok(result)
     }
+}
+
+impl LayoutGraph {
+    fn insert(&mut self, loaded: &Loaded, release: Option<&Release>, ty: &str, layout: &Layout) {
+        if let Some(order) = loaded.program.config.order.get(ty) {
+            self.order.insert(ty.to_owned(), order.clone());
+        }
+        if let Some(release) = release {
+            let mut record = |id: &str| {
+                if let Some(origin) = release.definition_origin(id) {
+                    self.members.insert(id.to_owned(), origin.clone());
+                }
+            };
+            record(ty);
+            // 同名登记替换后，旧消息中的编号不能再交给另一个声明。
+            if let Some(bindings) = loaded.linked.entry_sources.get(ty) {
+                for names in bindings.values() {
+                    for id in names {
+                        record(id);
+                    }
+                }
+                self.registrations.insert(ty.to_owned(), bindings.clone());
+            }
+            // 记录和变体均可由独立包扩展。相同的负载布局不能代替扩展的引入身份。
+            if let Some(decl) = loaded.linked.decls.get(ty) {
+                for member in &decl.members {
+                    record(&format!("{ty}.{}", member.name));
+                }
+            }
+        }
+        self.layouts.insert(ty.to_owned(), layout.clone());
+    }
+}
+
+pub(super) fn external_schema(
+    loaded: &Loaded,
+    release: &Release,
+    name: &str,
+    signature: &faux_exec::external::Signature,
+) -> Option<String> {
+    let mut graph = LayoutGraph::default();
+    let mut pending = vec![&signature.result];
+    pending.extend(&signature.params);
+    for (ty, layout) in reachable(loaded, pending) {
+        graph.insert(loaded, Some(release), ty, layout);
+    }
+    // 内建标量、unit 和仅含这类值的集合已由布局名唯一确定。
+    if graph.members.is_empty()
+        && graph.registrations.is_empty()
+        && !graph
+            .layouts
+            .values()
+            .any(|layout| matches!(layout, Layout::RegistryId(_)))
+    {
+        return None;
+    }
+    let record = (
+        "faux.replay.1",
+        name,
+        release.definition_origin(name),
+        signature,
+        graph,
+    );
+    Some(crate::resume::digest(
+        &serde_json::to_vec(&record).expect("已验证外调的布局及来源可序列化"),
+    ))
 }
 
 impl Registration {

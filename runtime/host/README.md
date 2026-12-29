@@ -207,3 +207,5 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 ```
 
 结果是宿主故障时同样核对签名。当前版本只有一种调用布局时可以省略 `layout`，给出后仍须匹配。分支自行换版后，按新版本的调用点重新检查剩余记录。
+
+对含有具名记录、枚举或登记编号的调用，`typed_requests`、`call_typed` 和 `externalLayouts` 还会提供 `layout` 中的 `schema` 标识。录制时保留整个 `layout` 对象。重放核对发送时的声明来源和参数、结果可达的布局。即使两个版本的实参都写成 `{"$tag":0}`，枚举次序变化也会使旧记录失效。只改无关函数体仍可重放。为兼容已有模拟，未携带 `schema` 的输入按候选中的布局名和值检查，不能用来验证旧声明的来源。

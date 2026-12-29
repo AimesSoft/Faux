@@ -2,7 +2,7 @@
 use faux::SourceFile;
 use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Trial};
 use faux_pipeline::{
-    evolution::{Error, Migration, Replay},
+    evolution::{Error, Migration, Replay, ReplayLayouts},
     program::LiveProgram,
     release::{Change, Release},
 };
@@ -395,6 +395,9 @@ impl Live {
         let mut out = io::stdout().lock();
         let mut failures = 0;
         let clock = Instant::now();
+        let signatures =
+            |app: &Instance| ReplayLayouts::new(app.loaded(), Some(app.current_release()));
+        let mut layouts = signatures(&self.instance);
         for (index, line) in input.lines().enumerate() {
             let line = line.map_err(|e| e.to_string())?;
             if line.trim().is_empty() {
@@ -505,7 +508,11 @@ impl Live {
                 .take_json_requests()
                 .map_err(|e| e.to_string())?;
             reply["requestLayouts"] =
-                Value::Array(requests.iter().map(|item| item.layout()).collect());
+                Value::Array(requests.iter().map(|item| layouts.request(item)).collect());
+            // 本段可能自行换版。出箱先按接单时的布局登记，再绑定下一段。
+            if self.instance.generation() != generation {
+                layouts = signatures(&self.instance);
+            }
             reply["requests"] = json!(requests);
             writeln!(out, "{reply}")
                 .and_then(|_| out.flush())

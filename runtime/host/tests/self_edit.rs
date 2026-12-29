@@ -1273,6 +1273,17 @@ task later(n:i64) {
             ));
         }
         let typed = || serde_json::from_value(json!("typed_requests")).unwrap();
+        let info = next.inspect("log::empty").unwrap();
+        let layout = |name: &str| {
+            let item = info["externalLayouts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["result"] == name)
+                .unwrap();
+            assert!(item["schema"].is_string() && item["params"] == json!([]));
+            item
+        };
         assert_eq!(
             run(host, typed()),
             json!([
@@ -1281,9 +1292,9 @@ task later(n:i64) {
                 {"generation":1,"version":next.version(),"call":"log::post","args":[1],
                  "layout":{"params":["i64"],"result":"unit"}},
                 {"generation":1,"version":next.version(),"call":"log::empty","args":[],
-                 "layout":{"params":[],"result":"log::First"}},
+                 "layout":layout("log::First")},
                 {"generation":1,"version":next.version(),"call":"log::empty","args":[],
-                 "layout":{"params":[],"result":"log::Second"}},
+                 "layout":layout("log::Second")},
             ])
         );
         assert_eq!(run(host, Command::Requests), json!([]));
@@ -1296,5 +1307,87 @@ task later(n:i64) {
             json!([{"call":"log::post","args":[7]}])
         );
         assert_eq!(run(host, typed()), json!([]));
+    });
+}
+
+#[test]
+fn replay_rechecks_the_published_type_of_an_empty_result_after_a_branch_updates_itself() {
+    use faux_pipeline::evolution::Error;
+    let text = "module api : sim
+use std.program.*
+struct Row { data:i32 }
+extern fn fetch()->[Row]
+fn read()->[Row] { fetch() }
+fn more(edits:Text)->i64 { request_adoption(build_change(edits)) }
+fn limit()->i32 { 1 }";
+    exercise(text, |host, base, _| {
+        let old = base.inspect("api::fetch").unwrap()["externalLayouts"][0].clone();
+        assert_eq!(old["result"], "array<api::Row>");
+        assert!(old["schema"].is_string());
+        let record = json!({"entry":"api::fetch","args":[],"result":{"Ok":[]},"layout":old});
+        let start = |host: &mut Host, edits: &Value| {
+            let change = base.change(edits).unwrap();
+            let command =
+                json!({"trial":{"generation":0,"change":change,"replay":[record,record]}});
+            run(host, serde_json::from_value(command).unwrap())
+                .as_u64()
+                .unwrap()
+        };
+        let read = |id| Command::TrialWork {
+            id,
+            entry: "api::read".into(),
+            args: vec![],
+        };
+        let extended =
+            json!([{"add":"module fields : sim\nuse api.*\nextend Row { active:bool=true }"}]);
+        for edits in [
+            extended.clone(),
+            json!([{"remove":"api"},{"add":text,"path":"other.fx"}]),
+        ] {
+            let id = start(host, &edits);
+            let current = run(
+                host,
+                Command::TrialInspect {
+                    id,
+                    name: "api::fetch".into(),
+                },
+            );
+            assert_eq!(current["externalLayouts"][0]["result"], old["result"]);
+            assert_ne!(current["externalLayouts"][0]["schema"], old["schema"]);
+            assert!(matches!(
+                host.dispatch(read(id), None),
+                Err(Error::Unavailable(_))
+            ));
+            assert_eq!(run(host, Command::TrialStatus { id })["remaining"], 2);
+            assert!(matches!(
+                host.dispatch(Command::Promote { id }, None),
+                Err(Error::Unavailable(_))
+            ));
+            run(host, Command::Release { id });
+        }
+
+        // 只改普通函数体不会改变这个结果的类型。分支再安装字段后重新核对。
+        let id = start(host, &json!([{"revise":"api::limit","body":"{ 2 }"}]));
+        assert_eq!(run(host, read(id))["value"], json!([]));
+        run(
+            host,
+            Command::TrialWork {
+                id,
+                entry: "api::more".into(),
+                args: vec![json!(extended.to_string())],
+            },
+        );
+        assert_eq!(run(host, Command::TrialStatus { id })["generation"], 1);
+        assert!(matches!(
+            host.dispatch(read(id), None),
+            Err(Error::Unavailable(_))
+        ));
+        assert_eq!(run(host, Command::TrialStatus { id })["remaining"], 1);
+        assert_eq!(
+            host.dispatch(Command::Promote { id }, None),
+            Err(Error::Stale)
+        );
+        assert_eq!(run(host, Command::Status)["generation"], 0);
+        run(host, Command::Release { id });
     });
 }

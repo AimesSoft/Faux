@@ -89,7 +89,7 @@ impl Trial {
         ));
         let missing = self.missing.clone();
         let handler = codec.typed_handler_with_layout_error(
-            replay.typed_handler(loaded, self.missing.clone()),
+            replay.typed_handler_for(loaded, Some(self.current_release()), self.missing.clone()),
             move |reason| {
                 *missing.lock().unwrap() = Some(format!("分支重放无法匹配外调布局：{reason}"))
             },

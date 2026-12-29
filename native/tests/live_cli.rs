@@ -541,13 +541,16 @@ fn withdraw(n:i64,edits:Text) {
         assert_eq!(rows[3]["requests"], json!([first]));
         let second = json!({"call":"service::empty","args":[]});
         assert_eq!(rows[2]["requests"], json!([first, second, first, second]));
+        let local = &rows[2]["requestLayouts"][1]["schema"];
+        let remote = &rows[2]["requestLayouts"][3]["schema"];
+        assert!(local.is_string() && remote.is_string() && local != remote);
         assert_eq!(
             rows[2]["requestLayouts"],
             json!([
                 {"params":["i32"],"result":"unit"},
-                {"params":[],"result":"service::Local"},
+                {"params":[],"result":"service::Local","schema":local},
                 {"params":["i64"],"result":"unit"},
-                {"params":[],"result":"update::Remote"}
+                {"params":[],"result":"update::Remote","schema":remote}
             ])
         );
 
@@ -1396,5 +1399,48 @@ fn missing_session_objects_do_not_claim_a_plan_belongs_to_another_instance() {
         assert_eq!(rows[8]["status"], "Prepared");
         assert_eq!(rows[9]["status"], "Adopted");
         assert_eq!(rows[10]["result"], 9);
+    }
+}
+
+#[test]
+fn recorded_requests_cannot_reinterpret_the_same_number_after_an_enum_reordering() {
+    let source = "module api : sim
+enum Mode { First, Second }
+extern fn record(modes:[Mode])
+fn send(m:Mode) { record([m]) }";
+    let app = App::from_source("typed-replay", source);
+    let swapped = source.replace("First, Second", "Second, First");
+    let input = json!([{"$tag":0}]);
+    for profile in ["interpreter", "jit"] {
+        let sent = app.run(
+            profile,
+            "base",
+            &[json!({"op":"call","entry":"api::send","args":input})],
+            true,
+        );
+        let args = &sent[0]["requests"][0]["args"];
+        assert_eq!(args, &json!([input]));
+        let layout = &sent[0]["requestLayouts"][0];
+        let replay =
+            json!([{"entry":"api::record","args":args,"layout":layout,"result":{"Ok":{}}}]);
+        let checked = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"prepare","change":[{"remove":"api"},{"add":swapped}]}),
+                json!({"op":"trial","name":"bad","replay":replay}),
+                json!({"op":"trialCall","name":"bad","entry":"api::send","args":input}),
+                json!({"op":"promote","name":"bad"}),
+            ],
+            false,
+        );
+        assert_eq!(checked[2]["status"], "Unavailable");
+        assert_eq!(checked[2]["trial"]["remaining"], 1);
+        assert_eq!(checked[3]["status"], "Unavailable");
+        assert_eq!(checked[3]["generation"], 0);
+        assert_eq!(
+            layout,
+            &app.cmd(&["inspect", "base", "api::record"])["externalLayouts"][0]
+        );
     }
 }

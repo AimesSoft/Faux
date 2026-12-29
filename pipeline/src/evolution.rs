@@ -15,7 +15,7 @@ pub use migration::Migration;
 pub use registration::Registration;
 pub use saves::{SaveBatch, SaveRequest};
 pub use tasks::{Children, TaskSnapshot, Tasks};
-pub use trial::{Pin, Replay, Trial, Watch};
+pub use trial::{Pin, Replay, ReplayLayouts, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 
 use crate::{Loaded, load_program, release::Release};

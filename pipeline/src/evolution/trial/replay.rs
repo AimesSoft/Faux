@@ -1,9 +1,14 @@
 //! 分支只能读取记录。每个已消费的外部结果至多交付一次。
 //! 业务结果、宿主故障都按调用顺序记录，不能用同名但实参不同的结果填补缺口。
-use super::{Loaded, Value};
+use super::{Loaded, Release, Value};
 use faux::core::Kind;
-use faux_exec::{check::fits, external, reference::ExternHandler};
-use serde::Deserialize;
+use faux_exec::{
+    abi::Names,
+    check::fits,
+    external,
+    reference::{ExternHandler, HostRequest},
+};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -14,8 +19,75 @@ use std::{
 struct Recorded {
     entry: String,
     args: Vec<Value>,
-    layout: Option<external::Signature>,
+    layout: Option<ReplayLayout>,
     result: Result<Value, String>,
+}
+
+/// 名义类型可保留布局名却改变枚举编号、成员来源或嵌套表示。
+/// 旧记录或手写模拟可只给布局名。附带 schema 时必须与试验中的调用一致。
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayLayout {
+    params: Vec<String>,
+    result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<String>,
+}
+
+impl ReplayLayout {
+    fn matches(&self, params: &[String], result: &str) -> bool {
+        self.params == params && self.result == result
+    }
+}
+
+/// 每个版本生成一次。表中没有对定义、可执行程序或实例的引用。
+pub struct ReplayLayouts(Names<Vec<ReplayLayout>>);
+
+impl ReplayLayouts {
+    pub fn new(loaded: &Loaded, release: Option<&Release>) -> Self {
+        let layouts = external::overloads(&loaded.program)
+            .into_iter()
+            .map(|(name, signatures)| {
+                let choices = signatures
+                    .into_iter()
+                    .map(|signature| {
+                        let schema = release.and_then(|release| {
+                            super::super::registration::external_schema(
+                                loaded, release, &name, &signature,
+                            )
+                        });
+                        ReplayLayout {
+                            params: signature.params,
+                            result: signature.result,
+                            schema,
+                        }
+                    })
+                    .collect();
+                (name, choices)
+            })
+            .collect();
+        Self(layouts)
+    }
+
+    pub fn choices(&self, entry: &str) -> &[ReplayLayout] {
+        self.0.get(entry).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub fn schema(&self, entry: &str, params: &[String], result: &str) -> Option<&str> {
+        self.choices(entry)
+            .iter()
+            .find(|layout| layout.matches(params, result))?
+            .schema
+            .as_deref()
+    }
+
+    pub fn request(&self, item: &HostRequest) -> Value {
+        let mut layout = item.layout();
+        if let Some(schema) = self.schema(&item.call, &item.params, &item.result) {
+            layout["schema"] = Value::String(schema.to_owned());
+        }
+        layout
+    }
 }
 
 /// 原始 JSON 为有序的外部调用数组。副本共享同一消费位置。
@@ -65,8 +137,17 @@ impl Replay {
         loaded: &Loaded,
         unavailable: Arc<Mutex<Option<String>>>,
     ) -> external::TypedHandler<Value> {
+        self.typed_handler_for(loaded, None, unavailable)
+    }
+
+    pub fn typed_handler_for(
+        &self,
+        loaded: &Loaded,
+        release: Option<&Release>,
+        unavailable: Arc<Mutex<Option<String>>>,
+    ) -> external::TypedHandler<Value> {
         let records = self.0.clone();
-        let signatures = external::overloads(&loaded.program);
+        let signatures = ReplayLayouts::new(loaded, release);
         let mut layouts = loaded.program.config.layouts.clone();
         // fits 按实际值递归查表，包括映射键。空容器中没有要复制的资源。
         // 闭包绑定旧环境，唯一记录的所有权也不能从 JSON 恢复。普通 own 仍可重放。
@@ -94,13 +175,17 @@ impl Replay {
                     record.entry
                 ));
             }
-            let choices = signatures.get(entry).map(Vec::as_slice).unwrap_or_default();
-            let Some(signature) = choices.iter().find(|s| s.matches(site)) else {
+            let choices = signatures.choices(entry);
+            let Some(signature) = choices.iter().find(|s| s.matches(site.params, site.result))
+            else {
                 return fail(format!("分支外调 {entry} 没有匹配的执行布局"));
             };
             match &record.layout {
-                Some(layout) if layout != signature => {
+                Some(layout) if !layout.matches(site.params, site.result) => {
                     return fail(format!("分支外调 {entry} 与记录的参数或结果布局不符"));
+                }
+                Some(layout) if layout.schema.is_some() && layout.schema != signature.schema => {
+                    return fail(format!("分支外调 {entry} 与记录的类型来源或传递布局不符"));
                 }
                 None if choices.len() != 1 => {
                     return fail(format!(

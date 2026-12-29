@@ -2,7 +2,7 @@
 mod replay;
 use super::{Closures, Error, Instance, Loaded, Migration, Plan, Release, Revision};
 use faux_exec::reference::ExternHandler;
-pub use replay::Replay;
+pub use replay::{Replay, ReplayLayouts};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -79,8 +79,11 @@ impl Trial {
     }
 
     fn bind(&mut self, replay: Replay) {
-        let callback =
-            replay.typed_handler(self.instance.revision.loaded(), self.unhandled.clone());
+        let callback = replay.typed_handler_for(
+            self.instance.revision.loaded(),
+            self.instance.current_release(),
+            self.unhandled.clone(),
+        );
         self.instance.set_typed_handler(Some(callback));
         self.replay = Some((self.generation(), replay));
     }

@@ -621,8 +621,8 @@ impl Release {
         if unknown.iter().any(|item| item["kind"] == "external") {
             match self.analysis_program() {
                 Ok(loaded) => {
-                    let mut signatures = faux_exec::external::overloads(&loaded.program);
-                    info["externalLayouts"] = json!(signatures.remove(name).unwrap_or_default());
+                    let layouts = crate::evolution::ReplayLayouts::new(&loaded, Some(self));
+                    info["externalLayouts"] = json!(layouts.choices(name));
                 }
                 Err(reason) => info["unavailable"] = json!(reason),
             }
