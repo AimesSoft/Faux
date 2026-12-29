@@ -282,3 +282,52 @@ fn replay_an_actual_clock_exchange_and_release_the_last_tested_image_with_the_br
     }
     fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn a_self_revising_branch_releases_its_original_candidate_after_both_instances_revert() {
+    let cache = std::env::temp_dir().join(format!("faux-reclaimed-trial-{}", std::process::id()));
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "notebook.fx".into(),
+        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let candidate = base
+        .edit(&json!([{"add":"module bonus : sim\npatch more on notebook.score { around(n) { next(n) + 9 } }"}]))
+        .unwrap();
+    let undo = json!([{"remove":"bonus"}]);
+    assert_eq!(candidate.edit(&undo).unwrap().version(), base.version());
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut live = Instance::new(
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap(),
+        )
+        .unwrap();
+        let plan = live.prepare(candidate.clone(), Default::default()).unwrap();
+        let mut branch = live.trial_replay(&plan, &Default::default()).unwrap();
+        drop(plan);
+        live.promote(&branch).unwrap();
+        let old = live.watch();
+        let batches = old.live_batches();
+        assert_eq!(batches > 0, profile == Profile::Jit);
+        live.adopt(live.prepare(base.clone(), Default::default()).unwrap())
+            .unwrap();
+        assert!(old.alive());
+        assert_eq!(old.live_batches(), batches);
+        assert_eq!(
+            branch
+                .work("notebook::compose", &[json!(undo.to_string())])
+                .unwrap(),
+            Some(json!(11))
+        );
+        assert_eq!(branch.current_release().version(), base.version());
+        assert_eq!((live.generation(), branch.generation()), (2, 1));
+        assert_eq!(live.promote(&branch), Err(Error::Stale));
+        assert!(!old.alive(), "已自行回退的试验仍持有原候选");
+        assert_eq!(old.live_batches(), 0);
+        assert_eq!(
+            branch.work("notebook::score", &[json!(1)]).unwrap(),
+            Some(json!(2))
+        );
+    }
+    fs::remove_dir_all(cache).unwrap();
+}

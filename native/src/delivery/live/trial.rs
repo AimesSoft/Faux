@@ -1,5 +1,7 @@
 //! 试验持有自己的世界和回调。提交时重新验证原计划，不从试验实例回写状态。
-use super::{Error, Executable, ExternHandler, Instance, MixedSnapshot, Plan, Rc, Value};
+use super::{
+    Error, Executable, ExternHandler, Instance, Migration, MixedSnapshot, Plan, Rc, Value,
+};
 use crate::jit::Machine;
 use faux_pipeline::{
     evolution::{Closures, Replay},
@@ -41,7 +43,10 @@ impl Watch {
 
 pub struct Trial {
     instance: Instance,
-    publish: Plan,
+    owner: Arc<()>,
+    base_generation: u64,
+    base: String,
+    migration: Migration,
     replay: Option<(u64, Replay)>,
     missing: Arc<Mutex<Option<String>>>,
 }
@@ -162,18 +167,13 @@ impl Instance {
                 Some(Err(format!("缺少模拟 {name}")))
             })
         })));
-        let publish = Plan {
-            owner: plan.owner.clone(),
-            generation: plan.generation,
-            base: plan.base.clone(),
-            migration: plan.migration.clone(),
-            candidate: plan.candidate.clone(),
-            observed: None,
-            blockers: vec![],
-        };
+        // 候选程序只由分支实例持有。分支自行换版后，原计划永久失效，不能再钉住旧代码。
         Ok(Trial {
             instance,
-            publish,
+            owner: plan.owner.clone(),
+            base_generation: plan.generation,
+            base: plan.base.clone(),
+            migration: plan.migration.clone(),
             replay: None,
             missing,
         })
@@ -186,11 +186,20 @@ impl Instance {
     }
 
     pub fn promote(&mut self, trial: &Trial) -> Result<(), Error> {
-        self.check_plan(&trial.publish)?;
+        let plan = Plan {
+            owner: trial.owner.clone(),
+            generation: trial.base_generation,
+            base: trial.base.clone(),
+            migration: trial.migration.clone(),
+            candidate: trial.instance.executable().clone(),
+            observed: None,
+            blockers: vec![],
+        };
+        self.check_plan(&plan)?;
         if trial.instance.generation() != 0 {
             return Err(Error::Stale);
         }
         trial.checked(Ok(()))?;
-        self.adopt(&trial.publish)
+        self.adopt(plan)
     }
 }
