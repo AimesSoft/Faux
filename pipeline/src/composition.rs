@@ -304,6 +304,31 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             if patch.body.is_some() { return Err("调整通知不能带函数体".into()); }
             crate::lower::adjustments(&[patch]).map_err(|error| format!("{}：{error}", key(&patch.id)))?;
         }
+        if matches!(patch.advice, Advice::Computed { .. }) {
+            let body = patch.body.as_ref().ok_or("调整通知缺少常量表达式")?;
+            if linked.patches.iter().any(|other| other.target.decl == patch.id) {
+                return Err("调整量只能修订为常量表达式，不能织入运行时通知".into());
+            }
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![body.root.as_str()];
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) { return Err("调整量不是独立的表达式树".into()); }
+                let node = crate::stage::node(&body.nodes, id)?;
+                let number = crate::lower::number(&node.ty).ok_or("调整量要求数值类型")?;
+                if node.ty != patch.api.result { return Err("调整量类型不符".into()); }
+                match (&node.op, node.edges.len()) {
+                    (Op::Lit { v }, 0) if number.from_literal(v).is_some() => (),
+                    (Op::Constant { id }, 0) if id == &patch.target.decl =>
+                        return Err(format!("{} 的调整量依赖其自身调整的常量", key(&patch.id))),
+                    (Op::Constant { id }, 0) if linked.decls.get(&key(id))
+                        .is_some_and(|d| d.kind == Kind::Constant && d.api.result == node.ty) => (),
+                    (Op::Binary { name }, 2) if matches!(name.as_str(), "add" | "sub" | "mul" | "div") => (),
+                    _ => return Err(format!("{} 的调整量不是常量表达式", key(&patch.id))),
+                }
+                pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+            }
+            if seen.len() != body.nodes.len() { return Err("调整量有多余节点".into()); }
+        }
         if let Some(body) = &patch.body {
             tree(linked, &body.nodes)?;
             for node in &body.nodes {

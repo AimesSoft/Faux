@@ -2442,20 +2442,20 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
             }
             let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
-                let n = match checked.literals.get(&(file, amount.id)) {
-                    Some(crate::code::Value::Int(value)) => json!(value),
+                let op = match op {
+                    ast::Adjust::Add => Adjustment::Add,
+                    ast::Adjust::Scale => Adjustment::Scale,
+                    ast::Adjust::AtLeast => Adjustment::AtLeast,
+                    ast::Adjust::AtMost => Adjustment::AtMost,
+                };
+                match checked.literals.get(&(file, amount.id)) {
+                    Some(crate::code::Value::Int(value)) => (op.literal(json!(value)), None),
                     Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
-                        crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?
+                        let n = crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?;
+                        (op.literal(n), None)
                     }
-                    _ => return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line)),
-                };
-                let advice = match op {
-                    ast::Adjust::Add => Advice::Add { n },
-                    ast::Adjust::Scale => Advice::Scale { n },
-                    ast::Adjust::AtLeast => Advice::AtLeast { n },
-                    ast::Adjust::AtMost => Advice::AtMost { n },
-                };
-                (advice, None)
+                    _ => (Advice::Computed { op }, ctx.initializers(file, std::iter::once(amount))?),
+                }
             } else {
                 let mut tree = Tree {
                     clause: Some(id.clone()),

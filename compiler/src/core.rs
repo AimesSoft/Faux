@@ -669,6 +669,26 @@ pub struct Import {
     pub allowed: Effects,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Adjustment {
+    Add,
+    Scale,
+    AtLeast,
+    AtMost,
+}
+
+impl Adjustment {
+    pub fn literal(self, n: Value) -> Advice {
+        match self {
+            Self::Add => Advice::Add { n },
+            Self::Scale => Advice::Scale { n },
+            Self::AtLeast => Advice::AtLeast { n },
+            Self::AtMost => Advice::AtMost { n },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Advice {
@@ -681,6 +701,8 @@ pub enum Advice {
     Scale { n: Value },
     AtLeast { n: Value },
     AtMost { n: Value },
+    /// body 是装载时求值的常量表达式，求得后与字面量调整一起归并。
+    Computed { op: Adjustment },
     ExtraCase { pattern: Pattern },
 }
 

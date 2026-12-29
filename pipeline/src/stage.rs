@@ -223,6 +223,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
             let mapped = advice(locals, Some(&value))?;
             Ok(if patch.advice == Advice::Map { mapped } else { value })
         }
+        Advice::Computed { .. } => Err(format!("{} 的调整量依赖尚未求出的常量", key(&patch.id)).into()),
         _ => Err("阶段节点通知种类不符".into()),
     }
 }
@@ -829,6 +830,37 @@ fn compose_constant(linked: &mut Linked, id: &str) -> Check<()> {
     }
     Ok(())
 }
+// 调整量与初值共用相同的依赖顺序。引用的是合成后的常量，
+// 求值完成后复用字面量的精确归并、计费和错误归因。
+fn computed_amounts(linked: &mut Linked, tables: &Tables) -> Check<(bool, Option<String>)> {
+    let mut progress = false;
+    let mut missing = None;
+    for index in 0..linked.patches.len() {
+        let patch = &linked.patches[index];
+        let Advice::Computed { op } = patch.advice else { continue; };
+        let body = patch.body.as_ref().ok_or("调整通知缺少常量表达式")?;
+        if let Some(dependency) = body.nodes.iter().find_map(|node| match &node.op {
+            Op::Constant { id } if linked.decls[&key(id)].initial.is_none() => Some(id),
+            _ => None,
+        }) {
+            missing.get_or_insert_with(|| format!("{} 的调整量缺少常量 {}", key(&patch.id), key(dependency)));
+            continue;
+        }
+        let scope = Scope { linked, tables, owner: &patch.id, instance: None, body, next: None };
+        let amount = evaluate(scope, &body.root, &mut Locals::default()).map_err(|cause| match cause {
+            Stop::Error(error) => format!("{} 的调整量算不出来：{error}", key(&patch.id)),
+            _ => "调整量不能跳转".to_owned(),
+        })?;
+        let number = crate::lower::number(&patch.api.result).ok_or("调整量要求数值类型")?;
+        let raw = number.from_literal(&amount).ok_or("调整量不是合法的数值")?;
+        let patch = &mut linked.patches[index];
+        patch.advice = op.literal(literal(number, raw));
+        patch.body = None;
+        progress = true;
+    }
+    Ok((progress, missing))
+}
+
 /// 算出写成表达式的初值。它们可以用别的常量、函数和注册表：用到的还没算好就先放着，
 /// 一轮轮算到没有进展为止。`last` 表示注册表已经冻结，剩下的都是错误。
 pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Check<()> {
@@ -836,7 +868,8 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
         let pending = linked.decls.iter().filter(|(id, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource)
             && decl.generics.is_empty() && decl.initial.is_none() && (decl.body.is_some() || linked.pending_literals.contains_key(*id)))
             .map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        let (mut progress, mut failure) = (false, None);
+        let (mut progress, missing) = computed_amounts(linked, tables)?;
+        let mut failure = None;
         for id in &pending {
             // 具体根有独立的初值，选择器仍指向模板声明，与泛型函数采用相同的类型实参替换。
             let instance = linked.root_templates.get(id).map(|(template, arg)| {
@@ -846,6 +879,12 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
             let layers = linked.patches.iter().filter(|p|
                 p.target.decl == decl.id && p.target.key == "$entry").collect::<Vec<_>>();
             let ordered = layers.iter().any(|p| p.body.is_some());
+            if !ordered && let Some(value) = linked.pending_literals.remove(id) {
+                linked.decls.get_mut(id).unwrap().initial = Some(Initial::known(value));
+                compose_constant(linked, id)?;
+                progress = true;
+                continue;
+            }
             let literal = linked.pending_literals.get(id);
             let body = decl.body.as_ref().or_else(|| layers.iter().find_map(|p| p.body.as_ref()))
                 .ok_or("初值缺表达式或通知体")?;
@@ -887,7 +926,10 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
                 progress = true;
             }
         }
-        if !progress { return if last { failure.map_or(Ok(()), Err) } else { Ok(()) }; }
+        if !progress {
+            if last && let Some(error) = missing.or(failure) { return Err(error); }
+            return Ok(());
+        }
     }
 }
 pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
