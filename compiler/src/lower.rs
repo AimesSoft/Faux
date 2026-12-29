@@ -59,7 +59,7 @@ fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, 
     };
     l.prepare(mods);
     l.out.implementations = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
-    l.schedule();
+    if res.symbols.iter().any(|s| s.kind == SymKind::Phase) { l.schedule(); }
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
     Ok(l)
 }
@@ -282,7 +282,7 @@ impl<'a> Lower<'a> {
                 }
                 DeclKind::Registry { .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
-                    if !crate::library::scheduler_registry(&symbol.module, &symbol.name) {
+                    if !crate::framework::scheduler_registry(&program.files[symbol.file].1, symbol.decl) {
                         self.out.registries.push((id, symbol.name.clone()));
                     }
                 }

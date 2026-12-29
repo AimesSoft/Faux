@@ -64,33 +64,137 @@ pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
     Ok(())
 }
 
+// 同一个调度协议要能从未降级的语法和已发布的类型图两端识别。
+enum Slot<'a> { Order(&'a str), Phase, Run }
+
+fn schema(registry: &str, entry: &str, has: impl Fn(&str, Slot<'_>) -> bool) -> bool {
+    match (registry, entry) {
+        ("Phases", "Phase") => (),
+        ("Systems", "System") if has("run", Slot::Run) && has("phase", Slot::Phase) => (),
+        _ => return false,
+    }
+    has("after", Slot::Order(registry)) && has("before", Slot::Order(registry))
+}
+
+fn registry_id(ty: &Type, name: &str) -> bool {
+    matches!(ty, Type::Named { path, args, .. } if path == &["Id"] &&
+        matches!(args.as_slice(), [Type::Named { path, .. }] if path == &[name] || path == &["std", "game", name]))
+}
+
+pub fn scheduler_registry(file: &File, index: usize) -> bool {
+    if file.module != ["std", "game"] { return false; }
+    let DeclKind::Registry { name, entry: Type::Named { path, .. } } = &file.decls[index].kind else { return false };
+    let Some((entry, module)) = path.split_last() else { return false };
+    if !module.is_empty() && module != file.module { return false; }
+    let Some(fields) = file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Record { name, fields, .. } if name == entry => Some(fields),
+        _ => None,
+    }) else { return false };
+    schema(name, entry, |key, slot| fields.iter().any(|field| field.name == key && match slot {
+        Slot::Order(registry) => matches!(&field.ty, Type::Array(ty) if registry_id(ty, registry)),
+        Slot::Phase => registry_id(&field.ty, "Phases"),
+        Slot::Run => matches!(&field.ty, Type::Function { params, sim: true, result, .. }
+            if params.is_empty() && matches!(result.as_ref(), Type::Tuple(items) if items.is_empty())),
+    }))
+}
+
+/// 已发布的表仅在条目类型满足运行器的调度协议时被折叠，普通同名表仍可读写和导出。
+pub fn scheduled_registry(table: &crate::core::Decl, entry: &crate::core::Decl) -> bool {
+    use crate::core::Ty;
+    if !crate::library::scheduler_registry(&table.id.pkg, &table.id.name) || entry.id.pkg != table.id.pkg ||
+        !matches!(&table.api.result, Ty::Named { id } if id == &entry.id) { return false; }
+    let is_id = |ty: &Ty, registry: &str| matches!(ty, Ty::App { head, arg }
+        if matches!(head.as_ref(), Ty::Prim { name } if name == "Id")
+        && matches!(arg.as_ref(), Ty::Named { id } if id.pkg == table.id.pkg && id.name == registry));
+    schema(&table.id.name, &entry.id.name, |key, slot| entry.members.iter().any(|field| field.name == key && match slot {
+        Slot::Order(registry) => matches!(&field.ty, Ty::App { head, arg }
+            if matches!(head.as_ref(), Ty::Prim { name } if name == "array") && is_id(arg, registry)),
+        Slot::Phase => is_id(&field.ty, "Phases"),
+        Slot::Run => matches!(&field.ty, Ty::Fn(f) if f.params.is_empty() && f.effects.write &&
+            matches!(f.result.as_ref(), Ty::Prim { name } if name == "unit")),
+    }))
+}
+
 // 注册表中的函数仍是原来的声明，调度信息单独交给已有的段排序器。
-pub fn registrations(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
-    for (source, file) in files {
+pub fn registrations(program: &mut Program) -> Result<(), Vec<String>> {
+    let Some((game, (_, library))) = program.files.iter().enumerate()
+        .find(|(_, (_, file))| file.module == ["std", "game"]) else { return Ok(()) };
+    let tables: Vec<_> = (0..library.decls.len()).filter(|&i| scheduler_registry(library, i)).collect();
+    if tables.is_empty() { return Ok(()); }
+    let lookup = crate::resolve::top_level(program);
+    let mut entries = vec![];
+    for (owner, (source, file)) in program.files.iter().enumerate() {
         for i in (0..file.decls.len()).rev() {
             let DeclKind::Define(d) = &file.decls[i].kind else { continue };
             let Some(mut path) = as_path(&d.target) else { continue };
             let Some(name) = path.pop() else { continue };
-            let Some(registry) = path.last() else { continue };
-            if !matches!(registry.as_str(), "Phases" | "Systems") { continue; }
-            let full = vec!["std".into(), "game".into(), registry.clone()];
-            if path != full && !(path.len() == 1 && crate::forms::visible(file, &full)
-                && !file.decls.iter().any(|d| matches!(&d.kind, DeclKind::Registry { name, .. } if name == registry))) {
-                continue;
+            let Some((module, index)) = lookup(owner, &path) else { continue };
+            if module != game || !tables.contains(&index) { continue; }
+            let DeclKind::Registry { name: registry, entry: Type::Named { path: expected, .. } } =
+                &library.decls[index].kind else { unreachable!() };
+            if let ExprKind::Record { ty, .. } = &d.value.kind
+                && lookup(owner, ty) != lookup(game, expected)
+            {
+                let pos = file.decls[i].pos;
+                return Err(vec![format!("{source}:{}:{}: 条目应为 {}", pos.line, pos.col, expected.join("."))]);
             }
+            let entry = |value: &Expr, expected: &str| -> Result<Path, String> {
+                let mut path = as_path(value).ok_or("需要条目编号")?;
+                if path.len() == 1 { return Ok(path); }
+                let key = path.pop().unwrap();
+                if let Some((module, index)) = lookup(owner, &path) {
+                    if module == game && tables.contains(&index)
+                        && matches!(&library.decls[index].kind, DeclKind::Registry { name, .. } if name == expected)
+                    {
+                        return Ok(vec![key]);
+                    }
+                    return Err(format!("条目需要来自 std.game.{expected}"));
+                }
+                // 允许跨模块的先后约束，如 `after other.start`，留给排序器解析。
+                path.push(key);
+                Ok(path)
+            };
             let pos = file.decls[i].pos;
-            registration(file, i, &full, name).map_err(|e| vec![format!("{source}:{}:{}: {e}", pos.line, pos.col)])?;
+            let error = |reason: String| vec![format!("{source}:{}:{}: {reason}", pos.line, pos.col)];
+            let (phase, order) = registration(d, registry, &name, entry).map_err(error)?;
+            let routine = if phase.is_some() {
+                let routine = lookup(owner, &vec![name.clone()]).filter(|(module, index)| *module == owner &&
+                    matches!(file.decls[*index].kind, DeclKind::Routine(_)));
+                Some(routine.ok_or_else(|| error("找不到同名入口函数".into()))?.1)
+            } else { None };
+            entries.push((owner, i, name, routine, phase, order));
         }
     }
+    drop(lookup);
+    // 先设置所有函数，再倒序删除登记，保持预解析得到的声明编号有效。
+    let mut consumed = vec![];
+    for (owner, i, name, routine, phase, order) in entries {
+        let (source, file) = &mut program.files[owner];
+        if let Some(index) = routine {
+            let pos = file.decls[i].pos;
+            let error = |reason: &str| vec![format!("{source}:{}:{}: {reason}", pos.line, pos.col)];
+            let DeclKind::Routine(routine) = &mut file.decls[index].kind else { unreachable!() };
+            if routine.phase.is_some() { return Err(error("入口重复登记")); }
+            if !routine.params.is_empty() || routine.result.is_some() || routine.body.is_none() {
+                return Err(error("入口应当是具有函数体、无参数、无返回值的函数"));
+            }
+            routine.flavor = RoutineKind::System;
+            routine.phase = phase;
+            routine.order = order;
+            consumed.push((owner, i));
+        } else {
+            file.decls[i].kind = DeclKind::Phase { name, order };
+        }
+    }
+    for (owner, i) in consumed { program.files[owner].1.decls.remove(i); }
     Ok(())
 }
 
-fn registration(file: &mut File, i: usize, registry: &[Name], name: Name) -> Result<(), String> {
-    let phases = registry.last().unwrap() == "Phases";
-    let DeclKind::Define(define) = &file.decls[i].kind else { unreachable!() };
-    let ExprKind::Record { ty, fields } = &define.value.kind else { return Err("条目需要记录字面量".into()) };
-    let record = if phases { "Phase" } else { "System" };
-    if ty != &[record] && ty != &["std", "game", record] { return Err(format!("条目应为 {record}")); }
+fn registration(define: &Define, registry: &str, name: &str,
+    entry: impl Fn(&Expr, &str) -> Result<Path, String>) -> Result<(Option<Name>, Vec<Order>), String>
+{
+    let phases = registry == "Phases";
+    let ExprKind::Record { fields, .. } = &define.value.kind else { return Err("条目需要记录字面量".into()) };
     let mut phase = None;
     let mut order = vec![];
     let mut seen = std::collections::HashSet::new();
@@ -99,34 +203,24 @@ fn registration(file: &mut File, i: usize, registry: &[Name], name: Name) -> Res
         match (field.as_str(), &value.kind) {
             ("before" | "after", ExprKind::Array(items)) => {
                 for item in items {
-                    let mut path = as_path(item).ok_or("先后约束应当是条目编号")?;
-                    if path.starts_with(registry) { path.drain(..registry.len()); }
-                    else if path.first() == registry.last() { path.remove(0); }
-                    if path.is_empty() { return Err("先后约束缺少条目名".into()); }
-                    order.push(Order { after: field == "after", optional: false, target: path });
+                    let target = entry(item, registry)?;
+                    order.push(Order { after: field == "after", optional: false, target });
                 }
             }
-            ("phase", _) if !phases => phase = as_path(value).and_then(|mut p| p.pop()),
-            ("run", ExprKind::Name(target)) if !phases && target == &name => (),
+            ("phase", _) if !phases => {
+                let mut target = entry(value, "Phases")?;
+                if target.len() != 1 { return Err("条目需要来自 std.game.Phases".into()); }
+                phase = target.pop();
+            }
+            ("run", ExprKind::Name(target)) if !phases && target == name => (),
             _ => return Err(format!("注册表字段 `{field}` 不符合运行器的要求")),
         }
     }
-    if phases {
-        file.decls[i].kind = DeclKind::Phase { name, order };
-    } else {
+    if !phases {
         if !seen.contains("run") { return Err("条目缺少入口函数".into()); }
-        let routine = file.decls.iter_mut().find_map(|decl| match &mut decl.kind {
-            DeclKind::Routine(routine) if routine.name == [name.as_str()] => Some(routine),
-            _ => None,
-        }).ok_or("找不到同名入口函数")?;
-        if routine.phase.is_some() { return Err("入口重复登记".into()); }
-        if !routine.params.is_empty() || routine.result.is_some() { return Err("入口应当是无参数、无返回值的函数".into()); }
-        routine.flavor = RoutineKind::System;
-        routine.phase = Some(phase.ok_or("条目缺少阶段")?);
-        routine.order = order;
-        file.decls.remove(i);
+        if phase.is_none() { return Err("条目缺少阶段".into()); }
     }
-    Ok(())
+    Ok((phase, order))
 }
 
 pub fn columns(program: &mut Program, res: &Resolution) -> Result<(), Vec<String>> {

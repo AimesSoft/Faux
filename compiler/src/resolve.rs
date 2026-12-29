@@ -129,6 +129,28 @@ const INTRINSIC_VALUES: &[&str] = &["todo"];
 const PRELUDE: &str = "std.core";
 
 pub fn resolve(program: &Program) -> Resolution {
+    let mut r = declarations(program);
+    if !r.out.diagnostics.is_empty() { return r.out; }
+    r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
+    r.members();
+    r.bodies();
+    r.out.diagnostics.sort_by_key(|d| (d.file, d.pos.line, d.pos.col));
+    r.out
+}
+
+/// 声明形式展开后，需先按正常的名字查找规则确定每条登记实际写入的表。
+/// 随后降级会替换或删除条目，最终的声明编号和诊断仍由 resolve 生成。
+pub(crate) fn top_level(program: &Program) -> impl Fn(usize, &Path) -> Option<(usize, usize)> {
+    let mut r = declarations(program);
+    r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
+    move |file, path| {
+        let Target::Sym(id) = r.lookup_path(&Ctx::new(file), path)? else { return None };
+        let sym = &r.out.symbols[id.0];
+        Some((sym.file, sym.decl))
+    }
+}
+
+fn declarations(program: &Program) -> Resolver<'_> {
     let mut r = Resolver {
         program,
         out: Resolution::default(),
@@ -143,12 +165,7 @@ pub fn resolve(program: &Program) -> Resolution {
         })),
     };
     r.declare();
-    if !r.out.diagnostics.is_empty() { return r.out; }
-    r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
-    r.members();
-    r.bodies();
-    r.out.diagnostics.sort_by_key(|d| (d.file, d.pos.line, d.pos.col));
-    r.out
+    r
 }
 
 struct Resolver<'a> {

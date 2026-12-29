@@ -386,8 +386,10 @@ impl Loaded {
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
     pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
         self.tables.iter().filter(|(id, _)| {
-            let id = &self.linked.decls[*id].id;
-            !faux::library::scheduler_registry(&id.pkg, &id.name)
+            let decl = &self.linked.decls[*id];
+            let faux::core::Ty::Named { id: entry } = &decl.api.result else { return true };
+            let Some(record) = self.linked.decls.get(&key(entry)) else { return true };
+            !faux::library::scheduled_registry(decl, record)
         }).map(|(id, rows)| {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {

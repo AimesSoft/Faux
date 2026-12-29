@@ -132,9 +132,9 @@ pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections
 fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     framework::imports(&mut files)?;
     forms::expand(&mut files)?;
-    framework::registrations(&mut files)?;
-    forms::entries(&mut files)?;
     let mut program = resolve::Program { files };
+    framework::registrations(&mut program)?;
+    forms::entries(&mut program.files)?;
     let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));

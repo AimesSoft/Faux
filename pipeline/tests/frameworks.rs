@@ -87,3 +87,44 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
         Err(Error::Conflict(_))
     ));
 }
+
+#[test]
+fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
+    use faux::{SourceFile, build, run::Session};
+    use faux_pipeline::{ExecutionLimits, release::Release};
+    use serde_json::json;
+    let source = SourceFile {
+        path: "custom.fx".into(),
+        is_mod: false,
+        text: "module std.game : sim
+            struct Phase { after:i32, before:i32 }
+            registry Phases: Phase
+            struct System { value:i32 }
+            registry Systems: System
+            define Phases.start = Phase { after:7, before:8 }
+            define Systems.run = System { value:9 }
+            fn read()->i32 { Phases[Phases.start].after + Systems[Systems.run].value }"
+            .into(),
+    };
+    let expected = json!({"Phases":{"start":{"after":7,"before":8}},"Systems":{"run":{"value":9}}});
+    let sources = faux::library::complete(vec![source]);
+    let session = Session::new(build(&sources).unwrap().code, &[]).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["registries"], expected);
+    let encoded = Release::compile(&sources).unwrap().encode().unwrap();
+    let release = Release::decode(&encoded).unwrap();
+    let loaded = release.load_program(ExecutionLimits::default()).unwrap();
+    assert!(loaded.systems().is_empty());
+    assert_eq!(
+        serde_json::Value::Object(loaded.dump_registries().unwrap()),
+        expected
+    );
+    assert_eq!(
+        release
+            .instantiate()
+            .unwrap()
+            .invoke("std.game::read", &[])
+            .unwrap(),
+        16
+    );
+}

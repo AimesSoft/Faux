@@ -54,10 +54,12 @@ pub(crate) fn source(name: &str) -> Option<&'static str> {
     MODULES.iter().find(|(module, _)| *module == name).map(|(_, source)| *source)
 }
 
-/// 标准调度器把这两个注册表编入调度表，其他注册表仍是普通程序数据。
+/// 标准调度器的候选注册表。实际降级与读取还要核对条目类型。
 pub fn scheduler_registry(module: &str, name: &str) -> bool {
     module == "std.game" && matches!(name, "Phases" | "Systems")
 }
+
+pub use crate::framework::scheduled_registry;
 
 /// 与解析器的引入表一致：`use std.x.y` 优先取同名模块，找不到时才是 std.x 的成员。
 /// 已给出的下级包不会隐式取得父包的运行器或其他依赖。

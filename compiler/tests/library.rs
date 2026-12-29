@@ -253,3 +253,96 @@ fn only_real_imports_of_a_parent_module_request_its_embedded_library() {
     );
     build(&library::complete(vec![consumer])).unwrap();
 }
+
+#[test]
+fn scheduler_tables_follow_the_resolved_registry_and_record_declarations() {
+    let framework = file(
+        "std.game",
+        "struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+         registry Phases: Phase
+         form phase for Phases { before:before, after:after }
+         struct System { run:sim fn(), phase:Id<Phases>, after:[Id<Systems>], before:[Id<Systems>] }
+         registry Systems: System
+         form system for Systems { body:run, in:phase, after:after, before:before }",
+    );
+    let tables = file(
+        "mail",
+        "struct Route { port:i32 }
+        registry Phases: Route
+        registry Systems: Route",
+    );
+    for imports in [
+        "use std.game.*\nuse mail.{Phases, Systems, Route}",
+        "use mail.*\nuse std.game.*",
+    ] {
+        let client = file(
+            "app",
+            &format!(
+                "{imports}
+            define Systems.first = Route {{ port:10 }}
+            define Phases.begin = Route {{ port:20 }}
+            fn read()->i32 {{ Systems[Systems.first].port + Phases[Phases.begin].port }}
+            phase tick
+            system count in tick {{ let _ = read() }}"
+            ),
+        );
+        let files = [framework.clone(), tables.clone(), client];
+        let built = build(&files).unwrap();
+        assert_eq!(built.code.systems.len(), 1);
+        let mut session = Session::new(built.code, &[]).unwrap();
+        assert_eq!(
+            session.call("app.read", vec![]).unwrap(),
+            faux::code::Value::Int(30)
+        );
+        assert!(session.step(vec![]));
+        faux::emit_artifacts(&files).unwrap();
+    }
+    let via_module = file("app", "use std.game
+        define game.Phases.tick = game.Phase { before:[], after:[] }
+        define game.Phases.ready = game.Phase { before:[game.Phases.tick], after:[] }
+        define game.Systems.poll = game.System { run:poll, phase:game.Phases.tick, before:[], after:[game.Systems.begin] }
+        define game.Systems.begin = game.System { run:begin, phase:game.Phases.tick, before:[], after:[] }
+        fn poll() {}
+        fn begin() {}");
+    let built = build(&[framework.clone(), via_module]).unwrap();
+    assert_eq!(
+        built
+            .code
+            .systems
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["begin", "poll"]
+    );
+    let wrong = file(
+        "app",
+        "use std.game.*
+        use mail.Phases
+        define Phases.tick = mail.Route { port:7 }
+        phase tick
+        fn poll() {}
+        define Systems.poll = System { run:poll, phase:Phases.tick, before:[], after:[] }",
+    );
+    let error = faux::emit_artifacts(&[framework.clone(), tables, wrong])
+        .unwrap_err()
+        .join(" ");
+    assert!(error.contains("条目需要来自 std.game.Phases"), "{error}");
+    let external = file(
+        "app",
+        "use std.game.*
+        phase tick
+        extern fn poll()
+        define Systems.poll = System { run:poll, phase:Phases.tick, before:[], after:[] }",
+    );
+    assert!(faux::emit_artifacts(&[framework.clone(), external]).is_err());
+    let local = file(
+        "app",
+        "use std.game.*
+        struct Phase { before:[i32], after:[i32] }
+        define Phases.tick = Phase { before:[], after:[] }",
+    );
+    let error = faux::emit_artifacts(&[framework, local])
+        .unwrap_err()
+        .join(" ");
+    assert!(error.contains("条目应为 Phase"), "{error}");
+}
