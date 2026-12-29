@@ -2356,8 +2356,24 @@ pub struct FormCheck {
     pub present: bool,
 }
 
+/// 声明形式和引入它的 use 在展开后都不再是普通声明，发布时保留它们
+/// 实际绑定的定义。字段名和关键字仍取自原语法。
+#[derive(Debug, PartialEq)]
+pub struct FormDefinition {
+    pub registry: Id,
+    pub record: Id,
+    pub field_registries: BTreeMap<String, Id>,
+}
+
+#[derive(Default)]
+pub struct FormBindings {
+    pub declarations: BTreeMap<Id, FormDefinition>,
+    pub applications: Vec<FormRegistration>,
+}
+
 #[derive(Debug)]
 pub struct FormRegistration {
+    pub pos: Pos,
     pub file: usize,
     pub target: ast::NodeId,
     pub form: Id,
@@ -2373,7 +2389,7 @@ pub struct ReleaseBindings {
     /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
     pub registrations: BTreeMap<Id, Registration>,
-    pub form_checks: Vec<FormRegistration>,
+    pub forms: FormBindings,
 }
 
 /// 只在核对格式 1 的旧发布物时重建它的单一函数值调用位点。禁止用此图执行。

@@ -48,7 +48,7 @@ pub struct Release {
     conditions: Arc<faux::emit::PatchConditions>,
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
-    form_checks: Arc<Vec<faux::emit::FormRegistration>>,
+    forms: Arc<faux::emit::FormBindings>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
@@ -224,7 +224,7 @@ impl Release {
             entry_values: Arc::new(bindings.registrations.values()
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
-            form_checks: Arc::new(bindings.form_checks),
+            forms: Arc::new(bindings.forms),
             version,
             origins: Arc::default(),
         };
@@ -505,6 +505,7 @@ impl Release {
     }
 
     fn check_dependencies(&self, result: &Release, removed: &BTreeSet<String>, moved: &BTreeSet<Id>) -> Check<()> {
+        self.check_form_bindings(result, removed)?;
         if removed.is_empty() { return Ok(()); }
         // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
         for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {

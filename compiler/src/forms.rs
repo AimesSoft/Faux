@@ -1,6 +1,6 @@
 //! 声明形式只展开到普通的函数和登记，所有名字仍交给名字解析器。
 use crate::{
-    ast::*, core::Id, emit::{FormCheck, FormRegistration}, lexer::Pos,
+    ast::*, core::Id, emit::{FormBindings, FormCheck, FormDefinition, FormRegistration}, lexer::Pos,
     resolve::{Program, as_path, top_level},
 };
 use std::collections::{HashMap, HashSet};
@@ -113,8 +113,8 @@ impl Entries {
     }
 }
 
-fn registry_id(path: &Path) -> Id {
-    let (name, module) = path.split_last().expect("已解析的注册表");
+fn declaration_id(path: &Path) -> Id {
+    let (name, module) = path.split_last().expect("已解析的声明");
     Id::named(module.join("."), name.clone())
 }
 
@@ -162,7 +162,7 @@ fn apply(
                             if let (Some(reference), Some(entry)) = (reference, path.last()) {
                                 checks.push(FormCheck {
                                     argument: arg.id, reference, pos: arg.pos, clause: spec.keyword.clone(),
-                                    field: spec.name.clone(), registry: registry_id(table.unwrap_or(registry)),
+                                    field: spec.name.clone(), registry: declaration_id(table.unwrap_or(registry)),
                                     entry: entry.clone(), present,
                                 });
                             }
@@ -186,10 +186,10 @@ fn apply(
         return Err(format!("声明形式没有子句 `{keyword}`"));
     }
     let target = path_expr(nodes, pos, &full(&schema.registry, name))?;
-    if let Some(registrations) = registrations && !checks.is_empty() {
+    if let Some(registrations) = registrations {
         registrations.push(FormRegistration {
-            file: owner, target: target.id, form: schema.form.clone(),
-            name: name.clone(), callback: has_body, registry: registry_id(&schema.registry), checks,
+            file: owner, pos, target: target.id, form: schema.form.clone(),
+            name: name.clone(), callback: has_body, registry: declaration_id(&schema.registry), checks,
         });
     }
     let value = node(nodes, pos, ExprKind::Record { ty: schema.record.clone(), fields })?;
@@ -201,7 +201,7 @@ fn apply(
 
 pub fn expand(
     program: &mut Program,
-    mut registrations: Option<&mut Vec<FormRegistration>>,
+    mut bindings: Option<&mut FormBindings>,
 ) -> Result<(), Vec<String>> {
     let files = &program.files;
     if files.iter().all(|(_, file)| file.forms.is_empty() && file.applications.is_empty()) {
@@ -222,6 +222,16 @@ pub fn expand(
     for (owner, (path, file)) in files.iter().enumerate() {
         for form in &file.forms {
             let schema = schema(owner, form, program, &resolve).map_err(|e| error(path, form.pos, e))?;
+            if let Some(bindings) = &mut bindings {
+                let field_registries = schema.fields.iter()
+                    .filter_map(|field| Some((field.name.clone(), declaration_id(field.registry.as_ref()?))))
+                    .collect();
+                bindings.declarations.insert(schema.form.clone(), FormDefinition {
+                    registry: declaration_id(&schema.registry),
+                    record: declaration_id(&schema.record),
+                    field_registries,
+                });
+            }
             if forms.insert(full(&file.module, &form.name), schema).is_some() {
                 return Err(error(path, form.pos, "声明形式重名".into()));
             }
@@ -253,6 +263,7 @@ pub fn expand(
         }
     }
     drop(resolve);
+    let mut registrations = bindings.map(|b| &mut b.applications);
     for (owner, ((path, file), references)) in program.files.iter_mut().zip(qualified).enumerate() {
         let first = registrations.as_ref().map_or(0, |items| items.len());
         for (index, app) in std::mem::take(&mut file.applications).into_iter().rev() {

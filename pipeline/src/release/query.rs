@@ -400,6 +400,7 @@ impl Release {
         let (path, file) = &self.syntax()[index];
         let sources = self.source_identities()?;
         let dependencies = revision::dependencies(self, module);
+        let (forms, applications) = self.form_bindings(index);
         let bindings = self
             .modules()
             .iter()
@@ -423,6 +424,7 @@ impl Release {
         Ok(
             json!({"id":format!("{pkg}::*"),"version":self.version(),"module":pkg,
             "index":index,"host":index<self.hosts(),"origin":sources[index],"bindings":bindings,
+            "forms":forms,"formApplications":applications,
             "definitions":definitions,"members":members,"moduleEdits":[{"module":file,"path":path}],
             "introducedEdits":initial}),
         )

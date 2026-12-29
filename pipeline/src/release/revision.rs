@@ -72,6 +72,12 @@ pub(super) fn unconfirmed_dependencies(
         .filter(|i| moved.is_empty() || i.anchor.is_none())
         .map(|i| &i.target)
         .chain(module.extensions.iter().map(|e| &e.target))
+        .chain(release.forms.declarations.iter()
+            .filter(|(form, _)| form.pkg == module.pkg)
+            .flat_map(|(_, d)| [&d.registry, &d.record].into_iter().chain(d.field_registries.values())))
+        .chain(release.forms.applications.iter()
+            .filter(|app| release.modules()[app.file].pkg == module.pkg)
+            .map(|app| &app.form))
         .chain(module.patches.iter().filter(|p| !moved.contains(&p.id)).map(|p| &p.target.decl))
         .chain(
             module
@@ -96,6 +102,32 @@ pub(super) fn unconfirmed_dependencies(
         .filter(|id| id.pkg != module.pkg)
         .map(|id| id.pkg.clone())
         .collect()
+}
+
+impl Release {
+    // 展开的登记只能看到表和记录，无法区分引入的同名形式。检查同一
+    // 声明和同一应用位置的绑定，禁止撤回后自动改用另一个模块的 form。
+    pub(super) fn check_form_bindings(&self, result: &Release, removed: &BTreeSet<String>) -> Check<()> {
+        for (id, definition) in &self.forms.declarations {
+            if !removed.contains(&id.pkg) && result.forms.declarations.get(id) != Some(definition) {
+                return Err(format!("声明形式 {} 的绑定已变化", key(id)));
+            }
+        }
+        fn applications(release: &Release) -> BTreeMap<&str, Vec<&Id>> {
+            let mut uses = BTreeMap::<&str, Vec<&Id>>::new();
+            for app in &release.forms.applications {
+                uses.entry(&release.modules()[app.file].pkg).or_default().push(&app.form);
+            }
+            uses
+        }
+        let candidate = applications(result);
+        for (pkg, forms) in applications(self) {
+            if !removed.contains(pkg) && candidate.get(pkg) != Some(&forms) {
+                return Err(format!("{pkg} 的声明形式绑定已变化"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn advice_body(advice: &mut Advice) -> Option<&mut Block> {

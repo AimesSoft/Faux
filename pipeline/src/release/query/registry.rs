@@ -116,23 +116,12 @@ impl Release {
                 }
             }
         }
-        if self.form_checks.is_empty() {
-            return checks;
-        }
-        // 登记与声明形式用同一模块内的目标节点对应。标准调度器会将登记
-        // 降级到阶段或函数，这时可以按该声明反查，无需构造虚拟的值函数。
-        let entries: std::collections::HashMap<_, _> = self.entries.iter()
-            .map(|(id, record)| ((id.pkg.as_str(), record.target), (id, &record.value)))
-            .collect();
-        for form in self.form_checks.iter() {
-            let (file, module) = &self.syntax()[form.file];
-            let declared = Id::named(module.module.join("."), form.name.clone());
-            let (owner, value) = entries.get(&(declared.pkg.as_str(), form.target))
-                .copied().unwrap_or((&declared, &declared));
-            let callback = form.callback.then(|| key(&declared));
+        self.visit_forms(|form, declared, owner, value| {
+            let callback = form.callback.then(|| key(declared));
+            let file = &self.syntax()[form.file].0;
             for check in &form.checks {
                 if target != owner && target != value && target != &form.registry
-                    && target != &check.registry && !(form.callback && target == &declared)
+                    && target != &check.registry && !(form.callback && target == declared)
                 {
                     continue;
                 }
@@ -147,7 +136,51 @@ impl Release {
                     "site":{"pkg":declared.pkg,"file":file,"line":check.pos.line,"column":check.pos.col}
                 }));
             }
-        }
+        });
         checks
+    }
+
+    fn visit_forms(&self, mut visit: impl FnMut(&faux::emit::FormRegistration, &Id, &Id, &Id)) {
+        if self.forms.applications.is_empty() { return; }
+        // 登记与声明形式用同一模块内的目标节点对应。标准调度器会将登记
+        // 降级到阶段或函数，这时可以按该声明反查，无需构造虚拟的值函数。
+        let entries: std::collections::HashMap<_, _> = self.entries.iter()
+            .map(|(id, record)| ((id.pkg.as_str(), record.target), (id, &record.value)))
+            .collect();
+        for form in &self.forms.applications {
+            let declared = Id::named(self.modules()[form.file].pkg.clone(), form.name.clone());
+            let (owner, value) = entries.get(&(declared.pkg.as_str(), form.target))
+                .copied().unwrap_or((&declared, &declared));
+            visit(form, &declared, owner, value);
+        }
+    }
+
+    pub(super) fn form_bindings(&self, index: usize) -> (Vec<Value>, Vec<Value>) {
+        let pkg = &self.modules()[index].pkg;
+        let (path, file) = &self.syntax()[index];
+        let mut uses = BTreeMap::<_, Vec<Value>>::new();
+        let mut applications = vec![];
+        self.visit_forms(|form, declared, owner, value| {
+            if form.file != index && &form.form.pkg != pkg { return; }
+            let callback = form.callback.then(|| key(declared));
+            let item = json!({"form":key(&form.form),"registry":key(&form.registry),"entry":form.name,
+                "owner":key(owner),"valueOwner":key(value),"callback":callback,
+                "site":{"pkg":declared.pkg,"file":self.syntax()[form.file].0,
+                    "line":form.pos.line,"column":form.pos.col}});
+            if form.file == index { applications.push(item.clone()); }
+            if &form.form.pkg == pkg { uses.entry(form.form.clone()).or_default().push(item); }
+        });
+        let declarations = file.forms.iter().map(|form| {
+            let id = Id::named(pkg.clone(), form.name.clone());
+            let definition = &self.forms.declarations[&id];
+            let fields = form.fields.iter().map(|(clause, field)| json!({
+                "clause":clause,"field":field,
+                "registry":definition.field_registries.get(field).map(key)
+            })).collect::<Vec<_>>();
+            json!({"id":key(&id),"registry":key(&definition.registry),"record":key(&definition.record),
+                "fields":fields,"uses":uses.remove(&id).unwrap_or_default(),
+                "site":{"pkg":pkg,"file":path,"line":form.pos.line,"column":form.pos.col}})
+        }).collect();
+        (declarations, applications)
     }
 }

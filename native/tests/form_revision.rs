@@ -289,3 +289,66 @@ fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn self_editing_a_form_rechecks_its_consumers_before_publishing_a_different_field() {
+    let source = r#"module catalog : sim
+use std.program.*
+struct Item { stock:i32=0, reserved:i32=0 }
+registry Items:Item
+fn read()->i32 {
+    var n=0
+    for (_, row) in Items { n += row.stock*10+row.reserved }
+    n
+}
+var ticket:i64=0
+fn status()->Text { read_property(adoption_result(ticket), "/status") }
+fn change_field(reapply:bool)->Text {
+    let form = inspect_definition("syntax::*")
+    let client = read_property(form, "/forms/0/uses/0/site/pkg")
+    let syntax = read_property(form, "/moduleEdits/0")
+    let edited = replace_property(syntax, "/module/forms/0/fields/0/1", quote_text("reserved"))
+    var edits = "[{\"remove\":\"syntax\"}," + edited
+    if reapply {
+        let application = read_property(inspect_definition(client + "::*"), "/moduleEdits/0")
+        edits = edits + ",{\"remove\":" + quote_text(client) + "}," + application
+    }
+    let change = build_change(edits + "]")
+    if reapply == false { return read_property(change, "/error") }
+    ticket = request_adoption(change)
+    read_property(form, "/forms/0/fields/0/field")
+}
+"#;
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "catalog.fx".into(), is_mod: false, text: source.into(),
+    }])).unwrap().edit(&json!([
+        {"add":"module syntax : sim\nuse catalog.Items\nform item for Items { count:stock }"},
+        {"add":"module client : sim\nuse syntax.item\nitem regular count 7"}
+    ])).unwrap();
+    let root = std::env::temp_dir().join(format!("faux-redelivery-{}", std::process::id()));
+    let cache = root.join("cache");
+    let package = root.join("program");
+    Executable::build_program(base, Default::default(), &cache, Profile::default()).unwrap()
+        .export(&package).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut live = Instance::new(Executable::load(&package, profile).unwrap()).unwrap();
+        let original = live.current_release().version().to_owned();
+        assert_eq!(live.invoke("catalog::change_field", &[json!(false)]).unwrap(),
+                   "client 仍依赖已撤销的 syntax");
+        assert_eq!(live.current_release().version(), original);
+        assert_eq!(live.generation(), 0);
+        assert_eq!(live.invoke("catalog::read", &[]).unwrap(), 70);
+        assert_eq!(live.invoke("catalog::change_field", &[json!(true)]).unwrap(), "stock");
+        assert_eq!(live.invoke("catalog::status", &[]).unwrap(), "Adopted");
+        assert_eq!(live.generation(), 1);
+        assert_eq!(live.invoke("catalog::read", &[]).unwrap(), 7);
+        let republished = root.join(format!("{profile:?}"));
+        live.executable().republish(&republished, &cache).unwrap();
+        let full = Executable::load(&republished, profile).unwrap();
+        assert_eq!(full.release().version(), live.current_release().version());
+        assert!(full.report().compiled.is_empty() && full.report().bytecode.is_empty());
+        assert_eq!(Instance::new(full).unwrap().invoke("catalog::read", &[]).unwrap(), 7);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

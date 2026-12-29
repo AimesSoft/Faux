@@ -479,3 +479,82 @@ fn lowered_callbacks_keep_their_optional_order_checks() {
         assert_eq!(&program.inspect(&name).unwrap()["registryChecks"][0], check);
     }
 }
+
+const STOCK: &str = "module catalog : sim
+    struct Item { stock:i32=0, reserved:i32=0 }
+    registry Items:Item
+    fn read()->i32 {
+        var n=0
+        for (_, row) in Items { n += row.stock*10+row.reserved }
+        n
+    }";
+const FORM: &str = "module syntax : sim
+    use catalog.Items
+    form item for Items { count:stock }";
+const CLIENT: &str = "module client : sim
+    use syntax.item
+    item regular count 7";
+
+fn stock() -> Release {
+    restore(Release::compile(&[SourceFile {
+        path: "catalog.fx".into(), is_mod: false, text: STOCK.into(),
+    }]).unwrap())
+}
+
+#[test]
+fn changing_a_form_requires_the_application_to_confirm_its_new_binding() {
+    let definitions = stock().edit(&json!([{"add":FORM}])).unwrap();
+    let original = restore(definitions.edit(&json!([{"add":CLIENT}])).unwrap());
+    let syntax = original.inspect("syntax::*").unwrap();
+    let client = original.inspect("client::*").unwrap();
+    assert_eq!(client["bindings"]["syntax"], syntax["origin"]);
+    assert_eq!(syntax["bindings"]["catalog"], original.inspect("catalog::*").unwrap()["origin"]);
+    let form = &syntax["forms"][0];
+    assert_eq!(form["id"], "syntax::item");
+    assert_eq!(form["registry"], "catalog::Items");
+    assert_eq!(form["record"], "catalog::Item");
+    assert_eq!(form["fields"][0]["clause"], "count");
+    assert_eq!(form["fields"][0]["field"], "stock");
+    assert_eq!(form["uses"], client["formApplications"]);
+    let application = &form["uses"][0];
+    assert_eq!(application["form"], "syntax::item");
+    assert_eq!(application["entry"], "regular");
+    let owner = application["owner"].as_str().unwrap();
+    let reg = &original.inspect(owner).unwrap()["registrations"][0];
+    assert_eq!(reg["valueOwner"], application["valueOwner"]);
+    let mut change = json!([{"remove":"syntax"},{"add":FORM.replace("stock","reserved")}]);
+    assert!(original.edit(&change).err().unwrap().contains("client 仍依赖已撤销的 syntax"));
+    assert_eq!(run(&original, "catalog::read", &[]), 70);
+    let a = definitions.change(&change).unwrap();
+    let b = definitions.change(&client["moduleEdits"]).unwrap();
+    for batch in [[a.clone(), b.clone()], [b, a]] {
+        assert!(definitions.derive_batch(&batch).err().unwrap().contains("client 仍依赖"));
+    }
+    change.as_array_mut().unwrap().extend([json!({"remove":"client"}), client["moduleEdits"][0].clone()]);
+    let updated = restore(original.edit(&change).unwrap());
+    assert_eq!(run(&updated, "catalog::read", &[]), 7);
+    let rebound = updated.inspect("client::*").unwrap();
+    assert_eq!(client["moduleEdits"], rebound["moduleEdits"]);
+    assert_ne!(client["origin"], rebound["origin"]);
+    assert_eq!(rebound["bindings"]["syntax"], updated.inspect("syntax::*").unwrap()["origin"]);
+}
+
+#[test]
+fn an_unused_form_still_binds_its_registry_and_cannot_move_to_another_import() {
+    let definitions = stock().edit(&json!([{"add":FORM}])).unwrap();
+    let change = json!([{"remove":"catalog"},{"add":format!("{STOCK}\nfn another() {{}}")}]);
+    assert!(definitions.edit(&change).err().unwrap().contains("syntax 仍依赖已撤销的 catalog"));
+
+    let selected = restore(stock().edit(&json!([
+        {"add":FORM},
+        {"add":"module other : sim\nfn unrelated() {}"},
+        {"add":"module client : sim\nuse syntax.*\nuse other.*\nitem regular count 7"}
+    ])).unwrap());
+    let moved = json!([
+        {"remove":"syntax"},{"remove":"other"},
+        {"add":"module syntax : sim\nfn unrelated() {}"},
+        {"add":FORM.replace("syntax","other").replace("stock","reserved")}
+    ]);
+    assert!(selected.edit(&moved).err().unwrap().contains("client 的声明形式绑定已变化"));
+    assert_eq!(run(&selected, "catalog::read", &[]), 70);
+}
