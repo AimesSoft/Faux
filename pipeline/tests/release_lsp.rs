@@ -434,6 +434,54 @@ patch pair when #spot rate(1)==2 on counter.step {map(v){v*2},map(v){v+3}}"}]))
 }
 
 #[test]
+fn previewing_a_withdrawal_gives_the_same_checked_moves_to_the_program_cli_and_editor() {
+    let base=release("module counter : sim
+use std.program.*
+fn cost(n:i32)->i32{n+1}
+fn step(n:i32)->i32{#price cost(n)*10}
+fn preview(edits:Text)->Text{build_change(edits)}")
+        .edit(&json!([
+            {"add":"module growth : sim\nfn scale(n:i32)->i32{n*2}\npatch wrap on counter.step {around(n){#paid scale(next(n))}}"},
+            {"add":"module bonus : sim\npatch tip on growth.wrap at #paid {around(n){next(n)+3}}"}
+        ])).unwrap();
+    let edits = json!([{"remove":"growth"}]);
+    let mut client = Client::connect(&base, "withdraw");
+    let reply = client.command(
+        "faux.preview",
+        json!([{"version":base.version(),"edits":edits}]),
+    );
+    let data = &reply["error"]["data"];
+    let value = base
+        .instantiate()
+        .unwrap()
+        .invoke("counter::preview", &[json!(edits.to_string())])
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(value.as_str().unwrap()).unwrap(),
+        *data
+    );
+    let root = client.path.parent().unwrap();
+    fs::write(root.join("edits"), edits.to_string()).unwrap();
+    let tool = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+        .current_dir(root)
+        .args(["release", "preview", "当前.release", "edits"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&tool.stdout).unwrap(),
+        *data
+    );
+    let mut values = vec![];
+    for candidate in data["selectors"][0]["candidates"].as_array().unwrap() {
+        let change: Change = serde_json::from_value(candidate["change"].clone()).unwrap();
+        values.push(step(&base.derive(&change).unwrap()));
+    }
+    assert_eq!(values, [json!(23), json!(50)]);
+    assert_eq!(step(&base), 43);
+    client.finish();
+}
+
+#[test]
 fn simultaneous_conflicts_surface_the_same_reviewable_choices_in_each_tool() {
     let base = release("module counter : sim
 use std.program.*

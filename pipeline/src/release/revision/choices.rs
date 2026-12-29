@@ -100,8 +100,22 @@ fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
 struct Alternatives<'a> {
     edit: usize,
     clause: &'a Id,
+    // 撤销原目标时要追加显式 retarget。修订体内的位置只改已有编辑的 targets。
+    retarget: Option<String>,
     // 原键仍存在时也可保留原选择器，不把有效位置强行改成手工对应。
     keys: Vec<Option<String>>,
+}
+
+impl Alternatives<'_> {
+    fn apply(&self, batch: &mut Value, anchor: &str) {
+        if let Some(target) = &self.retarget {
+            batch.as_array_mut().unwrap().push(json!({
+                "retarget":key(self.clause),"target":target,"key":anchor
+            }));
+        } else {
+            batch[self.edit]["targets"][key(self.clause)] = json!(anchor);
+        }
+    }
 }
 
 fn describe(next: &Release, id: &Id, item: &mut Value) {
@@ -145,6 +159,7 @@ impl Release {
         let mut revisions = Vec::new();
         let mut moves = Vec::new();
         let mut removed = BTreeSet::new();
+        let mut removal = BTreeMap::new();
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
                 Edit::Revise(edit) => {
@@ -157,13 +172,14 @@ impl Release {
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
+                    removal.insert(remove.clone(), at);
                     removed.insert(remove);
                 }
                 Edit::Retarget(edit) => moves.push(edit),
                 _ => (),
             }
         }
-        if revisions.is_empty() {
+        if revisions.is_empty() && removed.is_empty() {
             return Ok((vec![], vec![]));
         }
         let mut files = self
@@ -173,11 +189,41 @@ impl Release {
             .cloned()
             .collect::<Vec<_>>();
         let (_, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves)?;
-        let moved = moves.into_iter().map(|m| qualified(&m.retarget)).collect::<Check<Vec<_>>>()?;
+        let moved = moves
+            .into_iter()
+            .map(|m| qualified(&m.retarget))
+            .collect::<Check<Vec<_>>>()?;
         let mut selectors = vec![];
         let mut groups = vec![];
         let mut solved = false;
+        let members = fields::member_names(&fields);
         for (id, anchor) in self.selectors() {
+            // 同一补丁的多个操作共用一个选择器。
+            if removed.contains(&id.pkg) || clause(&id.name).1 != 0 {
+                continue;
+            }
+            if moved
+                .iter()
+                .any(|p| p.pkg == id.pkg && clause(&p.name).0 == id.name)
+            {
+                continue;
+            }
+            if let Some(&at) = removal.get(&anchor.decl.pkg) {
+                let (item, group) = self.removed_target(edits, at, &removed, &members, id, anchor);
+                if let Some(group) = group {
+                    solved |= item["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["valid"] == true);
+                    groups.push(group);
+                }
+                selectors.push(item);
+                continue;
+            }
+            if anchor.key == "$entry" {
+                continue;
+            }
             let parameter = self.parameter(anchor);
             let condition = self.in_condition(anchor);
             let Some(&at) =
@@ -185,13 +231,6 @@ impl Release {
             else {
                 continue;
             };
-            // 同一补丁的多个操作共用一个选择器。
-            if removed.contains(&id.pkg) || anchor.key == "$entry" || clause(&id.name).1 != 0 {
-                continue;
-            }
-            if moved.iter().any(|p| p.pkg == id.pkg && clause(&p.name).0 == id.name) {
-                continue;
-            }
             let Some((_, file)) = files
                 .iter()
                 .find(|(_, file)| file.module.join(".") == anchor.decl.pkg)
@@ -262,6 +301,7 @@ impl Release {
                 groups.push(Alternatives {
                     edit: at,
                     clause: id,
+                    retarget: None,
                     keys,
                 });
             }
@@ -281,6 +321,95 @@ impl Release {
             groups.clear();
         }
         Ok((selectors, groups))
+    }
+
+    // 只沿被撤下子句的实际目标链回溯。普通定义被撤下时，没有据此可建议的另一声明。
+    // 候选限于第一个仍在的原目标及其同一词法体内、同一求值阶段的调用。
+    fn removed_target<'a>(
+        &'a self,
+        edits: &Value,
+        edit: usize,
+        removed: &BTreeSet<String>,
+        members: &BTreeMap<String, String>,
+        id: &'a Id,
+        original: &'a Anchor,
+    ) -> (Value, Option<Alternatives<'a>>) {
+        let owner = |target: &Anchor| {
+            let raw = key(&target.decl);
+            members.get(&raw).cloned().unwrap_or(raw)
+        };
+        let target = owner(original);
+        let mut item = json!({"edit":edit,"kind":"removed","clause":key(id),"origin":self.origins[&key(id)],
+            "target":target,"targetOrigin":self.origins.get(&target),"key":original.key,"chain":[],"candidates":[]});
+        describe(self, id, &mut item);
+        let mut current = original;
+        let mut seen = BTreeSet::new();
+        while removed.contains(&current.decl.pkg) {
+            if !seen.insert(&current.decl) {
+                return (item, None);
+            }
+            let name = owner(current);
+            item["chain"].as_array_mut().unwrap().push(json!({
+                "owner":name,"key":current.key,"origin":self.origins.get(&name)
+            }));
+            let Some((_, next)) = self.selectors().find(|(peer, _)| **peer == current.decl) else {
+                return (item, None);
+            };
+            current = next;
+        }
+        let owner = owner(current);
+        let mut keys = vec![Some(current.key.clone())];
+        if operation(self, original).is_some_and(|n| is_call(&n.op)) {
+            let whole = original.key.ends_with("$expr");
+            for node in self.nodes(&current.decl) {
+                if !is_call(&node.op) {
+                    continue;
+                }
+                let key = if whole {
+                    format!("{}$expr", node.key)
+                } else {
+                    node.key.clone()
+                };
+                let candidate = Anchor {
+                    decl: current.decl.clone(),
+                    key,
+                };
+                if candidate.key != current.key
+                    && self.parameter(current) == self.parameter(&candidate)
+                    && self.in_condition(current) == self.in_condition(&candidate)
+                {
+                    keys.push(Some(candidate.key));
+                }
+            }
+        }
+        let group = Alternatives {
+            edit,
+            clause: id,
+            retarget: Some(owner.clone()),
+            keys,
+        };
+        let mut candidates = vec![];
+        for key in group.keys.iter().flatten() {
+            let mut batch = edits.clone();
+            group.apply(&mut batch, key);
+            let mut candidate = json!({"owner":owner,"key":key,"targetOrigin":self.origins.get(&owner),
+                "operation":batch.as_array().unwrap().last()});
+            match self.check_choice(&batch) {
+                Ok((change, next)) => {
+                    candidate["valid"] = json!(true);
+                    candidate["change"] = json!(change);
+                    candidate["version"] = json!(next.version());
+                    describe(&next, id, &mut candidate);
+                }
+                Err(error) => {
+                    candidate["valid"] = json!(false);
+                    candidate["error"] = json!(error);
+                }
+            }
+            candidates.push(candidate);
+        }
+        item["candidates"] = Value::Array(candidates);
+        (item, Some(group))
     }
 
     fn combinations(&self, edits: &Value, mut groups: Vec<Alternatives<'_>>, report: &mut Value) {
@@ -310,7 +439,7 @@ impl Release {
                 checked += 1;
                 let mut batch = edits.clone();
                 for (g, anchor) in &selections {
-                    batch[g.edit]["targets"][key(g.clause)] = json!(anchor);
+                    g.apply(&mut batch, anchor);
                 }
                 if let Ok((change, next)) = self.check_choice(&batch)
                     && selections.len() <= best
@@ -324,6 +453,10 @@ impl Release {
                         .map(|(g, anchor)| {
                             let mut item =
                                 json!({"edit":g.edit,"clause":key(g.clause),"key":anchor});
+                            if let Some(owner) = &g.retarget {
+                                item["owner"] = json!(owner);
+                                item["targetOrigin"] = json!(next.origins.get(owner));
+                            }
                             describe(&next, g.clause, &mut item);
                             item
                         })
@@ -347,4 +480,11 @@ impl Release {
         report["combinations"] = Value::Array(choices);
         report["combinationSearch"] = json!({"checked":checked,"truncated":truncated});
     }
+}
+
+fn is_call(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Apply { .. } | Op::CallFn | Op::Start { .. } | Op::Schedule { .. }
+    )
 }

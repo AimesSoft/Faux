@@ -16,9 +16,13 @@ fn adopt(change:Text)->i32 {
     ticket=request_adoption(change)
     show()
 }
-fn move_tip()->i32 {
-    let edits="[{\"remove\":\"growth\"},{\"retarget\":\"bonus::tip\",\"target\":\"counter::step\",\"key\":\"first\"}]"
-    adopt(build_change(edits))
+fn withdrawal()->Text {build_change("[{\"remove\":\"growth\"}]")}
+fn move_tip(review:Text,choice:i32,expected:Text)->i32 {
+    let path="/selectors/0/candidates/"+format(choice)
+    if read_property(review,"/selectors/0/clause")!="bonus::tip" {return -1}
+    if read_property(review,path+"/valid")!="true" {return -2}
+    if read_property(review,path+"/key")!=expected {return -3}
+    adopt(read_property(review,path+"/change"))
 }
 fn input()->Text {read_property(inspect_definition("bonus::tip"),"/introducedTarget/owner")}
 fn destination()->Text {read_property(inspect_definition("bonus::tip"),"/editableTarget/owner")}
@@ -60,7 +64,18 @@ fn the_program_retargets_and_republishes_a_nested_chain_with_its_original_origin
     let first = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
         assert_eq!(call("counter::input", &[]), "growth::wrap");
         assert_eq!(call("counter::destination", &[]), "growth::wrap");
-        assert_eq!(call("counter::move_tip", &[]), 1403);
+        let response = call("counter::withdrawal", &[]);
+        let report: Value = serde_json::from_str(response.as_str().unwrap()).unwrap();
+        let candidates = report["selectors"][0]["candidates"].as_array().unwrap();
+        let index = candidates
+            .iter()
+            .position(|n| n["owner"] == "counter::step" && n["key"] == "first")
+            .unwrap();
+        let mut args = [response, json!(index), json!("second")];
+        assert_eq!(call("counter::move_tip", &args), -3);
+        assert_eq!(call("counter::show", &[]), 1403);
+        args[2] = json!("first");
+        assert_eq!(call("counter::move_tip", &args), 1403);
         assert_eq!(call("counter::status", &[]), "Adopted");
         assert_eq!(call("counter::show", &[]), 1003);
         assert_eq!(
@@ -70,6 +85,8 @@ fn the_program_retargets_and_republishes_a_nested_chain_with_its_original_origin
             ),
             1003
         );
+        assert_eq!(call("counter::status", &[]), "Stale");
+        assert_eq!(call("counter::move_tip", &args), 1003);
         assert_eq!(call("counter::status", &[]), "Stale");
     };
     let last = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {

@@ -41,6 +41,92 @@ fn run(p: &Release, entry: &str) -> Value {
 }
 
 #[test]
+fn withdrawal_exposes_the_lost_selector_and_only_checked_moves_on_its_parent_chain() {
+    let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
+    let report = base
+        .preview_report(&json!([{"remove":"growth"}]), "bonus::tip")
+        .unwrap_err();
+    let removed = &report["selectors"][0];
+    assert_eq!(removed["kind"], "removed");
+    assert_eq!(removed["clause"], "bonus::tip");
+    assert_eq!(
+        removed["targetOrigin"],
+        base.inspect("growth::wrap").unwrap()["origin"]
+    );
+    assert_eq!(removed["key"], "paid");
+    assert_eq!(removed["chain"][0]["owner"], "growth::wrap");
+    let options = removed["candidates"].as_array().unwrap();
+    assert_eq!(options.len(), 2);
+    for candidate in options {
+        assert_eq!(candidate["owner"], "counter::step");
+        assert_eq!(candidate["valid"], true);
+        assert_eq!(candidate["change"]["base"], base.version());
+        let change = serde_json::from_value(candidate["change"].clone()).unwrap();
+        let next = restore(base.derive(&change).unwrap());
+        assert_eq!(run(&next, "counter::step"), 10);
+        assert_eq!(candidate["version"], next.version());
+        assert_eq!(candidate["operation"]["key"], candidate["key"]);
+        assert!(next.derive(&change).is_err());
+    }
+    assert_eq!(options[0]["key"], "$entry");
+    assert_eq!(options[1]["key"], "first");
+    assert_eq!(options[1]["references"], json!(["counter::base"]));
+    assert_eq!(run(&base, "counter::step"), 14);
+    let both = base
+        .preview_report(&json!([{"remove":"growth"},{"remove":"bonus"}]), "")
+        .unwrap_err();
+    let extra = &both["selectors"][0];
+    assert_eq!(extra["chain"][0]["owner"], "bonus::tip");
+    assert_eq!(extra["chain"][1]["owner"], "growth::wrap");
+    assert_eq!(extra["candidates"][0]["owner"], "counter::step");
+    let no_parent = compile(&[
+        COUNTER,
+        GROWTH,
+        "module fee : sim\npatch increase on growth.scale {map(x){x+1}}",
+    ]);
+    let report = no_parent
+        .preview_report(&json!([{"remove":"growth"}]), "")
+        .unwrap_err();
+    assert_eq!(report["selectors"][0]["target"], "growth::scale");
+    assert_eq!(report["selectors"][0]["candidates"], json!([]));
+}
+
+#[test]
+fn displacing_two_children_together_reports_choices_without_silently_applying_one() {
+    let peer = "module other : sim\npatch add on growth.wrap at #paid {map(v){v+5}}";
+    let base = compile(&[COUNTER, GROWTH, BONUS, peer]);
+    let report = base
+        .preview_report(&json!([{"remove":"growth"}]), "")
+        .unwrap_err();
+    assert_eq!(report["combinationSearch"]["checked"], 4);
+    let choices = report["combinations"].as_array().unwrap();
+    assert_eq!(choices.len(), 4);
+    for combination in choices {
+        let change = serde_json::from_value(combination["change"].clone()).unwrap();
+        let next = restore(base.derive(&change).unwrap());
+        assert_eq!(run(&next, "counter::step"), 10);
+        for option in combination["choices"].as_array().unwrap() {
+            assert_eq!(option["owner"], "counter::step");
+            assert_eq!(
+                option["targetOrigin"],
+                base.inspect("counter::step").unwrap()["origin"]
+            );
+        }
+    }
+    let explicit = json!([{"remove":"growth"},{"retarget":"bonus::tip","target":"counter::other","key":"second"}]);
+    let report = base.preview_report(&explicit, "").unwrap_err();
+    assert_eq!(report["selectors"].as_array().unwrap().len(), 1);
+    let selected = &report["selectors"][0]["candidates"][0]["change"];
+    assert_eq!(selected["edits"][1], explicit[1]);
+    let next = restore(
+        base.derive(&serde_json::from_value(selected.clone()).unwrap())
+            .unwrap(),
+    );
+    assert_eq!(run(&next, "counter::other"), 6);
+    assert_eq!(run(&next, "counter::step"), 7);
+}
+
+#[test]
 fn withdrawing_a_parent_can_move_its_child_while_preserving_its_own_dependents() {
     let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
     assert_eq!(run(&base, "counter::step"), 14);
