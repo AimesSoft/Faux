@@ -340,7 +340,39 @@ impl Rows {
         self.roots.iter().map(|root| root.root()).collect()
     }
 }
-type EntityIds = Rc<BTreeMap<u64, u64>>;
+/// 无实体时，创建会话和保存工作检查点都不分配编号表。
+/// 出生计数另存，最后一个实体被销毁也不能让旧编号重新有效。
+#[derive(Clone, Default)]
+struct EntityIds(Option<Rc<BTreeMap<u64, u64>>>);
+
+impl std::ops::Deref for EntityIds {
+    type Target = BTreeMap<u64, u64>;
+    fn deref(&self) -> &Self::Target {
+        static EMPTY: BTreeMap<u64, u64> = BTreeMap::new();
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl FromIterator<(u64, u64)> for EntityIds {
+    fn from_iter<I: IntoIterator<Item = (u64, u64)>>(iter: I) -> Self {
+        let ids: BTreeMap<_, _> = iter.into_iter().collect();
+        Self((!ids.is_empty()).then(|| Rc::new(ids)))
+    }
+}
+
+impl EntityIds {
+    fn insert(&mut self, logical: u64, id: u64) {
+        Rc::make_mut(self.0.get_or_insert_with(Rc::default)).insert(logical, id);
+    }
+    fn remove(&mut self, logical: u64) {
+        let Some(ids) = self.0.as_mut() else { return };
+        if ids.len() == 1 && ids.contains_key(&logical) {
+            self.0 = None;
+        } else {
+            Rc::make_mut(ids).remove(&logical);
+        }
+    }
+}
 type WorldCheckpoint = (u64, u64, EntityIds, bool, usize);
 
 /// 实体目录：逻辑实体号到世界数据出生号的对照、出生计数和查询拓扑版本。
@@ -376,7 +408,7 @@ impl EntityDirectory<'_> {
         self.invalidate();
         let id = fast.spawn();
         *self.direct_entities &= *self.born == id;
-        Rc::make_mut(self.entities).insert(*self.born, id);
+        self.entities.insert(*self.born, id);
         if !*self.direct_entities {
             self.names.insert(id, *self.born);
             self.inserted.push(id);
@@ -388,7 +420,7 @@ impl EntityDirectory<'_> {
             self.invalidate();
             fast.destroy(id).unwrap();
             if !*self.direct_entities { self.retired.push(id); }
-            Rc::make_mut(self.entities).remove(&entity);
+            self.entities.remove(entity);
         }
     }
     /// 安装或整体替换组件；替换后先前的安装见证失效。
@@ -469,6 +501,37 @@ pub struct BoundWordPlan(rt::FieldSpan);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_work_and_rollback_do_not_retain_an_entity_table() {
+        let code = crate::compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+        let mut world = World::new(&code);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        assert!(world.entity_snapshot(&code.cfg).is_empty());
+        world.commit(false);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        let one = world.spawn_entity().unwrap();
+        assert!(world.entities.contains_key(&one));
+        world.rollback();
+        assert!(world.entities.0.is_none());
+        world.begin();
+        let stable = world.spawn_entity().unwrap();
+        world.commit(false);
+        world.begin();
+        world.destroy_entity(stable);
+        assert!(world.entities.0.is_none());
+        world.rollback();
+        assert!(world.entities.contains_key(&stable));
+        world.begin();
+        world.destroy_entity(stable);
+        world.commit(false);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        assert!(world.spawn_entity().unwrap() > stable);
+        world.commit(false);
+    }
 
     #[test]
     fn entity_churn_releases_names_and_keeps_stale_roots_invalid() {
@@ -854,12 +917,12 @@ impl World {
             )
         }
         let mut ids: BTreeSet<_> = cfg.installed.iter().map(|(born, ..)| *born).collect();
-        for func in &code.funcs {
-            for op in &func.ops {
-                if let Ins::Install(born, ..) | Ins::Component(_, born, _) | Ins::Detach(born, _) =
-                    op
-                {
-                    ids.insert(*born);
+        if !cfg.components.is_empty() {
+            for func in &code.funcs {
+                for op in &func.ops {
+                    if let Ins::Install(born, ..) | Ins::Component(_, born, _) | Ins::Detach(born, _) = op {
+                        ids.insert(*born);
+                    }
                 }
             }
         }
@@ -916,12 +979,7 @@ impl World {
                 .map(|(born, ..)| *born)
                 .max()
                 .unwrap_or(0),
-            entities: Rc::new(
-                cfg.installed
-                    .iter()
-                    .map(|(born, ..)| (*born, fixed[born]))
-                    .collect(),
-            ),
+            entities: cfg.installed.iter().map(|(born, ..)| (*born, fixed[born])).collect(),
             topology: 0,
             queries: BTreeMap::new(),
             candidates: vec![],
@@ -2221,7 +2279,7 @@ impl World {
             )
             .map_err(|err| format!("恢复运行时世界状态失败：{err:?}"))?;
         self.born = born;
-        self.entities = Rc::new(entity_ids.into_iter().map(|id| (id, id)).collect());
+        self.entities = entity_ids.into_iter().map(|id| (id, id)).collect();
         self.direct_entities = true;
         self.fixed.clear();
         self.names.clear();
