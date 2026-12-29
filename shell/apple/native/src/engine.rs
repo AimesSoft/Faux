@@ -27,6 +27,10 @@ use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
 const BASE: &str = include_str!(concat!(env!("FAUX_STATIC"), "/base.release"));
 const BUNDLE: &[u8] = include_bytes!(concat!(env!("FAUX_STATIC"), "/bundle.json"));
 pub const SETUP: &str = include_str!(concat!(env!("FAUX_STATIC"), "/setup"));
+#[cfg(not(feature = "gpu"))]
+pub const PAUSE: &str = "stream.session::pause";
+#[cfg(not(feature = "gpu"))]
+pub const RESUME: &str = "stream.session::resume";
 
 pub struct Paths {
     pub mods: PathBuf,
@@ -223,9 +227,16 @@ impl Module {
             session,
             fault: None,
             retry_inputs: vec![],
+            after_step: None,
             view_errors: vec![],
         })
     }
+}
+
+#[cfg(not(feature = "gpu"))]
+enum AfterStep {
+    Save(Event),
+    Resume,
 }
 
 #[cfg(not(feature = "gpu"))]
@@ -235,11 +246,20 @@ pub struct Game<'a> {
     codec: faux_vm::extern_json::JsonExtern,
     pub fault: Option<Failure>,
     retry_inputs: Vec<Event>,
+    after_step: Option<AfterStep>,
     pub view_errors: Vec<Failure>,
 }
 
 #[cfg(not(feature = "gpu"))]
 impl Game<'_> {
+    pub fn call(&mut self, name: &str) -> Result<(), String> {
+        self.session
+            .invoke(name, &[], meter())?
+            .map_err(|e| format!("{name} 调用故障：{e:?}"))?
+            .ok_or_else(|| format!("{name} 意外挂起"))?;
+        Ok(())
+    }
+
     pub fn advance(&mut self, inputs: Vec<Event>) -> Result<Option<u64>, String> {
         let loaded = &self.module.loaded;
         match self
@@ -262,9 +282,44 @@ impl Game<'_> {
     pub fn retry(&mut self) -> Result<(), String> {
         if self.fault.is_some() {
             let inputs = std::mem::take(&mut self.retry_inputs);
-            self.advance(inputs)?;
+            self.continue_steps(inputs)?;
         }
         Ok(())
+    }
+
+    pub fn save(&mut self, slot: &str) -> Result<(), String> {
+        let request = self.command(&json!({"type":"Command","value":{"Save":[slot]}}))?;
+        self.call(PAUSE)?;
+        self.after_step = Some(AfterStep::Save(request));
+        self.continue_steps(vec![])
+    }
+
+    // 只有当前帧提交后才消费后续动作。故障重试从失败的那一步继续。
+    fn continue_steps(&mut self, mut inputs: Vec<Event>) -> Result<(), String> {
+        loop {
+            match self.advance(inputs) {
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    if self.after_step.take().is_some() {
+                        self.call(RESUME)?;
+                    }
+                    return Err(error);
+                }
+                Ok(Some(_)) => (),
+            }
+            match self.after_step.take() {
+                None => return Ok(()),
+                Some(AfterStep::Resume) => return self.call(RESUME),
+                Some(AfterStep::Save(request)) => {
+                    if self.session.task_count() != 0 {
+                        self.call(RESUME)?;
+                        return Err("仍有任务未排空".into());
+                    }
+                    self.after_step = Some(AfterStep::Resume);
+                    inputs = vec![request];
+                }
+            }
+        }
     }
 
     pub fn command(&self, input: &Value) -> Result<Event, String> {

@@ -28,6 +28,9 @@ struct Request {
 
 fn play(game: &mut Game<'_>, message: &Value) -> Reply {
     match message["op"].as_str() {
+        Some("save") if game.fault.is_none() => {
+            game.save(message["slot"].as_str().ok_or("需要存档槽名")?)?;
+        }
         Some("step") if game.fault.is_none() => {
             let mut inputs = vec![];
             for item in message["inputs"].as_array().into_iter().flatten() {
@@ -165,12 +168,21 @@ mod tests {
         assert_eq!(send(json!({"op":"mods"})), json!([]));
         let base = send(json!({"op":"load","enabled":[]}));
         assert!(base["registries"]["Encodings"]["packed"].is_null());
+        assert!(!paths().cache.exists());
         let modded = send(json!({"op":"load","enabled":["source","normalize","monitor"]}));
         assert_eq!(modded["registries"]["Encodings"]["packed"]["value"], 27);
         let frame =
             send(json!({"op":"step","inputs":[{"type":"Command","value":{"Save":["slot"]}}]}));
         assert_eq!(frame["frame"], 1);
         assert_eq!(frame["overlay"].as_array().unwrap().len(), 5);
+        assert!(!data.join("Saves/slot.fauxsave.json").exists());
+        assert!(frame["log"][0].as_str().unwrap().contains("请先排空"));
+        let frame = send(json!({"op":"save","slot":"slot"}));
+        assert_eq!(frame["frame"], 3);
+        assert_eq!(frame["resources"]["worker"]["running"], true);
+        assert_eq!(frame["overlay"].as_array().unwrap().len(), 5);
+        assert!(frame["log"].as_array().unwrap().iter().any(|line|
+            line.as_str().is_some_and(|text| text.contains("已存档到「slot」"))));
         assert!(
             data.join("Saves/slot.fauxsave.json").is_file(),
             "{}",
@@ -179,7 +191,14 @@ mod tests {
 
         let file = faux::SourceFile {
             path: "late.fx".into(), is_mod: true,
-            text: "module late : sim; use std.game.*\nphase extra\nstruct Proof { n: i32 }; var proof: Proof = default\nsystem tick in extra { proof.n += 1 }".into(),
+            text: "module late : sim; use std.game.*
+phase extra
+struct Proof { n: i32 }; var proof: Proof = default
+task pending() { loop { yield } }
+system tick in extra {
+    if proof.n == 0 { start pending() }
+    proof.n += 1
+}".into(),
         };
         let artifact = faux::emit_artifacts(&[file]).unwrap().pop().unwrap();
         fs::write(
@@ -194,5 +213,11 @@ mod tests {
             send(json!({"op":"step","frames":2}))["resources"]["proof"]["n"],
             2
         );
+        let error = handle(paths(), r#"{"op":"save","slot":"blocked"}"#).unwrap_err();
+        assert!(error.contains("未排空"));
+        assert!(!data.join("Saves/blocked.fauxsave.json").exists());
+        let state = send(json!({"op":"step"}));
+        assert_eq!(state["resources"]["worker"]["running"], true);
+        assert_eq!(state["resources"]["proof"]["n"], 4);
     }
 }

@@ -2,8 +2,7 @@
 
 use crate::{
     MODS,
-    engine::SETUP,
-    engine::{Game, Module, Paths, meter},
+    engine::{Game, Module, PAUSE, Paths, RESUME, SETUP, meter},
 };
 use faux_exec::{
     model::Fault,
@@ -85,7 +84,10 @@ fn compare(game: &mut Game<'_>, oracle: &mut Session<'_>, input: Vec<Event>) -> 
 }
 
 fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), String> {
-    let before = game.session.export_save()?;
+    let before = game.session.snapshot();
+    if game.session.task_count() == 0 || game.session.export_save().is_ok() {
+        return Err("有存活续体时不应导出仅含世界的存档".into());
+    }
     let inputs = oracle
         .world
         .entity_candidates(&["stream.model::Channel".into()])
@@ -103,11 +105,14 @@ fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Stri
             .step(game.module.loaded.systems(), inputs.clone(), meter())?
             .err()
             .ok_or("参考执行器未触发故意的故障")?;
+        let after = game.session.snapshot();
         if expected.kind != Fault::DivideZero
             || expected.frame != 1000
             || game.fault.as_ref().map(fault).as_ref() != Some(&expected)
             || first.as_ref().is_some_and(|f| f != &expected)
-            || game.session.export_save()? != before
+            || before.resources != after.resources
+            || before.entities != after.entities
+            || before.events != after.events
         {
             return Err(format!("故障或回滚不同：{:?} ≠ {expected:?}", game.fault));
         }
@@ -119,17 +124,15 @@ fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Stri
 
 fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), String> {
     let saved = game.session.export_save()?;
-    if saved.timers.len() != 1 || saved.dropped_tasks != oracle.task_count() {
-        return Err("存档未记录退还额度或任务数".into());
+    if saved.timers.len() != 1 || saved.dropped_tasks != 0 || oracle.task_count() != 0 {
+        return Err("退还额度定时器缺失或仍有待排空任务".into());
     }
     game.session.save_slot_to_disk("verify")?;
     let mut checkpoint = oracle.clone();
     compare(game, oracle, vec![])?;
     let report = game.session.load_slot_from_disk("verify")?;
-    // 磁盘存档按格式只保留定时器，不持久化挂起栈、事件和表现输出。
-    let dropped = checkpoint.save_suspended(|_| Ok(()))?.len();
     if report.frame != checkpoint.frame
-        || report.dropped_tasks != dropped
+        || report.dropped_tasks != 0
         || report.saved_mods != game.module.loaded.mods()
         || game.session.export_save()?.timers != saved.timers
     {
@@ -140,6 +143,13 @@ fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Strin
     checkpoint.host_requests.clear();
     *oracle = checkpoint;
     check(game, oracle)?;
+    game.call(RESUME)?;
+    oracle
+        .root(RESUME, 0, false, meter())?
+        .map_err(|e| format!("恢复后台任务失败：{e:?}"))?;
+    if game.session.task_count() != 1 || oracle.task_count() != 1 {
+        return Err("恢复后应只有一个后台任务".into());
+    }
     for _ in 0..4 {
         compare(game, oracle, vec![])?;
     }
@@ -172,6 +182,12 @@ fn scenario(paths: &Paths, mods: &[&str], fault_case: bool) -> Result<(), String
         .entity_candidates(&["stream.model::Channel".into()])[0]
         .0;
     for frame in 0..40 {
+        if frame == 3 {
+            game.call(PAUSE)?;
+            oracle
+                .root(PAUSE, 0, false, meter())?
+                .map_err(|e| format!("暂停后台任务失败：{e:?}"))?;
+        }
         let command = match frame {
             0 => Some(json!({"Attach":[9,"raw"]})),
             1 => Some(json!({"Attach":[8,"scaled"]})),

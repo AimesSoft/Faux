@@ -21,6 +21,6 @@ byId('options').onsubmit = event => {
   send({ op: 'load', enabled: new FormData(event.target).getAll('mod') });
 };
 byId('step').onclick = () => send({ op: 'step' });
-byId('save').onclick = () => send({ op: 'step', inputs: [{ type: 'Command', value: { Save: ['slot'] } }] });
+byId('save').onclick = () => send({ op: 'save', slot: 'slot' });
 byId('retry').onclick = () => send({ op: 'retry' });
 send({ op: 'load', enabled: [] });

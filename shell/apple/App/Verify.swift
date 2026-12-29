@@ -20,7 +20,7 @@ func verify() throws {
     precondition(advanced["frame"] as? Int == 3)
     let modded = try send(#"{"op":"load","enabled":["source","normalize"]}"#)
     precondition(modded["frame"] as? Int == 0 && packed(modded) == 27)
-    let saved = try send(#"{"op":"step","inputs":[{"type":"Command","value":{"Save":["第一格"]}}]}"#)
+    let saved = try send(#"{"op":"save","slot":"第一格"}"#)
     let log = saved["log"] as! [String]
     precondition(log.contains { $0.contains("已存档到「第一格」") })
     print("存档输入：\(log.joined(separator: "；"))")
