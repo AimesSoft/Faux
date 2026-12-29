@@ -15,7 +15,10 @@ use faux_native::{
         run::{Library, MixedTable},
     },
 };
-use faux_pipeline::Loaded;
+use faux_pipeline::{
+    Loaded,
+    release::{Change, Release, decode_document},
+};
 #[cfg(not(feature = "gpu"))]
 use faux_vm::Failure;
 use faux_vm::{Budget, Code, Passes, save::SaveMeta};
@@ -41,41 +44,80 @@ impl Paths {
     pub fn extra_mods(&self) -> Result<Vec<String>, String> {
         let dir = self.data.join("Mods");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut names = vec![];
+        let mut names = BTreeSet::new();
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
-            if path.extension().is_some_and(|ext| ext == "json")
+            if path.extension().is_some_and(|ext| ext == "change" || ext == "json")
                 && let Some(name) = path.file_stem().and_then(|s| s.to_str())
                 && !self.mods.join(format!("{name}.json")).exists()
+                && !self.mods.join(format!("{name}.change")).exists()
             {
-                names.push(name.to_owned());
+                names.insert(name.to_owned());
             }
         }
-        names.sort();
-        Ok(names)
+        Ok(names.into_iter().collect())
     }
 
-    fn artifact(&self, name: &str) -> Result<Artifact, String> {
+    fn extension(&self, name: &str) -> Result<PathBuf, String> {
         if name.is_empty() || name.contains(['/', '\\', '\0']) {
             return Err("模组名不合法".into());
         }
-        let file = format!("{name}.json");
-        let path = self.mods.join(&file);
-        let path = if path.exists() {
-            path
+        for dir in [&self.mods, &self.data.join("Mods")] {
+            for suffix in ["change", "json"] {
+                let path = dir.join(format!("{name}.{suffix}"));
+                match path.symlink_metadata() {
+                    Ok(meta) if meta.is_file() => return Ok(path),
+                    Ok(_) => return Err("模组不是普通文件".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(format!("读取模组 {name}：{e}")),
+                }
+            }
+        }
+        Err(format!("找不到模组 {name}"))
+    }
+
+    fn artifacts(&self, base: &Release, enabled: &[String]) -> Result<Vec<Artifact>, String> {
+        let mut changes = Vec::new();
+        let mut legacy = Vec::new();
+        for (index, name) in enabled.iter().enumerate() {
+            let path = self.extension(name)?;
+            let bytes = fs::read(&path).map_err(|e| format!("读取模组 {name}：{e}"))?;
+            if path.extension().is_some_and(|ext| ext == "change") {
+                let change: Change =
+                    decode_document(&bytes).map_err(|e| format!("解析模组 {name}：{e}"))?;
+                // 这里的选择器按包名启停，每个文件须对应一个新增模块。
+                if !matches!(change.edits().as_array().map(Vec::as_slice),
+                    Some([edit]) if edit.get("module").is_some())
+                {
+                    return Err(format!("模组 {name} 需要一份新增模块的变更"));
+                }
+                changes.push(change);
+            } else {
+                let module: Artifact =
+                    decode_document(&bytes).map_err(|e| format!("解析模组 {name}：{e}"))?;
+                legacy.push((index, module));
+            }
+        }
+        let current = if changes.is_empty() {
+            base.clone()
         } else {
-            self.data.join("Mods").join(file)
+            base.derive_batch(&changes)?
         };
-        if path.is_symlink() {
-            return Err("模组不是普通文件".into());
+        let mut modules = current.modules().to_vec();
+        let count = base.modules().len();
+        if modules.len() != count + changes.len() {
+            return Err("模组数量与装载请求不符".into());
         }
-        let bytes = fs::read(path).map_err(|e| format!("读取模组 {name}：{e}"))?;
-        let module: Artifact =
-            serde_json::from_slice(&bytes).map_err(|e| format!("解析模组 {name}：{e}"))?;
-        if module.pkg != name {
-            return Err(format!("模组文件名与包名不符：{name}"));
+        // 旧制品没有语法图，按原请求的位置交给同一个装载器复核。
+        for (index, module) in legacy {
+            modules.insert(count + index, module);
         }
-        Ok(module)
+        for (name, module) in enabled.iter().zip(&modules[count..]) {
+            if module.pkg != *name {
+                return Err(format!("模组文件名与包名不符：{name}"));
+            }
+        }
+        Ok(modules)
     }
 }
 
@@ -129,12 +171,9 @@ pub struct Module {
 impl Module {
     pub fn load(paths: &Paths, enabled: &[String]) -> Result<Self, String> {
         let start = Instant::now();
-        let release = faux_pipeline::release::Release::decode(BASE)?;
-        let mut artifacts = release.modules().to_vec();
-        let hosts = artifacts.len();
-        for name in enabled {
-            artifacts.push(paths.artifact(name)?);
-        }
+        let release = Release::decode(BASE)?;
+        let artifacts = paths.artifacts(&release, enabled)?;
+        let hosts = release.hosts();
         let bundle: StaticBundle = serde_json::from_slice(BUNDLE).map_err(|e| e.to_string())?;
         #[cfg(feature = "gpu")]
         let options = faux_wgpu::tier2::wgpu_load_options();

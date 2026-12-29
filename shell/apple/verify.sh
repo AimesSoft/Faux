@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 export CARGO_TARGET_DIR="$(cd ../.. && pwd)/target"
 export PATH="$PATH:/opt/homebrew/opt/llvm/bin"
 ./prepare.sh
+export FAUX_STATIC_RUNTIME=1 FAUX_STRUCTURED_ONLY=1
 nice -n 10 cargo test --locked --release -j 5 --manifest-path native/Cargo.toml --lib
 build() {
   nice -n 10 xcodebuild -jobs 5 -project FauxStream.xcodeproj -scheme "$1" -sdk "$2" -destination "$3" \

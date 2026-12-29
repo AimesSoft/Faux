@@ -14,10 +14,10 @@ gpu = ["dep:faux-wgpu"]
 
 [dependencies]
 faux-wgpu = { path = "../../wgpu", default-features = false, optional = true }
-faux = { path = "../../../compiler" }
+faux = { path = "../../../compiler", default-features = false }
 faux-exec = { path = "../../../exec" }
-faux-native = { path = "../../../native" }
-faux-pipeline = { path = "../../../pipeline" }
+faux-native = { path = "../../../native", default-features = false }
+faux-pipeline = { path = "../../../pipeline", default-features = false }
 faux-vm = { path = "../../../vm", features = ["count"] }
 serde_json = "1"
 

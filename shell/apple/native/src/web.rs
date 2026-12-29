@@ -190,23 +190,30 @@ mod tests {
             frame["log"]
         );
 
-        let file = faux::SourceFile {
-            path: "late.fx".into(), is_mod: true,
-            text: "module late : sim; use std.game.*
-phase extra
-struct Proof { n: i32 }; var proof: Proof = default
-task pending() { loop { yield } }
-system tick in extra {
-    if proof.n == 0 { start pending() }
-    proof.n += 1
-}".into(),
-        };
-        let artifact = faux::emit_artifacts(&[file]).unwrap().pop().unwrap();
-        fs::write(
-            data.join("Mods/late.json"),
-            serde_json::to_vec(&artifact).unwrap(),
-        )
-        .unwrap();
+        // 在无文本前端的接收端验证独立分发的变更及旧的单模块制品。
+        let bytes = fs::read(out.join("late.change")).unwrap();
+        let change = faux_pipeline::release::decode_document(&bytes).unwrap();
+        let base = faux_pipeline::release::Release::decode(
+            &fs::read_to_string(out.join("Static/base.release")).unwrap(),
+        ).unwrap();
+        let next = base.derive(&change).unwrap();
+        let artifact = next.modules().last().unwrap();
+        assert_eq!(artifact.pkg, "late");
+        let legacy = data.join("Mods/late.json");
+        fs::write(&legacy, serde_json::to_vec(artifact).unwrap()).unwrap();
+        let start = send(json!({"op":"load","enabled":["late","boost"]}));
+        assert_eq!(start["frame"], 0);
+        assert_eq!(send(json!({"op":"step"}))["resources"]["proof"]["n"], 1);
+        let path = data.join("Mods/late.change");
+        let mut stale = serde_json::to_value(change).unwrap();
+        stale["base"] = json!(next.version());
+        fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert_eq!(send(json!({"op":"mods"})), json!(["late"]));
+        let error = handle(paths(), r#"{"op":"load","enabled":["late","boost"]}"#).unwrap_err();
+        assert!(error.contains("基础版本不符"), "{error}");
+        assert_eq!(send(json!({"op":"step"}))["resources"]["proof"]["n"], 2);
+        fs::remove_file(legacy).unwrap();
+        fs::write(path, bytes).unwrap();
         assert_eq!(send(json!({"op":"mods"})), json!(["late"]));
         let start = send(json!({"op":"load","enabled":["late","boost"]}));
         assert_eq!(start["frame"], 0);

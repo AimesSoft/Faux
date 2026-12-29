@@ -51,7 +51,8 @@ if (args.assets) {
 write(bundle+"/Controls.json",args.controls ? JSON.parse(fs.readFileSync(args.controls,"utf8")) : {});
 for (const b of builds) {
   const triple = "aarch64-apple-" + platforms[b];
-  run("cargo","build","-j","5","--locked","--release","--manifest-path",manifest,
+  run("env","FAUX_STATIC_RUNTIME=1","FAUX_STRUCTURED_ONLY=1",
+      "cargo","build","-j","5","--locked","--release","--manifest-path",manifest,
       "--target",triple,"--features","gpu","-p","faux-apple");
   const lib = path.join(out,"lib",triple);
   fs.mkdirSync(lib,{recursive:true});
