@@ -62,6 +62,16 @@ fn would_join(left: &str, right: &str) -> bool {
     word(a) && word(b) || matches!((a, b), ('?', '?') | ('!', '=') | ('>', '>' | '='))
 }
 
+fn followed_by_else(mut rest: &str) -> bool {
+    while let Some(comment) = rest.trim_start().strip_prefix("//") {
+        let Some((_, tail)) = comment.split_once('\n') else {
+            return false;
+        };
+        rest = tail;
+    }
+    rest.trim_start().starts_with("else")
+}
+
 fn splice(source: &str, edits: &mut [Edit]) -> Check<String> {
     edits.sort_by_key(|e| (e.range.start, e.range.end));
     let mut result = String::with_capacity(source.len());
@@ -263,7 +273,20 @@ impl Plan<'_> {
             } else if a.get("label").is_some() {
                 render::stmt(self.new, &read(b)?)
             } else {
-                self.expression(&read(b)?, context)
+                let text = self.expression(&read(b)?, context);
+                // guard 末尾的条件可能由多层 if 组成。避免最后一个 if 吃掉 guard 的 else。
+                // else if 之间不能插入括号，需扩大到整个 if 表达式。
+                if let Ok(value) = &text
+                    && value.ends_with('}')
+                    && range.is_some_and(|r| followed_by_else(&self.source[r.end..]))
+                {
+                    if context == Context::AfterElse {
+                        return Ok(false);
+                    }
+                    Ok(format!("({value})"))
+                } else {
+                    text
+                }
             };
             self.edit(range, text)?;
         } else if a.get("mode").is_some() && a.get("binder").is_some() {
@@ -286,8 +309,6 @@ impl Plan<'_> {
                     | ExprKind::Unary { .. }
                     | ExprKind::Labeled { .. }
             )
-            // guard 条件末尾的 if 会把 guard 自己的 else 吃掉。
-            || context != Context::AfterElse && matches!(value.kind, ExprKind::If { otherwise: None, .. })
             || text.starts_with("optional")
             || text.starts_with("default")
         {
@@ -552,6 +573,14 @@ mod tests {
             (
                 "fn f() { guard ready else { return } }",
                 "fn f() { guard (if yes { true }) else { return } }",
+            ),
+            (
+                "fn f() { guard ready // 检查\n else { return } }",
+                "fn f() { guard (a and if yes { true }) // 检查\n else { return } }",
+            ),
+            (
+                "fn f() { guard if a { 1 } else { 2 } else { return } }",
+                "fn f() { guard (if a { 1 } else if b { 2 }) else { return } }",
             ),
             (
                 "fn f() { match v { 1 => 2 } }",
