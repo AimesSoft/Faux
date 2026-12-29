@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::{fs, path::Path};
 
 mod lsp;
+mod project;
 
 fn sources(args: &[String], mut is_mod: bool) -> Result<Vec<SourceFile>, String> {
     let mut files = Vec::new();
@@ -40,6 +41,7 @@ fn json(path: &str) -> Result<Value, String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, rest @ ..] if cmd == "project" => project::run(rest),
         [cmd, base] if cmd == "lsp" => lsp::run(base),
         [cmd, out, paths @ ..] if cmd == "pack" && !paths.is_empty() => {
             let files = faux::library::complete(sources(paths, false)?);
@@ -116,6 +118,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 const USAGE: &str = "用法：faux-pipeline release pack 输出 源文件… [--mods 扩展…]
+  project build|checkout|inspect|preview|merge|publish|export|import…（project --help 查看用法）
   append|remove 版本 输出 扩展文件或模块名…
   preview 版本 编辑.json [模块::定义]
   change|edit 版本 输出 编辑.json
