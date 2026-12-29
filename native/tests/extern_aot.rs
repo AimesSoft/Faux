@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     abi::{Fields, Layout},
@@ -43,6 +46,7 @@ fn wgpu_load_options() -> LoadOptions {
 
 fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),
@@ -761,6 +765,13 @@ system draw in render {
     let h = calc_height(f32(st.tick), 0.75)
     draw_box(0.0, h, 0.0, 1.0, h, 1.0, tint())
 }
+
+// 同一批数据的二维统计图，与三维图共用模型和可替换配色。
+system chart in render after draw {
+    for i in 0..st.items.len() {
+        draw_rect_2d(f32(i) * 8.0, 0.0, 6.0, f32(st.items[i]), tint())
+    }
+}
 "#
         .into(),
     });
@@ -818,6 +829,11 @@ patch warm on tint {
         "含数组 clear/push/pop/len 的模拟系统 rebuild_visible 应进入 hosted_entries，实际为：{:?}",
         aot_full.hosted_entries()
     );
+
+    for entry in ["vh.view::draw", "vh.view::chart"] {
+        assert!(aot_full.hosted_entries().contains(&entry), "{entry}");
+    }
+    assert!(aot_full.bytecode_entries().is_empty());
 
     let domains = infer_domains(&loaded);
     let (aot_mixed, _audit) = AotModule::compile_with_mods(
@@ -887,7 +903,7 @@ patch warm on tint {
         assert_eq!(mixed_seg, seg);
         assert!(mixed_session.present(loaded.views(), &[], meter).unwrap().is_empty());
 
-        assert_eq!(aot_session.host_requests.len(), 1);
+        assert_eq!(aot_session.host_requests.len(), 6);
         assert_eq!(aot_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 AOT vs VM");
         assert_eq!(mixed_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 Mixed vs VM");
         assert_eq!(
@@ -907,11 +923,11 @@ patch warm on tint {
 }
 
 #[test]
-fn voxel_and_mc_render_trees_enter_hosted() {
+fn voxel_render_trees_enter_hosted() {
     let options = wgpu_load_options();
     let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
 
-    // 1. examples/voxel (无模组基线)
+    // examples/voxel (无模组基线)
     let mut voxel_sources = base_wgpu_sources();
     voxel_sources.push(SourceFile {
         path: "examples/voxel/world.fx".into(),
@@ -959,79 +975,4 @@ fn voxel_and_mc_render_trees_enter_hosted() {
     );
     drop(voxel_aot);
     let _ = fs::remove_dir_all(voxel_cache);
-
-    // 2. /Library/Afolder/学习/faux-mc-native (如路径存在；debug 构建下大文件递归解析需较大栈)
-    let mc_dir = PathBuf::from("/Library/Afolder/学习/faux-mc-native");
-    let mc_world = mc_dir.join("world.fx");
-    let mc_view = mc_dir.join("view.fx");
-    if mc_world.exists() && mc_view.exists() {
-        std::thread::Builder::new()
-            .name("mc-hosted-check".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                let options = wgpu_load_options();
-                let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
-                let mut mc_sources = base_wgpu_sources();
-                mc_sources.push(SourceFile {
-                    path: "faux-mc-native/world.fx".into(),
-                    text: fs::read_to_string(&mc_world).unwrap(),
-                    is_mod: false,
-                });
-                mc_sources.push(SourceFile {
-                    path: "faux-mc-native/view.fx".into(),
-                    text: fs::read_to_string(&mc_view).unwrap(),
-                    is_mod: false,
-                });
-                let mc_hosts = mc_sources.len();
-                let mc_loaded = load_modules_with_options(
-                    faux::emit_artifacts(&mc_sources).unwrap(),
-                    mc_hosts,
-                    &script,
-                    None,
-                    &options,
-                )
-                .unwrap();
-                let mut mc_roots: Vec<String> = mc_loaded
-                    .systems()
-                    .iter()
-                    .chain(mc_loaded.views())
-                    .cloned()
-                    .collect();
-                if mc_loaded.program.regions.contains_key("mc.world::setup") {
-                    mc_roots.push("mc.world::setup".into());
-                }
-                let selection = faux_native::program::select_hosted(&mc_loaded.program, &mc_roots);
-                eprintln!("mc select_hosted legacy ({}):", selection.legacy.len());
-                for (name, reason) in &selection.legacy {
-                    eprintln!("  LEGACY {name}: {reason}");
-                }
-                let mc_cache = unique_cache_dir("mc-hosted-check");
-                let mc_aot = AotModule::compile_program(
-                    &mc_loaded.program,
-                    &mc_roots,
-                    mc_loaded.views(),
-                    &mc_cache,
-                )
-                .unwrap();
-                let mc_hosted = mc_aot.hosted_entries();
-                eprintln!("mc hosted_entries ({}): {:?}", mc_hosted.len(), mc_hosted);
-                assert!(
-                    mc_hosted.contains(&"mc.world::rebuild_visible"),
-                    "mc.world::rebuild_visible 应进入 hosted"
-                );
-                assert!(
-                    mc_hosted.contains(&"mc.view::render_world"),
-                    "mc.view::render_world 应进入 hosted"
-                );
-                assert!(
-                    mc_hosted.contains(&"mc.view::render_hud"),
-                    "mc.view::render_hud 应进入 hosted"
-                );
-                drop(mc_aot);
-                let _ = fs::remove_dir_all(mc_cache);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
 }
