@@ -206,12 +206,31 @@ pub fn resolve(program: &Program) -> Resolution {
 /// 声明形式展开后，需先按正常的名字查找规则确定每条登记实际写入的表。
 /// 随后降级会替换或删除条目，最终的声明编号和诊断仍由 resolve 生成。
 pub(crate) fn top_level(program: &Program) -> impl Fn(usize, &Path) -> Option<(usize, usize)> {
-    let mut r = declarations(program);
-    r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
-    move |file, path| {
-        let Target::Sym(id) = r.lookup_path(&Ctx::new(file), path)? else { return None };
-        let sym = &r.out.symbols[id.0];
+    let names = TopLevel::new(program);
+    move |file, path| names.declaration(file, path)
+}
+
+pub(crate) struct TopLevel<'a>(Resolver<'a>);
+
+impl<'a> TopLevel<'a> {
+    pub(crate) fn new(program: &'a Program) -> Self {
+        let mut r = declarations(program);
+        r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
+        Self(r)
+    }
+
+    pub(crate) fn declaration(&self, file: usize, path: &Path) -> Option<(usize, usize)> {
+        let Target::Sym(id) = self.0.lookup_path(&Ctx::new(file), path)? else { return None };
+        let sym = &self.0.out.symbols[id.0];
         Some((sym.file, sym.decl))
+    }
+
+    pub(crate) fn module(&self, file: usize, path: &Path) -> Option<Path> {
+        match self.0.lookup_path(&Ctx::new(file), path) {
+            Some(Target::Module(name)) => Some(name.split('.').map(str::to_owned).collect()),
+            None if self.0.modules.contains_key(&path.join(".")) => Some(path.clone()),
+            _ => None,
+        }
     }
 }
 

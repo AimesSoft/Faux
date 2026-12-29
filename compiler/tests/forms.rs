@@ -213,3 +213,48 @@ fn orders_can_name_the_module_that_explicitly_contributed_an_entry() {
     let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
     assert_eq!(snapshot["resources"]["total"], 8);
 }
+
+#[test]
+fn optional_entry_checks_precede_filtering_and_never_evaluate_a_dynamic_expression() {
+    let library = "module catalog : sim
+        struct Item { needs:[Id<Items>] }
+        registry Items:Item
+        registry Other:Item
+        form item for Items { after:needs }
+        define Items.first = Item {needs:[]}
+        fn get()->Id<Items>{ Items.first }";
+    for arg in ["Other.missing", "catalog.Other.first", "get()"] {
+        let files = [input(&format!("{library}\nitem second after optional {arg}"))];
+        for errors in [build(&files).err().unwrap(), faux::emit_artifacts(&files).unwrap_err()] {
+            assert!(errors.join(" ").contains("optional"), "{arg}: {errors:?}");
+        }
+    }
+    let files = [input(&format!("{library}\nitem second after get(), optional missing"))];
+    let session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["registries"]["Items"]["second"]["needs"], serde_json::json!(["first"]));
+}
+
+#[test]
+fn a_contributor_path_selects_the_registered_id_even_without_a_matching_function() {
+    let files = [
+        input("module catalog : sim
+            struct Item { needs:[Id<Items>] }
+            registry Items:Item
+            form item for Items { after:needs }"),
+        input("module routes.london : sim
+            use catalog.item
+            item first"),
+        input("module routes.paris : sim
+            define catalog.Items.other = catalog.Item { needs:[] }"),
+        input("module sales : sim
+            use catalog.item
+            use routes.london
+            use routes.paris
+            item order after optional london.first, optional routes.london.first, optional paris.first, paris.other"),
+    ];
+    let session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["registries"]["Items"]["order"]["needs"], serde_json::json!(["first", "first", "other"]));
+    faux::emit_artifacts(&files).unwrap();
+}

@@ -1,7 +1,7 @@
 //! 声明形式只展开到普通的函数和登记，所有名字仍交给名字解析器。
 use crate::{
     ast::*, core::Id, emit::{FormBindings, FormCheck, FormDefinition, FormRegistration}, lexer::Pos,
-    resolve::{Program, as_path, top_level},
+    resolve::{Program, TopLevel, as_path},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +10,7 @@ struct Schema {
     registry: Path,
     record: Path,
     fields: Vec<FieldSpec>,
+    preserve_contributors: bool,
 }
 
 struct FieldSpec {
@@ -48,6 +49,7 @@ fn schema(
     let DeclKind::Registry { name, entry: Type::Named { path, .. } } = &table.decls[index].kind
         else { return Err(table_error.into()) };
     let registry = full(&table.module, name);
+    let preserve_contributors = crate::framework::scheduler_registry(table, index);
     let record_error = "找不到注册表条目类型";
     let (record_owner, index) = lookup(table_owner, path).ok_or(record_error)?;
     let file = &program.files[record_owner].1;
@@ -80,7 +82,7 @@ fn schema(
         fields.push(FieldSpec { keyword: keyword.clone(), name: name.clone(), list, registry });
     }
     let form = Id::named(program.files[owner].1.module.join("."), form.name.clone());
-    Ok(Schema { form, registry, record, fields })
+    Ok(Schema { form, registry, record, fields, preserve_contributors })
 }
 
 fn node(nodes: &mut u32, pos: Pos, kind: ExprKind) -> Result<Expr, String> {
@@ -118,13 +120,18 @@ fn declaration_id(path: &Path) -> Id {
     Id::named(module.join("."), name.clone())
 }
 
+enum Qualifier {
+    Table(Path),
+    Contributor(Path),
+}
+
 fn apply(
     owner: usize,
     nodes: &mut u32,
     schema: &Schema,
     mut app: Application,
     entries: &Entries,
-    qualified: &HashMap<NodeId, Path>,
+    qualified: &HashMap<NodeId, Qualifier>,
     registrations: Option<&mut Vec<FormRegistration>>,
 ) -> Result<Vec<Decl>, String> {
     let mut checks = vec![];
@@ -148,29 +155,46 @@ fn apply(
                     if optional && (!spec.list || spec.registry.is_none()) {
                         return Err("optional 需要注册表编号列表".into());
                     }
-                    if let Some(registry) = &spec.registry && let Some(path) = as_path(&arg) {
-                        let reference = (optional && registrations.is_some()).then(|| path.join("."));
-                        let table = qualified.get(&arg.id);
-                        let path = match path.as_slice() {
-                            [key] => full(registry, key),
-                            [name, key] if table.is_none() && Some(name) == registry.last() => full(registry, key),
-                            _ => path,
+                    let path = spec.registry.as_ref().and_then(|_| as_path(&arg));
+                    if optional && path.is_none() {
+                        return Err("optional 需要登记条目路径".into());
+                    }
+                    if let (Some(registry), Some(path)) = (&spec.registry, path) {
+                        let key = path.last().unwrap();
+                        let qualifier = qualified.get(&arg.id);
+                        let lookup = match qualifier {
+                            Some(Qualifier::Table(table)) => {
+                                if optional && table != registry {
+                                    return Err(format!("optional 条目应来自注册表 `{}`，实际为 `{}`",
+                                        registry.join("."), table.join(".")));
+                                }
+                                full(table, key)
+                            }
+                            Some(Qualifier::Contributor(module)) => full(module, key),
+                            None if path.len() == 1 ||
+                                path.len() == 2 && path.first() == registry.last() => full(registry, key),
+                            None => path.clone(),
                         };
+                        let present = entries.contains(registry, &lookup);
                         if optional {
-                            let present = match (table, path.last()) {
-                                (Some(table), Some(name)) => entries.contains(table, &full(table, name)),
-                                _ => entries.contains(registry, &path),
-                            };
-                            if let (Some(reference), Some(entry)) = (reference, path.last()) {
+                            if registrations.is_some() {
                                 checks.push(FormCheck {
-                                    argument: arg.id, reference, pos: arg.pos, clause: spec.keyword.clone(),
-                                    field: spec.name.clone(), registry: declaration_id(table.unwrap_or(registry)),
-                                    entry: entry.clone(), present,
+                                    argument: arg.id, reference: path.join("."), pos: arg.pos,
+                                    clause: spec.keyword.clone(), field: spec.name.clone(),
+                                    registry: declaration_id(registry), entry: key.clone(), present,
                                 });
                             }
                             if !present { continue; }
                         }
-                        arg = path_expr(nodes, arg.pos, &path)?;
+                        // 普通记录存储注册表编号。排序器还需要贡献者路径，以区分跨模块的同名声明。
+                        let value = match qualifier {
+                            Some(Qualifier::Table(_)) => path,
+                            Some(Qualifier::Contributor(_)) if present && !schema.preserve_contributors =>
+                                full(registry, key),
+                            Some(Qualifier::Contributor(_)) => path,
+                            None => lookup,
+                        };
+                        arg = path_expr(nodes, arg.pos, &value)?;
                     }
                     if registrations.is_some() {
                         arguments.insert(source, (spec.name.clone(), spec.list.then_some(values.len())));
@@ -212,13 +236,19 @@ pub fn expand(
     if files.iter().all(|(_, file)| file.forms.is_empty() && file.applications.is_empty()) {
         return Ok(());
     }
-    let resolve = top_level(program);
+    let names = TopLevel::new(program);
+    let resolve = |owner, path: &Path| names.declaration(owner, path);
     let registry = |owner: usize, expr: &Expr| -> Option<Path> {
         let ExprKind::Field { base, .. } = &expr.kind else { return None };
         let (module, index) = resolve(owner, &as_path(base)?)?;
         let file = &files[module].1;
         let DeclKind::Registry { name: table, .. } = &file.decls[index].kind else { return None };
         Some(full(&file.module, table))
+    };
+    let qualifier = |owner: usize, arg: &Expr| {
+        if let Some(table) = registry(owner, arg) { return Some(Qualifier::Table(table)); }
+        let ExprKind::Field { base, .. } = &arg.kind else { return None };
+        names.module(owner, &as_path(base)?).map(Qualifier::Contributor)
     };
     let mut qualified = vec![];
     let mut forms = HashMap::new();
@@ -252,7 +282,7 @@ pub fn expand(
         qualified.push(file.applications.iter()
             .flat_map(|(_, app)| &app.clauses)
             .flat_map(|(_, args)| args)
-            .filter_map(|(_, arg)| Some((arg.id, registry(owner, arg)?)))
+            .filter_map(|(_, arg)| Some((arg.id, qualifier(owner, arg)?)))
             .collect::<HashMap<_, _>>());
     }
     let lookup = |file: &File, app: &Application| {
@@ -267,7 +297,7 @@ pub fn expand(
             entries.insert(&schema.registry, &file.module, &app.routine.name[0]);
         }
     }
-    drop(resolve);
+    drop(names);
     let mut registrations = bindings.map(|b| &mut b.applications);
     for (owner, ((path, file), references)) in program.files.iter_mut().zip(qualified).enumerate() {
         let first = registrations.as_ref().map_or(0, |items| items.len());

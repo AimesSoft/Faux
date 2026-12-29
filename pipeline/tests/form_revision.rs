@@ -728,3 +728,46 @@ fn editing_form_arguments_tracks_the_original_position_and_requires_explicit_mov
     }
     assert_eq!(run(&first, "tax::value", &[]), 80913);
 }
+
+#[test]
+fn optional_form_edits_cannot_hide_invalid_paths_or_lose_the_contributor() {
+    let base = restore(Release::compile(&[SourceFile {
+        path: "rules.fx".into(),
+        is_mod: false,
+        text: "module rules : sim
+            struct Item { needs:[Id<Items>] }
+            registry Items:Item
+            registry Other:Item
+            form item for Items { after:needs }
+            item first
+            fn get()->Id<Items>{ Items.first }
+            item second after optional route.source.other
+            fn count()->i32 {
+                var n=0
+                for dep in Items[Items.second].needs { n+=1 }
+                n
+            }".into(),
+    }]).unwrap());
+    let table = base.inspect("rules::Items").unwrap();
+    let check = &table["registryChecks"][0];
+    assert_eq!(check["reference"], "route.source.other");
+    assert_eq!(check["present"], false);
+    let owner = &check["valueOwner"];
+    for body in ["{ Other.missing }", "{ rules.Other.first }", "{ get() }"] {
+        let rejected = base.edit(&json!([{"revise":owner, "formArgument":0, "body":body}]));
+        assert!(rejected.err().unwrap().contains("optional"), "{body}");
+    }
+    let wrong = restore(base.edit(&json!([{"add":"module route.alternate : sim
+        define rules.Items.other = rules.Item { needs:[] }"}])).unwrap());
+    let installed = restore(base.edit(&json!([{"add":"module route.source : sim
+        define rules.Items.other = rules.Item { needs:[] }"}])).unwrap());
+    let removed = restore(installed.remove(&["route.source"]).unwrap());
+    for (program, expected) in [(&base, false), (&wrong, false), (&installed, true), (&removed, false)] {
+        assert_eq!(run(program, "rules::count", &[]), i32::from(expected));
+        let entry = program.inspect(owner.as_str().unwrap()).unwrap();
+        assert_eq!(entry["registryChecks"][0]["present"], expected);
+        assert_eq!(entry["registryChecks"][0]["reference"], check["reference"]);
+        assert_eq!(entry["registryChecks"][0]["argument"], entry["formArguments"][0]["argument"]);
+    }
+    assert_eq!(removed.version(),base.version());
+}
