@@ -30,15 +30,25 @@ def check_samples(rows):
         series = ("plain", "unchanged") if "plain" in row else ("aot", "interp", "jit")
         intervals = []
         cpu = []
+        calls = {}
         for mode in series:
             data = row[mode]
             if "bridges" in data:
+                directions = {"interp": ("native_to_vm", "vm_to_native"),
+                              "jit": ("aot_to_jit", "jit_to_aot")}.get(mode, ())
+                calls[mode] = Counter()
                 actual = Counter()
                 for site in data["bridges"]:
                     key = site["key"]
-                    if not key["site"] or site["calls"] <= 0:
+                    location = key.get("site") or {}
+                    if (key["direction"] not in directions or not location.get("node")
+                            or not isinstance(location.get("ordinal"), int) or location["ordinal"] < 0
+                            or not key.get("target") or site["calls"] <= 0):
                         raise ValueError(f"invalid call site in {row['entry']} {mode}")
                     actual[key["direction"]] += site["calls"]
+                    # Inlining and calling conventions may change the physical caller and widths.
+                    edge = directions.index(key["direction"]), location["node"], location["ordinal"], key["target"]
+                    calls[mode][edge] += site["calls"]
                 expected = Counter(native_to_vm=data["to_vm"], vm_to_native=data["to_native"],
                                    aot_to_jit=data["to_jit"], jit_to_aot=data["to_aot"])
                 if actual != expected:
@@ -54,6 +64,8 @@ def check_samples(rows):
                 if len(spans) != row["rounds"] or any(duration <= 0 for _, duration in spans):
                     raise ValueError(f"bad thread timing for {row['entry']} {mode}")
                 cpu.extend(spans)
+        if calls.get("interp") != calls.get("jit"):
+            raise ValueError(f"interpreter and JIT call sites disagree in {row['entry']}")
         if (cpu or options.clock == "thread") and len(cpu) != len(intervals):
             raise ValueError(f"incomplete thread timing for {row['entry']}")
         for group in (intervals, cpu):
