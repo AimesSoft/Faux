@@ -297,31 +297,6 @@ fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
     Some(fields::read_place(node, &nodes).unwrap_or(node))
 }
 
-// CallFn 的操作码没有目标。重绑时只核对取得函数值的计算，不能根据签名
-// 或同名标签把一次 f(x) 上的子句移到 g(x)，也不把普通实参的变化算成换目标。
-fn same_callee(before: &Release, after: &Release, owner: &Id, a: &Node, b: &Node) -> bool {
-    fn nodes<'a>(release: &'a Release, owner: &Id) -> BTreeMap<&'a str, &'a Node> {
-        release.nodes(owner).into_iter().map(|node| (node.key.as_str(), node)).collect()
-    }
-    let (left, right) = (nodes(before, owner), nodes(after, owner));
-    let (Some(a), Some(b)) = (a.edges.first(), b.edges.first()) else { return false };
-    let mut pending = vec![(a, b)];
-    let mut checked = BTreeSet::new();
-    while let Some((a, b)) = pending.pop() {
-        if a.r#use != b.r#use { return false; }
-        if !checked.insert((&a.child, &b.child)) { continue; }
-        let (Some(a), Some(b)) = (left.get(a.child.as_str()), right.get(b.child.as_str())) else {
-            return false;
-        };
-        if a.op != b.op || a.ty != b.ty || a.access != b.access || a.tick != b.tick
-            || a.edges.len() != b.edges.len() {
-            return false;
-        }
-        pending.extend(a.edges.iter().zip(&b.edges));
-    }
-    true
-}
-
 impl Release {
     pub(super) fn revise(
         &self,
@@ -566,7 +541,7 @@ impl Release {
                         (None, None) => a.op == b.op
                             && (!matches!(a.op, Op::Field { .. }) ||
                                 fields::projected(a, &self.nodes(&old.decl)) == fields::projected(b, &next.nodes(&now.decl)))
-                            && (a.op != Op::CallFn || same_callee(self, next, &old.decl, a, b)),
+                            && (a.op != Op::CallFn || faux::lineage::same_callee(self.nodes(&old.decl), next.nodes(&now.decl), a, b)),
                         _ => false,
                     };
                     same_target && a.ty == b.ty && a.access == b.access && a.tick == b.tick

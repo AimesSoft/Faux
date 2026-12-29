@@ -40,6 +40,78 @@ fn source(text: &str, is_mod: bool) -> SourceFile {
 }
 
 #[test]
+fn a_running_program_checks_the_local_source_of_its_indirect_call_before_rebinding() {
+    let host = r#"module calls : sim
+use std.program.*
+var ticket:i64=0
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 {
+    let handle=f
+    let cb=handle
+    #spot cb(n)
+}
+fn value()->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},3)}
+fn preview(edits:Text)->Text {preview_edits(edits,"calls::run")}
+fn update(edits:Text)->i32 {
+    ticket=request_adoption(build_change(edits))
+    value()
+}
+fn choose(edits:Text,version:Text,index:i32)->i32 {
+    let report=preview(edits)
+    if read_property(report,"/version")!=version {return -1}
+    let path="/selectors/0/candidates/"+format(index)
+    if read_property(report,path+"/valid")!="true" {return -2}
+    let targets=read_property(report,path+"/targets")
+    update(replace_property(edits,"/0/targets",targets))
+}
+fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
+    let patch = "module fee : sim\npatch adjust on calls.run at #spot { map(v){v+1} }";
+    let base = Release::compile(&[source(host, false), source(patch, true)]).unwrap();
+    let root = std::env::temp_dir().join(format!("faux-rebind-local-{}", std::process::id()));
+    let unchanged =
+        json!([{"revise":"calls::run","body":"{ let handle=f; let cb=handle; #spot cb(n+1) }"}]);
+    let modified = json!([{"revise":"calls::run","body":"{ let handle=g; let cb=handle; #spot cb(n+1) }","targets":{}}]);
+    let mut expected = base.instantiate().unwrap();
+    let check = |call: &mut dyn FnMut(&str, &[serde_json::Value]) -> serde_json::Value| {
+        assert_eq!(call("calls::update", &[json!(unchanged.to_string())]), 7);
+        assert_eq!(call("calls::status", &[]), "Adopted");
+        let conflict = call("calls::preview", &[json!(modified.to_string())]);
+        let report: serde_json::Value = serde_json::from_str(conflict.as_str().unwrap()).unwrap();
+        assert!(report["error"].as_str().unwrap().contains("对应未确认"));
+        let selected = report["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["key"] == "spot" && c["valid"] == true)
+            .unwrap();
+        let args = [
+            json!(modified.to_string()),
+            report["version"].clone(),
+            json!(selected),
+        ];
+        assert_eq!(call("calls::choose", &args), 9);
+        assert_eq!(call("calls::status", &[]), "Adopted");
+        assert_eq!(call("calls::value", &[]), 15);
+        assert_eq!(call("calls::choose", &args), -1);
+    };
+    check(&mut |name, args| expected.invoke(name, args).unwrap());
+    let next = expected.current_release().unwrap();
+    let build = |release, profile| {
+        Instance::new(
+            Executable::build_program(release, Default::default(), &root, profile).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut full = build(next.clone(), Profile::default());
+    assert_eq!(full.invoke("calls::value", &[]).unwrap(), 15);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut service = build(base.clone(), profile);
+        check(&mut |name, args| service.invoke(name, args).unwrap());
+        assert_eq!(service.current_release().version(), next.version());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn replacing_indirect_sites_preserves_callees_arguments_and_locations_on_both_profiles() {
     let original = source(HOST, false);
     let base = Release::compile(std::slice::from_ref(&original)).unwrap();

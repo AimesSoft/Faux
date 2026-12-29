@@ -1,4 +1,4 @@
-use super::{Move, named};
+use super::{Move, callee::Calls, named};
 use crate::core::{Anchor, Artifact, Id, Node, Op, PlanTarget, Ty, Use};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -10,6 +10,7 @@ type Key<'a> = &'a str;
 struct Index<'a> {
     nodes: BTreeMap<Key<'a>, Shape<'a>>,
     hashes: BTreeMap<usize, Vec<Key<'a>>>,
+    calls: Option<Calls<'a>>,
 }
 
 struct Shape<'a> {
@@ -243,8 +244,8 @@ fn same_target(old: &Index<'_>, new: &Index<'_>, a: &str, b: &str, module: &Arti
                 (x, y) => x == y,
             }
         }
-        (Op::CallFn, Op::CallFn) => old.input(before).zip(new.input(after)).is_some_and(|(l, r)| {
-            old.nodes[l.key.as_str()].hash == new.nodes[r.key.as_str()].hash
+        (Op::CallFn, Op::CallFn) => old.calls.as_ref().zip(new.calls.as_ref()).is_some_and(|(left, right)| {
+            left.same(right, before, after, |l, r| old.nodes[l.key.as_str()].hash == new.nodes[r.key.as_str()].hash)
         }),
         (Op::Resource { id: x, argument: a }, Op::Resource { id: y, argument: b }) => a == b && unchanged(x, y),
         (Op::Constant { id: x }, Op::Constant { id: y })
@@ -313,6 +314,11 @@ pub(super) fn compare<'a>(before: Tree<'a>, after: Tree<'a>, manual: &[Move<Anch
     for (_, old, new) in exact { alignment.pair(old, new); alignment.descend(true); }
     alignment.position(before.3, after.3);
     alignment.descend(false);
+    for index in [&mut alignment.before, &mut alignment.after] {
+        if index.nodes.values().any(|shape| shape.node.op == Op::CallFn) {
+            index.calls = Some(Calls::new(index.nodes.values().map(|shape| shape.node)));
+        }
+    }
     alignment.pairs.retain(|a, b| alignment.blocked.contains(a)
         || same_target(&alignment.before, &alignment.after, a, b, after.0));
     Ok(alignment.pairs)

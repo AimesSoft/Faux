@@ -210,6 +210,91 @@ patch tip on quote.Status.Extra at #cost {around(x){next(x)+host.n+host.fee}}";
 }
 
 #[test]
+fn indirect_calls_compare_the_bound_function_through_local_forwarding() {
+    let base = "module calls : sim
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 BODY
+fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
+    let current = "{ let source=f; let cb=source; #spot cb(n) }";
+    for (at, key) in [("#spot", "spot"), ("expr #spot", "spot$expr")] {
+        let host = base.replace("BODY", current);
+        let patch =
+            format!("module fee : sim\npatch adjust on calls.run at {at} {{ map(v) {{ v+1 }} }}");
+        let sources = files(&[&host, &patch]);
+        let release = Release::compile(&sources).unwrap();
+        let mut modules = faux::emit_artifacts(&sources).unwrap();
+        let layer = modules.pop().unwrap();
+        let previous = published(modules, &[]);
+        for (body, unchanged, expected) in [
+            ("{ let source=f; let cb=source; #spot cb(n+1) }", true, 9),
+            ("{ let source=g; let cb=source; #spot cb(n+1) }", false, 15),
+            (
+                "{ let source=f; let cb=source; let cb=g; #spot cb(n) }",
+                false,
+                14,
+            ),
+        ] {
+            let changed = base
+                .replace("BODY", body)
+                .replace("fn run", "fn offset()->i32{0}\nfn run");
+            let next = published(
+                faux::emit_artifacts(&files(&[&changed])).unwrap(),
+                &previous,
+            );
+            assert_eq!(
+                Ledgers(&next).translate(layer.clone(), "2").is_ok(),
+                unchanged,
+                "{body} {at}"
+            );
+            let mut change = json!([{"revise":"calls::run","body":body}]);
+            assert_eq!(release.edit(&change).is_ok(), unchanged, "{body} {at}");
+            if !unchanged {
+                change[0]["targets"] = json!({"fee::adjust":key});
+            }
+            let program = release.edit(&change).unwrap();
+            assert_eq!(
+                program
+                    .instantiate()
+                    .unwrap()
+                    .invoke("calls::value", &[json!(3)])
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn reassigning_a_local_callback_does_not_preserve_its_old_target() {
+    let base = "module calls : sim
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 { var cb=f; #spot cb(n) }";
+    let patch = "module fee : sim\npatch adjust on calls.run at #spot { map(v) { v+1 } }";
+    let source = files(&[base, patch]);
+    let release = Release::compile(&source).unwrap();
+    let mut graph = faux::emit_artifacts(&source).unwrap();
+    let layer = graph.pop().unwrap();
+    let previous = published(graph, &[]);
+    let arguments = base.replace("#spot cb(n)", "#spot cb(n+1)");
+    let next = published(
+        faux::emit_artifacts(&files(&[&arguments])).unwrap(),
+        &previous,
+    );
+    Ledgers(&next).translate(layer.clone(), "2").unwrap();
+    release
+        .edit(&json!([{"revise":"calls::run","body":"{ var cb=f; #spot cb(n+1) }"}]))
+        .unwrap();
+    let revised = base.replace("#spot", "cb=g; #spot");
+    let next = published(
+        faux::emit_artifacts(&files(&[&revised])).unwrap(),
+        &previous,
+    );
+    assert!(Ledgers(&next).translate(layer, "2").is_err());
+    let mut change = json!([{"revise":"calls::run","body":"{ var cb=f; cb=g; #spot cb(n) }"}]);
+    assert!(release.edit(&change).is_err());
+    change[0]["targets"] = json!({"fee::adjust":"spot"});
+    release.edit(&change).unwrap();
+}
+
+#[test]
 fn publication_requires_a_mapping_when_a_named_read_or_call_changes_target() {
     let base = "module counters : sim
 var left:i32=2

@@ -262,6 +262,9 @@ fn renumber(artifact: &mut Artifact, prior: &Artifact, history: &[Revision], ste
 
 #[path = "lineage_diff.rs"]
 mod diff;
+#[path = "lineage_callee.rs"]
+mod callee;
+pub use callee::same_callee;
 
 /// case 的负载在进入通知前由模式绑定。编号会随文件里的其他声明移动，
 /// 自动对应要求标签、嵌套位置、字面模式和作者写的名字均相同。
