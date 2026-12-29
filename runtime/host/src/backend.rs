@@ -1,7 +1,7 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
 use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value, json};
 use faux::core::Kind;
-use faux_exec::{abi::Ty, reference::HostRequest};
+use faux_exec::{abi::Ty, model::Projection, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
 #[cfg(feature = "native")]
 use {
@@ -12,6 +12,12 @@ use {
 use faux_pipeline::evolution::Lease;
 use faux_runtime::host::io_service::Service;
 use std::sync::Arc;
+
+pub(super) enum Handle {
+    Reference(faux_pipeline::evolution::Handle),
+    #[cfg(feature = "native")]
+    Native(faux_native::delivery::Handle),
+}
 
 pub(super) enum Callback {
     Reference(Continuation),
@@ -45,6 +51,47 @@ impl Backend {
         let mut backend = Self::Reference(Box::new(instance), io);
         backend.set_extern_handler(None);
         backend
+    }
+
+    pub fn track(
+        &mut self,
+        entity: Option<u64>,
+        name: &str,
+        path: &[Projection],
+    ) -> Result<Handle, Error> {
+        match self {
+            Self::Reference(i, _) => match entity {
+                Some(id) => i.component_handle(id, name, path),
+                None => i.handle(name, path),
+            }
+            .map(Handle::Reference),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => match entity {
+                Some(id) => i.component_handle(id, name, path),
+                None => i.handle(name, path),
+            }
+            .map(Handle::Native),
+        }
+    }
+
+    pub fn read(&mut self, handle: &Handle) -> Result<Value, Error> {
+        match (self, handle) {
+            (Self::Reference(i, _), Handle::Reference(h)) => i.resolve(h),
+            #[cfg(feature = "native")]
+            (Self::Native(i, _), Handle::Native(h)) => i.resolve(h),
+            #[cfg(feature = "native")]
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    pub fn borrow(&mut self, handle: &Handle, origin: String) -> Result<Lease, Error> {
+        match (self, handle) {
+            (Self::Reference(i, _), Handle::Reference(h)) => i.borrow_handle(h, origin),
+            #[cfg(feature = "native")]
+            (Self::Native(i, _), Handle::Native(h)) => i.borrow_handle(h, origin),
+            #[cfg(feature = "native")]
+            _ => Err(Error::Invalid),
+        }
     }
 
     pub fn bind(&self, entry: &str) -> Result<Callback, Error> {

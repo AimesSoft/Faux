@@ -1,11 +1,12 @@
 //! 版本化宿主边界。所有请求都使用已发布程序的执行布局。
 use faux_exec::{
     abi::{Layout, Ty},
+    model::Projection,
     operation::Operation,
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Migration, Revision},
+    evolution::{Error, Instance, Lease, Migration, Revision},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -13,11 +14,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
 
 mod backend;
-use backend::{Backend, Callback};
+use backend::{Backend, Callback, Handle};
 mod ffi;
 mod worker;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
@@ -30,6 +34,22 @@ pub enum Command {
     Requests,
     Inspect {
         name: String,
+    },
+    Track {
+        entity: Option<u64>,
+        name: String,
+        #[serde(default)]
+        path: Vec<Projection>,
+    },
+    Read {
+        id: u64,
+    },
+    Borrow {
+        id: u64,
+        origin: String,
+    },
+    Release {
+        id: u64,
     },
     Invoke {
         entry: String,
@@ -67,12 +87,21 @@ struct Pending {
     io: Option<Receiver<(Callback, Reply)>>,
 }
 
+/// 句柄和借用号在进程内不复用，避免把来自另一实例的编号解析为本地位置。
+fn reference_id() -> Result<u64, Error> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| Error::Failed("宿主引用号耗尽".into()))
+}
+
 pub struct Host {
     release: Release,
     instance: Backend,
     entries: std::collections::BTreeSet<String>,
     requests: Vec<faux_exec::reference::HostRequest>,
     operations: BTreeMap<u64, Pending>,
+    handles: BTreeMap<u64, Handle>,
+    borrows: BTreeMap<u64, Lease>,
 }
 
 impl Host {
@@ -90,6 +119,8 @@ impl Host {
             entries,
             requests: Vec::new(),
             operations: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            borrows: BTreeMap::new(),
         }
     }
 
@@ -135,7 +166,8 @@ impl Host {
 
     fn status(&self) -> Value {
         json!({"version":self.release.version(),"generation":self.instance.generation(),
-               "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>()})
+               "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
+               "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
     }
 
     pub fn dispatch(
@@ -184,6 +216,28 @@ impl Host {
             Command::Report => Ok(self.instance.report()),
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
             Command::Inspect { name } => self.instance.inspect(&name),
+            Command::Track { entity, name, path } => {
+                let handle = self.instance.track(entity, &name, &path)?;
+                let id = reference_id()?;
+                self.handles.insert(id, handle);
+                Ok(json!(id))
+            }
+            Command::Read { id } => self
+                .instance
+                .read(self.handles.get(&id).ok_or(Error::Stale)?),
+            Command::Borrow { id, origin } => {
+                let handle = self.handles.get(&id).ok_or(Error::Stale)?;
+                let lease = self.instance.borrow(handle, origin)?;
+                let id = reference_id()?;
+                self.borrows.insert(id, lease);
+                Ok(json!(id))
+            }
+            Command::Release { id } => {
+                if self.handles.remove(&id).is_none() && self.borrows.remove(&id).is_none() {
+                    return Err(Error::Stale);
+                }
+                Ok(Value::Null)
+            }
             Command::Invoke { entry, args } => {
                 self.check_entry(&entry)?;
                 self.instance.invoke(&entry, &args)
