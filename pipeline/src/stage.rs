@@ -203,6 +203,12 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
     let tail = layers[..index].iter().chain(&layers[index+1..]).copied().collect::<Vec<_>>();
     let body = clause_body(scope, patch)?;
     let (host, call) = (locals.slots.clone(), locals.call);
+    if let Some(root) = &patch.when {
+        let guard = Scope { owner: &patch.id, body, next: None, ..scope };
+        if evaluate(guard, root, locals)? != Value::Bool(true) {
+            return layered(scope, &tail, locals, arguments, original);
+        }
+    }
     let downstream = |locals: &mut Locals, replace: Names<Slot>| {
         // 下游属于被补丁的那次调用，里面的 `return` 要回到它那里。
         let mut window = arguments.unwrap_or(&host).clone();

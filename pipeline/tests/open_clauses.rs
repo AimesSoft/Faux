@@ -527,3 +527,59 @@ patch twice on counter.step { map(v) { v*2 } }";
     let program = faux_pipeline::release::Release::from_syntax(syntax, 1).unwrap();
     assert_eq!(run(program.modules().to_vec(), "counter::step", 1), 14);
 }
+
+#[test]
+fn ordered_advice_captures_its_guard_before_entering_the_downstream() {
+    let host = "module queue : sim
+var seen:i32=0
+var mode:i32=0
+fn advance(n:i32)->i32 {mode=n;n+1}
+fn request(n:i32)->i32 { #item advance(n) }
+fn read(n:i32)->i32 { seen=0; let price=request(n); price*100+seen }";
+    let patch = "module extras : sim
+use queue.*
+fn enabled()->bool { mode>0 }
+patch change when enabled() on request { map(v) { v*2 } }
+patch tax when enabled() on request at #item { map(x) { return x+3 } }
+patch note when enabled() on request at #item { after(y){ seen+=y } }
+patch count when enabled() on request { after(y){ seen+=10*y } }";
+    let files = sources(&[host, patch]);
+    let mut source = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    let mut reference = faux_pipeline::release::Release::compile(&files)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+    for (n, expected) in [(1, 200), (0, 841), (2, 300), (1, 1052), (0, 841)] {
+        assert_eq!(
+            source.call("queue.read", vec![Product::Int(n)]).unwrap(),
+            Product::Int(expected.into())
+        );
+        assert_eq!(
+            reference.invoke("queue::read", &[json!(n)]).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn independently_built_modules_cannot_activate_two_replacements_or_write_from_ordered_guards() {
+    let host = "module queue : sim
+var mode:i32=0
+fn enabled()->bool { mode>0 }
+fn step(n:i32)->i32 {n+1}";
+    let patch = "module extras : sim
+patch change when queue.enabled() on queue.step { replace(n) { n*2 } }";
+    let repeated = "module dup : sim
+patch other on queue.step { replace(n) { 10 } }";
+    let impure = "module late : sim
+patch write on queue.enabled { before { queue.mode+=1 } }";
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    for (update, expected) in [(repeated, "互斥替换"), (impure, "when")] {
+        let mut graph = compiled(&[host, patch]);
+        graph.push(compiled(&[host, update]).pop().unwrap());
+        let error = load(graph, &script)
+            .err()
+            .expect("invalid composition accepted");
+        assert!(error.contains(expected), "{error}");
+    }
+}

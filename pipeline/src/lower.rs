@@ -1630,6 +1630,9 @@ impl Builder<'_> {
                 scope.insert(name.clone(), (src.clone(), self.slot(src)?));
             }
         }
+        // 顺序通知在本层入口判定。即使通知体在下层之后执行，也要保留本次入口的值。
+        let test = patch.when.as_deref().map(|root|
+            self.clause_expression(patch, root, env, Env::new())).transpose()?;
         let advice_body = |builder: &mut Self, scope: &Env| -> Check<String> {
             let around = matches!(patch.advice, c::Advice::Around);
             if around {
@@ -1651,9 +1654,18 @@ impl Builder<'_> {
             value
         };
         match patch.advice {
-            c::Advice::Around | c::Advice::Replace => advice_body(self, &scope),
+            c::Advice::Around | c::Advice::Replace => {
+                if let Some(test) = test {
+                    let layout = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
+                    self.choose(id, test, Ty::Value(layout), |builder| advice_body(builder, &scope),
+                        |builder| builder.woven(nodes, id, env, &tail, call, binding))
+                } else { advice_body(self, &scope) }
+            }
             c::Advice::Before => {
-                let value = advice_body(self, &scope)?;
+                let value = if let Some(test) = test {
+                    self.choose(id, test, Ty::Value("unit".into()), |builder| advice_body(builder, &scope),
+                        |builder| builder.unit(id))?
+                } else { advice_body(self, &scope)? };
                 if self.returned() {
                     return Ok(value);
                 }
@@ -1667,16 +1679,17 @@ impl Builder<'_> {
                 let Ty::Value(layout) = self.slot(&downstream)? else {
                     return Err("通知结果不是值槽".into());
                 };
-                let kind = Ty::ReadOnly(layout);
+                let kind = Ty::ReadOnly(layout.clone());
                 let position = self.temp(kind.clone());
                 self.emit(id, Op::ReadOnlyLocal(position.clone(), downstream.clone()));
                 scope.insert("$result".into(), (position, kind));
-                let value = advice_body(self, &scope)?;
-                Ok(if patch.advice == c::Advice::Map {
-                    value
-                } else {
-                    downstream
-                })
+                let apply = |builder: &mut Self| {
+                    let value = advice_body(builder, &scope)?;
+                    Ok(if patch.advice == c::Advice::Map { value } else { downstream.clone() })
+                };
+                if let Some(test) = test {
+                    self.choose(id, test, Ty::Value(layout), apply, |_| Ok(downstream.clone()))
+                } else { apply(self) }
             }
             _ => Err("未支持节点通知种类".into()),
         }
@@ -4031,27 +4044,34 @@ pub fn lower(
             let value = if let Some(p) = patch {
                 let mut b = p.body.clone().ok_or("未支持精确整数调整层")?;
                 instantiate_nodes(linked, &mut b.nodes, &types)?;
-                match p.advice {
-                    c::Advice::Around | c::Advice::Replace => {
-                        builder.expr(&b.nodes, &b.root, &env)?
-                    }
+                let test = p.when.as_ref().map(|root| builder.expr(&b.nodes, root, &env)).transpose()?;
+                let enter = |builder: &mut Builder<'_>| {
+                    let dst = builder.temp(Ty::Value(signature.result.clone()));
+                    builder.emit("$entry", Op::Next(dst.clone(), Names::new()));
+                    Ok(dst)
+                };
+                let run = |builder: &mut Builder<'_>| match p.advice {
+                    c::Advice::Around | c::Advice::Replace => builder.expr(&b.nodes, &b.root, &env),
                     c::Advice::Before => {
                         builder.expr(&b.nodes, &b.root, &env)?;
-                        let dst = builder.temp(Ty::Value(signature.result.clone()));
-                        builder.emit("$entry", Op::Next(dst.clone(), Names::new()));
-                        dst
+                        enter(builder)
                     }
                     c::Advice::Map | c::Advice::After => {
-                        let dst = builder.temp(Ty::Value(signature.result.clone()));
-                        builder.emit("$entry", Op::Next(dst.clone(), Names::new()));
+                        let dst = enter(builder)?;
                         let kind = Ty::ReadOnly(signature.result.clone());
                         let position = builder.temp(kind.clone());
                         builder.emit("$entry", Op::ReadOnlyLocal(position.clone(), dst.clone()));
                         env.insert("$result".into(), (position, kind));
                         let out = builder.expr(&b.nodes, &b.root, &env)?;
-                        if p.advice == c::Advice::Map { out } else { dst }
+                        Ok(if p.advice == c::Advice::Map { out } else { dst })
                     }
-                    _ => return Err("未支持边界通知".into()),
+                    _ => Err("未支持边界通知".into()),
+                };
+                if let Some(test) = test {
+                    builder.choose("$entry", test, Ty::Value(signature.result.clone()), run, enter)?
+                } else {
+                    let mut run = run;
+                    run(&mut builder)?
                 }
             } else if let Some(body) = &body {
                 builder.expr(&body.nodes, &body.root, &env)?

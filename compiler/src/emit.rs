@@ -2481,7 +2481,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     params: api.params.clone(),
                     hosts: HashMap::new(),
                 };
-                let (mut advice, block) = match advice {
+                let (advice, block) = match advice {
                     ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
                         for (binder, slot) in params.iter().zip(&api.params) {
                             tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
@@ -2540,23 +2540,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 };
                 crate::walk::block(block, &mut |_| {}, &mut host);
                 if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
-                let mut root = tree.source_block(block, &tree.result.clone())?;
+                let root = tree.source_block(block, &tree.result.clone())?;
                 if let Some(when) = when {
-                    let (ty, pos) = (tree.result.clone(), when.pos);
                     let test = tree.expr(when, false)?;
-                    if matches!(advice, Advice::ExtraCase { .. }) {
-                        condition = Some(tree.nodes[test].key.clone());
-                    } else {
-                        let skip = match advice {
-                            Advice::Around | Advice::Replace => {
-                                advice = Advice::Around;
-                                tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
-                            }
-                            Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
-                            _ => tree.empty(pos),
-                        };
-                        root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
-                    }
+                    condition = Some(tree.nodes[test].key.clone());
                 }
                 ctx.names.borrow_mut().extend(tree.locals);
                 (
@@ -2567,11 +2554,15 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     }),
                 )
             };
-            let downstream_counts = match advice {
+            let mut downstream_counts = match advice {
                 Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
                 Advice::Replace => DownstreamCounts::exact(0),
                 _ => DownstreamCounts::exact(1),
             };
+            if condition.is_some() {
+                downstream_counts.min = downstream_counts.min.min(1);
+                downstream_counts.max = downstream_counts.max.map(|n| n.max(1));
+            }
             uses.push(Usage::Wrap {
                 downstream_counts,
             });

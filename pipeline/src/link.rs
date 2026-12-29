@@ -520,8 +520,7 @@ pub(crate) fn guard_nodes(patch: &Patch) -> Check<BTreeSet<&str>> {
     let mut visited = BTreeSet::new();
     let Some(root) = patch.when.as_deref() else { return Ok(visited); };
     let body = patch.body.as_ref().ok_or("条件缺类型图")?;
-    if !(patch.advice.is_adjustment() || matches!(patch.advice, Advice::ExtraCase { .. }))
-        || !matches!(&crate::stage::node(&body.nodes, root)?.ty, Ty::Prim { name } if name == "bool") {
+    if !matches!(&crate::stage::node(&body.nodes, root)?.ty, Ty::Prim { name } if name == "bool") {
         return Err(format!("{} 的条件接口不符", key(&patch.id)));
     }
     let index = body.nodes.iter().map(|n| (n.key.as_str(), n)).collect::<NamesRef<'_>>();
@@ -529,7 +528,15 @@ pub(crate) fn guard_nodes(patch: &Patch) -> Check<BTreeSet<&str>> {
     while let Some(k) = pending.pop() {
         if !visited.insert(k) { continue; }
         let node = *index.get(k).ok_or_else(|| format!("条件缺少节点 {}@{k}", key(&patch.id)))?;
+        if matches!(node.op, Op::Next { .. } | Op::Ret) {
+            return Err(format!("{} 的条件不能进入下层或返回节点结果", key(&patch.id)));
+        }
         pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+    }
+    if !patch.advice.is_adjustment() && (visited.contains(body.root.as_str())
+        || body.nodes.iter().any(|n| !visited.contains(n.key.as_str())
+            && n.edges.iter().any(|edge| visited.contains(edge.child.as_str())))) {
+        return Err(format!("{} 的条件和通知体共用节点", key(&patch.id)));
     }
     Ok(visited)
 }
