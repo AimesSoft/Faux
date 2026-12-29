@@ -58,8 +58,9 @@ fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, 
         file: 0,
         pos: Pos { line: 0, col: 0 },
     };
-    l.prepare(mods);
-    l.out.implementations = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
+    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
+    l.prepare(mods, &rules);
+    l.out.implementations = rules;
     if res.symbols.iter().any(|s| s.kind == SymKind::Phase) { l.schedule(); }
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
     Ok(l)
@@ -220,7 +221,7 @@ impl<'a> Lower<'a> {
 
     // ---- 准备：各种表 ----
 
-    fn prepare(&mut self, mods: &[usize]) {
+    fn prepare(&mut self, mods: &[usize], rules: &[crate::instances::Rule]) {
         let program = self.program;
         let res = self.res;
         for (file, (path, ast)) in program.files.iter().enumerate() {
@@ -250,10 +251,15 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        let concrete = crate::check::concrete_types(program, res, self.sigs, rules);
         let terms: Vec<_> = if self.checked.instances.is_empty() && self.checked.action_instances.is_empty() {
             vec![]
         } else {
+            // 关联类型可能只出现在实现中，调用处和状态模板只提到了 T.Item。
             self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
+                .chain(self.sigs.instance_rules.iter().flat_map(|(id, _)| {
+                    self.sigs.implementations[id].assoc.iter().map(|(_, ty)| ty)
+                }))
                 .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect()
         };
         for (id, symbol) in res.symbols.iter().enumerate() {
@@ -270,7 +276,7 @@ impl<'a> Lower<'a> {
                             self.error(format!("不能还原状态实参 `{}`", name.name));
                             continue;
                         };
-                        let ty = crate::check::instantiate(&self.sigs.states[&id], &[(param.clone(), actual)]);
+                        let ty = concrete(&self.sigs.states[&id], &[(param.clone(), actual)]);
                         self.out.qualified_names.insert(root, format!("{}.{}", symbol.module, name.name));
                         self.out.resources.push((root, name.name, self.zero(&ty)));
                         if *transient { self.out.transient.insert(root); }
@@ -307,7 +313,7 @@ impl<'a> Lower<'a> {
                             };
                             targets.push(crate::code::TimerSignature {
                                 types,
-                                params: signature.params.iter().map(|p| crate::check::instantiate(&p.ty, &args)).collect(),
+                                params: signature.params.iter().map(|p| concrete(&p.ty, &args)).collect(),
                             });
                         }
                     }
@@ -1768,7 +1774,8 @@ impl<'a> Lower<'a> {
         if let Some(arg) = self.checked.state_args.get(&(self.file, expr.id))
             && let Some(Target::Sym(id)) = self.target(expr)
         {
-            self.emit(Instr::StateInstance(dst, *id, crate::emit::core_type(self.res, arg)));
+            let argument = self.in_default(crate::emit::core_type(self.res, arg));
+            self.emit(Instr::StateInstance(dst, *id, argument));
             return dst;
         }
         match &expr.kind {

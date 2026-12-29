@@ -113,14 +113,18 @@ impl Checked {
     }
 }
 
-pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
-    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
-    let checker = || Checker {
+fn new_checker<'a>(
+    program: &'a Program,
+    resolution: &'a Resolution,
+    sigs: &'a Signatures,
+    rules: &'a [crate::instances::Rule],
+) -> Checker<'a> {
+    Checker {
         extension_fields: HashSet::new(),
         program,
         res: resolution,
         sigs,
-        rules: &rules,
+        rules,
         vars: vec![],
         types: HashMap::new(),
         access: HashMap::new(),
@@ -157,7 +161,27 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         bounds: vec![],
         projections: vec![],
         propagations: HashMap::new(),
-    };
+    }
+}
+
+/// 存档按实参确定后的类型校验。复用调用检查时的实现选择和关联类型投影，
+/// 不把泛型声明中的 T.Item 当作任意值。
+pub(crate) fn concrete_types<'a>(
+    program: &'a Program,
+    resolution: &'a Resolution,
+    sigs: &'a Signatures,
+    rules: &'a [crate::instances::Rule],
+) -> impl Fn(&Ty, &[(Name, Ty)]) -> Ty + 'a {
+    let checker = std::cell::OnceCell::new();
+    move |ty, args| {
+        checker.get_or_init(|| new_checker(program, resolution, sigs, rules))
+            .resolve(&instantiate(ty, args))
+    }
+}
+
+pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
+    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
+    let checker = || new_checker(program, resolution, sigs, &rules);
     let mut c = checker();
     for file in 0..program.files.len() {
         c.file = file;

@@ -1692,3 +1692,83 @@ fn queue() { schedule(add::<3>(), frames:1); schedule(add::<5>(), frames:1) }
     assert_eq!(session.resources()["jobs::total"], 8);
     assert_eq!(source.resource("total"), Some(&faux::code::Value::Int(8)));
 }
+
+#[test]
+fn associated_types_keep_their_concrete_contract_in_saved_roots_and_timers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+interface Key { type Item }
+struct Request {}
+impl Key for Request { type Item = i32 }
+var cache<T:Key>: Map<i32,T.Item> = Map()
+action charge<T:Key>(tag:T,n:T.Item) { cache<T>[2]=n }
+fn queue() { cache<Request>[1]=3; schedule(charge(Request {},5), frames:2) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let before = session.export_save().unwrap();
+    for change_root in [false, true] {
+        let mut invalid = saved.clone();
+        if change_root {
+            let EncodedValue::Map { entries, .. } = &mut invalid.resources[0].value else {
+                panic!()
+            };
+            entries[0].1 = EncodedValue::Bool(false);
+        } else {
+            invalid.timers[0].args[1] = EncodedValue::Bool(false);
+        }
+        let bad = serde_json::from_value(json!(invalid)).unwrap();
+        assert!(session.import_save(&invalid).is_err());
+        assert!(
+            source.import_save(&bad).is_err(),
+            "change_root={change_root}"
+        );
+        assert_eq!(session.export_save().unwrap(), before);
+        assert_eq!(json!(source.export_save().unwrap()), json!(saved));
+    }
+}
+
+#[test]
+fn projected_arguments_also_select_the_saved_timer_and_state_instance() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+interface Key { type Item }
+struct Request {}
+impl Key for Request { type Item = i32 }
+var count<T>: i32 = 0
+action add<T>(value:T, delta:i32=count<T>) { count<T> += delta }
+fn request<U:Key>(key:U, payload:U.Item) {
+    count<U.Item> += 2
+    schedule(add(payload), frames:1)
+    count<U.Item> += 5
+}
+fn queue() { request(Request {},7) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    assert_eq!(saved.timers[0].args[1], EncodedValue::Int("2".into()));
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["jobs::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let scheduled = session.export_save().unwrap();
+    assert_eq!(scheduled.resources, saved.resources);
+    assert_eq!(scheduled.timers, saved.timers);
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let other = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+    assert!(source.import_save(&other).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    assert_eq!(session.resources()["jobs::count<i32>"], 9);
+    assert_eq!(
+        source.resource("count<i32>"),
+        Some(&faux::code::Value::Int(9))
+    );
+}
