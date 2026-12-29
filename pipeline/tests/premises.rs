@@ -112,6 +112,14 @@ fn unit_enum_records_take_variants_as_causes() {
     let facts = premises::whole_because(&program, &"Mood".into());
     assert!(facts.contains(&Fact::Variants("Mood".into())), "{facts:?}");
     assert!(!facts.contains(&Fact::Layout("Mood".into())), "{facts:?}");
+    let variants = Fact::Variants("Mood".into());
+    for names in [["Low", "High"], ["High", "Low"]] {
+        program.config.layouts.insert(
+            "Mood".into(),
+            Layout::Record(Fields::unit_enum(names.map(str::to_owned))),
+        );
+        assert_eq!(premises::fact_value(&program, &variants), Some(serde_json::to_string(&names).unwrap()));
+    }
 }
 
 #[test]

@@ -583,10 +583,10 @@ pub fn encode_rt_value(
                 }
                 return Ok(EncodedValue::Tuple(items));
             }
-            // 3. 纯无参枚举（`$tag: i32` + meta.unit_enums）
+            // 3. 无负载枚举。早期布局只保存 i32，需另查变体名表。
             if fields.len() == 1
                 && fields.get("$tag").map(String::as_str) == Some("i32")
-                && let Some(variants) = find_unit_enum(meta, layout_name)
+                && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
                 let rt::Value::Record(map) = value else {
                     return Err(format!("枚举 `{layout_name}` 期望 `$tag` 记录值"));
@@ -910,12 +910,14 @@ pub fn decode_rt_value(
                 }
                 return Ok(rt::Value::Record(out));
             }
-            // 3. 纯无参枚举（`$tag: i32` + meta.unit_enums）
+            // 3. 无负载枚举。按名字恢复，不把旧编号直接解释为新变体。
             if fields.len() == 1
                 && fields.get("$tag").map(String::as_str) == Some("i32")
-                && let Some(variants) = find_unit_enum(meta, layout_name)
-                && let EncodedValue::Variant { enum_name, variant, args } = encoded
+                && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
+                let EncodedValue::Variant { enum_name, variant, args } = encoded else {
+                    return Err(format!("枚举 `{layout_name}` 需要变体名"));
+                };
                 if !names_compatible(layout_name, enum_name) {
                     return Err(format!(
                         "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",

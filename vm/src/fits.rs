@@ -21,6 +21,7 @@ enum Shape {
     Array(Id, Option<usize>),
     /// 成员按名字排序。
     Record(Box<[(String, Id)]>),
+    UnitEnum(usize),
     /// 键和值。
     Map(Id, Id),
     /// 分支按名字排序。
@@ -62,7 +63,10 @@ impl Fits {
                 }
                 Layout::Array(item) => Shape::Array(id(item), None),
                 Layout::FixedArray(item, len) => Shape::Array(id(item), Some(*len)),
-                Layout::Record(fields) => Shape::Record(members(fields.iter().collect())),
+                Layout::Record(fields) => match fields.variants() {
+                    Some(variants) => Shape::UnitEnum(variants.len()),
+                    None => Shape::Record(members(fields.iter().collect())),
+                },
                 Layout::Map(key, item) => Shape::Map(id(key), id(item)),
                 Layout::Sum(cases) => Shape::Sum(members(cases.iter().collect())),
             })
@@ -113,6 +117,9 @@ impl Fits {
             Shape::Array(item, len) => value.as_array().is_some_and(|rows| {
                 len.is_none_or(|len| len == rows.len()) && rows.iter().all(|row| self.shape(row, *item))
             }),
+            Shape::UnitEnum(n) => value.as_object().is_some_and(|row| {
+                row.len() == 1 && row.get("$tag").and_then(Value::as_u64).is_some_and(|tag| tag < *n as u64)
+            }),
             Shape::Record(fields) => value.as_object().is_some_and(|row| {
                 // 对象的键通常也按名字排，逐个对上就不必查找。
                 row.len() == fields.len()
@@ -154,7 +161,8 @@ mod tests {
             "pair": {"Record": {"b": "i32", "a": "kind"}},
             "list": {"Array": "pair"}, "two": {"FixedArray": ["i32", 2]},
             "map": {"Map": "bool"}, "named": {"Map": ["text", "bool"]}, "paired": {"Map": ["two", "i32"]}, "table": {"RegistryMap": ["kind", "i64"]},
-            "sum": {"Sum": {"hit": "pair", "miss": "text"}}, "broken": {"Array": "gone"}
+            "sum": {"Sum": {"hit": "pair", "miss": "text"}}, "broken": {"Array": "gone"},
+            "grade": {"Record":{"$tag":["Base","Plus"]}}
         }))
         .unwrap();
         let fits = Fits::new(&layouts);
@@ -165,6 +173,7 @@ mod tests {
             json!([pair]), json!([1, 2]), json!([1, 2, 3]), json!({"1": true}), json!({"01": true}), json!({"dirt": 5}),
             json!({"[1,2]": 5}), json!({"[1, 2]": 5}), json!({"[1]": 5}),
             json!({"hit": pair}), json!({"miss": "x"}), json!({"none": "x"}), json!({"hit": pair, "miss": "x"}),
+            json!({"$tag":-1}), json!({"$tag":0}), json!({"$tag":1}), json!({"$tag":2}),
         ];
         for layout in layouts.keys().cloned().chain(["gone".to_owned()]) {
             for value in &values {

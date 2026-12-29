@@ -523,6 +523,9 @@ impl Migration {
             self.transfer_inner(old, next, a, b, item, &format!("{path}.{key}"))
         };
         match (&before.layouts[from], &after.layouts[to]) {
+            (Layout::Record(a), Layout::Record(b)) if a.variants() != b.variants() => {
+                Err(blocked(format!("{path} 的枚举分支发生变化，需要显式迁移")))
+            }
             (Layout::Record(a), Layout::Record(b)) => {
                 let mut record = serde_json::Map::new();
                 for name in a.keys() {
@@ -610,7 +613,9 @@ fn compatible_input(
             continue;
         }
         match (&before[a], &after[b]) {
-            (Layout::Record(old), Layout::Record(new)) if old.len() == new.len() => {
+            (Layout::Record(old), Layout::Record(new))
+                if old.len() == new.len() && old.variants() == new.variants() =>
+            {
                 for (name, ty) in old {
                     let Some(target) = new.get(name) else {
                         return false;

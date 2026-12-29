@@ -1,38 +1,7 @@
 use crate::code::*;
-use faux_exec::{abi::{Layout, Names, QueryAccess, Ty}, key::Keys};
+use faux_exec::abi::{Layout, QueryAccess, Ty};
+pub(crate) use faux_exec::check::fits;
 use std::collections::{BTreeSet, VecDeque};
-
-pub(crate) fn fits(
-    value: &serde_json::Value,
-    ty: &str,
-    layouts: &faux_exec::abi::Names<Layout>,
-) -> bool {
-    let Some(layout) = layouts.get(ty) else {
-        return false;
-    };
-    let item_fits = |value, ty: &str| fits(value, ty, layouts);
-    match layout {
-        Layout::I32 => value.as_i64().is_some_and(|num| i32::try_from(num).is_ok()),
-        Layout::I64 => value.as_i64().is_some(),
-        Layout::Entity => value.as_u64().is_some(),
-        Layout::Number(number) => number.fits(value),
-        Layout::Text => value.is_string(),
-        Layout::RegistryId(entries) => value.as_str().is_some_and(|key| entries.iter().any(|entry| entry == key)),
-        Layout::SaveTicket | Layout::Snapshot => false,
-        Layout::Bool => value.is_boolean(),
-        Layout::Array(item) | Layout::FixedArray(item, _) => value.as_array().is_some_and(|rows| {
-            !matches!(layout, Layout::FixedArray(_, len) if *len != rows.len())
-                && rows.iter().all(|row| item_fits(row, item))
-        }),
-        Layout::Record(fields) => value.as_object().is_some_and(|row| {
-            row.len() == fields.len() && fields.iter().all(|(key, ty)| row.get(key).is_some_and(|cell| item_fits(cell, ty)))
-        }),
-        Layout::Map(ty, item) => value.as_object().is_some_and(|rows| rows.iter().all(|(key, row)|
-            Keys::new(layouts, &Names::new()).parse(ty, key).is_some() && item_fits(row, item))),
-        Layout::Sum(cases) => value.as_object().is_some_and(|row| row.len() == 1
-            && row.iter().all(|(key, cell)| cases.get(key).is_some_and(|ty| item_fits(cell, ty)))),
-    }
-}
 
 impl Code {
     pub fn check_cache(&self, bytes: &[u8]) -> Result<(), String> {

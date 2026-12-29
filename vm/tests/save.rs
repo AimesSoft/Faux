@@ -1268,3 +1268,26 @@ fn restoring_a_world_retires_prior_location_witnesses_only_on_success() {
     let current = session.location(None, "game::state", &path).unwrap();
     assert_eq!(session.read_location(&current), Some(json!(20)));
 }
+
+#[test]
+fn compact_enums_save_by_variant_name_without_an_external_table() {
+    let mut program = rich_program();
+    let mut tags = rich_meta().unit_enums["game::Season"].clone();
+    let name = "game::Season".to_owned();
+    program.config.layouts.insert(name.clone(), Layout::Record(Fields::unit_enum(tags.clone())));
+    let code = compile(&program).unwrap();
+    let mut save = code.simulation().export_save().unwrap();
+    tags.swap(1, 3);
+    program.config.layouts.insert(name, Layout::Record(Fields::unit_enum(tags)));
+    let next = compile(&program).unwrap();
+    let mut sim = next.simulation();
+    sim.import_save(&save).unwrap();
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+    let EncodedValue::Record { fields, .. } = &mut save.resources[0].value else { panic!() };
+    let (_, season) = fields.iter_mut().find(|(k,_)| k == "season").unwrap();
+    let EncodedValue::Variant { variant, .. } = season else { panic!() };
+    assert_eq!(variant, "Summer");
+    *variant = "Unknown".into();
+    assert!(sim.import_save(&save).is_err());
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+}

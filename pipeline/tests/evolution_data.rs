@@ -398,3 +398,33 @@ fn relocated_root_keeps_nested_handles_but_a_new_homonym_does_not() {
     assert_eq!(instance.value("first::point"), Some(json!({"value":4})));
     assert_eq!(instance.resolve(&old).unwrap(), 5);
 }
+
+#[test]
+fn a_converter_must_bind_the_original_meaning_of_a_compact_enum_tag() {
+    let (base, next) = pair(
+        r#"
+module inventory : sim
+enum Grade { Base, Plus }
+var grade:Grade=Grade.Base
+"#,
+        r#"
+module units : sim
+use inventory.*
+enum Wrong { Plus, Base }
+enum Legacy { Base, Plus }
+fn wrong(g:Wrong)->Grade { match g { Wrong.Base => Grade.Base, Wrong.Plus => Grade.Plus } }
+fn upgrade(g:Legacy)->Grade { match g { Legacy.Base => Grade.Plus, Legacy.Plus => Grade.Base } }
+"#,
+    );
+    let mut i = Instance::new(&base).unwrap();
+    let name = "inventory::grade";
+    let plan = |entry| Migration::default().convert(name, name, entry);
+    assert_eq!(i.value(name).unwrap(), json!({"$tag":0}));
+    let invalid = i.prepare_with(&next, plan("units::wrong")).unwrap();
+    let result = i.adopt(&invalid);
+    assert!(matches!(result, Err(Error::Blocked(_))), "{result:?}");
+    assert_eq!(i.value(name).unwrap(), json!({"$tag":0}));
+    let valid = i.prepare_with(&next, plan("units::upgrade")).unwrap();
+    i.adopt(&valid).unwrap();
+    assert_eq!(i.value(name).unwrap(), json!({"$tag":1}));
+}

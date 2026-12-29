@@ -224,6 +224,7 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
         }
         Fact::Variants(sum) => match program.config.layouts.get(sum)? {
             Layout::Sum(arms) => serde_json::to_string(&arms.keys().collect::<Vec<_>>()).ok(),
+            Layout::Record(fields) => serde_json::to_string(fields.variants()?).ok(),
             _ => None,
         },
         Fact::Field(layout, field) => match program.config.layouts.get(layout)? {

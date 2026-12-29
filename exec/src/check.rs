@@ -70,7 +70,8 @@ pub(crate) fn data(ty: &Ty) -> &str {
     }
 }
 pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
-    match &layouts[ty] {
+    let Some(layout) = layouts.get(ty) else { return false };
+    match layout {
         Layout::I32 => value.as_i64().and_then(|n| i32::try_from(n).ok()).is_some(),
         Layout::I64 => value.as_i64().is_some(),
         Layout::Entity => value.as_u64().is_some(),
@@ -89,6 +90,9 @@ pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
         }),
         Layout::Record(fields) => value.as_object().is_some_and(|map| {
             map.len() == fields.len()
+                && fields.variants().is_none_or(|tags| {
+                    map.get("$tag").and_then(Value::as_u64).is_some_and(|tag| tag < tags.len() as u64)
+                })
                 && fields
                     .iter()
                     .all(|(k, t)| map.get(k).is_some_and(|v| fits(v, t, layouts)))
@@ -130,6 +134,16 @@ impl Program {
         )?;
         let known = |ty: &Id| require(cfg.layouts.contains_key(ty), "未知布局");
         for layout in cfg.layouts.values() {
+            if let Layout::Record(fields) = layout
+                && let Some(tags) = fields.variants()
+            {
+                require(
+                    fields.len() == 1 && fields.get("$tag").map(String::as_str) == Some("i32")
+                        && tags.len() <= i32::MAX as usize + 1
+                        && tags.iter().collect::<BTreeSet<_>>().len() == tags.len(),
+                    "无负载枚举的分支表无效",
+                )?;
+            }
             match layout {
                 Layout::Record(_) | Layout::Sum(_) => {
                     for ty in layout.member_types() {

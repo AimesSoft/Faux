@@ -436,3 +436,70 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
         assert_eq!(call(host, apply), Err(Error::Stale));
     });
 }
+
+#[test]
+fn compact_enum_tags_must_name_a_variant_before_work_is_accepted() {
+    let base = Release::compile(&[SourceFile {
+        path: "inventory.fx".into(),
+        text: r#"
+module inventory : sim
+enum Grade { Base, Plus }
+struct Batch { items:[Grade] }
+var calls:i32=0
+fn show(g:Grade)->i32 { calls+=1; match g { Grade.Base => 1, Grade.Plus => 2 } }
+fn count(items:Batch)->i32 { calls+=1; calls }
+fn total()->i32 { calls }
+extern fn receive()->Grade
+fn fetch()->Grade { calls+=1; receive() }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"inventory::total","body":"{ calls+1 }"}]))
+        .unwrap();
+    profiles(&base, |host| {
+        let id = call(host,json!({"register":{"entry":"inventory::show","params":["inventory::Grade"],"result":"i32"}})).unwrap();
+        for tag in [-1, 2] {
+            let invalid = json!({"$tag":tag});
+            for request in [
+                json!({"invoke":{"entry":"inventory::show","args":[invalid]}}),
+                json!({"work":{"entry":"inventory::count","args":[{"items":[{"$tag":1},invalid]}]}}),
+                json!({"deliver":{"id":id,"args":[invalid]}}),
+            ] {
+                let result = call(host, request.clone());
+                assert!(
+                    matches!(result, Err(Error::Failed(_))),
+                    "{request} → {result:?}"
+                );
+            }
+        }
+        let response = host.dispatch(
+            serde_json::from_value(json!({"invoke":{"entry":"inventory::fetch","args":[]}}))
+                .unwrap(),
+            Some(std::sync::Arc::new(|_, _| Some(Ok(json!({"$tag":2}))))),
+        );
+        assert!(matches!(response, Err(Error::Fault(_))), "{response:?}");
+        let replay = json!([{"entry":"inventory::receive","args":[],"result":{"Ok":{"$tag":2}}}]);
+        let branch = call(
+            host,
+            json!({"trial":{"change":change,"generation":0,"replay":replay}}),
+        )
+        .unwrap();
+        let job = json!({"trial_work":{"id":branch,"entry":"inventory::fetch","args":[]}});
+        assert!(matches!(call(host, job), Err(Error::Unavailable(_))));
+        let status = call(host, json!({"trial_status":{"id":branch}})).unwrap();
+        assert_eq!(status["remaining"], 1);
+        call(host, json!({"release":{"id":branch}})).unwrap();
+        let total = json!({"invoke":{"entry":"inventory::total","args":[]}});
+        assert_eq!(call(host, total.clone()).unwrap(), 0);
+        for tag in [0, 1] {
+            assert_eq!(
+                call(host, json!({"deliver":{"id":id,"args":[{"$tag":tag}]}})).unwrap(),
+                tag + 1
+            );
+        }
+        assert_eq!(call(host, total).unwrap(), 2);
+    });
+}

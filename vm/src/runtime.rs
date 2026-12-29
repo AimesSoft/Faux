@@ -306,6 +306,10 @@ impl Symbols {
             (Layout::Record(fields), R::Unit) if fields.is_empty() => true,
             (Layout::Record(fields), R::Record(values)) => {
                 values.len() == fields.len()
+                    && fields.variants().is_none_or(|tags| {
+                        let value = self.1.fields.resolve("$tag").and_then(|id| values.get(&id));
+                        matches!(value, Some(R::Word(tag)) if *tag < tags.len() as u64)
+                    })
                     && fields.iter().all(|(key, item)| {
                         self.1.fields.resolve(key).is_some_and(|id| {
                             values

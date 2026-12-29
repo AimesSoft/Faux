@@ -307,7 +307,7 @@ pub fn config(
         }
         if d.kind == c::Kind::Variant {
             let shape = if tag_only(d) {
-                Layout::Record(Fields::from([("$tag".into(), "i32".into())]))
+                Layout::Record(Fields::unit_enum(d.members.iter().map(|member| member.name.clone())))
             } else {
                 if !d.members.is_sorted_by(|left, right| left.name < right.name) {
                     order.insert(id.clone(), d.members.iter().map(|member| member.name.clone()).collect());

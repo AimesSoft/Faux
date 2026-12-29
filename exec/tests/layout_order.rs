@@ -37,3 +37,36 @@ fn fields_append_extensions_and_reject_duplicates() {
         swapped
     );
 }
+
+#[test]
+fn compact_enum_order_and_range_survive_execution_layout_round_trips() {
+    use faux_exec::{abi::Names, check::fits, key::Keys};
+    use serde_json::json;
+
+    let grade = Layout::Record(Fields::unit_enum(["Plus".into(), "Base".into()]));
+    let wire = serde_json::to_string(&grade).unwrap();
+    assert_eq!(serde_json::from_str::<Layout>(&wire).unwrap(), grade);
+    assert_ne!(grade, Layout::Record(Fields::unit_enum(["Base".into(), "Plus".into()])));
+    assert!(serde_json::from_str::<Fields>(r#"{"$tag":["One"],"x":"i32"}"#).is_err());
+    let legacy = serde_json::from_str::<Fields>(r#"{"$tag":"i32"}"#).unwrap();
+    assert_eq!(legacy["$tag"], "i32");
+    assert!(legacy.variants().is_none());
+
+    let layouts = Names::from([
+        ("i32".into(), Layout::I32),
+        ("Grade".into(), grade),
+        ("Prices".into(), Layout::Map("Grade".into(), "i32".into())),
+    ]);
+    let order = Names::new();
+    let keys = Keys::new(&layouts, &order);
+    for tag in [-1, 0, 1, 2] {
+        let grade = json!({"$tag":tag});
+        let key = grade.to_string();
+        let ok = matches!(tag, 0 | 1);
+        assert_eq!(fits(&grade, "Grade", &layouts), ok);
+        assert_eq!(fits(&json!({key:12}), "Prices", &layouts), ok);
+        let bytes = keys.encode("i32", &json!(tag));
+        assert_eq!(keys.decode("Grade", &bytes), ok.then_some(grade));
+    }
+    assert!(!fits(&json!({"wrong":0}), "Grade", &layouts));
+}
