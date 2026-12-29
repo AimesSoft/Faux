@@ -581,8 +581,11 @@ impl Migration {
         if self.drop_fields.is_empty() || self.retained_target(root).is_none() {
             return self.ensure_no_closure(old, ty, value, path);
         }
-        Self::check_closures(old, ty, value, path, |record, field| {
-            !self.drops_field(record, field)
+        Self::check_closures(old, ty, value, path, |record, field, at_root| {
+            // 迁移安装时声明丢弃的字段可能仍存放在同类型的普通值中。
+            let mapped = (at_root && old.program.config.components.contains_key(root))
+                || self.retained_target(record) == Some(record);
+            !mapped || !self.drops_field(record, field)
         })
     }
 
@@ -593,7 +596,7 @@ impl Migration {
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        Self::check_closures(old, ty, value, path, |_, _| true)
+        Self::check_closures(old, ty, value, path, |_, _, _| true)
     }
 
     fn check_closures(
@@ -601,14 +604,14 @@ impl Migration {
         ty: &str,
         value: &Value,
         path: &str,
-        retain: impl Fn(&str, &str) -> bool,
+        retain: impl Fn(&str, &str, bool) -> bool,
     ) -> Result<(), Error> {
         let layouts = &old.program.config.layouts;
         if !layouts.contains_key(ty) || !fits(value, ty, layouts) {
             return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {ty}")));
         }
         let mut blockers = vec![];
-        let _ = super::closures::visit(layouts, ty, value, &path, &retain, &mut |site, closure| {
+        let _ = super::closures::visit(layouts, ty, value, &path, true, &retain, &mut |site, closure| {
             blockers.push(closure_reason(site, closure));
             std::ops::ControlFlow::Continue(())
         });

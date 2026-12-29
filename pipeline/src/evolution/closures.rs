@@ -23,7 +23,8 @@ pub(super) fn visit(
     ty: &str,
     value: &Value,
     path: &dyn Display,
-    retain: &impl Fn(&str, &str) -> bool,
+    at_root: bool,
+    retain: &impl Fn(&str, &str, bool) -> bool,
     found: &mut impl FnMut(&dyn Display, &Value) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     if ty.starts_with("$fn:") {
@@ -35,6 +36,7 @@ pub(super) fn visit(
             t,
             item,
             &format_args!("{path}.{key}"),
+            false,
             retain,
             found,
         )
@@ -52,7 +54,7 @@ pub(super) fn visit(
         }
         (Layout::Record(fields), Value::Object(items)) => {
             for (key, t) in fields {
-                if retain(ty, key)
+                if retain(ty, key, at_root)
                     && let Some(item) = items.get(key)
                 {
                     child(key, t, item)?;

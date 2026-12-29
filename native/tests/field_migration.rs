@@ -366,13 +366,18 @@ fn moving_an_installation_does_not_rename_values_of_the_same_type_kept_elsewhere
     let host = r#"
 module storage : sim
 use std.game.*
-struct Marker { rank:i32 }
+struct Marker { rank:i32, notify:[escaping fn(i32)->i32]=[] }
 impl Component for Marker {}
 struct Label { weight:i32 }
 impl Component for Label {}
 struct Pair { marker:Marker, label:Label }
 var data:Pair=Pair { marker:Marker{rank:11}, label:Label{weight:17} }
-fn install()->Entity { spawn(Marker{rank:5}) }
+fn install()->Entity {
+    let f:escaping fn(i32)->i32=fn(x:i32){x+1}
+    data.marker.notify.push(f)
+    spawn(Marker{rank:5,notify:[f]})
+}
+fn clear() { data.marker.notify.clear() }
 "#;
     let source = "module source : sim\nfn version()->i32 { 1 }";
     let target = "module target : sim\nuse storage.*\nextend Label { price:i32=3 }";
@@ -384,7 +389,8 @@ fn install()->Entity { spawn(Marker{rank:5}) }
     let migration = Migration::default()
         .discard(new)
         .relocate(old, new)
-        .relocate_field(old, "rank", "weight");
+        .relocate_field(old, "rank", "weight")
+        .discard_field(old, "notify");
     for profile in [Profile::Interpreter, Profile::Jit] {
         let exe =
             Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
@@ -411,6 +417,14 @@ fn install()->Entity { spawn(Marker{rank:5}) }
         let other = reference
             .prepare_change(&base, &change, &revision, migration.clone())
             .unwrap();
+        // 同名的安装字段已丢弃，另一份还留在模块根中，仍须报告其路径。
+        assert_eq!(plan.blockers(), other.blockers());
+        assert_eq!(plan.blockers().len(), 1);
+        assert!(plan.blockers()[0].starts_with("storage::data.marker.notify.0 → "));
+        assert!(matches!(live.adopt(&plan), Err(Error::Blocked(_))));
+        assert!(matches!(reference.adopt(&other), Err(Error::Blocked(_))));
+        live.invoke("storage::clear", &[]).unwrap();
+        reference.call("storage::clear").unwrap();
         live.adopt(plan).unwrap();
         reference.adopt(&other).unwrap();
         assert_eq!(live.resolve(&installation).unwrap(), 5);
