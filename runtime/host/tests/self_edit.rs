@@ -1179,3 +1179,43 @@ fn a_running_program_edits_a_single_part_of_its_body_and_rechecks_the_result() {
         assert_eq!(caption(&mut next), "again");
     });
 }
+
+#[test]
+fn committed_prints_are_delivered_once_across_publication_and_stay_out_of_trials() {
+    let source = r#"module stream : sim
+        fn send(text:Text, n:i32)->i32 { print(text); 12/n }
+        task split() { print("first"); yield; print("second") }"#;
+    exercise(source, |host, base, _| {
+        let output = |host: &mut Host| run(host, serde_json::from_str(r#""output""#).unwrap());
+        let send = |host: &mut Host, word: &str, n: i32| {
+            host.dispatch(invoke("stream::send", &[json!(word), json!(n)]), None)
+        };
+        assert_eq!(send(host, "one", 2).unwrap(), 6);
+        assert_eq!(run(host, Command::Requests), json!([]));
+        assert!(matches!(send(host, "lost", 0), Err(faux_pipeline::evolution::Error::Fault(_))));
+        let patch = base.change(&json!([{"revise":"stream::send",
+            "body":r#"{ print("new " + text); 24/n }"#}])).unwrap();
+        let branch = run(host, Command::Trial {
+            generation: 0,
+            change: patch.clone(),
+            migration: Default::default(),
+            replay: Default::default(),
+        }).as_u64().unwrap();
+        let reply = run(host, Command::TrialWork {
+            id: branch,
+            entry: "stream::send".into(),
+            args: vec![json!("branch"), json!(2)],
+        });
+        assert_eq!(reply["output"], json!(["new branch"]));
+        run(host, Command::Adopt(patch));
+        assert_eq!(send(host, "two", 3).unwrap(), 8);
+        assert_eq!(output(host), json!(["one", "new two"]));
+        assert_eq!(output(host), json!([]));
+        let first = run(host, Command::Work { entry: "stream::split".into(), args: vec![] });
+        assert_eq!(first["status"], "Suspended");
+        assert_eq!(output(host), json!(["first"]));
+        run(host, Command::Drain);
+        assert_eq!(output(host), json!(["second"]));
+        assert_eq!(output(host), json!([]));
+    });
+}

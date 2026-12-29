@@ -904,6 +904,11 @@ impl<'p> Instance<'p> {
         Ok(())
     }
 
+    /// 按提交顺序领取尚未交付的 print 输出。读取不改变业务数据修订。
+    pub fn take_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.session.output)
+    }
+
     pub fn take_host_requests(&mut self) -> Vec<faux_exec::reference::HostRequest> {
         self.session.take_host_requests()
     }

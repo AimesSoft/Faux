@@ -23,3 +23,5 @@ enum Grade { Base, Plus }
 fn grade(g:Grade)->i32 { match g { Grade.Base => 10, Grade.Plus => 20 } }
 extern fn rating()->Grade
 fn read_rating()->i32 { grade(rating()) }
+
+fn announce(text:Text,n:i32)->i32 { print(text); 12/n }

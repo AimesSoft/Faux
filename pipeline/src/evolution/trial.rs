@@ -69,7 +69,7 @@ impl Trial {
         self.instance.closures()
     }
     pub fn take_output(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.instance.session.output)
+        self.instance.take_output()
     }
     pub fn root_index(&self) -> Value {
         self.instance.root_index()

@@ -40,6 +40,7 @@ pub enum Command {
     Snapshot,
     Report,
     Requests,
+    Output,
     Inspect {
         #[serde(default)]
         name: String,
@@ -202,6 +203,7 @@ pub struct Host {
     instance: Backend,
     entries: BTreeMap<String, Entry>,
     requests: Vec<faux_exec::reference::HostRequest>,
+    output: Vec<String>,
     operations: BTreeMap<u64, Pending>,
     registrations: BTreeMap<u64, Registration>,
     handles: BTreeMap<u64, Handle>,
@@ -233,6 +235,7 @@ impl Host {
             instance,
             entries,
             requests: Vec::new(),
+            output: Vec::new(),
             operations: BTreeMap::new(),
             registrations: BTreeMap::new(),
             handles: BTreeMap::new(),
@@ -354,6 +357,8 @@ impl Host {
             self.instance.set_extern_handler(None);
         }
         // 工作发出的请求仍按原版布局解码。工作内部也可以申请并采用变更。
+        // 从执行会话移出已提交的输出，避免后续工作复制尚未领取的历史。
+        self.output.extend(self.instance.take_output());
         let requests = self.instance.take_requests();
         if generation != self.instance.generation() {
             self.instance.synchronize(&mut self.release);
@@ -383,6 +388,9 @@ impl Host {
             Command::Snapshot => self.instance.snapshot(),
             Command::Report => Ok(self.instance.report()),
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
+            Command::Output => Ok(Value::Array(
+                std::mem::take(&mut self.output).into_iter().map(Value::String).collect(),
+            )),
             Command::Inspect { name } => self.instance.inspect(&name),
             Command::Frames { region } => self.instance.frames(&region),
             Command::CheckEdits { version, edits, name } => {

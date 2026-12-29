@@ -149,6 +149,11 @@ static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, vo
 }
 
 static void exercise(void) {
+    expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"ping\",2]}}", FAUX_OK, "6", NULL);
+    expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"drop\",0]}}", FAUX_FAULT, NULL, NULL);
+    expect("\"requests\"", FAUX_OK, "[]", NULL);
+    expect("\"output\"", FAUX_OK, "[\"ping\"]", NULL);
+    expect("\"output\"", FAUX_OK, "[]", NULL);
     closures();
     expect("{\"invoke\":{\"entry\":\"service::number\",\"args\":[-3]}}", FAUX_OK, "-3", scalar);
     contains("\"roots\"", "\"service::total\":\"i32\"", 1);

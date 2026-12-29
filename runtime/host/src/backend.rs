@@ -277,6 +277,14 @@ impl Backend {
         }
     }
 
+    pub fn take_output(&mut self) -> Vec<String> {
+        match self {
+            Self::Reference(i, _) => i.take_output(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.take_output(),
+        }
+    }
+
     pub fn take_requests(&mut self) -> Result<Vec<HostRequest>, Error> {
         match self {
             Self::Reference(i, _) => Ok(i.take_host_requests()),
