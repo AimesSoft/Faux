@@ -290,3 +290,68 @@ fn apply(n:i32) -> i32 { let f = fn(x:i32) { x + 1 }; f(n) }";
     assert_eq!(run(&revised, "closure::apply", 2), 7);
     assert_eq!(run(&release, "closure::apply", 2), 3);
 }
+
+#[test]
+fn one_change_can_name_a_new_function_and_a_new_clause_in_either_order() {
+    let base = base();
+    let code = A.replace("scale(next(n))", "#callsite scale(next(n))");
+    let (_, module) = faux::parse_sources(&[source(&code, true)])
+        .unwrap()
+        .pop()
+        .unwrap();
+    for add in [json!({"module":module}), json!({"add":code})] {
+        let mut edits = json!([
+            {"patch":"bonus::tip","target":"growth::wrap","key":"callsite","op":"replace","value":8},
+            add,
+            {"patch":"bonus::scale","target":"growth::scale","op":"replace","value":4},
+        ]);
+        for _ in 0..2 {
+            let change = base.change(&edits).unwrap();
+            let next = restored(restored(base.clone()).derive(&change).unwrap());
+            assert_eq!(run(&next, "growth::scale", 4), 4);
+            assert_eq!(run(&next, "counter::step", 1), 8);
+            let revised = next
+                .edit(&json!([{"revise":"bonus::tip","body":"{ arg0 + 10 }"}]))
+                .unwrap();
+            assert_eq!(run(&restored(revised), "counter::step", 1), 12);
+            edits.as_array_mut().unwrap().reverse();
+        }
+        edits[0]["value"] = json!(false);
+        assert!(base.edit(&edits).is_err());
+    }
+    assert_eq!(run(&base, "counter::step", 1), 2);
+}
+
+#[test]
+fn a_batch_interleaves_source_and_structured_clauses_in_one_package() {
+    let code = "module adjust : sim
+patch second on counter.step { around(n) { next(n)+5 } }";
+    let edits = json!([
+        {"patch":"adjust::first","target":"counter::step","op":"scale","value":3},
+        {"add":code},
+        {"patch":"adjust::third","target":"counter::step","op":"add","value":7}
+    ]);
+    let next = restored(base().edit(&edits).unwrap());
+    assert_eq!(next.modules().len(), 2);
+    assert_eq!(run(&next, "counter::step", 1), (2 + 7 + 5) * 3);
+    let layers = next.inspect("counter::step").unwrap()["layers"].clone();
+    assert_eq!(layers[0]["id"], "adjust::first");
+    assert_eq!(layers[1]["id"], "adjust::second");
+    assert_eq!(layers[2]["id"], "adjust::third");
+    assert!(base().edit(&json!([{"add":code},{"add":code}])).is_err());
+}
+
+#[test]
+fn select_a_new_label_in_a_revised_body_in_the_same_change() {
+    let base = base();
+    let next = restored(
+        base.edit(&json!([
+            {"patch":"bonus::tip","target":"counter::step","key":"e995","op":"replace","value":9},
+            {"revise":"counter::step","body":"{ #e995 math.plus(n) }"},
+            {"add":"module math : sim\nfn plus(n:i32) -> i32 { n+3 }"}
+        ]))
+        .unwrap(),
+    );
+    assert_eq!(run(&next, "counter::step", 1), 9);
+    assert_eq!(run(&next, "math::plus", 1), 4);
+}

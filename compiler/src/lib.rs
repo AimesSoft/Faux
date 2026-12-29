@@ -109,13 +109,23 @@ pub fn parse_sources(sources: &[SourceFile]) -> Result<Vec<(String, ast::File)>,
     Ok(files)
 }
 
-fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+/// 结构化替换尚未生成形参时，先在整批语法中取得选择器所对应的调用槽数。
+/// 这是给编辑器的推断信息，允许体尚未通过检查。发射制品仍需完整检查。
+pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections::BTreeMap<core::Id, usize>, Vec<String>> {
+    let (_, resolution, _, checked) = infer_syntax(files)?;
+    Ok(checked.bindings.into_iter().map(|binding| {
+        let patch = &resolution.symbols[binding.patch.0];
+        (core::Id::named(patch.module.clone(), patch.name.clone()), binding.params.len())
+    }).collect())
+}
+
+fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     framework::imports(&mut files)?;
     forms::expand(&mut files)?;
     framework::registrations(&mut files)?;
     forms::entries(&mut files);
     let mut program = resolve::Program { files };
-    let mut resolution = resolve::resolve(&program);
+    let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
     }
@@ -124,7 +134,12 @@ fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program
     if !diagnostics.is_empty() {
         return Err(report(&program, &diagnostics));
     }
-    let mut checked = check::check(&program, &resolution, &signatures);
+    let checked = check::check(&program, &resolution, &signatures);
+    Ok((program, resolution, signatures, checked))
+}
+
+fn check_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+    let (program, mut resolution, signatures, mut checked) = infer_syntax(files)?;
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));
     }

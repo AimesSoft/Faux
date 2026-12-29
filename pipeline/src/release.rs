@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod batch;
 mod fields;
 mod inline;
 mod query;
@@ -213,7 +214,7 @@ impl Release {
         if sources.is_empty() || sources.iter().any(|s| !s.is_mod) {
             return Err("需要新增扩展模块".into());
         }
-        self.compose(BTreeSet::new(), parsed(sources)?, vec![])
+        self.compose(BTreeSet::new(), parsed(sources)?, vec![], vec![])
     }
 
     pub fn remove(&self, modules: &[&str]) -> Check<Self> {
@@ -224,7 +225,7 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        self.compose(names, Vec::new(), vec![])
+        self.compose(names, Vec::new(), vec![], vec![])
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
@@ -252,28 +253,29 @@ impl Release {
     pub fn edit(&self, edits: &Value) -> Check<Self> {
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
-        let mut added = Vec::<Syntax>::new();
-        let mut generated = BTreeMap::<String, usize>::new();
+        let mut added = batch::Packages::default();
         let mut removed = BTreeSet::new();
         let mut revisions = Vec::new();
-        let mut anchors = Vec::new();
         for edit in edits {
             match edit {
                 Edit::Revise(edit) => revisions.push(edit),
                 Edit::Add { add, path } => {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
-                    added.extend(parsed(&[SourceFile {
+                    let files = parsed(&[SourceFile {
                         text: add,
                         path,
                         is_mod: true,
-                    }])?);
+                    }])?;
+                    for file in files {
+                        added.source(file)?;
+                    }
                 }
                 Edit::Module { module, path } => {
-                    added.push((
+                    added.source((
                         path.unwrap_or_else(|| format!("{}.fx", module.module.join("."))),
                         *module,
-                    ));
+                    ))?;
                 }
                 Edit::Remove { remove } => {
                     if !removed.insert(remove.clone()) {
@@ -287,47 +289,25 @@ impl Release {
                     op,
                     value,
                 } => {
-                    let id = qualified(&patch)?;
-                    let target = self
-                        .modules()
-                        .iter()
-                        .flat_map(|module| {
-                            module
-                                .decls
-                                .iter()
-                                .map(|d| &d.id)
-                                .chain(module.patches.iter().map(|p| &p.id))
-                        })
-                        .find(|id| crate::link::key(id) == target)
-                        .ok_or_else(|| format!("不存在的目标：{target}"))?
-                        .clone();
-                    let anchor = key.unwrap_or_else(|| "$entry".into());
-                    let prior = generated.get(&id.pkg).copied();
-                    let offset = prior.map_or(0, |index| added[index].1.nodes);
-                    let mut file = self.patch_module(&id, &target, &anchor, &op, value, offset)?;
-                    if let Some(index) = prior {
-                        let module = &mut added[index].1;
-                        module.decls.append(&mut file.1.decls);
-                        module.nodes = file.1.nodes;
-                    } else {
-                        generated.insert(id.pkg.clone(), added.len());
-                        added.push(file);
-                    }
-                    anchors.push((id, target, anchor));
+                    added.patch(qualified(&patch)?, batch::target(&target)?, key, op, value);
                 }
             }
         }
-        let result = self.compose(removed, added, revisions)?;
+        let (files, patches) = added.split();
+        self.compose(removed, files, revisions, patches)
+    }
+
+    fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
         // 选择器只是编译手段，必须精确命中预期定义和调用阶段。
         for (id, target, anchor) in anchors {
-            if !result
+            if !self
                 .patches()
                 .any(|p| p.id == id && p.target.decl == target && p.target.key == anchor)
             {
                 return Err(format!("未命中预期目标：{} @ {anchor}", key(&target)));
             }
         }
-        Ok(result)
+        Ok(())
     }
 
     fn compose(
@@ -335,6 +315,7 @@ impl Release {
         removed: BTreeSet<String>,
         added: Vec<Syntax>,
         revisions: Vec<BodyEdit>,
+        patches: Vec<batch::Pending>,
     ) -> Check<Self> {
         if added.is_empty() && removed.is_empty() && revisions.is_empty() {
             return Err("缺少变更".into());
@@ -361,7 +342,9 @@ impl Release {
         }
         let (introductions, targets) = self.revise(&mut files, &removed, revisions)?;
         files.extend(added);
+        let anchors = batch::apply(&mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;
+        result.check_anchors(anchors)?;
         self.check_targets(&result, &removed, &targets)?;
         if self.version == result.version {
             return Err("重复变更".into());
@@ -371,146 +354,6 @@ impl Release {
 
     fn patches(&self) -> impl Iterator<Item = &Patch> {
         self.modules().iter().flat_map(|a| &a.patches)
-    }
-
-    fn patch_module(
-        &self,
-        id: &Id,
-        target: &Id,
-        anchor: &str,
-        op: &str,
-        value: Value,
-        offset: u32,
-    ) -> Check<Syntax> {
-        use ast::{
-            Advice, BinOp, Block, Decl, DeclKind, Expr, ExprKind, NodeId, Site, Stmt, StmtKind,
-        };
-        let name = key(target);
-        let (site, arity) = if anchor == "$entry" {
-            let decl = self
-                .modules()
-                .iter()
-                .flat_map(|m| &m.decls)
-                .find(|d| &d.id == target)
-                .ok_or_else(|| format!("不存在的声明：{name}"))?;
-            (Site::Boundary, decl.api.params.len())
-        } else {
-            let nodes = self.nodes(target);
-            let node = nodes
-                .iter()
-                .find(|n| n.key == anchor)
-                .ok_or_else(|| format!("不存在的锚点：{name} @ {anchor}"))?;
-            let arity = if let Op::Apply { plan } = &node.op {
-                plan.slots.len()
-            } else {
-                0
-            };
-            let (label, whole) = anchor
-                .strip_suffix("$expr")
-                .map_or((anchor, false), |s| (s, true));
-            let site = if node.named {
-                Site::Anchor {
-                    name: label.into(),
-                    whole,
-                }
-            } else {
-                let index = label
-                    .strip_prefix('e')
-                    .and_then(|s| s.split('$').next()?.parse().ok())
-                    .ok_or("该锚点不是独立值表达式")?;
-                Site::Node {
-                    id: NodeId(index),
-                    whole,
-                }
-            };
-            (site, arity)
-        };
-        let nodes = u32::try_from(arity)
-            .ok()
-            .and_then(|len| offset.checked_add(6)?.checked_add(len))
-            .ok_or("变更节点过多")?;
-        let pos = Pos {
-            line: offset + 1,
-            col: 1,
-        };
-        let value = Expr {
-            id: NodeId(offset + 1),
-            pos,
-            kind: literal(value)?,
-        };
-        let body = |e: Expr| Block {
-            id: NodeId(offset + 2),
-            pos,
-            stmts: vec![Stmt {
-                id: NodeId(offset + 3),
-                pos,
-                label: None,
-                kind: StmtKind::Expr(e),
-            }],
-        };
-        let binder = |i: usize| ast::Binder {
-            id: NodeId(offset + i as u32 + 6),
-            name: format!("arg{i}"),
-        };
-        let advice = match op {
-            "replace" => Advice::Replace {
-                params: (0..arity).map(binder).collect(),
-                body: body(value),
-            },
-            "add" | "scale" => Advice::Map {
-                result: binder(0),
-                body: body(Expr {
-                    id: NodeId(offset + 4),
-                    pos,
-                    kind: ExprKind::Binary {
-                        op: if op == "add" { BinOp::Add } else { BinOp::Mul },
-                        left: Box::new(Expr {
-                            id: NodeId(offset + 5),
-                            pos,
-                            kind: ExprKind::Name(binder(0).name),
-                        }),
-                        right: Box::new(value),
-                    },
-                }),
-            },
-            "atLeast" | "atMost" => Advice::Adjust {
-                op: if op == "atLeast" {
-                    ast::Adjust::AtLeast
-                } else {
-                    ast::Adjust::AtMost
-                },
-                amount: value,
-            },
-            _ => return Err(format!("未知操作：{op}")),
-        };
-        let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
-        let parent = target.name.split('@').next().unwrap();
-        path.extend(parent.split('.').map(str::to_owned));
-        let patch = ast::Patch {
-            name: id.name.clone(),
-            target: path,
-            site,
-            when: None,
-            order: vec![],
-            advice: vec![advice],
-        };
-        let file = ast::File {
-            module: id.pkg.split('.').map(str::to_owned).collect(),
-            implicit: false,
-            domain: "sim".into(),
-            uses: vec![],
-            forms: vec![],
-            applications: vec![],
-            nodes,
-            state_args: Default::default(),
-            decls: vec![Decl {
-                pos,
-                was: None,
-                external: false,
-                kind: DeclKind::Patch(patch),
-            }],
-        };
-        Ok((format!("{}.fx", id.pkg), file))
     }
 
     fn nodes(&self, id: &Id) -> Vec<&Node> {

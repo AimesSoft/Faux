@@ -1,0 +1,315 @@
+//! 按第一次出现确定包序。同一包中的源码声明在其原位置展开，前后可插入结构化子句。
+//! 先放齐全部声明，最后才解析目标，允许同批声明间的前向引用。
+use super::*;
+use ast::{Advice, DeclKind};
+
+pub(super) fn target(text: &str) -> Check<Id> {
+    if let Some((_, derived)) = text.split_once("::#derived") {
+        let derived: faux::core::DerivedId =
+            serde_json::from_str(derived).map_err(|e| e.to_string())?;
+        let id = Id::derived(*derived.owner, derived.node);
+        if key(&id) == text {
+            return Ok(id);
+        }
+        return Err(format!("派生位置的身份不符：{text}"));
+    }
+    qualified(text)
+}
+
+pub(super) struct Pending {
+    id: Id,
+    target: Id,
+    anchor: String,
+    op: String,
+    value: Value,
+    before: bool,
+}
+
+#[derive(Default)]
+struct Package {
+    source: Option<Syntax>,
+    patches: Vec<Pending>,
+}
+
+#[derive(Default)]
+pub(super) struct Packages {
+    order: Vec<String>,
+    packages: BTreeMap<String, Package>,
+}
+
+impl Packages {
+    fn package(&mut self, name: &str) -> &mut Package {
+        self.packages.entry(name.into()).or_insert_with(|| {
+            self.order.push(name.into());
+            Package::default()
+        })
+    }
+
+    pub fn source(&mut self, file: Syntax) -> Check<()> {
+        syntax::validate(&file.1)?;
+        let pkg = file.1.module.join(".");
+        let package = self.package(&pkg);
+        if package.source.replace(file).is_some() {
+            return Err(format!("重复声明模块：{pkg}"));
+        }
+        Ok(())
+    }
+
+    pub fn patch(&mut self, id: Id, target: Id, anchor: Option<String>, op: String, value: Value) {
+        let package = self.package(&id.pkg);
+        package.patches.push(Pending {
+            id,
+            target,
+            anchor: anchor.unwrap_or_else(|| "$entry".into()),
+            op,
+            value,
+            before: package.source.is_none(),
+        });
+    }
+
+    pub fn split(mut self) -> (Vec<Syntax>, Vec<Pending>) {
+        let mut files = vec![];
+        let mut patches = vec![];
+        for pkg in self.order {
+            let package = self.packages.remove(&pkg).unwrap();
+            files.push(package.source.unwrap_or_else(|| {
+                (
+                    format!("{pkg}.fx"),
+                    ast::File {
+                        module: pkg.split('.').map(str::to_owned).collect(),
+                        implicit: false,
+                        domain: "sim".into(),
+                        uses: vec![],
+                        forms: vec![],
+                        applications: vec![],
+                        nodes: 0,
+                        state_args: Default::default(),
+                        decls: vec![],
+                    },
+                )
+            }));
+            patches.extend(package.patches);
+        }
+        (files, patches)
+    }
+}
+
+// e17 也可能是作者写下的标签。仅没有同名标签时才解释成结构化节点号。
+fn named(files: &[Syntax], target: &Id, anchor: &str) -> bool {
+    let label = anchor.strip_suffix("$expr").unwrap_or(anchor);
+    if !label.starts_with('e') {
+        return false;
+    }
+    let mut found = false;
+    let mut check = |expr: &ast::Expr| {
+        found |= matches!(&expr.kind,ast::ExprKind::Labeled { label: name, .. } if name == label);
+    };
+    for (_, file) in files
+        .iter()
+        .filter(|(_, file)| file.module.join(".") == target.pkg)
+    {
+        for decl in &file.decls {
+            match &decl.kind {
+                DeclKind::Routine(routine) if routine.name.join(".") == target.name => {
+                    if let Some(body) = &routine.body {
+                        faux::walk::block(body, &mut |_| {}, &mut check);
+                    }
+                }
+                DeclKind::Patch(patch) if patch.name == revision::clause(&target.name).0 => {
+                    for body in patch.advice.iter().filter_map(Advice::body) {
+                        faux::walk::block(body, &mut |_| {}, &mut check);
+                    }
+                }
+                DeclKind::Const { name, value, .. }
+                | DeclKind::State {
+                    name,
+                    value: Some(value),
+                    ..
+                } if name == &target.name => {
+                    faux::walk::expr(value, &mut |_| {}, &mut check);
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(Id, Id, String)>> {
+    if patches.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut offsets = BTreeMap::<String, usize>::new();
+    let mut replacements = BTreeSet::new();
+    let mut anchors = vec![];
+    for Pending {
+        id,
+        target,
+        anchor,
+        op,
+        value,
+        before,
+    } in patches
+    {
+        let named = named(files, &target, &anchor);
+        let file = &mut files
+            .iter_mut()
+            .rev()
+            .find(|(_, file)| file.module.join(".") == id.pkg)
+            .unwrap()
+            .1;
+        let decl = declaration(file, &id, &target, &anchor, &op, value, named)?;
+        if before {
+            let at = offsets.entry(id.pkg.clone()).or_default();
+            file.decls.insert(*at, decl);
+            *at += 1;
+            for (index, _) in &mut file.applications {
+                *index = index.checked_add(1).ok_or("声明展开位置越界")?;
+            }
+        } else {
+            file.decls.push(decl);
+        }
+        if op == "replace" {
+            replacements.insert(id.clone());
+        }
+        anchors.push((id, target, anchor));
+    }
+    if !replacements.is_empty() {
+        for (_, file) in files.iter() {
+            syntax::validate(file)?;
+        }
+        let arities = faux::patch_arities(files.to_vec()).map_err(|errors| errors.join("\n"))?;
+        for (_, file) in files {
+            for decl in &mut file.decls {
+                let DeclKind::Patch(patch) = &mut decl.kind else {
+                    continue;
+                };
+                let id = Id::named(file.module.join("."), patch.name.clone());
+                if !replacements.contains(&id) {
+                    continue;
+                }
+                let Some(arity) = arities.get(&id) else {
+                    continue;
+                }; // 缺少绑定时保留完整检查的诊断。
+                let [Advice::Replace { params, .. }] = patch.advice.as_mut_slice() else {
+                    continue;
+                };
+                for i in 0..*arity {
+                    file.nodes = file.nodes.checked_add(1).ok_or("变更节点过多")?;
+                    params.push(ast::Binder {
+                        id: ast::NodeId(file.nodes),
+                        name: format!("arg{i}"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(anchors)
+}
+
+fn declaration(
+    file: &mut ast::File,
+    id: &Id,
+    target: &Id,
+    anchor: &str,
+    op: &str,
+    value: Value,
+    named: bool,
+) -> Check<ast::Decl> {
+    use ast::{Advice, BinOp, Block, Decl, DeclKind, Expr, ExprKind, NodeId, Site, Stmt, StmtKind};
+    let site = if anchor == "$entry" {
+        Site::Boundary
+    } else {
+        let (label, whole) = anchor
+            .strip_suffix("$expr")
+            .map_or((anchor, false), |s| (s, true));
+        if !named
+            && let Some(index) = label
+                .strip_prefix('e')
+                .and_then(|s| s.split('$').next()?.parse().ok())
+        {
+            Site::Node {
+                id: NodeId(index),
+                whole,
+            }
+        } else {
+            Site::Anchor {
+                name: label.into(),
+                whole,
+            }
+        }
+    };
+    let offset = file.nodes;
+    file.nodes = offset.checked_add(6).ok_or("变更节点过多")?;
+    let pos = Pos {
+        line: offset + 1,
+        col: 1,
+    };
+    let value = Expr {
+        id: NodeId(offset + 1),
+        pos,
+        kind: literal(value)?,
+    };
+    let body = |e: Expr| Block {
+        id: NodeId(offset + 2),
+        pos,
+        stmts: vec![Stmt {
+            id: NodeId(offset + 3),
+            pos,
+            label: None,
+            kind: StmtKind::Expr(e),
+        }],
+    };
+    let binder = |i: usize| ast::Binder {
+        id: NodeId(offset + i as u32 + 6),
+        name: format!("arg{i}"),
+    };
+    let advice = match op {
+        "replace" => Advice::Replace {
+            params: vec![],
+            body: body(value),
+        },
+        "add" | "scale" => Advice::Map {
+            result: binder(0),
+            body: body(Expr {
+                id: NodeId(offset + 4),
+                pos,
+                kind: ExprKind::Binary {
+                    op: if op == "add" { BinOp::Add } else { BinOp::Mul },
+                    left: Box::new(Expr {
+                        id: NodeId(offset + 5),
+                        pos,
+                        kind: ExprKind::Name(binder(0).name),
+                    }),
+                    right: Box::new(value),
+                },
+            }),
+        },
+        "atLeast" | "atMost" => Advice::Adjust {
+            op: if op == "atLeast" {
+                ast::Adjust::AtLeast
+            } else {
+                ast::Adjust::AtMost
+            },
+            amount: value,
+        },
+        _ => return Err(format!("未知操作：{op}")),
+    };
+    let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
+    let parent = target.name.split('@').next().unwrap();
+    path.extend(parent.split('.').map(str::to_owned));
+    let patch = ast::Patch {
+        name: id.name.clone(),
+        target: path,
+        site,
+        when: None,
+        order: vec![],
+        advice: vec![advice],
+    };
+    Ok(Decl {
+        pos,
+        was: None,
+        external: false,
+        kind: DeclKind::Patch(patch),
+    })
+}
