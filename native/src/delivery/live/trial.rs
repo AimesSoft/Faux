@@ -77,7 +77,13 @@ impl Trial {
             &loaded.program,
             self.instance.runtime_ids(),
         ));
-        let handler = codec.handler(replay.handler(loaded, self.missing.clone()));
+        let missing = self.missing.clone();
+        let handler = codec.handler_with_layout_error(
+            replay.handler(loaded, self.missing.clone()),
+            move |reason| {
+                *missing.lock().unwrap() = Some(format!("分支重放无法匹配外调布局：{reason}"))
+            },
+        );
         self.instance.set_extern_handler(Some(handler));
         self.replay = Some((self.generation(), replay));
     }

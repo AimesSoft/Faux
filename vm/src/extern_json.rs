@@ -55,17 +55,31 @@ impl JsonExtern {
     }
 
     pub fn handler(self: &Arc<Self>, callback: reference::ExternHandler) -> ExternHandler {
+        self.handler_with_layout_error(callback, |_| {})
+    }
+
+    /// 转换失败和宿主实际返回的故障须分开报告。重放时前者表示记录无法匹配。
+    pub fn handler_with_layout_error(
+        self: &Arc<Self>,
+        callback: reference::ExternHandler,
+        on_error: impl Fn(&str) + Send + Sync + 'static,
+    ) -> ExternHandler {
         let codec = self.clone();
         Arc::new(move |entry, args| {
             let values = match codec.arguments(entry, args) {
                 Ok(values) => values,
-                Err(e) => return Some(Err(e)),
+                Err(e) => {
+                    on_error(&e);
+                    return Some(Err(e));
+                }
             };
             callback(entry, &values).map(|output| {
                 let value = output?;
                 let ty = &codec.signatures[entry].as_ref().unwrap().result;
                 if !fits(&value, ty, &codec.config.layouts) {
-                    return Err(format!("{entry} 返回值不合布局 {ty}"));
+                    let reason = format!("{entry} 返回值不合布局 {ty}");
+                    on_error(&reason);
+                    return Err(reason);
                 }
                 Ok(pack(&codec.ids, &value, &codec.config, ty))
             })

@@ -331,3 +331,75 @@ fn a_self_revising_branch_releases_its_original_candidate_after_both_instances_r
     }
     fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn ambiguous_replay_layout_blocks_promotion_without_consuming_the_record() {
+    use faux_pipeline::evolution::{Replay, Revision};
+    let cache = std::env::temp_dir().join(format!("faux-layout-replay-{}", std::process::id()));
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "calc.fx".into(),
+        text: "module calc : sim
+extern fn external<T>(x:T)->T
+extern fn stable(x:i32)->i32
+var count:i32 = 0
+fn read(n:i32)->i32 { count += 1; external(n) }
+fn known(n:i32)->i32 { count += 1; stable(n) }"
+            .into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let next = base
+        .edit(&json!([{"add":"module update : sim\nuse calc.*\nfn named(t:Text)->Text { external(t) }"}]))
+        .unwrap();
+    let desired = Revision::from_release(&next).unwrap();
+    let replay = || {
+        serde_json::from_value::<Replay>(json!([
+            {"entry":"calc::stable","args":[3],"result":{"Err":"recorded host fault"}},
+            {"entry":"calc::external","args":[3],"result":{"Ok":5}}
+        ]))
+        .unwrap()
+    };
+    let mut reference = base.instantiate().unwrap();
+    let plan = reference.prepare(&desired).unwrap();
+    let log = replay();
+    let mut oracle = reference.trial_replay(&plan, &log).unwrap();
+    let fault = oracle.work("calc::known", &[json!(3)]);
+    assert!(matches!(fault, Err(Error::Fault(_))));
+    assert_eq!(log.remaining(), 1);
+    assert!(matches!(
+        oracle.work("calc::read", &[json!(3)]),
+        Err(Error::Unavailable(reason)) if reason.contains("calc::external")
+    ));
+    assert_eq!(log.remaining(), 1);
+    assert_eq!(oracle.value("calc::count"), Some(json!(0)));
+    assert!(matches!(
+        reference.promote(&oracle),
+        Err(Error::Unavailable(_))
+    ));
+    assert_eq!(reference.generation(), 0);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut live = Instance::new(
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap(),
+        )
+        .unwrap();
+        let plan = live.prepare(next.clone(), Default::default()).unwrap();
+        let copy = replay();
+        let mut branch = live.trial_replay(&plan, &copy).unwrap();
+        assert_eq!(branch.work("calc::known", &[json!(3)]), fault);
+        assert_eq!(copy.remaining(), 1);
+        let error = branch.work("calc::read", &[json!(3)]);
+        assert!(
+            matches!(&error, Err(Error::Unavailable(reason)) if reason.contains("calc::external")),
+            "{error:?}"
+        );
+        assert_eq!(branch.work("calc::known", &[json!(3)]), error);
+        assert!(matches!(branch.drain_once(), Err(Error::Unavailable(_))));
+        assert_eq!(copy.remaining(), 1);
+        assert_eq!(branch.snapshot().resources["calc::count"], 0);
+        assert!(matches!(live.promote(&branch), Err(Error::Unavailable(_))));
+        assert_eq!(live.generation(), 0);
+        assert_eq!(live.current_release().version(), base.version());
+        assert_eq!(live.snapshot().resources["calc::count"], 0);
+    }
+    fs::remove_dir_all(cache).unwrap();
+}
