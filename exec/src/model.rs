@@ -474,8 +474,10 @@ impl World {
         self.create(Root::Local(activation, self.clock), ty, value, config)
     }
     pub fn leave(&mut self, activation: u64) {
-        self.roots
-            .retain(|root, _| !matches!(root,Root::Local(id,_) if *id==activation))
+        // 同一激活的局部按创建时钟连续排列。逐层返回时只访问本层，
+        // 避免深递归反复扫描所有尚未返回的局部和世界根。
+        let locals = Root::Local(activation, 0)..=Root::Local(activation, u64::MAX);
+        self.roots.extract_if(locals, |_, _| true).for_each(drop);
     }
     pub fn candidates(&self, key: &str) -> Vec<Root> {
         self.roots
@@ -744,6 +746,34 @@ mod directory_tests {
             entities: world.entity_snapshot(),
             sources: [("value".into(), "value".into())].into(),
         }
+    }
+
+    #[test]
+    fn leaving_an_activation_removes_only_its_remaining_locals() {
+        let mut cfg = config();
+        cfg.components.insert("count".into(), "i32".into());
+        cfg.installed.push((42, "count".into(), json!(8)));
+        let mut world = World::new(&cfg);
+        let component = world.component(42, "count").unwrap();
+        let first = world.local(42, "i32", &json!(1), &cfg);
+        let below = world.local(0, "i32", &json!(2), &cfg);
+        let taken = world.local(42, "i32", &json!(3), &cfg);
+        let above = world.local(u64::MAX, "i32", &json!(4), &cfg);
+        let last = world.local(42, "i32", &json!(5), &cfg);
+        assert_eq!(world.take_local(42, &taken), Ok(json!(3)));
+
+        world.leave(42);
+        world.leave(42);
+        for place in [first, taken, last] {
+            assert_eq!(world.read(&place), Err(Fault::InvalidLocation));
+        }
+        assert_eq!(world.read(&below), Ok(json!(2)));
+        assert_eq!(world.read(&above), Ok(json!(4)));
+        world.leave(u64::MAX);
+        world.leave(0);
+        assert_eq!(world.roots().count(), 2);
+        assert!(world.installed(&component));
+        assert_eq!(world.resource_snapshot()["value"], 17);
     }
 
     #[test]
