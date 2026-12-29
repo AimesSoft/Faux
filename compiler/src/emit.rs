@@ -904,17 +904,110 @@ impl Tree<'_> {
         }
     }
 
+    // 递归下降只携带子节点和索引。连续运算时不为每一层保留构造
+    // 调用计划、闭包和记录所需的临时值，也不改变结合次序或子句锚点。
     fn expr(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
+        use ExprKind::*;
+        let pos = expr.pos;
+        let index = match &expr.kind {
+            Int(_) | Decimal(_) | Bool(_) | Str(_) => self.literal_expr(expr)?,
+            Binary { op, left, right } => {
+                let left = self.expr(left, false)?;
+                let right = self.expr(right, false)?;
+                self.binary(expr, *op, left, right)
+            }
+            Unary { op: ast::UnOp::Place, operand } => return self.expr(operand, true),
+            Unary { op: ast::UnOp::Move, operand } if place => return self.expr(operand, true),
+            Block(body) => {
+                let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+                return self.source_block(body, &ty);
+            }
+            Array(_) | Tuple(_) | Record { .. } | Update { .. } => self.aggregate_expr(expr)?,
+            Call { .. } => self.call_expr(expr)?,
+            Lambda { .. } | Define(_) => self.definition_expr(expr)?,
+            If { .. } | Match { .. } => self.selection_expr(expr)?,
+            // 最小负整数的绝对值不一定能表示，类型检查后直接发射有符号字面量。
+            Unary { .. } if self.ctx.checked.literals.contains_key(&(self.file, expr.id)) =>
+                self.literal_expr(expr)?,
+            Unary { .. } | Force(_) | Try(_) | Labeled { .. } => self.unary_expr(expr, place)?,
+            _ => self.value_node(expr, place)?,
+        };
+        let index = if !place && self.nodes[index].access != Access::Value {
+            self.nodes[index].key = format!("e{}", expr.id.0);
+            let load = self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index]);
+            self.nodes[load].key = format!("e{}$read", expr.id.0);
+            load
+        } else {
+            index
+        };
+        if !matches!(expr.kind, Labeled { .. }) && self.nodes[index].key.bytes().all(|byte| byte.is_ascii_digit()) {
+            self.nodes[index].key = format!("e{}", expr.id.0);
+        }
+        for whole in [false, true] {
+            self.ctx.keys
+                .borrow_mut()
+                .insert((self.file, expr.id, whole), (self.nodes[index].key.clone(), self.clause.clone()));
+        }
+        Ok(index)
+    }
+
+    fn expr_access(&self, expr: &Expr) -> Access {
+        match self.ctx.checked.access.get(&(self.file, expr.id)) {
+            Some(check::Access::Read) => Access::Read,
+            Some(check::Access::Write) => Access::Write,
+            _ => Access::Value,
+        }
+    }
+
+    fn literal_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        let value = self.ctx.literal(self.file, expr)?;
+        let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+        Ok(self.val(Op::Lit { v: value }, ty, expr.pos, &[]))
+    }
+
+    fn binary(&mut self, expr: &Expr, op: ast::BinOp, left: usize, right: usize) -> usize {
+        let pos = expr.pos;
+        let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+        match op {
+            ast::BinOp::Or | ast::BinOp::And => {
+                let or = matches!(op, ast::BinOp::Or);
+                let literal = self.val(Op::Lit { v: json!(or) }, ty.clone(), pos, &[]);
+                self.val(
+                    Op::Branch,
+                    ty,
+                    pos,
+                    if or { [left, literal, right] } else { [left, right, literal] }.as_slice(),
+                )
+            }
+            ast::BinOp::Else => {
+                let slot = self.slot("optional", self.nodes[left].ty.clone(), Mode::Val);
+                let present = self.inside(&slot, ty.clone(), pos);
+                let subject = self.local(&slot, pos, false);
+                let branch = self.optional_branch(subject, right, present, ty, pos);
+                self.scope(slot, left, branch, pos, false)
+            }
+            _ => self.val(
+                Op::Binary {
+                    name: format!("{op:?}").to_lowercase(),
+                },
+                ty,
+                pos,
+                &[left, right],
+            ),
+        }
+    }
+
+    fn unsupported_expr(pos: Pos) -> String {
+        format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)
+    }
+
+    fn value_node(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
         use ExprKind::*;
         let ctx = self.ctx;
         let key = (self.file, expr.id);
         let pos = expr.pos;
         let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
-        let access = match ctx.checked.access.get(&key) {
-            Some(check::Access::Read) => Access::Read,
-            Some(check::Access::Write) => Access::Write,
-            _ => Access::Value,
-        };
+        let access = self.expr_access(expr);
         let target = ctx.res.refs.get(&key);
         let index = match &expr.kind {
             Name(_) | Field { .. } if matches!(&ty, Some(Ty::Fn(_)))
@@ -922,22 +1015,6 @@ impl Tree<'_> {
                 let Some(Target::Sym(id) | Target::Method(id)) = target else { unreachable!() };
                 self.val(Op::MakeFn { target: ctx.id(*id) }, ty.unwrap(), pos, &[])
             }
-            _ if ctx.checked.literals.contains_key(&key) => self.val(
-                Op::Lit {
-                    v: ctx.literal(self.file, expr)?,
-                },
-                ty.unwrap(),
-                pos,
-                &[],
-            ),
-            Int(_) | Decimal(_) | Bool(_) | Str(_) => self.val(
-                Op::Lit {
-                    v: ctx.literal(self.file, expr)?,
-                },
-                ty.unwrap(),
-                pos,
-                &[],
-            ),
             Name(name) if target == Some(&Target::ConstGeneric) => self.val(
                 Op::ConstParam { name: name.clone() }, ty.unwrap(), pos, &[],
             ),
@@ -1032,6 +1109,18 @@ impl Tree<'_> {
                     }
                 }
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn aggregate_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Array(items) | Tuple(items) => {
                 let form = if matches!(expr.kind, Array(_)) { "array" } else { "tuple" };
                 let mut kids = vec![];
@@ -1095,38 +1184,19 @@ impl Tree<'_> {
                     self.scope(slot, init, block, pos, false)
                 }
             }
-            Binary { op, left, right } => {
-                let left = self.expr(left, false)?;
-                let right = self.expr(right, false)?;
-                let ty = ty.unwrap();
-                match op {
-                    ast::BinOp::Or | ast::BinOp::And => {
-                        let or = matches!(op, ast::BinOp::Or);
-                        let literal = self.val(Op::Lit { v: json!(or) }, ty.clone(), pos, &[]);
-                        self.val(
-                            Op::Branch,
-                            ty,
-                            pos,
-                            if or { [left, literal, right] } else { [left, right, literal] }.as_slice(),
-                        )
-                    }
-                    ast::BinOp::Else => {
-                        let slot = self.slot("optional", self.nodes[left].ty.clone(), Mode::Val);
-                        let present = self.inside(&slot, ty.clone(), pos);
-                        let subject = self.local(&slot, pos, false);
-                        let branch = self.optional_branch(subject, right, present, ty, pos);
-                        self.scope(slot, left, branch, pos, false)
-                    }
-                    _ => self.val(
-                        Op::Binary {
-                            name: format!("{op:?}").to_lowercase(),
-                        },
-                        ty,
-                        pos,
-                        &[left, right],
-                    ),
-                }
-            }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn unary_expr(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let access = self.expr_access(expr);
+        let index = match &expr.kind {
             Labeled { label, inner } => {
                 let child = self.expr(inner, place)?;
                 self.nodes[child].key = label.clone();
@@ -1145,16 +1215,12 @@ impl Tree<'_> {
                     child
                 }
             }
-            Unary { op: ast::UnOp::Move, operand } if !place => {
+            Unary { op: ast::UnOp::Move, operand } => {
                 let source = self.expr(operand, true)?;
                 let load = self.val(Op::Load, ty.unwrap(), pos, &[source]);
                 self.nodes[load].edges[0].r#use = Use::Consume;
                 load
             }
-            Unary {
-                op: ast::UnOp::Place | ast::UnOp::Move,
-                operand,
-            } => return self.expr(operand, true),
             Unary {
                 op: ast::UnOp::Neg,
                 operand,
@@ -1170,6 +1236,50 @@ impl Tree<'_> {
                 let no = self.val(Op::Lit { v: json!(true) }, prim("bool"), pos, &[]);
                 self.val(Op::Branch, prim("bool"), pos, &[test, yes, no])
             }
+            Force(inner) => {
+                let src = self.expr(inner, true)?;
+                self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
+            }
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
+                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
+                let entry = self.expr(inner, false)?;
+                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
+            }
+            Try(inner) if ctx.checked.propagations.contains_key(&key) => {
+                // 用普通匹配和词法 return 表达。错误臂绑定原始和类型值，避免重建负载和丢失新增变体。
+                let source = self.expr(inner, false)?;
+                let ty = ty.unwrap();
+                let success = self.slot("ok", ty.clone(), Mode::Val);
+                let failure = self.slot("failure", self.nodes[source].ty.clone(), Mode::Val);
+                let plain = self.local(&success, pos, false);
+                let error = self.local(&failure, pos, false);
+                let returned = self.val(Op::Ret, failure.ty, pos, &[error]);
+                let missed = self.val(Op::Miss, ty.clone(), pos, &[]);
+                let patterns = vec![
+                    Pattern::Tag { name: "Ok".into(), payload: vec![Pattern::Bind { slot: success.key }] },
+                    Pattern::Bind { slot: failure.key },
+                ];
+                self.val(Op::MatchOn { patterns }, ty, pos, &[source, plain, returned, missed])
+            }
+            Try(inner) => {
+                let src = self.expr(inner, true)?;
+                let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);
+                self.nodes[load].edges[0].r#use = Use::Probe;
+                load
+            }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn definition_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Define(define) => self.register_value(define)?,
             Lambda { params, body, .. } => {
                 let target = ctx.res.lambda_ids[&key].clone();
@@ -1211,6 +1321,18 @@ impl Tree<'_> {
                 if !declarations.iter().any(|decl| decl.id == target) { declarations.push(declaration); }
                 self.val(Op::MakeFn { target }, ty.unwrap(), pos, &kids)
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn call_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Call { callee, args, .. } if matches!(ctx.checked.types.get(&(self.file, callee.id)), Some(Type::Function { .. })) => {
                 let Type::Function { params, .. } = &ctx.checked.types[&(self.file, callee.id)] else { unreachable!() };
                 let mut kids = vec![self.expr(callee, false)?];
@@ -1245,38 +1367,6 @@ impl Tree<'_> {
                     kids.push(self.lift(child, &ctx.ty(target), arg.value.pos));
                 }
                 self.val(Op::Construct { form: "variant".into(), names: vec![name.clone()] }, ty.unwrap(), pos, &kids)
-            }
-            Force(inner) => {
-                let src = self.expr(inner, true)?;
-                self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
-            }
-            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
-                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
-            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
-                let entry = self.expr(inner, false)?;
-                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
-            }
-            Try(inner) if ctx.checked.propagations.contains_key(&key) => {
-                // 用普通匹配和词法 return 表达。错误臂绑定原始和类型值，避免重建负载和丢失新增变体。
-                let source = self.expr(inner, false)?;
-                let ty = ty.unwrap();
-                let success = self.slot("ok", ty.clone(), Mode::Val);
-                let failure = self.slot("failure", self.nodes[source].ty.clone(), Mode::Val);
-                let plain = self.local(&success, pos, false);
-                let error = self.local(&failure, pos, false);
-                let returned = self.val(Op::Ret, failure.ty, pos, &[error]);
-                let missed = self.val(Op::Miss, ty.clone(), pos, &[]);
-                let patterns = vec![
-                    Pattern::Tag { name: "Ok".into(), payload: vec![Pattern::Bind { slot: success.key }] },
-                    Pattern::Bind { slot: failure.key },
-                ];
-                self.val(Op::MatchOn { patterns }, ty, pos, &[source, plain, returned, missed])
-            }
-            Try(inner) => {
-                let src = self.expr(inner, true)?;
-                let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);
-                self.nodes[load].edges[0].r#use = Use::Probe;
-                load
             }
             Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
                 let params = self.params.clone();
@@ -1419,7 +1509,6 @@ impl Tree<'_> {
                 }
                 self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
             }
-            Block(body) => return self.source_block(body, &ty.unwrap()),
             Call { callee, .. } if let Field { base, name } = &callee.kind
                 && ctx.checked.types.get(&(self.file, base.id)) == Some(&Type::Entity)
                 && matches!(name.as_str(), "add" | "remove" | "has") => {
@@ -1450,6 +1539,18 @@ impl Tree<'_> {
                     }
                 }
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn selection_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Match { scrutinee, arms } => {
                 let ty = ty.unwrap();
                 let mut kids = vec![self.expr(scrutinee, false)?];
@@ -1529,24 +1630,8 @@ impl Tree<'_> {
                 } else { self.empty(pos) });
                 self.val(Op::Conditions { checks }, ty, pos, &children)
             }
-            _ => return Err(format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)),
+            _ => return Err(Self::unsupported_expr(pos)),
         };
-        let index = if !place && self.nodes[index].access != Access::Value {
-            self.nodes[index].key = format!("e{}", expr.id.0);
-            let load = self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index]);
-            self.nodes[load].key = format!("e{}$read", expr.id.0);
-            load
-        } else {
-            index
-        };
-        if !matches!(expr.kind, Labeled { .. }) && self.nodes[index].key.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.nodes[index].key = format!("e{}", expr.id.0);
-        }
-        for whole in [false, true] {
-            ctx.keys
-                .borrow_mut()
-                .insert((self.file, expr.id, whole), (self.nodes[index].key.clone(), self.clause.clone()));
-        }
         Ok(index)
     }
 

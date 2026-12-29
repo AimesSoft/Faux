@@ -1422,6 +1422,13 @@ impl<'a> Lower<'a> {
 
     fn plain(&mut self, expr: &'a Expr) -> Slot {
         self.pos = expr.pos;
+        match &expr.kind {
+            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            _ => self.operand(expr),
+        }
+    }
+
+    fn operand(&mut self, expr: &'a Expr) -> Slot {
         if let Some(value) = self.checked.literals.get(&(self.file, expr.id)) {
             return self.constant(value.clone());
         }
@@ -1572,7 +1579,7 @@ impl<'a> Lower<'a> {
                 }
                 dst
             }
-            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            ExprKind::Binary { .. } => unreachable!(),
             ExprKind::Labeled { label, inner } => {
                 let previous = std::mem::replace(&mut self.f.key, label.clone());
                 let value = self.expr_node(inner);

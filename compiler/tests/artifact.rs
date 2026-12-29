@@ -308,3 +308,37 @@ patch adjust when active on price at #amount { before {}, after {} }".into() };
         assert_eq!(condition.references, [id("active")]);
     }
 }
+
+#[test]
+fn long_binary_chains_preserve_order_and_expression_anchors() {
+    let mut text = String::from("module t : sim\nfn total(x:i32)->i32 { 1000");
+    for _ in 0..250 {
+        text.push_str(" - x");
+    }
+    text.push_str(" }");
+    let files = [faux::SourceFile { path: "wide.fx".into(), text, is_mod: false }];
+    let mut session = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    let result = session.call("t.total", vec![faux::code::Value::Int(3)]).unwrap();
+    assert_eq!(session.value_json(&result), "250");
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let nodes = &modules[0].decls[0].body.as_ref().unwrap().nodes;
+    let anchors: std::collections::BTreeSet<_> = nodes.iter().filter_map(|node| {
+        matches!(&node.op, faux::core::Op::Binary { name } if name == "sub").then_some(&node.key)
+    }).collect();
+    assert_eq!(anchors.len(), 250);
+}
+
+#[test]
+fn nested_calls_unary_operators_and_fields_use_the_same_expression_depth() {
+    let n = 33;
+    let text = format!("module t : sim
+        struct Row {{ next:Row? }}
+        fn step(x:i32)->i32 {{ x + 1 }}
+        fn calls(x:i32)->i32 {{ {}x{} }}
+        fn negations(x:bool)->bool {{ {}x }}
+        fn fields(x:Row)->Row {{ x{} }}",
+        "step(".repeat(n), ")".repeat(n), "not ".repeat(n), ".next!".repeat(n));
+    let files = [faux::SourceFile { path: "nested.fx".into(), text, is_mod: false }];
+    let modules = faux::emit_artifacts(&files).unwrap();
+    assert_eq!(modules[0].decls.len(), 5);
+}
