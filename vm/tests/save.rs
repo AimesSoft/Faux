@@ -1540,3 +1540,42 @@ fn mark() { tagged[1] = Token {}; known.insert(2) }
         assert_eq!(session.export_save().unwrap(), marked);
     }
 }
+
+#[test]
+fn tuple_payloads_keep_their_source_arity_across_saved_worlds() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+enum Choice { Skip, Packed((i32, i32)), Pair(i32, i32) }
+var selected: Choice = Choice.Skip
+fn pack() { selected = Choice.Packed((2, 4)) }
+fn pair() { selected = Choice.Pair(3, 5) }
+fn clear() { selected = Choice.Skip }
+"#,
+    );
+    let mut session = code.simulation();
+    for call in ["boxes.pack", "boxes.pair"] {
+        source.call(call, vec![]).unwrap();
+        let original = source.export_save().unwrap();
+        let imported = serde_json::from_value(json!(original)).unwrap();
+        assert!(session.import_save(&imported).unwrap().warnings.is_empty());
+        let transferred = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+        source.call("boxes.clear", vec![]).unwrap();
+        assert!(source.import_save(&transferred).unwrap().warnings.is_empty());
+        assert_eq!(source.export_save().unwrap().resources, original.resources);
+
+        for wrong_type in [true, false] {
+            let mut invalid = session.export_save().unwrap();
+            let EncodedValue::Variant { args, .. } = &mut invalid.resources[0].value else {
+                panic!()
+            };
+            if wrong_type {
+                args[1] = EncodedValue::Text("oops".into());
+            } else {
+                args.push(EncodedValue::Int("6".into()));
+            }
+            let bad = serde_json::from_value(json!(invalid)).unwrap();
+            assert!(source.import_save(&bad).is_err());
+            assert_eq!(source.export_save().unwrap().resources, original.resources);
+        }
+    }
+}

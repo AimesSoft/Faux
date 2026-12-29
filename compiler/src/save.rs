@@ -642,7 +642,14 @@ fn decode_value_inner(
                 .iter()
                 .position(|known| known == variant)
                 .ok_or_else(|| format!("枚举 `{short}` 中不存在变体 `{variant}`"))?;
-            let payload_tys = code.payload_types.get(&sym).and_then(|all| all.get(index));
+            // 执行形把多参数和单个元组参数存为同一种展开布局。只在声明
+            // 恰好是单个元组时按元素校验，之后还原为源码调用所需的一项。
+            let declared = code.payload_types.get(&sym).and_then(|all| all.get(index));
+            let (payload_tys, pack_tuple) = match declared.map(Vec::as_slice) {
+                Some([Ty::Tuple(items)]) if args.len() > 1 && args.len() == items.len() =>
+                    (Some(items.as_slice()), true),
+                types => (types, false),
+            };
             if let Some(tys) = payload_tys
                 && tys.len() != args.len()
             {
@@ -659,6 +666,9 @@ fn decode_value_inner(
                     validate_value_type(code, &val, ty, &format!("{short}.{variant}[{i}]"))?;
                 }
                 decoded_args.push(val);
+            }
+            if pack_tuple {
+                decoded_args = vec![Value::Tuple(decoded_args)];
             }
             Value::Variant(sym, index as u32, decoded_args)
         }
