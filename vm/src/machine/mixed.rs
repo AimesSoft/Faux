@@ -68,6 +68,7 @@ pub enum MixedNativeOutcome {
 pub struct MixedVmContinuation {
     world: Arc<()>,
     committed: Rc<Cell<bool>>,
+    path: Rc<SuspendedPath>,
     frame: u64,
     saved: VmStack,
 }
@@ -590,7 +591,9 @@ impl MixedNativeContext<'_, '_> {
         if !continuation.committed.get() || continuation.frame >= self.driver.frame {
             return Err("原生所持的 VM 续体尚未提交或不在后续帧".into());
         }
+        continuation.path.used.check(self.driver.mixed_commit.as_ref())?;
         let stack = self.driver.resume_mixed(&continuation.saved)?;
+        continuation.path.used.claim(self.driver.mixed_commit.as_ref().unwrap());
         Ok(self.execute(stack))
     }
 
@@ -619,10 +622,12 @@ impl MixedNativeContext<'_, '_> {
             }
             SegmentExit::Suspended => {
                 // 原生调用者只暴露恢复函数。在回到调用者之前记录它正在等待的子栈。
-                self.suspended = Some(Rc::new(SuspendedPath::capture(&stack)));
+                let path = SuspendedPath::capture(&stack);
+                self.suspended = Some(path.clone());
                 Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
                     world: self.driver.world_id().clone(),
                     committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
+                    path,
                     frame: if self.driver.visible_events.is_some() { self.driver.frame - 1 } else { self.driver.frame },
                     saved: save_stack(self.driver.code, stack, &self.driver.world),
                 }))
@@ -707,30 +712,51 @@ pub struct MixedCall<'a> {
     pub meter_owner: Option<&'a MixedEntry>,
 }
 
-/// 仅记录函数和激活号。各段共享已经记录的子路径，不复制参数、寄存器或世界。
-#[derive(Clone)]
+/// 每个任务或挂起点只可用一次。借用当前帧的提交标记，回滚后下一帧可以重试。
+/// 所有副本共享同一次尝试，不按重试次数积累记录。
+#[derive(Default)]
+struct Attempt(std::cell::RefCell<Option<Rc<Cell<bool>>>>);
+
+impl Attempt {
+    fn check(&self, frame: Option<&Rc<Cell<bool>>>) -> Result<(), String> {
+        if let Some(last) = self.0.borrow().as_ref()
+            && (last.get() || frame.is_some_and(|current| Rc::ptr_eq(current, last)))
+        {
+            return Err("任务或续体已执行或已取消".into());
+        }
+        Ok(())
+    }
+
+    fn claim(&self, frame: &Rc<Cell<bool>>) { self.0.replace(Some(frame.clone())); }
+}
+
+/// 各段共享子路径及其恢复记录，不复制参数、寄存器或世界。
 pub(super) struct SuspendedPath {
     calls: Vec<(usize, u64)>,
     child: Option<Rc<SuspendedPath>>,
+    used: Attempt,
 }
 
 impl SuspendedPath {
-    fn capture(stack: &Stack) -> Self {
+    fn capture(stack: &Stack) -> Rc<Self> {
         let frames = stack.all();
         let child = frames.last().and_then(|frame| match &frame.native {
             Some(NativeState::Resume(_, path)) => path.clone(),
             _ => None,
         });
         let calls = frames.iter().map(|frame| (frame.func, frame.activation)).collect();
-        Self { calls, child }
+        Rc::new(Self { calls, child, used: Attempt::default() })
+    }
+
+    fn chain(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |path| path.child.as_deref())
     }
 }
 
 /// VM 的逻辑栈、层窗口和活值保存在这个不透明句柄中。
 #[derive(Clone)]
 pub struct MixedContinuation {
-    path: SuspendedPath,
-    discarded: Rc<Cell<bool>>,
+    path: Rc<SuspendedPath>,
     world: Arc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
@@ -746,8 +772,18 @@ pub enum MixedOutcome {
 pub struct MixedLaunch {
     world: Arc<()>,
     committed: Rc<Cell<bool>>,
+    used: Attempt,
     pub due: Option<u64>,
     launch: Launch,
+}
+
+impl MixedLaunch {
+    fn check(&self, frame: Option<&Rc<Cell<bool>>>) -> Result<(), String> {
+        if !self.committed.get() && !frame.is_some_and(|current| Rc::ptr_eq(current, &self.committed)) {
+            return Err("任务来自未提交的帧".into());
+        }
+        self.used.check(frame)
+    }
 }
 
 /// 只有帧提交之后才交付的外壳效果。
@@ -956,6 +992,7 @@ impl<'code> MixedSession<'code> {
         if !Arc::ptr_eq(&launch.world, self.driver.world_id()) {
             return Err("定时器任务不属于当前世界".into());
         }
+        launch.check(self.driver.mixed_commit.as_ref())?;
         self.driver.encode_launch_timer(due_frame, &launch.launch)
     }
 
@@ -999,6 +1036,7 @@ impl<'code> MixedSession<'code> {
         Ok(MixedLaunch {
             world: self.driver.world_id().clone(),
             committed: Rc::new(Cell::new(true)),
+            used: Attempt::default(),
             due: Some(timer.due_frame),
             launch: Launch {
                 target,
@@ -1097,12 +1135,10 @@ impl<'code> MixedSession<'code> {
             return Err("续体不属于当前世界".into());
         }
         let mut calls = Vec::new();
-        let mut tail = Some(&continuation.path);
-        while let Some(path) = tail {
+        for path in continuation.path.chain() {
             for &(func, activation) in &path.calls {
                 calls.push(format!("{}#{activation}", self.driver.code.funcs[func].name));
             }
-            tail = path.child.as_deref();
         }
         Ok(calls.join(" → "))
     }
@@ -1113,21 +1149,21 @@ impl<'code> MixedSession<'code> {
         if !Arc::ptr_eq(self.driver.world_id(), &continuation.world) || !continuation.committed.get() {
             return Err("不能取消其他世界或尚未提交的续体".into());
         }
-        if continuation.discarded.replace(true) {
-            return Err("续体已取消".into());
+        for path in continuation.path.chain() {
+            path.used.check(None)?;
         }
-        let mut tail = Some(&continuation.path);
         let mut previous = None;
         let world = &mut self.driver.world;
         world.begin();
-        while let Some(path) = tail {
+        for path in continuation.path.chain() {
+            // 取消发生在帧外，用已提交的签发帧使所有层的副本立即失效。
+            path.used.claim(&continuation.committed);
             for &(_, activation) in &path.calls {
                 if previous != Some(activation) {
                     world.leave(activation);
                     previous = Some(activation);
                 }
             }
-            tail = path.child.as_deref();
         }
         world.commit_root(others_pending, &self.driver.code.cfg);
         Ok(())
@@ -1337,9 +1373,8 @@ impl MixedFrame<'_, '_> {
     /// 和续体、保留原队列及顺序，重建帧账本后可用同一原件重试。
     pub fn start_task(&mut self, task: &MixedLaunch) -> Result<Result<MixedOutcome, Failure>, String> {
         self.check_world(&task.world)?;
-        if !Rc::ptr_eq(&task.committed, &self.committed) && !task.committed.get() {
-            return Err("任务来自未提交的帧".into());
-        }
+        task.check(Some(&self.committed))?;
+        task.used.claim(&self.committed);
         let launch = &task.launch;
         let route = self.session.tasks.get(launch.target).and_then(Option::as_ref);
         let (target, native) = route.map_or_else(
@@ -1354,14 +1389,15 @@ impl MixedFrame<'_, '_> {
     /// 恢复已提交帧的逻辑续体；借用原件以便调度器在回滚后重试。
     pub fn resume(&mut self, continuation: &MixedContinuation) -> Result<Result<MixedOutcome, Failure>, String> {
         self.check_world(&continuation.world)?;
-        if continuation.discarded.get() {
-            return Err("续体已取消".into());
-        }
         let driver = &mut self.session.driver;
         if !continuation.committed.get() || continuation.frame >= driver.frame {
             return Err("续体尚未提交或不在后续帧".into());
         }
+        for path in continuation.path.chain() {
+            path.used.check(Some(&self.committed))?;
+        }
         let stack = driver.resume_mixed(&continuation.saved)?;
+        continuation.path.used.claim(&self.committed);
         Ok(self.execute(stack))
     }
 
@@ -1377,7 +1413,7 @@ impl MixedFrame<'_, '_> {
         let driver = &mut self.session.driver;
         let world = driver.mixed_world_id.as_ref().unwrap();
         driver.launches.drain(..).map(|(due, launch)| MixedLaunch {
-            world: world.clone(), committed: self.committed.clone(), due, launch,
+            world: world.clone(), committed: self.committed.clone(), used: Attempt::default(), due, launch,
         }).collect()
     }
 
@@ -1526,7 +1562,6 @@ impl MixedFrame<'_, '_> {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame },
                 world: driver.world_id().clone(), committed: self.committed.clone(),
                 path: SuspendedPath::capture(&stack),
-                discarded: Rc::new(Cell::new(false)),
                 saved: driver.sleep(stack),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
@@ -1536,6 +1571,7 @@ impl MixedFrame<'_, '_> {
 
 impl Drop for MixedFrame<'_, '_> {
     fn drop(&mut self) {
+        self.session.driver.mixed_commit = None;
         if self.view {
             std::mem::swap(&mut self.session.roots, &mut self.session.view_roots);
             std::mem::swap(&mut self.session.driver.routes, &mut self.session.view_calls);

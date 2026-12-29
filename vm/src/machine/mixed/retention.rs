@@ -1,4 +1,4 @@
-//! 相同并发度的工作反复完成、取消或回滚后，空闲容器和参数值都不应按次数累积。
+//! 跨帧句柄的失效、失败重试，以及固定并发度下工作栈和参数窗口的回收。
 use super::*;
 use faux_exec::abi::EntryKey;
 use std::cell::OnceCell;
@@ -82,6 +82,12 @@ later:0 - Return "n"
     assert!(matches!(frame.start_task(&queued).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
     assert_eq!(frame.world().advance(&mut query).unwrap(), None);
     frame.rollback();
+    let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Suspended(_)));
+    let aborted = frame.take_launches().pop().unwrap();
+    assert!(frame.encode_timer(14, &aborted).is_ok());
+    frame.rollback();
+    assert!(session.encode_timer(14, &aborted).is_err());
 
     save.version -= 1;
     let (_, timers) = session.import_save(&save).unwrap();
@@ -134,6 +140,113 @@ fn native_code_cannot_reenter_an_interpreter_continuation_from_a_replaced_world(
     session.import_save(&save).unwrap();
     let mut frame = session.begin(1, vec![], &mut meter).unwrap();
     assert!(matches!(frame.enter(&outer, args(), None).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+    frame.commit().unwrap();
+}
+
+#[test]
+fn a_committed_resume_retires_the_previous_handle_without_discarding_the_next_suspend() {
+    let code = compile_text(r#"
+{"session":"twice","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"budget":128,"fuel":64}
+region root {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"p":{"Inout":"i32"}}}
+root:0 - Int ["n",7]
+root:1 - Local ["p","n"]
+root:2 - Yield
+root:3 - Yield
+root:4 ! Read ["n","p"]
+root:5 - Return "n"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let entry = session.link("root").unwrap();
+    let mut meter = FrameMeter { budget: 128, fuel: 64 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let MixedOutcome::Suspended(first) = frame.enter_root(&entry).unwrap().unwrap() else { panic!() };
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    let copy = first.clone();
+    let MixedOutcome::Suspended(trial) = frame.resume(&first).unwrap().unwrap() else { panic!() };
+    assert!(frame.resume(&copy).is_err());
+    frame.rollback();
+    assert!(session.discard_continuation(trial, true).is_err());
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    let MixedOutcome::Suspended(next) = frame.resume(&copy).unwrap().unwrap() else { panic!() };
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    assert!(session.discard_continuation(first, true).is_err());
+    assert_eq!(session.driver.world.local_count(), 1);
+    let mut frame = session.begin(2, vec![], &mut meter).unwrap();
+    assert!(frame.resume(&copy).is_err());
+    assert!(matches!(frame.resume(&next).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    frame.commit().unwrap();
+    assert_eq!(session.driver.world.local_count(), 0);
+    assert!(session.discard_continuation(next, false).is_err());
+}
+
+#[test]
+fn a_saved_timer_can_run_once_in_each_world_and_retry_after_rollback() {
+    use crate::save::SavedTimer;
+    let code = example();
+    let mut source = code.mixed_session();
+    let timer = SavedTimer { due_frame: 1, func: "root".into(), args: vec![], metered: false };
+    let launch = source.decode_timer(&timer).unwrap();
+    let save = source.export_save(0, &[timer]).unwrap();
+    let mut meter = FrameMeter { budget: 128, fuel: 64 };
+    for _ in 0..2 {
+        let mut branch = code.mixed_session();
+        let (_, timers) = branch.import_save(&save).unwrap();
+        let task = branch.decode_timer(&timers[0]).unwrap();
+        let mut frame = branch.begin(1, vec![], &mut meter).unwrap();
+        assert!(frame.start_task(&launch).is_err());
+        assert!(matches!(frame.start_task(&task).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+        assert!(frame.start_task(&task).is_err());
+        frame.commit().unwrap();
+        assert!(branch.encode_timer(1, &task).is_err());
+        let mut frame = branch.begin(2, vec![], &mut meter).unwrap();
+        assert!(frame.start_task(&task).is_err());
+        frame.rollback();
+    }
+    let mut frame = source.begin(1, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.start_task(&launch).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+    frame.rollback();
+    assert_eq!(source.encode_timer(1, &launch).unwrap(), save.timers[0]);
+    let mut frame = source.begin(1, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.start_task(&launch).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+    frame.commit().unwrap();
+}
+
+#[test]
+fn cancelling_a_native_stack_also_retires_copies_of_the_suspended_interpreter_child() {
+    let code = example();
+    let entry = Rc::new(OnceCell::new());
+    let target = entry.clone();
+    let copy = OnceCell::new();
+    let native: MixedNative = Rc::new(move |ctx, _| {
+        if let Some(saved) = copy.get() {
+            assert!(ctx.resume(saved).is_err());
+            return Ok(MixedNativeOutcome::Returned(json!(5)));
+        }
+        let MixedVmOutcome::Suspended(task) = ctx.enter(target.get().unwrap(), args()).unwrap()? else { panic!() };
+        copy.set(task.clone()).ok().unwrap();
+        Ok(MixedNativeOutcome::Suspended(Rc::new(move |ctx| {
+            let MixedVmOutcome::Returned(n) = ctx.resume(&task).unwrap()? else { panic!() };
+            assert!(ctx.resume(&task).is_err());
+            Ok(MixedNativeOutcome::Returned(n))
+        })))
+    });
+    let mut session = code.mixed_session_with_backend(&plan("outer"), |_| Some(native.clone())).unwrap();
+    entry.set(session.link("pause").unwrap()).ok().unwrap();
+    let outer = session.link("outer").unwrap();
+    let mut meter = FrameMeter { budget: 128, fuel: 64 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let MixedOutcome::Suspended(first) = frame.enter(&outer, args(), None).unwrap().unwrap() else { panic!() };
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.resume(&first).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+    frame.rollback();
+    session.discard_continuation(first, false).unwrap();
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter(&outer, args(), None).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 5));
     frame.commit().unwrap();
 }
 
