@@ -423,7 +423,7 @@ pub(crate) fn collect_candidates(
             let symbol = format!("region{}", table.symbols[name]);
             let list = candidates.get_mut(&key).unwrap();
             // 该宿主的区域借用只在读表入口可用；独立封闭镜像不换入口。
-            if shared_regions && name == super::SHARE {
+            if shared_regions && super::distance::has_distance_pair(&baseline.program, &baseline.program.regions[name]) {
                 list.insert(0, symbol.clone());
             } else {
                 list.push(symbol.clone());

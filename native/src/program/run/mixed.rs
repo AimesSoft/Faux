@@ -272,51 +272,19 @@ struct RegionFields {
     load: rt::RegionEntry,
     store: rt::RegionEntry,
     pairs: super::super::region::PairFields,
-    distance: Option<Distance>,
+    distances: Names<Distance>,
 }
 
 struct Distance {
     entry: rt::RegionEntry,
-    component: u32,
-    field: u32,
     meters: [bool; 2],
     abs: [Site; 2],
 }
 
 impl Distance {
-    fn link(program: &Program, ids: &rt::RuntimeIds, plan: &SessionPlan, library: &Library) -> Result<Option<Self>, String> {
-        let Some(region) = program.regions.get(DISTANCE) else { return Ok(None) };
-        let cell = "tidegarden.model::Cell";
-        let reef = "tidegarden.model::Reef";
-        let layouts = &program.config.layouts;
-        let (Some(Layout::Record(cell_fields)), Some(Layout::Record(reef_fields))) = (layouts.get(cell), layouts.get(reef)) else { return Ok(None) };
-        if cell_fields.len() != 2 || cell_fields.get("x").map(String::as_str) != Some("i16")
-            || cell_fields.get("y").map(String::as_str) != Some("i16")
-            || reef_fields.get("cell").map(String::as_str) != Some(cell)
-            || program.config.components.get(reef).map(String::as_str) != Some(reef)
-            || layouts.get("i16").and_then(numeric) != Some(Num::Int(16, true, number::Mode::Check))
-            || layouts.get("i32") != Some(&Layout::I32)
-            || region.header.owner.is_some() || region.header.lower.is_some()
-            || region.header.signature.params != [("a".into(), Ty::Value(cell.into())), ("b".into(), Ty::Value(cell.into()))]
-            || region.header.signature.result != "i32"
-        { return Ok(None) }
-        // 仅融合这个无副作用的执行形；不凭名字假定改过的函数仍是同一算法。
-        let expected: Vec<Op> = serde_json::from_str(r#"[
-            {"Local":["%0","a"]}, {"Local":["%1","b"]},
-            {"Field":["%2","%0","x"]}, {"Read":["%3","%2"]}, {"Convert":["%4","%3"]},
-            {"Field":["%5","%1","x"]}, {"Read":["%6","%5"]}, {"Convert":["%7","%6"]},
-            {"Numeric":["%8","Sub","%4","%7"]}, {"Builtin":["%9","Abs",["%8"],true]},
-            {"Field":["%10","%0","y"]}, {"Read":["%11","%10"]}, {"Convert":["%12","%11"]},
-            {"Field":["%13","%1","y"]}, {"Read":["%14","%13"]}, {"Convert":["%15","%14"]},
-            {"Numeric":["%16","Sub","%12","%15"]}, {"Builtin":["%17","Abs",["%16"],true]},
-            {"Numeric":["%18","Add","%9","%17"]}, {"Return":"%18"}
-        ]"#).unwrap();
-        let slot_types = [Ty::Inout(cell.into()), Ty::Inout("i16".into()), Ty::Value("i16".into()), Ty::Value("i32".into())];
-        if !region.steps.iter().map(|step| &step.op).eq(&expected)
-            || [0, 0, 1, 2, 3, 1, 2, 3, 3, 3, 1, 2, 3, 1, 2, 3, 3, 3, 3].into_iter()
-                .enumerate().any(|(index, ty)| region.header.slots.get(&format!("%{index}")) != Some(&slot_types[ty]))
-        { return Ok(None) }
-        let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == DISTANCE
+    fn link(program: &Program, name: &str, region: &Region, plan: &SessionPlan, library: &Library) -> Result<Option<Self>, String> {
+        if distance_shape(program, region).is_none() { return Ok(None) }
+        let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == name
             && key.domain == Domain::Sim && key.kind == EntryKind::Call && key.meter == meter).map(|(_, binding)| binding);
         let base = binding(Meter::Base);
         let native = |binding: Option<&Binding>| matches!(binding, Some(Binding::Signed(_) | Binding::Bridge(_)));
@@ -324,8 +292,6 @@ impl Distance {
         if !meters.into_iter().any(|enabled| enabled) { return Ok(None) }
         Ok(Some(Self {
             entry: unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_distance")?) },
-            component: ids.components.resolve(reef).unwrap(),
-            field: ids.fields.resolve("cell").unwrap(),
             meters,
             abs: [9, 17].map(|pc| {
                 let mut site = region.steps[pc].site.clone();
@@ -393,6 +359,12 @@ impl RegionFields {
                 Ok(())
             })?;
         }
+        let mut distances = Names::new();
+        for (name, region) in &program.regions {
+            if let Some(distance) = Distance::link(program, name, region, plan, library)? {
+                distances.insert(name.clone(), distance);
+            }
+        }
         Ok(Self {
             spans,
             load: unsafe {
@@ -408,7 +380,7 @@ impl RegionFields {
             pairs: super::super::region::PairFields::link(program, ids,
                 unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_read4")?) },
                 |component, path| session.link_field_span(component, path)),
-            distance: Distance::link(program, ids, plan, library)?,
+            distances,
         })
     }
 }
@@ -1452,9 +1424,12 @@ unsafe extern "C" fn bridge(
             let fields = call.linked.fields.get().unwrap();
             let metered = call.context.metered();
             let mut distance_slots = slots.clone().into_iter();
-            if distance_requested != 0 && let Some(distance) = &fields.distance
-                && id == distance.field && distance.meters[usize::from(metered)]
-                && let Some((status, value)) = fields.pairs.distance(roots, distance.component, id,
+            if distance_requested != 0
+                && let Some(StepPlan::Call { name, next: false, .. }) = linked.steps.get(start + 4)
+                && let Some(distance) = fields.distances.get(name)
+                && distance.meters[usize::from(metered)]
+                && let rt::Root::Component(_, component, _) = roots[0].root
+                && let Some((status, value)) = fields.pairs.distance(roots, component, id,
                     |_| distance_slots.next().unwrap(), metered,
                     |fields, data| call.context.with_region(fields, distance.entry, data))
             {

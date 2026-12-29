@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod publication;
 pub mod region;
+mod distance;
+use distance::{distance_call, distance_shape};
 mod hosted;
 pub mod run;
 mod stack;
@@ -633,15 +635,6 @@ fn record_pair<'a>(
         && fields.len() == 2 && fields.values().all(|id| scalar(&program.config.layouts[id]))
         && (1..=3).all(|offset| predecessors[pc + offset] == [pc + offset - 1]))
         .then_some(([left, right], [x, y]))
-}
-
-const DISTANCE: &str = "tidegarden.model::distance";
-const SHARE: &str = "tidegarden.production::share";
-
-fn distance_call<'a>(region: &'a Region, pc: usize, outputs: [&str; 2]) -> Option<&'a str> {
-    let Op::Call(dst, target, args) = &region.steps.get(pc)?.op else { return None };
-    (target == DISTANCE && args.len() == 2 && args.get("a")?.as_str() == outputs[0]
-        && args.get("b")?.as_str() == outputs[1]).then_some(dst)
 }
 
 fn immediate_words(
@@ -1322,9 +1315,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 if pc >= next && let Some(pair) = record_pair(program, region, pc, &predecessors, &uses)
                     && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root) && !stack.places.contains(root))
                     && pair.1.iter().all(|output| !stack.values.contains_key(output)) {
-                    if table.is_some() && name == SHARE && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
+                    if table.is_some() && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
                         && pair.1.iter().all(|output| uses[*output] == 2)
-                        && let Some(dst) = distance_call(region, pc + 4, pair.1)
+                        && let Some(dst) = distance_call(program, region, pc + 4, pair.1)
                         && pc + 5 < region.steps.len()
                     {
                         distances.insert(pc, dst);
