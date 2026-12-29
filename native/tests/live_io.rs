@@ -81,7 +81,13 @@ fn io_across_real_changes_preserves_resources_and_never_replays_a_result() {
             .unwrap();
         assert_eq!(read, json!({"Ok":3}));
         assert!(wait(&mut restarted, &read["Ok"])["Error"].is_string());
-        let clock = restarted.invoke("client::time", &[]).unwrap();
+        let callback = restarted
+            .begin("clock-request")
+            .unwrap()
+            .continuation("client::time")
+            .unwrap();
+        let clock = callback.resume(&mut restarted, &[]).unwrap();
+        assert_eq!(clock, json!({"Ok":4}));
         let millis = wait(&mut restarted, &clock["Ok"]);
         let bytes: Vec<u8> = serde_json::from_value(millis["Ok"].clone()).unwrap();
         assert!(String::from_utf8(bytes).unwrap().parse::<u64>().unwrap() > 0);

@@ -330,7 +330,7 @@ impl Instance {
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
         // 取消点包括每次外部进入和事务提交。已发出的外部操作仍需宿主对账。
         let restore = work.as_ref().map(|work| {
-            let previous = program::bind(self.current_release(), &self.mail, self.handler.clone());
+            let previous = self.bind_host(&self.bound, self.handler.clone());
             let callback = previous.clone();
             let scope = work.clone();
             self.bound
