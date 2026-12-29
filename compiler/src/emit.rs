@@ -2384,6 +2384,8 @@ pub struct FormDefinition {
     pub registry: Id,
     pub record: Id,
     pub field_registries: BTreeMap<String, Id>,
+    /// 即使尚无应用，声明形式也已绑定这些扩展字段的贡献模块。
+    pub field_providers: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -2479,18 +2481,21 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         derived: Default::default(),
     };
     if let Some(bindings) = &mut bindings {
-        let mut record = |file: usize, owner: SymId, name: &str, provider: &str| {
-            let pkg = program.files[file].1.module.join(".");
+        let mut record = |pkg: String, mut member: Id, name: &str, provider: &str| {
             if pkg != provider {
-                let mut member = ctx.id(owner);
                 member.name.push('.');
                 member.name.push_str(name);
                 bindings.extension_uses.entry(pkg).or_default().insert(member, provider.to_owned());
             }
         };
-        let mut field = |file, owner, name: &str| {
+        for (form, definition) in &bindings.forms.declarations {
+            for (field, provider) in &definition.field_providers {
+                record(form.pkg.clone(), definition.record.clone(), field, provider);
+            }
+        }
+        let mut field = |file: usize, owner, name: &str| {
             if let Some(provider) = sigs.fields[&owner].iter().find(|f| f.name == name).and_then(|f| f.added_by.as_ref()) {
-                record(file, owner, name, provider);
+                record(program.files[file].1.module.join("."), ctx.id(owner), name, provider);
             }
         };
         for (file, owner, name) in &checked.extension_fields {
@@ -2511,7 +2516,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             if let Target::Variant(owner, name) = target
                 && let Some(provider) = sigs.variants[owner].iter().find(|v| v.name == *name).and_then(|v| v.added_by.as_ref())
             {
-                record(file, *owner, name, provider);
+                record(program.files[file].1.module.join("."), ctx.id(*owner), name, provider);
             }
         }
     }

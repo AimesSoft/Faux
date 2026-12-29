@@ -199,6 +199,7 @@ impl Release {
             let definition = &self.forms.declarations[&id];
             let fields = form.fields.iter().map(|(clause, field)| json!({
                 "clause":clause,"field":field,
+                "provider":definition.field_providers.get(field).unwrap_or(&definition.record.pkg),
                 "registry":definition.field_registries.get(field).map(key)
             })).collect::<Vec<_>>();
             json!({"id":key(&id),"registry":key(&definition.registry),"record":key(&definition.record),

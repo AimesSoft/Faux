@@ -17,6 +17,7 @@ struct FieldSpec {
     keyword: Name,
     name: Name,
     list: bool,
+    provider: Option<String>,
     registry: Option<Path>,
 }
 
@@ -35,12 +36,16 @@ fn full(module: &[Name], name: &str) -> Path {
     path
 }
 
+// 记录声明位置 → 扩展字段名 → 引入该字段的文件与声明。
+type Extensions<'a> = HashMap<(usize, usize), HashMap<&'a str, (usize, &'a Field)>>;
+
 // 声明形式、记录、注册表和登记使用者可以在不同的模块中。
 // 依赖按表的声明身份核对。短名和模块名都遵守普通引入的优先级。
 fn schema(
     owner: usize,
     form: &Form,
     program: &Program,
+    extensions: &Extensions<'_>,
     lookup: &impl Fn(usize, &Path) -> Option<(usize, usize)>,
 ) -> Result<Schema, String> {
     let table_error = "声明形式的目标必须是记录注册表";
@@ -61,7 +66,12 @@ fn schema(
         if fields.iter().any(|f| f.keyword == *keyword || f.name == *name) {
             return Err(format!("声明形式的子句或字段重复：{keyword}"));
         }
-        let field = members.iter().find(|f| f.name == *name).ok_or_else(|| format!("条目没有字段 `{name}`"))?;
+        // 字段名在完整记录上查找。字段类型里的短名按字段声明处解析。
+        let (source, field) = members.iter().find(|f| f.name == *name)
+            .map(|f| (record_owner, f))
+            .or_else(|| extensions.get(&(record_owner, index))?.get(name.as_str()).copied())
+            .ok_or_else(|| format!("条目没有字段 `{name}`"))?;
+        let provider = (source != record_owner).then(|| program.files[source].1.module.join("."));
         if keyword == "body" && !matches!(field.ty, Type::Function { .. }) {
             return Err("接收块的字段必须是函数类型".into());
         }
@@ -69,7 +79,7 @@ fn schema(
         let registry = match ty {
             Type::Named { path, args, .. } if path == &["Id"] => match args.as_slice() {
                 [Type::Named { path, .. }] => {
-                    let (module, index) = lookup(record_owner, path).ok_or("编号缺注册表")?;
+                    let (module, index) = lookup(source, path).ok_or("编号缺注册表")?;
                     let target = &program.files[module].1;
                     let DeclKind::Registry { name, .. } = &target.decls[index].kind
                         else { return Err("编号缺注册表".into()) };
@@ -79,7 +89,7 @@ fn schema(
             },
             _ => None,
         };
-        fields.push(FieldSpec { keyword: keyword.clone(), name: name.clone(), list, registry });
+        fields.push(FieldSpec { keyword: keyword.clone(), name: name.clone(), list, provider, registry });
     }
     let form = Id::named(program.files[owner].1.module.join("."), form.name.clone());
     Ok(Schema { form, registry, record, fields, preserve_contributors })
@@ -250,13 +260,26 @@ pub fn expand(
         let ExprKind::Field { base, .. } = &arg.kind else { return None };
         names.module(owner, &as_path(base)?).map(Qualifier::Contributor)
     };
+    let mut extensions = Extensions::new();
+    for (source, (_, file)) in files.iter().enumerate() {
+        for decl in &file.decls {
+            if let DeclKind::Extend { target, fields, .. } = &decl.kind
+                && let Some(record) = resolve(source, target)
+            {
+                let members = extensions.entry(record).or_default();
+                for field in fields {
+                    members.insert(&field.name, (source, field));
+                }
+            }
+        }
+    }
     let mut qualified = vec![];
     let mut forms = HashMap::new();
     let mut entries = Entries::default();
     let error = |path: &str, pos: Pos, msg: String| vec![format!("{path}:{}:{}: {msg}", pos.line, pos.col)];
     for (owner, (path, file)) in files.iter().enumerate() {
         for form in &file.forms {
-            let schema = schema(owner, form, program, &resolve).map_err(|e| error(path, form.pos, e))?;
+            let schema = schema(owner, form, program, &extensions, &resolve).map_err(|e| error(path, form.pos, e))?;
             if let Some(bindings) = &mut bindings {
                 let field_registries = schema.fields.iter()
                     .filter_map(|field| Some((field.name.clone(), declaration_id(field.registry.as_ref()?))))
@@ -265,6 +288,8 @@ pub fn expand(
                     registry: declaration_id(&schema.registry),
                     record: declaration_id(&schema.record),
                     field_registries,
+                    field_providers: schema.fields.iter()
+                        .filter_map(|f| Some((f.name.clone(), f.provider.clone()?))).collect(),
                 });
             }
             if forms.insert(full(&file.module, &form.name), schema).is_some() {
