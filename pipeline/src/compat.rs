@@ -301,8 +301,9 @@ fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) ->
         let callee = &node.edges.first()?.child;
         let Ty::Fn(signature) = &decl.nodes().find(|child| child.key == *callee)?.ty else { return None };
         params = signature.call_slots();
-    } else if let Op::Apply { plan } = &node.op
-        && let Some(arguments) = decl.nodes().find(|child| child.key == node.edges[0].child)
+    } else if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op
+        && let Some(edge) = node.edges.last()
+        && let Some(arguments) = decl.nodes().find(|child| child.key == edge.child)
         && let Ty::Args { slots } = &arguments.ty {
         let target = match &plan.target {
             PlanTarget::Decl(id) => find_decl(hosts, id),

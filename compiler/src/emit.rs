@@ -962,6 +962,32 @@ impl Tree<'_> {
             !self.ctx.legacy_calls && self.nodes[index].op == Op::CallFn
     }
 
+    /// 排队是求好实参后的操作。标记和整式通知可以在其外面再包一层，
+    /// 所以只能把实际的施用改成排队，不能改写外层块。
+    fn enqueue(&mut self, call: &Expr, delay: Option<usize>) -> Result<usize, String> {
+        let outer = self.expr(call, false)?;
+        let index = match &self.nodes[outer].op {
+            Op::Apply { .. } => outer,
+            Op::Block => {
+                let [edge] = self.nodes[outer].edges.as_slice() else { return Err("排队表达式缺少唯一调用".into()) };
+                self.nodes[..outer].iter().rposition(|n| n.key == edge.child).ok_or("排队调用缺失")?
+            }
+            _ => return Err("排队需要任务或动作调用".into()),
+        };
+        let Op::Apply { plan } = self.nodes[index].op.clone() else { return Err("排队需要任务或动作调用".into()) };
+        if let Some(delay) = delay {
+            let delay = self.nodes[delay].key.clone();
+            let node = &mut self.nodes[index];
+            node.op = Op::Schedule { plan };
+            node.tick = None;
+            node.edges.insert(0, Edge { child: delay, r#use: Use::Read });
+        } else {
+            self.nodes[index].op = Op::Start { plan };
+            self.nodes[index].tick = Some(Tick::Start);
+        }
+        Ok(outer)
+    }
+
     fn call_expression(&mut self, child: usize, expr: &Expr, pos: Pos) -> usize {
         let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
         self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
@@ -1443,22 +1469,7 @@ impl Tree<'_> {
                     }
                     ("schedule", [action, frames]) => {
                         let delay = self.expr(&frames.value, false)?;
-                        let call = self.expr(&action.value, false)?;
-                        let Op::Apply { plan } = self.nodes[call].op.clone() else {
-                            unreachable!()
-                        };
-                        let delay = self.nodes[delay].key.clone();
-                        let node = &mut self.nodes[call];
-                        node.op = Op::Schedule { plan };
-                        node.tick = Option::None;
-                        node.edges.insert(
-                            0,
-                            Edge {
-                                child: delay,
-                                r#use: Use::Read,
-                            },
-                        );
-                        call
+                        self.enqueue(&action.value, Some(delay))?
                     }
                     (_, [arg]) if crate::resolve::INTRINSIC_TYPES.contains(&name.as_str()) => {
                         let child = self.expr(&arg.value, false)?;
@@ -1818,15 +1829,7 @@ impl Tree<'_> {
                     break;
                 }
                 StmtKind::Yield { .. } => self.val(Op::Yield, unit(), pos, &[]),
-                StmtKind::Start(expr) => {
-                    let index = self.expr(expr, false)?;
-                    let Op::Apply { plan } = self.nodes[index].op.clone() else {
-                        unreachable!()
-                    };
-                    self.nodes[index].op = Op::Start { plan };
-                    self.nodes[index].tick = Some(Tick::Start);
-                    index
-                }
+                StmtKind::Start(expr) => self.enqueue(expr, None)?,
                 StmtKind::Break | StmtKind::Continue => self.val(
                     if matches!(stmt.kind, StmtKind::Break) {
                         Op::Brk { depth: 0 }

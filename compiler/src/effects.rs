@@ -297,7 +297,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     for &(_, file, part, binding) in &parts {
         part.walk(&mut |stmt| {
             if let StmtKind::Start(call) = &stmt.kind {
-                analysis.queued.insert((file, call.id));
+                analysis.queued.insert((file, crate::check::peel(call).id));
             }
             if let StmtKind::Defer(body) = &stmt.kind {
                 let key = Key::Defer(file, stmt.id);
@@ -313,7 +313,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 && res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic)
                 && let Some(action) = args.first()
             {
-                analysis.queued.insert((file, action.value.id));
+                analysis.queued.insert((file, crate::check::peel(&action.value).id));
             }
             if let ExprKind::Lambda { params, body, .. } = &expr.kind
                 && let Some(Ty::Function { sim, .. }) = checked.types.get(&(file, expr.id))

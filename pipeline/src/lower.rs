@@ -967,6 +967,7 @@ struct NodeAdvice {
 #[derive(Clone)]
 enum CallTarget {
     Direct(c::Plan),
+    Queued { called: String, delay: Option<String> },
     Closure { value: String, place: String, cases: Names<String> },
 }
 
@@ -1586,7 +1587,7 @@ impl Builder<'_> {
                     _ => {}
                 }
             }
-            return if matches!(op, c::Op::Apply { .. } | c::Op::CallFn)
+            return if matches!(op, c::Op::Apply { .. } | c::Op::CallFn | c::Op::Start { .. } | c::Op::Schedule { .. })
                 || patches.is_empty()
             {
                 self.base(nodes, id, current_env)
@@ -1608,6 +1609,12 @@ impl Builder<'_> {
             let value =
                 if let Some(CallWindow { target: CallTarget::Closure { value, place, cases }, args, .. }) = call {
                     self.invoke_closure(node(nodes, id)?, value, place, cases, args)?
+                } else if let Some(CallWindow { target: CallTarget::Queued { called, delay }, args, .. }) = call {
+                    self.emit(id, match delay {
+                        Some(frames) => Op::Schedule(called.clone(), args.clone(), frames.clone()),
+                        None => Op::Start(called.clone(), args.clone()),
+                    });
+                    self.unit(id)?
                 } else if let Some(CallWindow { target: CallTarget::Direct(plan), args: window, .. }) = call {
                     let result = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
                     let dst = self.temp(Ty::Value(result));
@@ -2792,15 +2799,12 @@ impl Builder<'_> {
                     self.instances
                         .insert(called.clone(), (target.id.clone(), actuals));
                 }
-                if matches!(n.op, C::Start { .. }) {
-                    self.emit(id, Op::Start(called, window));
-                    return self.unit(id);
-                }
-                if let Some(delay) = delay {
-                    self.emit(id, Op::Schedule(called, window, delay));
-                    return self.unit(id);
-                }
-                self.call_layers(nodes, id, env, CallTarget::Direct(plan.clone()), window, &target.api.params)
+                let operation = if matches!(n.op, C::Start { .. } | C::Schedule { .. }) {
+                    CallTarget::Queued { called, delay }
+                } else {
+                    CallTarget::Direct(plan.clone())
+                };
+                self.call_layers(nodes, id, env, operation, window, &target.api.params)
             }
             C::Emit => {
                 let event = node(nodes, get(0)?)?;

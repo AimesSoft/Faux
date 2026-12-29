@@ -997,7 +997,7 @@ impl<'a> Checker<'a> {
 
     /// 这个表达式是不是对某一种函数（任务、动作）的调用。
     fn calls_a(&self, call: &Expr, flavor: RoutineKind) -> bool {
-        self.calls.get(&(self.file, call.id)).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor)
+        self.calls.get(&(self.file, peel(call).id)).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor)
     }
 
     /// 记下一个表达式在这里是当作位置用的。`#名` 标的是同一个东西。
@@ -2949,7 +2949,7 @@ fn item_type(item: &Item) -> Ty {
 
 
 /// 去掉 `#名`：标记不改变被标记的是什么。
-fn peel(expr: &Expr) -> &Expr {
+pub(crate) fn peel(expr: &Expr) -> &Expr {
     match &expr.kind {
         ExprKind::Labeled { inner, .. } => peel(inner),
         _ => expr,

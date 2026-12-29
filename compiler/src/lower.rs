@@ -1132,9 +1132,7 @@ impl<'a> Lower<'a> {
             StmtKind::Defer(body) => self.defer(body, None),
             StmtKind::Yield { .. } => self.emit(Instr::Yield),
             StmtKind::Start(call) => {
-                if let Some((func, args)) = self.deferred_call(call) {
-                    self.emit(Instr::Start(func, args));
-                }
+                self.enqueue(call, None);
             }
             StmtKind::Expr(expr) => return Some(self.expr(expr)),
         }
@@ -2230,16 +2228,34 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// `start f(…)` 和 `schedule(f(…), …)` 里的调用：只求实参，不调用。
-    fn deferred_call(&mut self, call: &'a Expr) -> Option<(usize, Vec<Slot>)> {
-        let ExprKind::Call { args, .. } = &peel(call).kind else { return None };
-        let (target, slots) = self.arguments(peel(call), None, args)?;
-        match self.out.by_sym.get(&target) {
-            Some(func) => Some((*func, slots)),
-            None => {
-                self.error("这里要一个有函数体的任务或动作");
-                None
+    /// 整式包括实参、默认值和延迟。调用阶段只排队，每一次 next 复用同一延迟。
+    fn enqueue(&mut self, call: &'a Expr, delay: Option<&'a Expr>) -> Slot {
+        let call = peel(call);
+        let host = self.host_of(call);
+        let mut whole = |l: &mut Self, _: &[Slot]| {
+            let ExprKind::Call { args, .. } = &call.kind else { unreachable!() };
+            let Some((target, slots)) = l.arguments(call, None, args) else { return l.constant(Value::Unit) };
+            let Some(&func) = l.out.by_sym.get(&target) else {
+                l.error("这里要一个有函数体的任务或动作");
+                return l.constant(Value::Unit);
+            };
+            let frames = delay.map(|delay| l.expr(delay));
+            let mut submit = |l: &mut Self, args: &[Slot]| {
+                l.pos = call.pos;
+                l.emit(match frames {
+                    Some(frames) => Instr::Schedule(func, args.to_vec(), frames),
+                    None => Instr::Start(func, args.to_vec()),
+                });
+                l.constant(Value::Unit)
+            };
+            match host {
+                Some(host) => l.weave(host, Some(call.id), Some(false), false, slots, None, &mut submit),
+                None => submit(l, &slots),
             }
+        };
+        match host {
+            Some(host) => self.weave(host, Some(call.id), Some(true), false, vec![], None, &mut whole),
+            None => whole(self, &[]),
         }
     }
 
@@ -2265,13 +2281,7 @@ impl<'a> Lower<'a> {
                 self.emit(Instr::Destroy(entity));
                 self.emit(Instr::Const(dst, Value::Unit));
             }
-            "schedule" => {
-                if let Some((func, slots)) = self.deferred_call(&args[0].value) {
-                    let frames = self.expr(&args[1].value);
-                    self.emit(Instr::Schedule(func, slots, frames));
-                }
-                self.emit(Instr::Const(dst, Value::Unit));
-            }
+            "schedule" => return self.enqueue(&args[0].value, Some(&args[1].value)),
             _ => match num(&self.ty(call)) {
                 Some(to) => {
                     let value = self.expr(&args[0].value);
