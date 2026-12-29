@@ -31,7 +31,8 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | `{"read":{"id":1}}` | 复核位置见证并复制当前值 |
 | `{"borrow":{"id":1,"origin":"serializer"}}` | 从有效句柄登记借用，返回单独的借用号 |
 | `{"release":{"id":2}}` | 释放一份注册、借用或句柄，返回 `null` |
-| `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳新工作，按当前版本调用，返回值 |
+| `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳同步工作，按当前版本调用，返回值 |
+| `{"work":{"entry":"service::delayed","args":[3]}}` | 接纳按值传参的函数或任务，首次挂起返回 `{"status":"Suspended"}`，直接完成返回 `{"status":"Completed","value":结果}` |
 | `{"register":{"entry":"service::step","params":["i32"],"result":"i32"}}` | 校验参数及结果布局，注册逻辑入口，返回注册号 |
 | `{"deliver":{"id":3,"args":[2]}}` | 以注册号投递新消息，按接纳时的版本执行 |
 | `{"begin":{"entry":"service::step"}}` | 绑定当前版本的回调，返回操作号 |
@@ -39,11 +40,13 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | `{"cancel":{"id":1}}` | 竞争取消，成功时外部效果仍需按操作号对账 |
 | `{"submit":{"entry":"service::delivered","request":{"read":{"path":"data.bin"}}}}` | 提交异步请求，返回操作号 |
 | `{"poll":{"id":2}}` | 未到达时返回 `{"ready":false}`，到达时投递一次并返回 `ready` 和 `result` |
-| `"drain"` | 推进当前版本的延迟队列一次 |
+| `"drain"` | 推进当前版本的挂起工作和延迟队列一次，返回当前状态 |
 | `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+
+`work` 在挂起时提交本段写入。恢复时仍运行原来版本，排空前阻止采用和导出。恢复失败会丢弃本次推进的写入，修正条件后可再次 `drain`。挂起工作的后续输出通过程序状态或已提交的外部请求读取。`invoke` 和回调入口在执行前检查传递挂起。
 
 注册与操作有不同寿命。宿主收件箱里的消息可以只保存注册号和实参。注册不持有旧程序，换版后第一次 `deliver` 会检查声明来源、同步约束、参数和返回值的全部嵌套布局。函数体被修订时仍按新逻辑执行。同名异源、入口撤下或嵌套布局改变时返回 `FAUX_STALE`。即使参数是空数组也会检查元素布局。只接受按值传参的独立同步函数，不能用消息携带旧闭包、帧快照或存档票。已接纳的异步操作使用 `begin` 和 `complete`，它们绑定原工作，未结算前阻塞换版。
 

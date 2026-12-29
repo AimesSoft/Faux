@@ -8,3 +8,7 @@ fn delivered(bytes: [i32], error: Text) -> i32 {
     for value in bytes { total += value }
     total
 }
+
+var progress:i32=0
+task delayed(n:i32) { progress=n; yield; progress+=n }
+fn current()->i32 { progress }

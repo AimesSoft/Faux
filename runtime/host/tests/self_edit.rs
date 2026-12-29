@@ -370,3 +370,68 @@ fn a_registered_listener_rebuilds_its_captures_from_live_data_after_self_revisio
         },
     );
 }
+
+#[test]
+fn direct_task_admission_pins_the_old_version_and_faults_roll_back_only_the_resumption() {
+    use faux_pipeline::evolution::Error;
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        r#"
+var divisor:i32=0
+fn recover() { divisor=2 }
+fn value()->i32 { after_resume }
+task delayed() { after_resume=3; yield; after_resume+=5; after_resume+=8/divisor }"#
+    );
+    exercise(&text, |host, base, _| {
+        let work = |name: &str, args: Value| {
+            serde_json::from_value(json!({
+                "work":{"entry":format!("notebook::{name}"),"args":args}
+            }))
+            .unwrap()
+        };
+        let task = "notebook::change_after_wait";
+        for cmd in [
+            invoke(task, &[json!(9)]),
+            Command::Begin { entry: task.into() },
+            work("change_after_wait", json!(["bad"])),
+        ] {
+            assert!(host.dispatch(cmd, None).is_err());
+        }
+        assert_eq!(call(host, "notebook::status", &[]), "Unknown");
+        assert_eq!(run(host, Command::Status)["blockers"], json!([]));
+        assert_eq!(
+            run(host, work("change_after_wait", json!([9]))),
+            json!({"status":"Suspended"})
+        );
+        assert_eq!(call(host, "notebook::status", &[]), "Pending");
+        let patch = base
+            .change(&json!([{"revise":"notebook::score","body":"{ n+3 }"}]))
+            .unwrap();
+        for cmd in [Command::Adopt(patch), Command::Export] {
+            assert!(matches!(host.dispatch(cmd, None), Err(Error::Blocked(_))));
+        }
+        assert_eq!(run(host, Command::Drain)["generation"], 1);
+        assert_eq!(call(host, "notebook::value", &[]), 4);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(
+            run(host, work("score", json!([1]))),
+            json!({"status":"Completed","value":11})
+        );
+        assert_eq!(
+            run(host, work("delayed", json!([]))),
+            json!({"status":"Suspended"})
+        );
+        assert!(matches!(
+            host.dispatch(Command::Drain, None),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(call(host, "notebook::value", &[]), 3);
+        assert!(matches!(
+            host.dispatch(Command::Export, None),
+            Err(Error::Blocked(_))
+        ));
+        call(host, "notebook::recover", &[]);
+        assert_eq!(run(host, Command::Drain)["blockers"], json!([]));
+        assert_eq!(call(host, "notebook::value", &[]), 12);
+    });
+}

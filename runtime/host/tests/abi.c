@@ -79,6 +79,14 @@ static FauxBuffer read_file(const char *path) {
 
 static void exercise(void) {
     expect("{}", FAUX_INVALID, NULL, NULL);
+    const char *current = "{\"work\":{\"entry\":\"service::current\",\"args\":[]}}";
+    expect("{\"invoke\":{\"entry\":\"service::delayed\",\"args\":[3]}}", FAUX_FAILED, NULL, NULL);
+    expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":0}", NULL);
+    expect("{\"work\":{\"entry\":\"service::delayed\",\"args\":[3]}}", FAUX_OK, "{\"status\":\"Suspended\"}", NULL);
+    expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":3}", NULL);
+    expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
+    expect("\"drain\"", FAUX_OK, NULL, NULL);
+    expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":6}", NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_FAULT, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_OK, "6", bonus);
     uint64_t handle = track_total();

@@ -13,6 +13,11 @@ use faux_pipeline::evolution::{Lease, Registration};
 use faux_runtime::host::io_service::Service;
 use std::sync::Arc;
 
+pub(super) enum Entry {
+    Synchronous,
+    Work,
+}
+
 pub(super) enum Handle {
     Reference(faux_pipeline::evolution::Handle),
     #[cfg(feature = "native")]
@@ -118,24 +123,30 @@ impl Backend {
         }
     }
 
-    pub fn entries(&self, release: &Release) -> std::collections::BTreeSet<String> {
+    pub fn entries(&self, release: &Release) -> std::collections::BTreeMap<String, Entry> {
         let program = &self.loaded().program;
         let suspending = faux_exec::live::suspending(program);
         release
             .modules()
             .iter()
             .flat_map(|m| &m.decls)
-            .filter(|d| d.kind == Kind::Function && d.api.captures.is_empty())
-            .map(|d| key(&d.id))
-            .filter(|name| {
-                !suspending.contains(name)
-                    && program.regions.get(name).is_some_and(|r| {
-                        r.header
-                            .signature
-                            .params
-                            .iter()
-                            .all(|(_, ty)| matches!(ty, Ty::Value(_)))
-                    })
+            .filter(|d| {
+                matches!(d.kind, Kind::Function | Kind::Task)
+                    && d.api.captures.is_empty()
+                    && d.id.derivation().is_none()
+            })
+            .filter_map(|d| {
+                let name = key(&d.id);
+                let params = &program.regions.get(&name)?.header.signature.params;
+                if !params.iter().all(|(_, ty)| matches!(ty, Ty::Value(_))) {
+                    return None;
+                }
+                let kind = if d.kind == Kind::Function && !suspending.contains(&name) {
+                    Entry::Synchronous
+                } else {
+                    Entry::Work
+                };
+                Some((name, kind))
             })
             .collect()
     }
@@ -162,13 +173,11 @@ impl Backend {
         .map_err(Error::Failed)
     }
 
-    pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
+    pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         match self {
-            Self::Reference(i, _) => i.invoke(entry, args),
+            Self::Reference(i, _) => i.work(entry, args),
             #[cfg(feature = "native")]
-            Self::Native(i, _) => i
-                .work(entry, args)?
-                .ok_or_else(|| Error::Failed("同步根入口挂起".into())),
+            Self::Native(i, _) => i.work(entry, args),
         }
     }
 

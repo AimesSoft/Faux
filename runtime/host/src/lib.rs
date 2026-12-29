@@ -21,7 +21,7 @@ use std::{
 };
 
 mod backend;
-use backend::{Backend, Callback, Handle};
+use backend::{Backend, Callback, Entry, Handle};
 mod ffi;
 mod worker;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
@@ -52,6 +52,10 @@ pub enum Command {
         id: u64,
     },
     Invoke {
+        entry: String,
+        args: Vec<Value>,
+    },
+    Work {
         entry: String,
         args: Vec<Value>,
     },
@@ -106,7 +110,7 @@ fn reference_id() -> Result<u64, Error> {
 pub struct Host {
     release: Release,
     instance: Backend,
-    entries: std::collections::BTreeSet<String>,
+    entries: BTreeMap<String, Entry>,
     requests: Vec<faux_exec::reference::HostRequest>,
     operations: BTreeMap<u64, Pending>,
     registrations: BTreeMap<u64, Registration>,
@@ -136,10 +140,16 @@ impl Host {
     }
 
     fn check_entry(&self, name: &str) -> Result<(), Error> {
-        if self.entries.contains(name) {
-            Ok(())
-        } else {
-            Err(Error::Failed(format!("无效的同步值入口 {name}")))
+        match self.entries.get(name) {
+            Some(Entry::Synchronous) => Ok(()),
+            Some(Entry::Work) => {
+                self.instance
+                    .loaded()
+                    .check_synchronous(name)
+                    .map_err(Error::Failed)?;
+                Err(Error::Failed(format!("任务 {name} 需要通过 work 进入")))
+            }
+            None => Err(Error::Failed(format!("无效的同步值入口 {name}"))),
         }
     }
 
@@ -255,7 +265,18 @@ impl Host {
             }
             Command::Invoke { entry, args } => {
                 self.check_entry(&entry)?;
-                self.instance.invoke(&entry, &args)
+                self.instance
+                    .work(&entry, &args)?
+                    .ok_or_else(|| Error::Failed("同步根入口挂起".into()))
+            }
+            Command::Work { entry, args } => {
+                if !self.entries.contains_key(&entry) {
+                    return Err(Error::Failed(format!("无效的工作入口 {entry}")));
+                }
+                Ok(match self.instance.work(&entry, &args)? {
+                    Some(value) => json!({"status":"Completed","value":value}),
+                    None => json!({"status":"Suspended"}),
+                })
             }
             Command::Register {
                 entry,
