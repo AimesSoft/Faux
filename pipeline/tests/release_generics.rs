@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_pipeline::release::Release;
 use serde_json::json;
@@ -12,20 +15,15 @@ fn source(path: &str, text: &str) -> SourceFile {
 
 #[test]
 fn interface_generic_archive_executes_and_can_be_revised() {
-    let mut inputs = faux::library::complete(vec![
+    let inputs = faux::library::complete(vec![
         source("std/core.fx", include_str!("../../std/core.fx")),
         source("std/shell.fx", include_str!("../../std/shell.fx")),
+        support::runner(),
         source(
             "host.fx",
             include_str!("../../conformance/functions/interface-generic/host.fx"),
         ),
     ]);
-    if !faux::library::MODULES
-        .iter()
-        .any(|(name, _)| *name == "game")
-    {
-        inputs.push(source("std/game.fx", include_str!("../../std/game.fx")));
-    }
     let original = Release::compile(&inputs).unwrap();
     let restored = Release::decode(&original.encode().unwrap()).unwrap();
     let revised = restored
