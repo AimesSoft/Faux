@@ -1782,23 +1782,7 @@ impl Builder<'_> {
         use c::Op as C;
         let n = node(nodes, id)?;
         let kids = &n.edges;
-        if let C::MakeFnInstance { target, types } = &n.op {
-            let (layout, cases) = self.closure_cases(&n.ty)?;
-            let instance = region_key(target, types);
-            let case = cases.get(&instance).ok_or("函数值目标签名不符")?;
-            let api = closure_api(self.linked, &self.linked.decls[&key(target)], types)?;
-            let captures = &api.captures;
-            if captures.len() != kids.len() { return Err("捕获槽数量不符".into()); }
-            let mut fields = Names::new();
-            for (slot, edge) in captures.iter().zip(kids) {
-                fields.insert(slot.key.clone(), self.expr(nodes, &edge.child, env)?);
-            }
-            let record = self.temp(Ty::Value(case.clone()));
-            self.emit(id, Op::PackRecord(record.clone(), fields));
-            let dst = self.temp(Ty::Value(layout));
-            self.emit(id, Op::PackSum(dst.clone(), instance, record));
-            return Ok(dst);
-        }
+        if matches!(n.op, C::MakeFnInstance { .. }) { return self.make_closure(nodes, n, env); }
         if n.op == C::CallFn { return self.call_closure(nodes, n, env); }
         if kids.iter().any(|e| {
             matches!(e.r#use, c::Use::Consume) && !matches!(n.op, C::Next { .. } | C::Arguments { .. } | C::Load)
@@ -1806,6 +1790,49 @@ impl Builder<'_> {
         }) {
             return Err("未支持消耗或探测边".into());
         }
+        match &n.op {
+            C::ConstParam { .. } | C::Lit { .. } | C::Block | C::Mark { .. } | C::Loop
+            | C::Brk { .. } | C::Cont { .. } | C::Yield | C::Snapshot | C::WithScope { .. }
+            | C::DeferScope { .. } => self.control_node(nodes, n, env),
+            C::Resource { .. } | C::Spawn | C::Destroy | C::Install { .. } | C::Remove { .. }
+            | C::Component { .. } | C::Query { .. } | C::OpenCursor { .. } | C::AdvanceRow { .. }
+            | C::Advance => self.entity_or_cursor(nodes, n, env),
+            C::Field { .. } | C::Index | C::Inside | C::Load | C::Store | C::Insert | C::InsertKey
+            | C::Lift | C::Local { .. } | C::LocalPos { .. } | C::Bind { .. } | C::Alias { .. }
+            | C::Constant { .. } | C::EntryId { .. } | C::EntryName | C::RegistryGet { .. }
+                => self.storage_node(nodes, n, env),
+            C::Arguments { .. } => self.argument_node(nodes, n, env),
+            C::Apply { .. } | C::Start { .. } | C::Schedule { .. }
+            | C::Emit | C::Events { .. } | C::Next { .. } => self.call_node(nodes, n, env),
+            C::Binary { .. } | C::Convert | C::Branch => self.operation_node(nodes, n, env),
+            _ => self.result_node(nodes, n, env),
+        }
+    }
+    fn make_closure(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let C::MakeFnInstance { target, types } = &n.op else { unreachable!() };
+        let (layout, cases) = self.closure_cases(&n.ty)?;
+        let instance = region_key(target, types);
+        let case = cases.get(&instance).ok_or("函数值目标签名不符")?;
+        let api = closure_api(self.linked, &self.linked.decls[&key(target)], types)?;
+        let captures = &api.captures;
+        if captures.len() != kids.len() { return Err("捕获槽数量不符".into()); }
+        let mut fields = Names::new();
+        for (slot, edge) in captures.iter().zip(kids) {
+            fields.insert(slot.key.clone(), self.expr(nodes, &edge.child, env)?);
+        }
+        let record = self.temp(Ty::Value(case.clone()));
+        self.emit(id, Op::PackRecord(record.clone(), fields));
+        let dst = self.temp(Ty::Value(layout));
+        self.emit(id, Op::PackSum(dst.clone(), instance, record));
+        Ok(dst)
+    }
+    fn control_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
         let get = child_key(kids);
         match &n.op {
             C::ConstParam { name } => return Err(format!("常量形参 `{name}` 尚未实例化")),
@@ -1912,17 +1939,7 @@ impl Builder<'_> {
                 self.cleanups.pop();
                 Ok(value)
             }
-            C::Resource { .. } | C::Spawn | C::Destroy | C::Install { .. } | C::Remove { .. }
-            | C::Component { .. } | C::Query { .. } | C::OpenCursor { .. } | C::AdvanceRow { .. }
-            | C::Advance => self.entity_or_cursor(nodes, n, env),
-            C::Field { .. } | C::Index | C::Inside | C::Load | C::Store | C::Insert | C::InsertKey
-            | C::Lift | C::Local { .. } | C::LocalPos { .. } | C::Bind { .. } | C::Alias { .. }
-            | C::Constant { .. } | C::EntryId { .. } | C::EntryName | C::RegistryGet { .. }
-                => self.storage_node(nodes, n, env),
-            C::Arguments { .. } | C::Apply { .. } | C::Start { .. } | C::Schedule { .. }
-            | C::Emit | C::Events { .. } | C::Next { .. } => self.call_node(nodes, n, env),
-            C::Binary { .. } | C::Convert => self.operation_node(nodes, n, env),
-            _ => self.result_node(nodes, n, env),
+            _ => unreachable!(),
         }
     }
     fn entity_or_cursor(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
@@ -2524,6 +2541,18 @@ impl Builder<'_> {
         let id = n.key.as_str();
         let get = child_key(&n.edges);
         match &n.op {
+            C::Branch => {
+                let test = self.expr(nodes, get(0)?, env)?;
+                let yes = get(1)?;
+                let no = get(2)?;
+                self.choose(
+                    id,
+                    test,
+                    Ty::Value(layout(&n.ty)?),
+                    |b| b.expr(nodes, yes, env),
+                    |b| b.expr(nodes, no, env),
+                )
+            }
             C::Binary { name } => {
                 let left = self.expr(nodes, get(0)?, env)?;
                 if self.returned() {
@@ -2592,12 +2621,9 @@ impl Builder<'_> {
             _ => unreachable!(),
         }
     }
-    fn call_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+    fn argument_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
         use c::Op as C;
         let id = n.key.as_str();
-        let kids = &n.edges;
-        let ty = layout(&n.ty);
-        let get = child_key(kids);
         match &n.op {
             C::Arguments { plan } => {
                 let (target, actuals) = self.linked.call_target(plan)?;
@@ -2680,6 +2706,16 @@ impl Builder<'_> {
                 self.windows.push(window);
                 Ok(format!("$args:{index}"))
             }
+            _ => unreachable!(),
+        }
+    }
+    fn call_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let ty = layout(&n.ty);
+        let get = child_key(kids);
+        match &n.op {
             C::Apply { plan } | C::Start { plan } | C::Schedule { plan } => {
                 // Schedule 按 [延迟，实参包] 编码。表层先写动作，须先求其实参再求延迟。
                 let scheduled = matches!(n.op, C::Schedule { .. });
@@ -2856,18 +2892,6 @@ impl Builder<'_> {
                 let value = self.finish_return(value)?;
                 self.emit(id, Op::Return(value.clone()));
                 Ok(value)
-            }
-            C::Branch => {
-                let test = self.expr(nodes, get(0)?, env)?;
-                let yes = get(1)?;
-                let no = get(2)?;
-                self.choose(
-                    id,
-                    test,
-                    Ty::Value(ty?),
-                    |b| b.expr(nodes, yes, env),
-                    |b| b.expr(nodes, no, env),
-                )
             }
             C::Conditions { checks } => {
                 if kids.len() != checks.len() + 2 || checks.is_empty() {
