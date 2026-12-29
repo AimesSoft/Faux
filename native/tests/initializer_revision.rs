@@ -208,3 +208,86 @@ fn reset()->i32 {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn faux_can_patch_an_unexecuted_call_and_activate_it_after_republishing() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/billing.fx".into(),
+        is_mod: false,
+        text: r#"module billing : sim
+use std.program.*
+const yes:bool=true
+var ticket:i64=0
+fn step(n:i32)->i32 { n+1 }
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn edit()->i32 {
+    let user = read_property(inspect_definition("sale::scale"),"/uses/0")
+    let target = read_property(user,"/owner")
+    let key = read_property(user,"/key")
+    ticket=request_adoption(patch_integer("extra::tip",target,key,"add",3))
+    step(1)
+}
+fn installed()->Text { read_property(inspect_definition("extra::tip"),"/active") }
+fn enable()->i32 {
+    let body=read_property(inspect_definition("billing::yes"),"/editableBody")
+    ticket=request_adoption(revise_definition("sale::active",body))
+    step(1)
+}"#
+        .into(),
+    }]);
+    let sale = "module sale : sim
+const active:bool=false
+fn scale(n:i32)->i32 { 2*n }
+patch adjust when active on billing.step { around(n) { #price scale(next(n)) } }";
+    let base = Release::compile(&files)
+        .unwrap()
+        .edit(&json!([{"add":sale}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-dormant-revision-{}", std::process::id()));
+    let app = dir.join("app");
+    let code = dir.join("code");
+    Executable::build_program(base, Default::default(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(&code).unwrap();
+    let mut full = None;
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(instance.invoke("billing::edit", &[]).unwrap(), 2);
+        assert_eq!(instance.invoke("billing::status", &[]).unwrap(), "Adopted");
+        assert_eq!(instance.invoke("billing::installed", &[]).unwrap(), "false");
+        let report = instance.executable().report();
+        assert!(report.compiled.is_empty() && report.bytecode.is_empty());
+        let next = dir.join(format!("next-{profile:?}"));
+        instance.executable().republish(&next, &code).unwrap();
+        drop(instance);
+        fs::remove_dir_all(&code).unwrap();
+        let mut instance = Instance::new(Executable::load(&next, profile).unwrap()).unwrap();
+        assert_eq!(instance.invoke("billing::enable", &[]).unwrap(), 2);
+        assert_eq!(instance.invoke("billing::status", &[]).unwrap(), "Adopted");
+        assert_eq!(instance.invoke("billing::installed", &[]).unwrap(), "true");
+        let current = instance.current_release();
+        let (reference, fresh) = full.get_or_insert_with(|| {
+            let release = Release::decode(&current.encode().unwrap()).unwrap();
+            let reference = release.instantiate().unwrap();
+            let fresh = Executable::build_program(
+                release,
+                Default::default(),
+                &dir.join("fresh"),
+                Profile::default(),
+            )
+            .unwrap();
+            (reference, Instance::new(fresh).unwrap())
+        });
+        for n in [-2, 0, 1, 13] {
+            let args = [json!(n)];
+            let result = instance.invoke("billing::step", &args).unwrap();
+            assert_eq!(result, 2 * (n + 1) + 3);
+            assert_eq!(result, reference.invoke("billing::step", &args).unwrap());
+            assert_eq!(result, fresh.invoke("billing::step", &args).unwrap());
+            assert_eq!(instance.invoke("sale::scale", &args).unwrap(), 2 * n);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
