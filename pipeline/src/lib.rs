@@ -237,7 +237,8 @@ pub fn load_program(
         &options.extern_layouts,
     )?;
     let mut fallback_uses = BTreeMap::new();
-    let mut program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
+    let mut v1_layouts = Names::new();
+    let mut program = lower::lower(&linked, &tables, pool, &mut fallback_uses, &mut v1_layouts)?;
     // 存档元数据不参与执行形会话摘要。账本翻译或定制外部布局时，源码端
     // 没有同一份装载信息，闭包仅能在相同执行形内恢复。
     if !linked.closures.is_empty() {
@@ -251,7 +252,7 @@ pub fn load_program(
             let args = params.iter().zip(types).map(|(param, ty)| (param.name().to_owned(), json!(ty))).collect();
             (name.clone(), (json!(id), args))
         }).collect();
-        program.config.closure_targets = Some(faux_exec::ir::SavedClosureTargets { origin, targets });
+        program.config.closure_targets = Some(faux_exec::ir::SavedClosureTargets { origin, targets, v1_layouts });
     }
     let (systems, views) = runner::schedule(&linked, stages)?;
     let mut changes = linked.changes.clone();

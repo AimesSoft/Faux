@@ -48,7 +48,13 @@ pub fn layout(ty: &c::Ty) -> Check<String> {
         };
     }
     match ty {
-        c::Ty::Fn(_) => Ok(faux::save::closure_layout(ty.clone())),
+        c::Ty::Fn(function) => {
+            // 同一个闭包可以借给一次调用。只有最外层的逃逸性不影响布局。
+            // 参数和返回值中的函数类型决定哪些具体目标能进入这个分支表。
+            let mut function = function.clone();
+            function.escaping = true;
+            Ok(format!("$fn:{}", serde_json::to_string(&c::Ty::Fn(function)).unwrap()))
+        }
         c::Ty::Prim { name }
             if matches!(
                 name.as_str(),
@@ -944,6 +950,7 @@ struct Builder<'a> {
     downstream: Vec<NodeAdvice>,
     windows: Vec<Names<String>>,
     fallbacks: &'a mut BTreeSet<FallbackUse>,
+    v1_layouts: &'a mut Names<String>,
     node_exits: Vec<NodeExit>,
 }
 struct NodeExit {
@@ -1021,6 +1028,8 @@ impl Builder<'_> {
     fn closure_cases(&mut self, ty: &c::Ty) -> Check<(String, Names<String>)> {
         let c::Ty::Fn(signature) = ty else { return Err("需要函数类型".into()); };
         let layout = layout(ty)?;
+        let wire = faux::save::closure_layout(ty.clone());
+        if wire != layout { self.v1_layouts.insert(layout.clone(), wire); }
         let mut cases = Names::new();
         for (target, (id, actuals)) in &self.linked.closures {
             let decl = &self.linked.decls[&key(id)];
@@ -4105,6 +4114,7 @@ pub fn lower(
     tables: &Tables,
     mut pool: Config,
     fallback_uses: &mut Names<BTreeSet<FallbackUse>>,
+    v1_layouts: &mut Names<String>,
 ) -> Check<Program> {
     let mut regions = Names::new();
     let idle = Region {
@@ -4243,6 +4253,7 @@ pub fn lower(
                 downstream: vec![],
                 windows: vec![],
                 fallbacks: fallback_uses.entry(key(&decl)).or_default(),
+                v1_layouts,
                 node_exits: vec![],
             };
             let mut env = Env::new();

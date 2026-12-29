@@ -28,7 +28,8 @@ fn erase_escaping(ty: &mut Wire) {
     }
 }
 
-/// 逃逸性在类型检查时核验，执行形布局不区分是否逃逸。
+/// v1 存档中的枚举名沿用递归抹去逃逸标记的旧格式。这个名字不能用作
+/// 派发的签名：目标是否允许保存回调参数，必须按完整的嵌套类型核对。
 pub fn layout(mut ty: Wire) -> String {
     erase_escaping(&mut ty);
     format!("$fn:{}", serde_json::to_string(&ty).unwrap())

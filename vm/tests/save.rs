@@ -2031,3 +2031,98 @@ fn delayed_closure_restoration_requires_matching_program_in_both_directions() {
     assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(16)));
     assert_eq!(session.resources()["app.chain::result"], 16);
 }
+
+#[test]
+fn v1_higher_order_callbacks_keep_their_distinct_parameter_contracts() {
+    let (mut source, code) = source_and_vm(
+        r#"module service : sim
+fn instant(callback:fn()->i32)->i32 { callback() }
+fn deferred(callback:escaping fn()->i32)->i32 { let copy=callback; copy()+1 }
+var immediate:[escaping fn(fn()->i32)->i32] = []
+var retained:[escaping fn(escaping fn()->i32)->i32] = []
+var result:i32=0
+fn seed(){ immediate.push(instant); retained.push(deferred) }
+fn run(){
+    let now=immediate[0]
+    let later=retained[0]
+    let bias=42
+    let cb=fn(){bias}
+    result=now(cb)+later(cb)
+}
+"#,
+    );
+    source.call("service.seed", vec![]).unwrap();
+    let mut vm = code.simulation();
+    vm.step::<true>(&["service::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let from_source: SaveData =
+        serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let from_vm = vm.export_save().unwrap();
+    let read = |saved: &SaveData, name: &str| {
+        let value = &saved
+            .resources
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .value;
+        let EncodedValue::Array { items, .. } = value else {
+            panic!()
+        };
+        items[0].1.clone()
+    };
+    // v1 本来把两者的嵌套逃逸标记都写为 true。旧名字只供读档定位，
+    // 目标仍须在接收端声明的精确签名中。
+    let name = |value: EncodedValue| {
+        let EncodedValue::Variant { enum_name, .. } = value else {
+            panic!()
+        };
+        enum_name
+    };
+    let immediate = name(read(&from_vm, "service.immediate"));
+    let retained = name(read(&from_vm, "service.retained"));
+    assert_eq!(immediate, retained);
+    assert_eq!(immediate.matches("\"escaping\":true").count(), 2);
+    assert!(
+        source
+            .import_save(&serde_json::from_value(json!(from_vm)).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    assert!(vm.import_save(&from_source).unwrap().warnings.is_empty());
+    let before_source = source.export_save().unwrap();
+    let before_vm = vm.export_save().unwrap();
+    for saved in [from_source, from_vm] {
+        for (root, other) in [
+            ("service.immediate", "service.retained"),
+            ("service.retained", "service.immediate"),
+        ] {
+            let mut wrong = saved.clone();
+            let value = &mut wrong
+                .resources
+                .iter_mut()
+                .find(|r| r.name == root)
+                .unwrap()
+                .value;
+            let EncodedValue::Array { items, .. } = value else {
+                panic!()
+            };
+            items[0].1 = read(&saved, other);
+            assert!(
+                source
+                    .import_save(&serde_json::from_value(json!(wrong)).unwrap())
+                    .is_err()
+            );
+            assert!(vm.import_save(&wrong).is_err());
+            assert_eq!(source.export_save().unwrap(), before_source);
+            assert_eq!(vm.export_save().unwrap(), before_vm);
+        }
+    }
+    source.call("service.run", vec![]).unwrap();
+    vm.step::<true>(&["service::run".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(85)));
+    assert_eq!(vm.resources()["service::result"], 85);
+}

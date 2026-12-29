@@ -291,6 +291,9 @@ pub struct Region {
 pub struct SavedClosureTargets {
     pub origin: String,
     pub targets: Names<(Value, Vec<(String, Value)>)>,
+    /// 仅用于 v1 存档。高阶签名的旧枚举名不区分内部回调能否逃逸。
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    pub v1_layouts: Names<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -375,6 +375,11 @@ fn is_tuple_layout(layout_name: &str) -> bool {
     layout_name.starts_with("tuple<") && layout_name.ends_with('>')
 }
 
+fn v1_layout<'a>(cfg: &'a Config, layout: &'a str) -> &'a str {
+    cfg.closure_targets.as_ref().and_then(|table| table.v1_layouts.get(layout))
+        .map_or(layout, String::as_str)
+}
+
 fn int_bounds(bits: u8, signed: bool) -> (i128, i128) {
     if signed {
         let half = 1i128 << (bits - 1);
@@ -683,7 +688,7 @@ pub fn encode_rt_value(
 
             Ok(EncodedValue::Variant {
                 origin: cfg.closure_targets.as_ref().filter(|_| layout_name.starts_with("$fn:")).map(|t| t.origin.clone()),
-                enum_name: to_dot_name(layout_name),
+                enum_name: to_dot_name(v1_layout(cfg, layout_name)),
                 variant: variant.to_owned(),
                 args,
             })
@@ -1104,15 +1109,15 @@ pub fn decode_rt_value(
                 ));
             };
             if layout_name.starts_with("$fn:") {
-                if layout_name != enum_name {
+                // 旧枚举名只作线格式核对。下方仍在当前精确签名的 cases 中找目标。
+                if v1_layout(cfg, layout_name) != enum_name {
                     return Err(format!("函数值 `{variant}` 的签名不符"));
                 }
                 // 无来源的 Variant 只用于本端旧 v1；新版必须核对完整制品。
                 if origin.is_some() && origin.as_ref() != cfg.closure_targets.as_ref().map(|t| &t.origin) {
                     return Err(format!("函数值 `{variant}` 的程序版本不匹配"));
                 }
-            }
-            if !names_compatible(layout_name, enum_name) {
+            } else if !names_compatible(layout_name, enum_name) {
                 return Err(format!(
                     "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",
                     to_dot_name(layout_name)
