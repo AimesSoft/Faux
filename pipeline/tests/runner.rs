@@ -316,6 +316,10 @@ fn empty_records_and_legacy_opaque_save_handles_have_different_layouts() {
 fn a_snapshot_remains_a_world_read_after_relinking() {
     use faux_exec::abi::Fact;
     let files = faux::library::complete(vec![SourceFile {
+        path: "std/shell.fx".into(),
+        text: include_str!("../../std/shell.fx").into(),
+        is_mod: false,
+    }, SourceFile {
         path: "report.fx".into(),
         text: "module report : sim
             use std.shell.snapshot

@@ -1,4 +1,4 @@
-//! 标准库的源文件随编译器一起发布。程序 `use` 到哪个 `std` 模块，就补上哪个；没用到的不读也不编译。
+//! 按引入关系补齐内嵌标准库。关闭 embedded-game 时由应用显式提供运行器和展示库。
 
 use crate::{SourceFile, ast::{Imported, Use}};
 #[cfg(not(faux_structured_only))]
@@ -21,7 +21,20 @@ modules! {
     "core" "program" "io" "tasks"
     #[cfg(feature = "embedded-game")] "game"
     "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
-    "voxel" "worldgen" "names" "motion" "color" "canvas" "rig" "cloth" "machine" "toys" "assets" "channel" "shell" "tide"
+    #[cfg(feature = "embedded-game")] "voxel"
+    #[cfg(feature = "embedded-game")] "worldgen"
+    "names"
+    #[cfg(feature = "embedded-game")] "motion"
+    "color"
+    #[cfg(feature = "embedded-game")] "canvas"
+    #[cfg(feature = "embedded-game")] "rig"
+    #[cfg(feature = "embedded-game")] "cloth"
+    "machine"
+    #[cfg(feature = "embedded-game")] "toys"
+    #[cfg(feature = "embedded-game")] "assets"
+    #[cfg(feature = "embedded-game")] "channel"
+    #[cfg(feature = "embedded-game")] "shell"
+    #[cfg(feature = "embedded-game")] "tide"
 }
 
 #[cfg(faux_structured_only)]
@@ -33,6 +46,12 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
 /// 补上源文件里用到而没有给出的标准库模块，连同它们自己用到的。补上的模块排在最前面，算作本体；
 /// 已经给出的模块（哪怕内容不同）不再补，所以宿主可以带上自己改过的版本。
 pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
+    complete_from(sources, MODULES)
+}
+
+#[cfg(not(faux_structured_only))]
+/// 从宿主提供的标准库目录补齐依赖。目录决定可用的模块和补入顺序。
+pub fn complete_from(sources: Vec<SourceFile>, modules: &[(&str, &str)]) -> Vec<SourceFile> {
     let mut given = BTreeSet::new();
     let mut imports = vec![];
     for source in &sources {
@@ -43,22 +62,26 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
     }
     let dependency = |import: &Use| {
         let name = standard_module(import, |path| given.contains(&path.join(".")))?;
-        MODULES.iter().find(|(module, _)| *module == name).map(|(module, _)| *module)
+        modules.iter().position(|(module, _)| *module == name)
     };
     let mut wanted = BTreeSet::new();
     let mut queue = imports.iter().filter_map(dependency).collect::<Vec<_>>();
-    queue.push("core");
-    while let Some(name) = queue.pop() {
-        if !given.contains(&format!("std.{name}")) && wanted.insert(name)
-            && let Some((_, uses)) = header(source(name).expect("队列只含内嵌模块"))
+    queue.extend(modules.iter().position(|(module, _)| *module == "core"));
+    while let Some(index) = queue.pop() {
+        let (name, text) = modules[index];
+        if !given.contains(&format!("std.{name}")) && wanted.insert(index)
+            && let Some((_, uses)) = header(text)
         {
             queue.extend(uses.iter().filter_map(dependency));
         }
     }
-    let mut complete = MODULES.iter().filter(|(name, _)| wanted.contains(name)).map(|(name, text)| SourceFile {
-        path: format!("std/{name}.fx"),
-        text: (*text).into(),
-        is_mod: false,
+    let mut complete = wanted.into_iter().map(|index| {
+        let (name, text) = modules[index];
+        SourceFile {
+            path: format!("std/{name}.fx"),
+            text: text.into(),
+            is_mod: false,
+        }
     }).collect::<Vec<_>>();
     complete.extend(sources);
     complete

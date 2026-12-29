@@ -22,10 +22,12 @@ pub fn sources(mods: &[&str]) -> Vec<SourceFile> {
         read(name, true)
     });
     // 同一流处理负载也能用于不嵌入运行器的工具链。
-    let protocol = (!faux::library::MODULES.iter().any(|(name, _)| *name == "game")).then(|| SourceFile {
-        path: "std/game.fx".into(),
-        text: std::fs::read_to_string(root.join("../../std/game.fx")).unwrap(),
-        is_mod: false,
-    });
-    faux::library::complete(protocol.into_iter().chain(hosts).chain(addons).collect())
+    let protocols = ["game", "shell"].into_iter()
+        .filter(|name| !faux::library::MODULES.iter().any(|(module, _)| module == name))
+        .map(|name| {
+            let path = format!("std/{name}.fx");
+            let text = std::fs::read_to_string(root.join("../..").join(&path)).unwrap();
+            SourceFile { path, text, is_mod: false }
+        });
+    faux::library::complete(protocols.chain(hosts).chain(addons).collect())
 }

@@ -18,7 +18,9 @@ fn embedded_modules_match_the_selected_standard_library() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.ends_with(".fx"))
-        .filter(|name| cfg!(feature = "embedded-game") || name != "game.fx")
+        .filter(|name| cfg!(feature = "embedded-game") || !matches!(name.as_str(),
+            "game.fx" | "voxel.fx" | "worldgen.fx" | "motion.fx" | "canvas.fx" | "rig.fx" |
+            "cloth.fx" | "toys.fx" | "assets.fx" | "channel.fx" | "shell.fx" | "tide.fx"))
         .collect();
     listed.sort();
     present.sort();
@@ -44,6 +46,37 @@ fn an_application_uses_only_the_requested_modules() {
         assert!(!library::MODULES.iter().any(|(name, _)| *name == "game"));
         assert!(build(&[app]).err().unwrap().join(" ").contains("std.game"));
     }
+}
+
+#[test]
+fn an_application_can_supply_a_library_even_with_embedding_disabled() {
+    let app = file("service", "use std.canvas.*\nfn report()->i32 { count() }");
+    let supplied = file("std.canvas", "fn count()->i32 { 42 }");
+    let files = library::complete(vec![supplied.clone(), app.clone()]);
+    assert_eq!(files[1..], [supplied, app.clone()]);
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert_eq!(session.call("service.report", vec![]).unwrap(), faux::code::Value::Int(42));
+
+    let implicit = library::complete(vec![app]);
+    assert_eq!(implicit.iter().any(|s| s.path == "std/canvas.fx"), cfg!(feature = "embedded-game"));
+    if !cfg!(feature = "embedded-game") {
+        assert!(build(&implicit).err().unwrap().join(" ").contains("std.canvas"));
+    }
+}
+
+#[test]
+fn a_supplied_catalog_resolves_transitive_imports_without_an_implicit_runtime() {
+    let modules = [
+        ("canvas", "module std.canvas : sim\nuse std.support.*\nfn count()->i32 { value() }"),
+        ("support", "module std.support : sim\nfn value()->i32 { 17 }"),
+        ("unused", "module std.unused : sim"),
+    ];
+    let app = file("service", "use std.canvas.*\nfn report()->i32 { count() }");
+    let files = library::complete_from(vec![app], &modules);
+    assert_eq!(files.iter().map(|f| &*f.path).collect::<Vec<_>>(),
+        ["std/canvas.fx", "std/support.fx", "service.fx"]);
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert_eq!(session.call("service.report", vec![]).unwrap(), faux::code::Value::Int(17));
 }
 
 #[test]

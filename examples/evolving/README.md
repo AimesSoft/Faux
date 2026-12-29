@@ -4,7 +4,7 @@
 
 [可选注册项和自定义声明](rules/README.md) 演示如何在没有初始工程的情况下添加、修订和撤下规则，并反查其登记来源和使用位置。
 
-在仓库根目录执行以下命令。`--no-default-features` 可让编译器不内嵌 `std.game`。前两条命令只需参考执行器，后两条需要本机 clang 和 LLVM JIT。
+在仓库根目录执行以下命令。`--no-default-features` 只内嵌通用标准库。前两条命令只需参考执行器，后两条需要本机 clang 和 LLVM JIT。
 
 ```sh
 cargo run --locked --offline --manifest-path pipeline/Cargo.toml --no-default-features --example frameworks
@@ -44,13 +44,15 @@ cargo test --locked --offline --manifest-path compiler/Cargo.toml --no-default-f
 
 同步调用按声明顺序提供全部值参数。参数校验失败不进入函数，执行故障撤销本次写入。浏览器回复保留 `errors`，并在 `fault` 中给出调用故障的种类和语义位点。若函数经子句可能让出，需从支持挂起恢复的宿主调用。
 
-上面的构建和测试无需 `std/game.fx`。要验证物理缺少这个文件的情况，在仓库根目录运行以下命令。需要 Python 3、离线 Cargo 缓存、本机 clang 和 LLVM JIT。
+默认构建保留原有的模块和顺序。关闭 `embedded-game` 后，编译器不嵌入 `game`、`shell`、`assets`、`channel`、`tide`、`voxel`、`worldgen`、`motion`、`canvas`、`rig`、`cloth` 和 `toys`。需要其中某个库时可以把对应文件作为输入。嵌入编译器的宿主还可以用 `faux::library::complete_from` 指定自己的标准库目录。调用方的源文件优先，剩下的引入按目录顺序补齐，包含传递依赖。
+
+要验证这些库文件都不存在的情况，在仓库根目录运行以下命令。需要 Python 3、离线 Cargo 缓存、本机 clang 和 LLVM JIT。
 
 ```sh
 CC=clang python3 examples/evolving/verify_core.py
 ```
 
-[检查脚本](verify_core.py)只在临时目录复制所需源码，略去 `std/game.fx` 和图形外壳。它检查源码与浏览器调用、文档的接口链接、发布依赖、中间层构形与求值、VM 差分、参考与原生框架、宿主测试以及三种 C 客户端。完整回归中的兼容调度测试会自行提供协议文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
+[检查脚本](verify_core.py)只在临时目录复制所需源码，略去以上 12 个库和图形外壳。它检查源码与浏览器调用、文档的接口链接、发布依赖、中间层构形与求值、VM 差分、参考与原生框架、运行中的自修改命令、宿主测试以及三种 C 客户端。完整回归中的兼容调度测试会自行提供协议文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
 
 ## 注册消息入口与重建闭包
 
