@@ -12,6 +12,12 @@ const NEXT: &str = include_str!("../../examples/evolving/sensor_update.fx");
 
 fn versions() -> (Release, Change, Release) {
     let sources = faux::library::complete(vec![
+        // 迁移实验显式提供组件协议，编译器无需内嵌它。
+        SourceFile {
+            path: "std/game.fx".into(),
+            text: include_str!("../../std/game.fx").into(),
+            is_mod: false,
+        },
         SourceFile {
             path: "base.fx".into(),
             text: "module base : sim\nuse std.game.*\nfn ready()->bool { true }".into(),
@@ -121,6 +127,7 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         let alias = live.component_handle(first, marker, &rank).unwrap();
         let old_alias = reference.component_handle(first, marker, &rank).unwrap();
         let callback = live.component_handle(second, tag, &[]).unwrap();
+        let old_callback = reference.component_handle(second, tag, &[]).unwrap();
         assert!(
             matches!(live.prepare(next.clone(),Migration::default()),Err(Error::Blocked(paths)) if paths[0].contains("同名异源"))
         );
@@ -167,7 +174,12 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         assert_eq!(live.snapshot().entities, original);
         assert_eq!(live.resolve(&value), reference.resolve(&prior));
         assert_eq!(live.resolve(&alias).unwrap(), 3);
-        assert!(live.resolve(&callback).is_ok());
+        let retained = live.resolve(&callback).unwrap()["notify"]["$closure"]
+            .as_u64()
+            .unwrap();
+        let other = reference.resolve(&old_callback).unwrap()["notify"]["$closure"]
+            .as_u64()
+            .unwrap();
         let json_mapping = json!([
             {"convert":[reading,reading,"sensor::scale"]},{"relocate":[marker,label]},{"discard":tag}
         ]);
@@ -177,6 +189,15 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         let prepared = reference
             .prepare_change(&base, &change, &revision, valid)
             .unwrap();
+        // 丢弃组件不能回收已交给宿主的闭包。释放后可重试同一计划。
+        let pinned = |paths: &[String]| {
+            paths.iter().any(|p| p.contains("Closure") && p.contains(tag))
+        };
+        assert!(matches!(live.preview(&mut plan), Err(Error::Blocked(paths)) if pinned(&paths)));
+        assert!(matches!(reference.adopt(&prepared), Err(Error::Blocked(paths)) if pinned(&paths)));
+        assert_eq!(live.snapshot().entities, original);
+        live.closures().release(retained).unwrap();
+        reference.closures().release(other).unwrap();
         faux_vm::count::start();
         let preview = live.preview(&mut plan).unwrap();
         let stats = faux_vm::count::take();
@@ -195,6 +216,7 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         assert_eq!(live.resolve(&value), Err(Error::Stale));
         assert_eq!(reference.resolve(&prior), Err(Error::Stale));
         assert_eq!(live.resolve(&callback), Err(Error::Stale));
+        assert_eq!(reference.resolve(&old_callback), Err(Error::Stale));
         {
             let lease = live.borrow_handle(&alias, "stream").unwrap();
             let other = reference.borrow_handle(&old_alias, "stream").unwrap();
