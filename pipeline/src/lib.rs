@@ -384,8 +384,10 @@ impl Loaded {
 
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
     pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
-        // std.game 的阶段和系统已编入调度表，不属于应用的数据注册表。
-        self.tables.iter().filter(|(id, _)| self.linked.decls[*id].id.pkg != "std.game").map(|(id, rows)| {
+        self.tables.iter().filter(|(id, _)| {
+            let id = &self.linked.decls[*id].id;
+            !faux::library::scheduler_registry(&id.pkg, &id.name)
+        }).map(|(id, rows)| {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {
                 let value = lower::transform(

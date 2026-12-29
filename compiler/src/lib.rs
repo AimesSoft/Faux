@@ -50,7 +50,7 @@ pub struct Built {
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let (program, resolution, signatures, checked) = frontend(sources)?;
     let needs_instances = signatures.implementations.values().any(|item| {
-        resolution.symbols[item.iface.0].module != "std.game" && item.store.is_none()
+        framework::column_role(&resolution.symbols[item.iface.0]).is_none() && item.store.is_none()
     });
     if checked.state_args.is_empty() && (needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];

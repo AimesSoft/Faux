@@ -5,11 +5,11 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["count"]
+default = ["count", "faux/embedded-game"]
 count = ["faux-exec/count"]
 
 [dependencies]
-faux = { path = "../compiler" }
+faux = { path = "../compiler", default-features = false }
 faux-exec = { path = "../exec" }
 faux-mid = { path = "../mid" }
 serde = { version = "1", features = ["derive"] }
@@ -17,4 +17,4 @@ serde_json = "1"
 num-bigint = "0.4"
 
 [dev-dependencies]
-faux-native = { path = "../native" }
+faux-native = { path = "../native", default-features = false }

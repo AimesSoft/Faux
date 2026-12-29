@@ -282,7 +282,9 @@ impl<'a> Lower<'a> {
                 }
                 DeclKind::Registry { .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
-                    if symbol.module != "std.game" { self.out.registries.push((id, symbol.name.clone())); }
+                    if !crate::library::scheduler_registry(&symbol.module, &symbol.name) {
+                        self.out.registries.push((id, symbol.name.clone()));
+                    }
                 }
                 _ => {}
             }

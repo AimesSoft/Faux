@@ -141,6 +141,13 @@ impl Session {
         self.machine.state.frame
     }
 
+    /// 普通函数可以直接返回。只有注册的系统、待执行动作和任务需要调度。
+    pub fn has_scheduled_work(&self) -> bool {
+        !self.code().systems.is_empty()
+            || !self.machine.state.tasks.is_empty()
+            || !self.machine.state.timers.is_empty()
+    }
+
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
         self.save_dir = dir;
     }

@@ -10,6 +10,10 @@ path = "src/lib.rs"
 [workspace]
 members = ["web"]
 
+[features]
+default = ["embedded-game"]
+embedded-game = []
+
 [dependencies]
 num-bigint = "0.4.6"
 serde = { version = "1", features = ["derive", "rc"] }

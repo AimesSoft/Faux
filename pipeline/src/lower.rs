@@ -216,7 +216,9 @@ fn ensure_prim_layout(name: &str, layouts: &mut Names<Layout>) {
     if layouts.contains_key(name) {
         return;
     }
-    if let Some(num) = number(&c::Ty::Prim { name: name.into() }) {
+    if name == "entity" {
+        layouts.insert(name.into(), Layout::Entity);
+    } else if let Some(num) = number(&c::Ty::Prim { name: name.into() }) {
         layouts.insert(name.into(), Layout::Number(num));
     }
 }
@@ -273,7 +275,6 @@ pub fn config(
     let mut layouts = Names::from([
         ("i32".into(), Layout::I32),
         ("i64".into(), Layout::I64),
-        ("entity".into(), Layout::Entity),
         ("bool".into(), Layout::Bool),
         ("text".into(), Layout::Text),
         ("unit".into(), Layout::Record(Fields::new())),
@@ -371,7 +372,9 @@ pub fn config(
 }
 fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
     let id = layout(ty)?;
-    if matches!(ty, c::Ty::Fn(_)) {
+    if id == "entity" {
+        ensure_prim_layout(&id, layouts);
+    } else if matches!(ty, c::Ty::Fn(_)) {
         layouts.entry(id.clone()).or_insert_with(|| Layout::Sum(Names::new()));
     } else if registry_type(ty).is_some() {
         if !layouts.contains_key(&id) {
@@ -1804,6 +1807,7 @@ impl Builder<'_> {
                 Ok(dst)
             }
             C::Spawn => {
+                ensure_prim_layout("entity", &mut self.pool.layouts);
                 let dst = self.temp(Ty::Value("entity".into()));
                 self.emit(id, Op::Spawn(dst.clone()));
                 Ok(dst)
@@ -1835,6 +1839,7 @@ impl Builder<'_> {
                 Ok(dst)
             }
             C::Query { required } => {
+                ensure_prim_layout("entity", &mut self.pool.layouts);
                 let keys = required.iter().map(key).collect::<Vec<_>>();
                 let dst = self.temp(Ty::EntityCursor(keys.clone()));
                 self.emit(id, Op::OpenEntities(dst.clone(), keys));
@@ -1843,6 +1848,7 @@ impl Builder<'_> {
             C::OpenCursor {
                 source: c::CursorSource::Rows { terms, pairs },
             } => {
+                ensure_prim_layout("entity", &mut self.pool.layouts);
                 let terms = terms
                     .iter()
                     .map(|(component, access)| {

@@ -1,5 +1,26 @@
 //! 标准运行器对库声明的降级。这里识别的是注册表和接口的完整身份，不是声明关键字。
-use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Target}};
+use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Symbol, Target}};
+
+pub fn column_role(symbol: &Symbol) -> Option<Record> {
+    match (symbol.module.as_str(), symbol.name.as_str()) {
+        ("std.game", "Component") => Some(Record::Component),
+        ("std.game", "Event") => Some(Record::Event),
+        _ => None,
+    }
+}
+
+pub fn component_store(symbol: &Symbol) -> bool {
+    symbol.module == "std.game" && symbol.name == "components"
+}
+
+pub fn runner_primitive(symbol: &Symbol) -> bool {
+    match (symbol.module.as_str(), symbol.name.as_str()) {
+        ("std.game", "Entity" | "spawn" | "destroy" | "emit" | "events" | "inputs" | "pairs")
+        | ("std.shell", "snapshot") => true,
+        ("std.game", name) => query(name).is_some(),
+        _ => false,
+    }
+}
 
 pub fn query(name: &str) -> Option<usize> {
     name.strip_prefix("query")?.parse().ok()
@@ -27,15 +48,17 @@ pub fn arguments(call: &Expr) -> &[Arg] {
 pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
     if !files.iter().any(|(_, f)| f.module == ["std", "game"] ||
         f.uses.iter().any(|u| u.path.starts_with(&["std".into(), "game".into()]))) { return Ok(()); }
-    for (module, text) in [("std.core", crate::library::source("core")), ("std.game", crate::library::source("game"))] {
+    for name in ["core", "game"] {
+        let module = format!("std.{name}");
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }
+        let text = crate::library::source(name).ok_or_else(|| vec![format!("请显式提供模块 {module}")])?;
         let tokens = lexer::lex(text).map_err(|e| vec![format!("{module}: {}", e.message)])?;
         let mut file = parser::parse(tokens).map_err(|e| vec![format!("{module}:{}: {}", e.pos.line, e.message)])?;
         file.implicit = true;
         if module == "std.core" {
             file.decls.retain(|d| matches!(d.kind, DeclKind::Interface { .. }));
         }
-        files.push((module.into(), file));
+        files.push((module, file));
     }
     Ok(())
 }
@@ -109,12 +132,7 @@ pub fn columns(program: &mut Program, res: &Resolution) -> Result<(), Vec<String
     for (&id, (iface, _)) in &res.impls {
         let symbol = &res.symbols[id.0];
         let interface = &res.symbols[iface.0];
-        if interface.module != "std.game" { continue; }
-        let role = match interface.name.as_str() {
-            "Component" => Record::Component,
-            "Event" => Record::Event,
-            _ => continue,
-        };
+        let Some(role) = column_role(interface) else { continue };
         let (path, file) = &program.files[symbol.file];
         let decl = &file.decls[symbol.decl];
         let bad = || vec![format!("{path}:{}:{}: 运行器需要普通记录实现 {}", decl.pos.line, decl.pos.col, interface.name)];

@@ -6,13 +6,14 @@ publish = false
 default-run = "program"
 
 [features]
+default = ["faux/embedded-game", "faux-pipeline/count"]
 profile-stack = []
 
 [dependencies]
-faux = { path = "../compiler" }
+faux = { path = "../compiler", default-features = false }
 faux-exec = { path = "../exec" }
 faux-mid = { path = "../mid" }
-faux-pipeline = { path = "../pipeline" }
+faux-pipeline = { path = "../pipeline", default-features = false }
 faux-runtime = { path = "../runtime" }
 faux-vm = { path = "../vm" }
 serde = { version = "1", features = ["derive"] }

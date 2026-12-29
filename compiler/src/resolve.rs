@@ -444,7 +444,7 @@ impl<'a> Resolver<'a> {
     /// 由运行器直接执行的库声明，只在引入后可见。
     fn runner(&self, sym: &Symbol) -> bool {
         self.program.files[sym.file].1.decls[sym.decl].external
-            && (sym.module == "std.game" || sym.module == "std.shell" && sym.name == "snapshot")
+            && crate::framework::runner_primitive(sym)
     }
 
     /// 名字链 `a.b.c`：先解析开头，再逐段取成员。开头是一个可见的名字，

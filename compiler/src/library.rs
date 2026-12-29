@@ -4,13 +4,15 @@ use crate::SourceFile;
 use std::collections::BTreeSet;
 
 macro_rules! modules {
-    ($($name:literal)*) => {
+    ($($(#[$attr:meta])* $name:literal)*) => {
         /// 标准库的全部模块：模块名和源码。
-        pub const MODULES: &[(&str, &str)] = &[$(($name, include_str!(concat!("../../std/", $name, ".fx")))),*];
+        pub const MODULES: &[(&str, &str)] = &[$($(#[$attr])* ($name, include_str!(concat!("../../std/", $name, ".fx")))),*];
     };
 }
 modules! {
-    "core" "program" "game" "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
+    "core" "program"
+    #[cfg(feature = "embedded-game")] "game"
+    "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
     "voxel" "worldgen" "names" "motion" "color" "canvas" "rig" "cloth" "machine" "toys" "assets" "channel" "shell" "tide"
 }
 
@@ -23,7 +25,7 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
     queue.push("core");
     while let Some(name) = queue.pop() {
         if !given.contains(name) && wanted.insert(name) {
-            queue.extend(used(source(name)));
+            queue.extend(used(source(name).expect("队列只含内嵌模块")));
         }
     }
     let mut complete = MODULES.iter().filter(|(name, _)| wanted.contains(name)).map(|(name, text)| SourceFile {
@@ -36,8 +38,13 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
     complete
 }
 
-pub(crate) fn source(name: &str) -> &'static str {
-    MODULES.iter().find(|(module, _)| *module == name).unwrap().1
+pub(crate) fn source(name: &str) -> Option<&'static str> {
+    MODULES.iter().find(|(module, _)| *module == name).map(|(_, source)| *source)
+}
+
+/// 标准调度器把这两个注册表编入调度表，其他注册表仍是普通程序数据。
+pub fn scheduler_registry(module: &str, name: &str) -> bool {
+    module == "std.game" && matches!(name, "Phases" | "Systems")
 }
 
 /// 这个文件自己是哪个标准库模块。

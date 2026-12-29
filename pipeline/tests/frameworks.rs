@@ -51,6 +51,7 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
     assert_eq!(loaded.program.config.fuel, limits.fuel);
     assert!(loaded.systems().is_empty() && loaded.views().is_empty());
     assert!(loaded.program.config.components.is_empty());
+    assert!(!loaded.program.config.layouts.contains_key("entity"));
 
     let mut instance = published.instantiate().unwrap();
     let changed = published
