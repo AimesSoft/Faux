@@ -541,11 +541,13 @@ impl<'p> Instance<'p> {
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        let publication = self.activity.publication()?;
         self.session
             .publish_migrated_with_events(plan.next.loaded.clone(), world, events)
             .map_err(Error::Failed)?;
         self.revision = plan.next.clone();
         self.generation = next_generation;
+        drop(publication);
         self.mail.reset_observation();
         self.bind_host();
         self.pins.retain(|item| item.strong_count() != 0);

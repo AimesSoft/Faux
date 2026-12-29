@@ -128,3 +128,22 @@ fn timeout_reopens_admission_and_external_completion_competes_with_cancellation_
     i.adopt(&plan).unwrap();
     assert!(op.complete(op.id()).is_none());
 }
+
+#[test]
+fn a_thread_registration_after_preview_is_rechecked_before_publication() {
+    let (base, next) = versions();
+    let mut instance = Instance::new(&base).unwrap();
+    let mut plan = instance.prepare(&next).unwrap();
+    instance.preview(&mut plan).unwrap();
+    let acquire = instance.resource_holder();
+    let lease = std::thread::spawn(move || acquire("stream callback".into()))
+        .join()
+        .unwrap();
+    assert!(matches!(instance.adopt(&plan), Err(Error::Blocked(paths))
+        if paths == ["Resource → stream callback"]));
+    assert_eq!(instance.generation(), 0);
+    drop(lease);
+    instance.adopt(&plan).unwrap();
+    assert_eq!(instance.generation(), 1);
+    assert_eq!(instance.invoke("service::commit", &[json!(2)]).unwrap(), 4);
+}

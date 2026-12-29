@@ -356,6 +356,7 @@ impl Instance {
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        let publication = self.activity.publication()?;
         self.handles
             .rebind(&self.bound, &candidate, &plan.migration);
         // 已提交的外部输出归原工作，换版不会重发或清除。
@@ -369,6 +370,7 @@ impl Instance {
         candidate.session.host_requests = requests;
         self.bound = candidate;
         self.generation = generation;
+        drop(publication);
         self.mail.reset_observation();
         Ok(())
     }

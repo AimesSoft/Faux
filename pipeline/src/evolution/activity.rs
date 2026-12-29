@@ -45,7 +45,22 @@ impl Activity {
     }
 
     pub fn blockers(&self) -> Vec<String> {
+        Self::collect(&mut self.0.lock().unwrap())
+    }
+
+    /// 隔离迁移期间其他线程仍可能登记资源。发布前在同一把锁下复核引用，
+    /// 持有到状态和代次都已切换，避免在最后一次检查与发布之间取得旧布局借用。
+    pub fn publication(&self) -> Result<impl Drop + '_, super::Error> {
         let mut active = self.0.lock().unwrap();
+        let blockers = Self::collect(&mut active);
+        if blockers.is_empty() {
+            Ok(active)
+        } else {
+            Err(super::Error::Blocked(blockers))
+        }
+    }
+
+    fn collect(active: &mut Vec<Weak<Reference>>) -> Vec<String> {
         let mut paths = Vec::new();
         active.retain(|item| {
             if let Some(item) = item.upgrade() {
@@ -85,5 +100,33 @@ impl Activity {
             .unwrap();
         }
         self.hold(Hold::Borrow, label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_registration_and_publication_share_one_critical_section() {
+        let activity = Arc::new(Activity::default());
+        assert!(activity.blockers().is_empty());
+        let publisher = activity.publication().unwrap();
+        let other = activity.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        let registering = std::thread::spawn(move || {
+            assert!(other.0.try_lock().is_err());
+            send.send(()).unwrap();
+            other.hold(Hold::Resource, "reader")
+        });
+        recv.recv().unwrap();
+        drop(publisher);
+        let reader = registering.join().unwrap();
+        assert!(
+            matches!(activity.publication(), Err(crate::evolution::Error::Blocked(paths))
+            if paths == ["Resource → reader"])
+        );
+        drop(reader);
+        drop(activity.publication().unwrap());
     }
 }
