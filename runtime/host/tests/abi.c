@@ -1,4 +1,5 @@
 #include "client.h"
+#include <pthread.h>
 
 static uint32_t bonus(void *context, FauxSpan json, FauxWrite write, void *dest) {
     assert(context == host && json.len != 0);
@@ -168,6 +169,41 @@ static void exercise(void) {
     expect(query, FAUX_STALE, NULL, NULL);
 }
 
+static void *finish_on_another_thread(void *context) {
+    uint64_t operation = *(uint64_t *)context;
+    char query[128];
+    snprintf(query, sizeof(query), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[2]}}", operation);
+    expect(query, FAUX_OK, "5", NULL);
+    return NULL;
+}
+
+/* Each poll returns to the caller so the old continuation can still enter. */
+static void drain_plan(FauxBuffer prepare) {
+    const char *step = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[3]}}";
+    uint64_t preview = request_bytes(view(prepare));
+    uint64_t chosen = request_bytes(view(prepare));
+    position("plan", chosen, FAUX_OK, NULL);
+    position("preview", preview, FAUX_OK, NULL);
+    expect(step, FAUX_OK, "3", NULL);
+    position("adopt_plan", preview, FAUX_STALE, NULL);
+    uint64_t operation = begin();
+    position("adopt_plan", chosen, FAUX_BLOCKED, NULL);
+    char command[128];
+    snprintf(command, sizeof(command), "{\"drain_plan\":{\"id\":%" PRIu64 ",\"timeout_ms\":30000}}", chosen);
+    expect(command, FAUX_OK, NULL, NULL);
+    expect(step, FAUX_BLOCKED, NULL, NULL);
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, finish_on_another_thread, &operation) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    contains("\"status\"", "\"generation\":0", 1);
+    position("drain_plan", chosen, FAUX_OK, NULL);
+    contains("\"status\"", "\"generation\":1", 1);
+    contains("\"status\"", "\"plans\":[]", 1);
+    expect(step, FAUX_OK, "18", NULL);
+    position("adopt_plan", chosen, FAUX_STALE, NULL);
+    api->close(host);
+}
+
 static uint64_t branch(FauxBuffer request) {
     uint64_t id = request_bytes(view(request));
     char query[160];
@@ -334,13 +370,17 @@ static void update(FauxBuffer change, FauxBuffer request, FauxBuffer rollback, c
 #endif
 
 int main(int argc, char **argv) {
-    assert(argc >= 2 && faux_host_api(2) == NULL);
+    assert(argc >= 3 && faux_host_api(2) == NULL);
     api = faux_host_api(1);
     assert(api && api->version == 1 && api->size >= sizeof(*api));
     FauxBuffer program = read_file(argv[1]);
+    FauxBuffer prepare = read_file(argv[argc - 2]);
     FauxBuffer request = read_file(argv[argc - 1]);
     FauxBuffer result;
-    assert(api->open((FauxSpan){program.data, program.len}, &host, &result) == 0);
+    assert(api->open(view(program), &host, &result) == FAUX_OK);
+    api->release(result);
+    drain_plan(prepare);
+    assert(api->open(view(program), &host, &result) == FAUX_OK);
     api->release(result);
     exercise();
     uint64_t trial = branch(request);
@@ -354,7 +394,7 @@ int main(int argc, char **argv) {
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 10 && api->open_linked);
+    assert(argc == 11 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
     assert(!api->open_package);
 #else
@@ -371,6 +411,9 @@ int main(int argc, char **argv) {
     migrate(fail, scale);
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
+    drain_plan(prepare);
+    assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
+    api->release(result);
     initial_report();
     exercise();
     update(change,request,rollback,"Interpreter");
@@ -380,6 +423,9 @@ int main(int argc, char **argv) {
     free(catalog.data);
 #ifndef FAUX_LINKED_ONLY
     for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
+        assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
+        api->release(result);
+        drain_plan(prepare);
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         initial_report();
@@ -395,7 +441,7 @@ int main(int argc, char **argv) {
     free(fail.data);
     free(scale.data);
 #else
-    assert(argc == 5);
+    assert(argc == 6);
     FauxBuffer notebook = read_file(argv[2]);
     assert(api->open((FauxSpan){notebook.data, notebook.len}, &host, &result) == FAUX_OK);
     free(notebook.data);
@@ -434,6 +480,7 @@ int main(int argc, char **argv) {
     position("release", entry, FAUX_OK, "null");
     api->close(host);
 #endif
+    free(prepare.data);
     free(request.data);
     free(program.data);
     puts("faux_host_api v1 passed");

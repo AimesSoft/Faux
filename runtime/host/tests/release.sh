@@ -2,3 +2,9 @@
 faux_release() {
     cargo run --locked --offline --no-default-features --manifest-path pipeline/Cargo.toml -- release "$@"
 }
+
+faux_prepare() {
+    printf '{"prepare":{"generation":0,"change":'
+    cat "$1"
+    printf '}}'
+}

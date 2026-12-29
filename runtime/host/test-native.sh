@@ -92,8 +92,9 @@ fi
 "${CC:-clang}" -std=c11 -Wall -Wextra -Werror -DFAUX_NATIVE $linked_only -I runtime/include \
     runtime/host/tests/abi.c "$tmp/symbols.c" "$tmp/program.o" "$tmp/hosted.o" \
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
+faux_prepare "$tmp/change.json" > "$tmp/prepare"
 sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
-"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" "$tmp/trial"
+"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" "$tmp/prepare" "$tmp/trial"
 if [ "${1:-}" = static ]; then
     sh runtime/host/tests/self_reopen.sh "$tmp/notebook" "$target"
 fi

@@ -955,3 +955,157 @@ extend Balance { past:Entry=Entry{n:7} }
         }
     });
 }
+
+#[test]
+fn prepared_changes_follow_live_progress_and_drain_in_separate_host_calls() {
+    let base = Release::compile(&[SourceFile {
+        path: "ledger.fx".into(),
+        text: "module ledger : sim
+var total:i32=1
+fn add(n:i32)->i32 { total+=n; total }
+task late(n:i32) { total+=n; yield; total+=n }
+"
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let (change, next) = base.preview(&json!([
+        {"revise":"ledger::add","body":"{ total+=n*2; total }"},
+        {"add":"module next : sim\nfn scale(n:i32)->i32 { n*10 }\nfn fail(n:i32)->i32 { 1/(n-n) }"}
+    ])).unwrap();
+    let prepare = |name: &str| {
+        json!({"prepare":{"generation":0,"change":change,
+        "migration":[{"convert":["ledger::total","ledger::total",format!("next::{name}")]}]}})
+    };
+    let add = json!({"invoke":{"entry":"ledger::add","args":[1]}});
+    let begin = json!({"begin":{"entry":"ledger::add"}});
+    let mut other = Host::open(base.clone()).unwrap();
+    profiles(&base, |host| {
+        let first = call(host, prepare("scale")).unwrap();
+        let current = call(host, prepare("scale")).unwrap();
+        assert_eq!(
+            call(&mut other, json!({"adopt_plan":{"id":current}})),
+            Err(Error::Invalid)
+        );
+        assert_eq!(call(&mut other, json!("status")).unwrap()["generation"],0);
+        let info = call(host, json!({"plan":{"id":first}})).unwrap();
+        assert_eq!(info["report"]["version"], next.version());
+        assert_eq!(info["blockers"], json!([]));
+        assert_eq!(
+            call(host, json!({"preview":{"id":first}})).unwrap()["resources"]["ledger::total"],
+            10
+        );
+        assert_eq!(call(host, add.clone()).unwrap(), 2);
+        assert_eq!(
+            call(host, json!({"adopt_plan":{"id":first}})),
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            call(host, json!("status")).unwrap()["plans"],
+            json!([current])
+        );
+        let bad = call(host, prepare("fail")).unwrap();
+        assert!(matches!(
+            call(host, json!({"drain_plan":{"id":bad,"timeout_ms":30000}})),
+            Err(Error::Failed(_))
+        ));
+        assert_eq!(call(host, add.clone()).unwrap(), 3);
+        let id = call(host, begin.clone()).unwrap();
+        let cancel = call(host, begin.clone()).unwrap();
+        let registration = call(
+            host,
+            json!({"register":{"entry":"ledger::add","params":["i32"],"result":"i32"}}),
+        )
+        .unwrap();
+        let message = json!({"deliver":{"id":registration,"args":[2]}});
+        let work = json!({"work":{"entry":"ledger::late","args":[3]}});
+        assert_eq!(call(host, work.clone()).unwrap()["status"], "Suspended");
+        let second = call(host, prepare("scale")).unwrap();
+        let info = call(host, json!({"plan":{"id":second}})).unwrap();
+        assert!(info["blockers"].as_array().unwrap().len() >= 3);
+        assert!(matches!(
+            call(host, json!({"adopt_plan":{"id":current}})),
+            Err(Error::Blocked(_))
+        ));
+        let poll = json!({"drain_plan":{"id":current}});
+        assert_eq!(call(host, poll.clone()), Err(Error::Stale));
+        let step = json!({"drain_plan":{"id":current,"timeout_ms":30000}});
+        let waiting = call(host, step.clone()).unwrap();
+        assert_eq!(waiting["draining"], current);
+        assert_eq!(waiting["generation"], 0);
+        assert!(matches!(call(host, step), Err(Error::Failed(_))));
+        for rejected in [
+            begin.clone(),
+            add.clone(),
+            message.clone(),
+            work,
+            json!({"drain_plan":{"id":second,"timeout_ms":10}}),
+            json!({"adopt_plan":{"id":second}}),
+            json!({"adopt":change}),
+        ] {
+            assert!(matches!(call(host, rejected), Err(Error::Blocked(_))));
+        }
+        call(host, json!({"cancel":{"id":cancel}})).unwrap();
+        assert_eq!(call(host, poll.clone()).unwrap()["draining"], current);
+        assert_eq!(
+            call(host, json!({"complete":{"id":id,"args":[4]}})).unwrap(),
+            13
+        );
+        let adopted = call(host, poll.clone()).unwrap();
+        assert!(adopted["draining"].is_null());
+        assert_eq!(adopted["plans"], json!([]));
+        assert_eq!(adopted["generation"], 1);
+        assert_eq!(adopted["version"], next.version());
+        assert_eq!(call(host, message).unwrap(), 134);
+        assert_eq!(call(&mut other, json!({"adopt_plan":{"id":current}})),Err(Error::Stale));
+        assert_eq!(call(host, poll), Err(Error::Stale));
+        assert_eq!(
+            call(host, json!({"adopt_plan":{"id":second}})),
+            Err(Error::Stale)
+        );
+        assert_eq!(call(host, prepare("scale")), Err(Error::Stale));
+    });
+}
+
+#[test]
+fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbacks() {
+    use std::time::Duration;
+    let base = Release::compile(&[SourceFile {
+        path: "calc.fx".into(),
+        text: "module calc : sim\nfn step(n:i32)->i32 { n+1 }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"calc::step","body":"{ n+4 }"}]))
+        .unwrap();
+    let prepare = json!({"prepare":{"generation":0,"change":change}});
+    let step = json!({"invoke":{"entry":"calc::step","args":[1]}});
+    profiles(&base, |host| {
+        let callback = call(host, json!({"begin":{"entry":"calc::step"}})).unwrap();
+        let id = call(host, prepare.clone()).unwrap();
+        let start = |id: &Value, ms: u64| json!({"drain_plan":{"id":id,"timeout_ms":ms}});
+        assert!(
+            matches!(call(host,start(&id,0)),Err(Error::Blocked(reasons)) if reasons[0].contains("超时"))
+        );
+        assert_eq!(call(host, step.clone()).unwrap(), 2);
+        assert_eq!(call(host, start(&id, 30000)).unwrap()["draining"], id);
+        call(host, json!({"release":{"id":id}})).unwrap();
+        assert_eq!(call(host, step.clone()).unwrap(), 2);
+        let id = call(host, prepare.clone()).unwrap();
+        assert_eq!(call(host, start(&id, 100)).unwrap()["draining"], id);
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(call(host, step.clone()).unwrap(), 2);
+        assert_eq!(
+            call(host, json!({"drain_plan":{"id":id}})),
+            Err(Error::Stale)
+        );
+        assert_eq!(
+            call(host, json!({"complete":{"id":callback,"args":[3]}})).unwrap(),
+            4
+        );
+        let status = call(host, json!({"adopt_plan":{"id":id}})).unwrap();
+        assert_eq!(status["generation"], 1);
+        assert_eq!(call(host, step.clone()).unwrap(), 5);
+    })
+}

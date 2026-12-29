@@ -20,6 +20,7 @@ use std::{
 mod backend;
 use backend::{Backend, Callback, Entry, Handle};
 mod ffi;
+mod plans;
 mod trial;
 use trial::Branch;
 mod worker;
@@ -140,6 +141,25 @@ pub enum Command {
     Promote {
         id: u64,
     },
+    Prepare {
+        generation: u64,
+        change: Change,
+        #[serde(default)]
+        migration: Migration,
+    },
+    Plan {
+        id: u64,
+    },
+    Preview {
+        id: u64,
+    },
+    AdoptPlan {
+        id: u64,
+    },
+    DrainPlan {
+        id: u64,
+        timeout_ms: Option<u64>,
+    },
     Adopt(Change),
     Migrate {
         generation: u64,
@@ -180,6 +200,7 @@ pub struct Host {
     handles: BTreeMap<u64, Handle>,
     borrows: BTreeMap<u64, Borrow>,
     trials: BTreeMap<u64, Branch>,
+    plans: plans::Plans,
 }
 
 impl Drop for Host {
@@ -210,6 +231,7 @@ impl Host {
             handles: BTreeMap::new(),
             borrows: BTreeMap::new(),
             trials: BTreeMap::new(),
+            plans: Default::default(),
         }
     }
 
@@ -290,6 +312,7 @@ impl Host {
                "operation_details":operations, "borrow_details":borrows,
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "closures":self.instance.closures().ids(),
+               "plans":self.plans.ids(), "draining":self.plans.draining(),
                "trials":self.trials.keys().collect::<Vec<_>>(),
                "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
     }
@@ -299,6 +322,7 @@ impl Host {
         command: Command,
         callback: Option<ExternHandler>,
     ) -> Result<Value, Error> {
+        self.plans.admit(&command)?;
         let generation = self.instance.generation();
         let installed = callback.is_some();
         if installed {
@@ -307,6 +331,7 @@ impl Host {
         let returns_status = matches!(
             command,
             Command::Drain | Command::Adopt(_) | Command::Migrate { .. } | Command::Promote { .. }
+                | Command::AdoptPlan { .. } | Command::DrainPlan { .. }
         );
         let result = self.execute(command);
         if installed {
@@ -318,6 +343,7 @@ impl Host {
             self.instance.synchronize(&mut self.release);
             self.entries = self.instance.entries(&self.release);
         }
+        self.plans.refresh(&self.instance);
         self.requests.extend(requests?);
         if returns_status {
             result.map(|_| self.status())
@@ -372,6 +398,7 @@ impl Host {
                     && self.borrows.remove(&id).is_none()
                     && self.registrations.remove(&id).is_none()
                     && self.trials.remove(&id).is_none()
+                    && !self.plans.release(id)
                 {
                     self.instance.closures().release(id)?;
                 }
@@ -496,6 +523,18 @@ impl Host {
                 .get(&id)
                 .ok_or(Error::Stale)?
                 .promote(&mut self.instance),
+            Command::Prepare { generation, change, migration } => {
+                if generation != self.instance.generation() || change.base() != self.release.version() {
+                    return Err(Error::Stale);
+                }
+                self.plans.prepare(&self.instance, &self.release, &change, migration)
+            }
+            Command::Plan { id } => self.plans.report(id),
+            Command::Preview { id } => self.plans.preview(&self.instance, id),
+            Command::AdoptPlan { id } => self.plans.adopt(&mut self.instance, id),
+            Command::DrainPlan { id, timeout_ms } => {
+                self.plans.drain(&mut self.instance, id, timeout_ms)
+            }
             Command::Adopt(change) => self.adopt(change, Migration::default()),
             Command::Migrate {
                 generation,
