@@ -122,6 +122,12 @@ JSON
 
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
 
+## 修订形参默认值
+
+`inspect` 的 `defaultArguments` 按形参名列出表达式的类型图根、`editableBody`、`introducedBody` 和省略该实参的直接调用 `uses`。在定义的 `sites` 中，`defaultParameter` 标明表达式属于哪个默认值。默认值里的调用可以按标签、节点键或 `at call` 选择。被省略的实参按声明顺序求值，能读取已绑定的前序参数。
+
+`{"revise":"price::bill","parameter":"c","body":"{ b*2 }"}` 只修改已有默认值。它可以和其他形参、函数体修订一起提交。改动不会把必填参数变成可选参数。若同一调用标签移到另一形参的默认值里，原有子句需要通过 `targets` 指明对应。见[默认参数和闭包](tests/default_arguments.rs)和[程序内修订与全量原生差分](../native/tests/default_arguments.rs)。
+
 ## 检查候选对应
 
 `release preview 版本 编辑文件` 只读。成功时输出 `version`、`change` 和 `impact`。派生失败时输出 `version`、`error` 和 `selectors`。同一个失败报告可从 LSP 的 `faux.preview` 响应 `error.data`、程序内的 `build_change` 或 `revise_definition` 取得。
