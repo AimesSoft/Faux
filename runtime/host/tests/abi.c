@@ -148,6 +148,24 @@ static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, vo
     return write(dest, span("{\"$tag\":2}"));
 }
 
+/* Check the reported enum schema against the very definition the host inspected. */
+static uint32_t typed_rating(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    char text[512] = {0};
+    assert(json.len < sizeof(text));
+    memcpy(text, json.data, json.len);
+    assert(strstr(text, "\"entry\":\"service::rating\"") && strstr(text, "\"params\":[]"));
+    assert(strstr(text, "\"result\":\"service::Grade\""));
+    const char prefix[] = "\"schema\":\"";
+    char *schema = strstr(text, prefix);
+    assert(schema);
+    char *value = schema + strlen(prefix);
+    char *end = strchr(value, '"');
+    assert(end && end > value);
+    end[1] = 0;
+    assert(strstr((const char *)context, schema));
+    return write(dest, span("{\"$tag\":1}"));
+}
+
 static void exercise(int native) {
     expect("{\"invoke\":{\"entry\":\"std.shell::archive\",\"args\":[\"daily\",1]}}", FAUX_OK, "11", NULL);
     expect("{\"invoke\":{\"entry\":\"std.shell::archive\",\"args\":[\"daily\",0]}}", FAUX_FAULT, NULL, NULL);
@@ -182,7 +200,14 @@ static void exercise(int native) {
     free(invalid);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":1}]}}", FAUX_OK, "20", NULL);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":-1}]}}", FAUX_FAILED, NULL, NULL);
-    expect("{\"invoke\":{\"entry\":\"service::read_rating\",\"args\":[]}}", FAUX_FAULT, NULL, invalid_rating);
+    const char *rating = "{\"invoke\":{\"entry\":\"service::read_rating\",\"args\":[]}}";
+    expect(rating, FAUX_FAULT, NULL, invalid_rating);
+    char *definition = response("{\"inspect\":{\"name\":\"service::rating\"}}", FAUX_OK);
+    FauxBuffer result;
+    assert(api->call_typed(host, span(rating), typed_rating, definition, &result) == FAUX_OK);
+    assert(equal(result, "20"));
+    api->release(result);
+    free(definition);
     const char *current = "{\"work\":{\"entry\":\"service::current\",\"args\":[]}}";
     expect("{\"invoke\":{\"entry\":\"service::delayed\",\"args\":[3]}}", FAUX_FAILED, NULL, NULL);
     expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":0}", NULL);

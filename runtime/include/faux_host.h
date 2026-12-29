@@ -56,8 +56,9 @@ typedef struct {
        open. Its function addresses must remain valid for the process. */
     uint32_t (*open_linked)(FauxSpan release, FauxSpan catalog, FauxResolve resolver,
                             FauxHost **instance, FauxBuffer *out);
-    /* Same contract as call. The callback request also includes the concrete
-       layout {params: [...], result: ...}. Check size before using this field. */
+    /* Same contract as call. The callback request includes a concrete layout
+       with params, result, and for nominal values a schema string. Preserve the
+       entire layout for replay. Check size before using this field. */
     uint32_t (*call_typed)(const FauxHost *instance, FauxSpan command, FauxCallback callback,
                            void *context, FauxBuffer *out);
     /* Optional, like open_package. Check size and pointer. The checkpoint is
