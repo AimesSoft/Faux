@@ -577,7 +577,7 @@ impl<'src> Analysis<'src> {
                             part.edges.push(Edge { key: Key::Decl(binding.target), args: Some(positions) });
                         }
                     }
-                } else if let ExprKind::Name(name) = &callee.kind && self.res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic) {
+                } else if let Some(name) = self.res.intrinsic_name(file, callee) {
                     part.direct.world.reads_world |= crate::framework::query(name).is_some() || matches!(name.as_str(), "pairs" | "inputs" | "events" | "snapshot");
                     part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule" | "emit");
                 } else if let ExprKind::Field { base, name } = &callee.kind {

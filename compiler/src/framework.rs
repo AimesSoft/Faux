@@ -11,12 +11,13 @@ pub fn query(name: &str) -> Option<usize> {
 }
 
 // 外部游标及列操作以类型为参数，执行形用一组带读写方式的列描述。
+pub fn column_method(callee: &Expr) -> bool {
+    matches!(&callee.kind, ExprKind::Field { name, .. } if matches!(name.as_str(), "remove" | "has"))
+}
+
 pub fn column_args(callee: &Expr) -> bool {
-    match &callee.kind {
-        ExprKind::Name(name) => query(name).is_some() || matches!(name.as_str(), "events" | "inputs"),
-        ExprKind::Field { name, .. } => matches!(name.as_str(), "remove" | "has"),
-        _ => false,
-    }
+    column_method(callee) || matches!(&callee.kind, ExprKind::Name(name) | ExprKind::Field { name, .. }
+        if query(name).is_some() || matches!(name.as_str(), "events" | "inputs"))
 }
 
 pub fn arguments(call: &Expr) -> &[Arg] {

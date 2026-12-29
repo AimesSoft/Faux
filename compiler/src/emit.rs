@@ -651,11 +651,7 @@ impl Tree<'_> {
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
         // 其余的调用得到一个数组，照样逐项走。
-        let cursor = match &callee.kind {
-            ExprKind::Name(name) if self.ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => Some(name),
-            _ => None,
-        };
-        let Some(name) = cursor else {
+        let Some(name) = self.ctx.res.intrinsic_name(self.file, callee) else {
             let sequence = self.expr(iter, true)?;
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
@@ -1298,8 +1294,7 @@ impl Tree<'_> {
                 }
                 next
             }
-            Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
-                let Name(name) = &callee.kind else { unreachable!() };
+            Call { callee, args, .. } if let Some(name) = ctx.res.intrinsic_name(self.file, callee) => {
                 match (name.as_str(), args.as_slice()) {
                     ("Map" | "OrderedMap" | "Set" | "Array", []) => self.val(Op::Construct { form: name.to_ascii_lowercase(), names: vec![] }, ty.unwrap(), pos, &[]),
                     ("snapshot", []) => self.val(Op::Snapshot, ty.unwrap(), pos, &[]),

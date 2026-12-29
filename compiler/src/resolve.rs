@@ -120,6 +120,17 @@ pub struct Resolution {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+impl Resolution {
+    /// 短名、模块名和完整路径都先绑定到声明，再取得原语的末段名字。
+    pub(crate) fn intrinsic_name<'a>(&self, file: usize, expr: &'a Expr) -> Option<&'a Name> {
+        if self.refs.get(&(file, expr.id)) != Some(&Target::Intrinsic) { return None; }
+        match &expr.kind {
+            ExprKind::Name(name) | ExprKind::Field { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+}
+
 pub const INTRINSIC_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
     "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
@@ -330,8 +341,8 @@ impl<'a> Resolver<'a> {
                             Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
                                 Owner::Sym(id)
                             }
-                            Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&owner_path[0].as_str()) => {
-                                Owner::Intrinsic(owner_path[0].clone())
+                            Some(Target::Intrinsic) if owner_path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())) => {
+                                Owner::Intrinsic(owner_path.last().unwrap().clone())
                             }
                             _ => {
                                 self.error(file, decl.pos, format!("找不到类型 `{}`", owner_path.join(".")));
@@ -502,6 +513,7 @@ impl<'a> Resolver<'a> {
                 _ => Ok(None),
             },
             Target::Module(module) => match self.modules[module].get(member) {
+                Some(id) if self.out.runner.primitives.contains(id) => Ok(Some(Target::Intrinsic)),
                 Some(id) => Ok(Some(Target::Sym(*id))),
                 None => Err(format!("模块 `{module}` 里没有 `{member}`")),
             },
@@ -816,7 +828,7 @@ impl<'a> Resolver<'a> {
                         self.error(ctx.file, *pos, format!("类型参数 `{name}` 不能再带类型参数"))
                     }
                     Some(Target::Generic) => {}
-                    Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&name.as_str()) => {}
+                    Some(Target::Intrinsic) if path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())) => {}
                     Some(Target::Sym(sym)) if matches!(self.kind(*sym), SymKind::Record | SymKind::Enum) => {}
                     Some(_) => return self.error(ctx.file, *pos, format!("`{name}` 不是类型")),
                     None => return self.error(ctx.file, *pos, format!("找不到类型 `{name}`")),
@@ -1030,9 +1042,13 @@ impl<'a> Resolver<'a> {
             ExprKind::Call { callee, const_args, args } => {
                 self.out.visible.insert(key, ctx.visible());
                 self.expr(ctx, callee);
-                let external = matches!(self.out.refs.get(&(ctx.file, callee.id)), Some(Target::Intrinsic) | None);
+                let columns = match self.out.refs.get(&(ctx.file, callee.id)) {
+                    Some(Target::Intrinsic) => crate::framework::column_args(callee),
+                    None => crate::framework::column_method(callee),
+                    _ => false,
+                };
                 for Arg { value: arg, .. } in const_args.iter().flatten() {
-                    if external && crate::framework::column_args(callee) {
+                    if columns {
                         self.expr(ctx, arg);
                         continue;
                     }
@@ -1201,7 +1217,6 @@ impl<'a> Resolver<'a> {
         };
         match target {
             Some(Target::Intrinsic) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
-            Some(Target::Sym(id)) if self.out.runner.primitives.contains(&id) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
             Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);

@@ -1318,8 +1318,7 @@ impl<'a> Lower<'a> {
     fn source(&mut self, iter: &'a Expr) -> (Source, Shape) {
         let row = |count: usize| Shape::Row((0..count).map(|_| Shape::Leaf).collect());
         if let ExprKind::Call { callee, .. } = &iter.kind
-            && let ExprKind::Name(name) = &callee.kind
-            && self.target(callee) == Some(&Target::Intrinsic)
+            && let Some(name) = self.res.intrinsic_name(self.file, callee)
         {
             match (name.as_str(), crate::framework::arguments(iter)) {
                 (name, terms) if crate::framework::query(name).is_some() => {
@@ -1329,7 +1328,7 @@ impl<'a> Lower<'a> {
                 }
                 ("pairs", [Arg { value, .. }]) => {
                     if let ExprKind::Call { callee, .. } = &value.kind
-                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some())
+                        && self.res.intrinsic_name(self.file, callee).is_some_and(|name| crate::framework::query(name).is_some())
                     {
                         let terms = self.terms(crate::framework::arguments(value));
                         let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
@@ -2010,7 +2009,7 @@ impl<'a> Lower<'a> {
                 dst
             }
             Some(Target::Intrinsic) => {
-                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(call, name, args)
             }
             Some(Target::Next) => self.next(args),

@@ -935,8 +935,8 @@ impl<'a> Checker<'a> {
                 let item = self.iterate(iter);
                 self.pattern(pattern, &item, pos);
                 let origin = match &iter.kind {
-                    ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Intrinsic)
-                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
+                    ExprKind::Call { callee, .. } if self.res.intrinsic_name(self.file, callee)
+                        .is_some_and(|name| crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
                     _ => Alias::Place(self.file, iter.id),
                 };
                 self.iter_aliases(pattern, &item, origin);
@@ -1129,8 +1129,7 @@ impl<'a> Checker<'a> {
     fn iterate(&mut self, iter: &Expr) -> Item {
         let pos = iter.pos;
         if let ExprKind::Call { callee, .. } = &iter.kind
-            && let ExprKind::Name(name) = &callee.kind
-            && self.target(callee) == Some(&Target::Intrinsic)
+            && let Some(name) = self.res.intrinsic_name(self.file, callee)
         {
             match (name.as_str(), crate::framework::arguments(iter)) {
                 (name, terms) if crate::framework::query(name).is_some() => {
@@ -1147,8 +1146,7 @@ impl<'a> Checker<'a> {
                 ("pairs", [Arg { label: None, value }]) => {
                     // 只有标准查询提供行游标。普通数组和同名用户函数保留自己的调用语义。
                     if !matches!(&value.kind, ExprKind::Call { callee, .. }
-                        if self.target(callee) == Some(&Target::Intrinsic)
-                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some()))
+                        if self.res.intrinsic_name(self.file, callee).is_some_and(|name| crate::framework::query(name).is_some()))
                     {
                         return Item::Leaf(self.bad(value.pos, "`pairs` 的参数应当是一个组件查询").0, Access::Value);
                     }
@@ -1706,7 +1704,7 @@ impl<'a> Checker<'a> {
             && match self.target(index) {
                 Some(Target::Sym(id)) => matches!(self.kind(*id), SymKind::Record | SymKind::Enum),
                 Some(Target::Generic) => true,
-                Some(Target::Intrinsic) => INTRINSIC_TYPES.contains(&path[0].as_str()),
+                Some(Target::Intrinsic) => path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())),
                 _ => false,
             }
         {
@@ -1900,7 +1898,7 @@ impl<'a> Checker<'a> {
                 Ty::Enum(owner)
             }
             Some(Target::Intrinsic) => {
-                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(name, args, pos)
             }
             Some(Target::Next) => self.next(args, pos),
@@ -1915,7 +1913,7 @@ impl<'a> Checker<'a> {
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
             && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
             && !matches!(&callee.kind, ExprKind::Field { base, .. }
-                if crate::framework::column_args(callee) &&
+                if crate::framework::column_method(callee) &&
                    self.types.get(&(self.file, base.id)).is_some_and(|ty| self.shallow(ty) == Ty::Entity))
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;

@@ -421,3 +421,71 @@ fn changing_the_library_protocol_releases_the_old_primitive_names() {
         ]
     );
 }
+
+#[test]
+fn qualified_runner_calls_use_the_same_contract_as_direct_imports() {
+    use faux::{code::Value, core::Op};
+    let library = file(
+        "std.game",
+        "
+        extern struct Entity
+        interface Component {}
+        extern fn spawn()->Entity
+        extern fn destroy(entity:Entity)
+        extern fn query1<T:Component>()
+        extern fn pairs()",
+    );
+    for (import, prefix) in [
+        ("use std.game.*", ""),
+        ("use std.game", "game."),
+        ("", "std.game."),
+    ] {
+        let app = file(
+            "app",
+            &format!(
+                "{import}
+            struct Count {{ n:i32 }}
+            impl {prefix}Component for Count {{}}
+            fn create() {{ let id:{prefix}Entity = {prefix}spawn(Count {{ n:7 }}) }}
+            fn read()->i32 {{
+                var n = 0
+                for (_, count) in {prefix}query1::<Count>() {{ n += count.n }}
+                n
+            }}
+            fn clear() {{
+                for (id, _) in {prefix}query1::<Count>() {{ {prefix}destroy(id) }}
+            }}"
+            ),
+        );
+        let files = [library.clone(), app];
+        let modules = faux::emit_artifacts(&files).unwrap();
+        let decl = |name: &str| modules[1].decls.iter().find(|d| d.id.name == name).unwrap();
+        assert!(
+            decl("create")
+                .body
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|n| n.op == Op::Spawn)
+        );
+        assert!(
+            decl("create").effects.write
+                && decl("read").effects.read
+                && decl("clear").effects.write
+        );
+        let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+        session.call("app.create", vec![]).unwrap();
+        assert_eq!(session.call("app.read", vec![]).unwrap(), Value::Int(7));
+        session.call("app.clear", vec![]).unwrap();
+        assert_eq!(session.call("app.read", vec![]).unwrap(), Value::Int(0));
+        let pure = file(
+            "bad",
+            &format!("{import}\nfn run() {{ let f = fn() {{ let _ = {prefix}spawn() }} }}"),
+        );
+        let error = faux::emit_artifacts(&[library.clone(), pure])
+            .unwrap_err()
+            .join(" ");
+        assert!(error.contains("纯匿名函数"), "{error}");
+    }
+}
