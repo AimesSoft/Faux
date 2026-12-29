@@ -1048,9 +1048,8 @@ impl<'a> Checker<'a> {
         // 其环境（含当前段的快照）从不逃逸的参数中泄出。
         for slot in &self.calls[&key].slots {
             if let Some(argument) = effects::argument(peel(call), slot.from)
-                && let Some(Target::Local(id)) = self.target(peel(argument))
-                && self.locals.get(id).is_some_and(|local|
-                    matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
+                && let Some(id) = self.local_slot(peel(argument))
+                && self.borrowed_callback(id)
             {
                 self.error(argument.pos, "不能将不逃逸的函数值交给排队工作，请声明 `escaping` 参数");
                 break;
@@ -1643,17 +1642,35 @@ impl<'a> Checker<'a> {
         (ty, self.world(expr.pos))
     }
 
+    // host.x 和原体的 x 指向同一绑定。用最近的同名绑定检查其函数值寿命。
+    fn local_slot(&self, expr: &Expr) -> Option<LocalId> {
+        match self.target(expr)? {
+            Target::Local(id) => Some(*id),
+            Target::Host(name) => self.patch.as_ref()?.slots.iter().rev()
+                .find(|(n, _)| n == name).map(|(_, id)| *id),
+            _ => None,
+        }
+    }
+
+    fn borrowed_callback(&self, id: LocalId) -> bool {
+        self.locals.get(&id).is_some_and(|local|
+            matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
+    }
+
+    fn read_local(&mut self, expr: &Expr, name: &Name, id: LocalId) -> (Ty, Access) {
+        match self.locals.get(&id) {
+            Some(_) if self.moved.contains(&id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
+            Some(_) if self.borrowed_callback(id) && self.borrowed_function_use != Some(expr.id) =>
+                self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
+            Some(local) => (local.ty.clone(), local.access),
+            None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
+        }
+    }
+
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
-            Some(Target::Local(id)) => match self.locals.get(id) {
-                Some(_) if self.moved.contains(id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
-                Some(local) if matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. })
-                    && self.borrowed_function_use != Some(expr.id) =>
-                    self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
-                Some(local) => (local.ty.clone(), local.access),
-                None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
-            },
+            Some(Target::Local(id)) => self.read_local(expr, name, *id),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.state(expr, *id),
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
@@ -1691,9 +1708,8 @@ impl<'a> Checker<'a> {
                 return (self.routine_value(*id, pos, false, true), Access::Value);
             }
             Some(Target::Host(name)) => {
-                let slot = self.patch.as_ref().and_then(|i| i.slots.iter().rev().find(|(n, _)| n == name)).map(|(_, id)| *id);
-                return match slot.and_then(|id| self.locals.get(&id)) {
-                    Some(local) => (local.ty.clone(), local.access),
+                return match self.local_slot(expr) {
+                    Some(id) => self.read_local(expr, name, id),
                     None => self.bad(pos, format!("被包的位置上没有变量 `{name}`")),
                 };
             }
