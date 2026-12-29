@@ -1,7 +1,7 @@
 //! 规范活性分析的单元测试：死槽的活衍生位置、`ProbePlace` 派生的位置、数组游标与元素、
 //! 单分支局部根与被覆盖局部根、以及覆盖全仓库样例的硬约束。每组先让程序过执行形检查，确保样例本身合法。
 
-use faux_exec::ir::Program;
+use faux_exec::{ir::Program, live};
 
 fn program(text: &str) -> Program {
     let program: Program = text.parse().unwrap();
@@ -72,6 +72,83 @@ fn call_that_suspends_saves_live_slots_but_not_the_result_slot() {
         "恢复点之后的活槽含结果槽"
     );
     assert_eq!(saved(&program, "main", "call:0"), ["alias", "p"]);
+}
+
+#[test]
+fn recursion_requires_a_synchronous_path_back_to_the_caller() {
+    let p = program(RECURSIVE);
+    // main 只进入环。bridge 位于两个环之间。只有排队边和未执行的下层声明指向 queued。
+    assert_eq!(
+        live::recursive(&p),
+        ["body".into(), "layer".into(), "self".into()].into()
+    );
+    assert!(live::suspending(&p).is_empty());
+    assert!(live::suspension_path(&p, "main").is_empty());
+}
+
+#[test]
+fn synchronous_continuations_save_roots_and_exclude_results_for_call_and_next() {
+    let p = program(RECURSIVE);
+    let targets = live::recursive(&p);
+    let main = &p.regions["main"];
+    let mut with_queue = targets.clone();
+    with_queue.insert("queued".into());
+    let calls = live::analyze_with_calls(&p, main, &with_queue);
+    assert!(!calls.suspends(1)); // Start
+    assert!(!calls.suspends(2)); // Schedule
+    assert!(calls.suspends(3));
+    assert_eq!(calls.saved(3), &["n".into()].into());
+    assert!(!live::analyze(&p, main).suspends(3));
+
+    let layer = &p.regions["layer"];
+    let next = live::analyze_with_calls(&p, layer, &targets);
+    assert!(next.suspends(3));
+    assert_eq!(next.saved(3), &["alias".into(), "p".into()].into());
+    assert_eq!(next.pinned_locals(3), &[1].into());
+    assert!(!live::analyze(&p, layer).suspends(3));
+    let body = live::analyze_with_calls(&p, &p.regions["body"], &targets);
+    assert!(body.suspends(0));
+    assert!(!body.suspends(1)); // 该调用的目的地在环外。
+}
+
+#[test]
+fn explicit_targets_replace_suspending_callees_and_keep_yield() {
+    let p = program(CALL);
+    let none = live::recursive(&p);
+    assert!(none.is_empty());
+    let main = &p.regions["main"];
+    assert!(!live::analyze_with_calls(&p, main, &none).suspends(4));
+    assert!(live::analyze_with_calls(&p, &p.regions["pause"], &none).suspends(0));
+    let calls = live::analyze_with_calls(&p, main, &live::suspending(&p));
+    assert_eq!(calls.saved(4), live::analyze(&p, main).saved(4));
+    assert_eq!(
+        live::suspension_path(&p, "main"),
+        ["main@call:0", "pause@pause:0"]
+    );
+}
+
+#[test]
+fn deep_call_graph_uses_an_explicit_analysis_stack() {
+    let mut p = program(RECURSIVE);
+    let mut link = p.regions["self"].clone();
+    p.regions.clear();
+    p.config.entry = "r0".into();
+    for i in 0..4096 {
+        let target = if i == 4095 { 2048 } else { i + 1 };
+        let faux_exec::ir::Op::Call(_, name, _) = &mut link.steps[0].op else {
+            unreachable!()
+        };
+        *name = format!("r{target}");
+        for step in &mut link.steps {
+            step.site.node = format!("r{i}");
+        }
+        p.regions.insert(format!("r{i}"), link.clone());
+    }
+    p.check().unwrap();
+    assert_eq!(
+        live::recursive(&p),
+        (2048..4096).map(|i| format!("r{i}")).collect()
+    );
 }
 
 /// 存档票被转交后不再在场，不能出现在帧状态里。
@@ -195,6 +272,7 @@ fn fixtures() -> Vec<(String, String)> {
         ("cursor", CURSOR),
         ("empty", EMPTY),
         ("call", CALL),
+        ("recursive", RECURSIVE),
         ("ticket", TICKET),
         ("branch", BRANCH),
         ("loop", LOOP),
@@ -342,6 +420,37 @@ region pause {"signature":{"params":[],"result":"i32"},"slots":{"k":{"Value":"i3
 pause:0 - Yield
 pause:1 - Int ["k",3]
 pause:2 - Return "k"
+"#;
+
+const RECURSIVE: &str = r#"{"session":"live.recursive","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"r":{"Value":"i32"}},"owner":null,"lower":"queued"}
+main:0 - Int ["n",1]
+main:1 ! Start ["queued",{}]
+main:3 ! Schedule ["queued",{},"n"]
+main:4 ! Call ["r","layer",{}]
+main:7 ! Add ["r","n","r"]
+main:8 - Return "r"
+region queued {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Value":"i32"}},"owner":null,"lower":null}
+queued:0 ! Call ["r","main",{}]
+queued:3 - Return "r"
+region layer {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"p":{"Inout":"i32"},"alias":{"Inout":"i32"},"r":{"Value":"i32"}},"owner":null,"lower":"body"}
+layer:0 - Int ["n",7]
+layer:1 - Local ["p","n"]
+layer:2 - Copy ["alias","p"]
+layer:3 ! Next ["r",{}]
+layer:6 ! Read ["n","alias"]
+layer:7 ! Add ["r","n","r"]
+layer:8 - Return "r"
+region body {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Value":"i32"}},"owner":null,"lower":null}
+body:0 ! Call ["r","layer",{}]
+body:3 ! Call ["r","bridge",{}]
+body:6 - Return "r"
+region bridge {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Value":"i32"}},"owner":null,"lower":null}
+bridge:0 ! Call ["r","self",{}]
+bridge:3 - Return "r"
+region self {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Value":"i32"}},"owner":null,"lower":null}
+self:0 ! Call ["r","self",{}]
+self:3 - Return "r"
 "#;
 
 const TICKET: &str = r#"{"session":"live.ticket","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"text":"Text","ticket":"SaveTicket"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}

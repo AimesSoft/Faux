@@ -23,21 +23,76 @@ use crate::abi::{Id, Layout, Names, Ty};
 use crate::ir::{Op, PlaceProjection, Program, Region};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+// 只有实际执行 Next 才会调用下层。Start 和 Schedule 属于新工作。
+fn callee<'a>(region: &'a Region, op: &'a Op) -> Option<&'a Id> {
+    match op {
+        Op::Call(_, target, _) => Some(target),
+        Op::Next(..) => region.header.lower.as_ref(),
+        _ => None,
+    }
+}
+
+/// 同步调用图上位于环中的区域，含自递归。仅通向环的调用者不在集合中。
+/// 与活性分析一样，输入须已通过执行形检查。
+pub fn recursive(program: &Program) -> BTreeSet<Id> {
+    // Kosaraju 的两次遍历都用显式栈或队列，调用链长度不受宿主栈限制。
+    // 第一次按调用边求后序，同时登记反向边。
+    let mut callers: BTreeMap<_, Vec<_>> =
+        program.regions.keys().map(|id| (id, Vec::new())).collect();
+    let mut seen = BTreeSet::new();
+    let mut order = Vec::with_capacity(program.regions.len());
+    let mut stack = Vec::new();
+    for root in program.regions.keys() {
+        stack.push((root, false));
+        while let Some((id, exiting)) = stack.pop() {
+            if exiting {
+                order.push(id);
+            } else if seen.insert(id) {
+                stack.push((id, true));
+                let region = &program.regions[id];
+                for target in region.steps.iter().filter_map(|s| callee(region, &s.op)) {
+                    callers.get_mut(target).unwrap().push(id);
+                    stack.push((target, false));
+                }
+            }
+        }
+    }
+
+    // 逆后序沿反向边找强连通分量。单点分量只有带自边才是递归。
+    seen.clear();
+    let mut found = BTreeSet::new();
+    let mut component = Vec::new();
+    for root in order.into_iter().rev() {
+        if !seen.insert(root) {
+            continue;
+        }
+        component.clear();
+        component.push(root);
+        let mut index = 0;
+        while let Some(&id) = component.get(index) {
+            for &caller in &callers[id] {
+                if seen.insert(caller) {
+                    component.push(caller);
+                }
+            }
+            index += 1;
+        }
+        if component.len() > 1 || callers[root].contains(&root) {
+            found.extend(component.iter().copied().cloned());
+        }
+    }
+    found
+}
+
 /// 可能挂起的区域：含 `Yield`，或调用的被调者、进入的下层可能挂起。
 pub fn suspending(program: &Program) -> BTreeSet<Id> {
     let mut found = BTreeSet::new();
     loop {
         let before = found.len();
         for (id, region) in &program.regions {
-            let suspends = region.steps.iter().any(|step| match &step.op {
-                Op::Yield => true,
-                Op::Call(_, callee, _) => found.contains(callee),
-                Op::Next(..) => region
-                    .header
-                    .lower
-                    .as_ref()
-                    .is_some_and(|lower| found.contains(lower)),
-                _ => false,
+            let suspends = region.steps.iter().any(|step| {
+                matches!(step.op, Op::Yield)
+                    || callee(region, &step.op).is_some_and(|target| found.contains(target))
             });
             if suspends {
                 found.insert(id.clone());
@@ -57,16 +112,11 @@ pub fn suspension_path(program: &Program, root: &str) -> Vec<String> {
         if !seen.insert(id) { continue; }
         let Some(region) = program.regions.get(id) else { continue };
         for step in &region.steps {
-            let next = match &step.op {
-                Op::Yield => {
-                    path.push(format!("{id}@{}", step.site));
-                    return path;
-                }
-                Op::Call(_, callee, _) => Some(callee),
-                Op::Next(..) => region.header.lower.as_ref(),
-                _ => None,
-            };
-            if let Some(next) = next {
+            if matches!(step.op, Op::Yield) {
+                path.push(format!("{id}@{}", step.site));
+                return path;
+            }
+            if let Some(next) = callee(region, &step.op) {
                 let mut edge = path.clone();
                 edge.push(format!("{id}@{}", step.site));
                 paths.push_back((next, edge));
@@ -108,7 +158,7 @@ struct Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    fn new(program: &'a Program, region: &'a Region) -> Self {
+    fn new(program: &Program, region: &'a Region, targets: &BTreeSet<Id>) -> Self {
         let steps = &region.steps;
         let types = region.types();
         let positions = steps
@@ -128,9 +178,8 @@ impl<'a> Shape<'a> {
             present: vec![],
             reaching: vec![],
         };
-        let suspending = suspending(program);
         shape.edges = (0..steps.len())
-            .map(|pc| shape.step_edges(pc, &suspending, &types, program))
+            .map(|pc| shape.step_edges(pc, targets, &types, program))
             .collect();
         shape.present = shape.always_present();
         // 到达定义只用来从挂起点追溯局部根；没有挂起点的区域不必算。
@@ -178,7 +227,7 @@ impl<'a> Shape<'a> {
     fn step_edges(
         &self,
         pc: usize,
-        suspending: &BTreeSet<Id>,
+        targets: &BTreeSet<Id>,
         types: &Names<Ty>,
         program: &Program,
     ) -> Vec<Edge> {
@@ -198,14 +247,9 @@ impl<'a> Shape<'a> {
             Jump(key) | Back(key) => vec![to(key, vec![])],
             Branch(_, yes, no) => vec![to(yes, vec![]), to(no, vec![])],
             Return(_) | Todo => vec![],
-            Call(dst, callee, _) => vec![next(vec![dst.clone()], suspending.contains(callee))],
-            Next(dst, _) => vec![next(
+            Call(dst, ..) | Next(dst, _) => vec![next(
                 vec![dst.clone()],
-                self.region
-                    .header
-                    .lower
-                    .as_ref()
-                    .is_some_and(|lower| suspending.contains(lower)),
+                callee(self.region, op).is_some_and(|target| targets.contains(target)),
             )],
             Yield => vec![next(vec![], true)],
             ProbeComponentPlace(dst, .., end) | ProbePlace(dst, _, _, end) => {
@@ -384,7 +428,8 @@ impl Liveness {
         &self.present[pc]
     }
 
-    /// 第 `pc` 步是不是挂起点：`Yield`，或调用的被调者、进入的下层可能挂起。
+    /// 第 `pc` 步是否需要保存续体。`analyze` 下对应语言挂起点，
+    /// `analyze_with_calls` 下对应 `Yield` 或指定目标的调用点。
     pub fn suspends(&self, pc: usize) -> bool {
         self.suspends[pc]
     }
@@ -404,7 +449,14 @@ impl Liveness {
 
 /// 分析一个区域；`region` 须已通过执行形检查。
 pub fn analyze(program: &Program, region: &Region) -> Liveness {
-    let shape = Shape::new(program, region);
+    analyze_with_calls(program, region, &suspending(program))
+}
+
+/// 按指定的同步调用目标计算续体。用 `targets` 替代 [`suspending`] 的集合，
+/// `Yield` 始终保存。用于原生调用的分段执行，不改变程序可否让出的判定。
+/// 若两类调用都需保存，传入两集合的并集。输入须已通过执行形检查。
+pub fn analyze_with_calls(program: &Program, region: &Region, targets: &BTreeSet<Id>) -> Liveness {
+    let shape = Shape::new(program, region, targets);
     let types = region.types();
     let before = shape.live();
     let mut saved = vec![BTreeSet::new(); region.steps.len()];
