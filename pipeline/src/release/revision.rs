@@ -586,7 +586,8 @@ impl Release {
                         (None, None) => a.op == b.op
                             && (!matches!(a.op, Op::Field { .. }) ||
                                 fields::projected(a, &self.nodes(&old.decl)) == fields::projected(b, &next.nodes(&now.decl)))
-                            && (a.op != Op::CallFn || faux::lineage::same_callee(self.nodes(&old.decl), next.nodes(&now.decl), a, b)),
+                            && (a.op != Op::CallFn || self.call_bindings(&old.decl)
+                                .zip(next.call_bindings(&now.decl)).is_some_and(|(before, after)| before.same_source(&after, a, b))),
                         _ => false,
                     };
                     same_target && a.ty == b.ty && a.access == b.access && a.tick == b.tick
@@ -612,6 +613,11 @@ impl Release {
             }
         }
         Ok(())
+    }
+
+    fn call_bindings(&self, owner: &Id) -> Option<faux::lineage::CallBindings<'_>> {
+        let module = self.definitions_by_module().find(|m| m.pkg == owner.pkg)?;
+        faux::lineage::CallBindings::new(self.nodes(owner)).with_captures(module, owner)
     }
 }
 

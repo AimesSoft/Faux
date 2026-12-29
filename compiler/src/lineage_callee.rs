@@ -1,7 +1,7 @@
 //! 间接调用的第一条边给出被调者。若这条边读局部，还要比对绑定的初值。
 //! 只核对 Local 的槽号会在重新编号时误拒，忽略槽号又会放过同名改绑。
 use super::{bindings, name_of_slot};
-use crate::core::{Access, Edge, Mode, Node, Op, Slot};
+use crate::core::{Access, Artifact, Edge, Id, Mode, Node, Op, Slot};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,6 +10,8 @@ pub struct Calls<'a> {
     nodes: BTreeMap<&'a str, &'a Node>,
     bindings: BTreeMap<&'a str, (&'a Node, &'a Slot)>,
     patterns: BTreeMap<&'a str, PatternInput<'a>>,
+    captures: BTreeMap<&'a str, &'a Edge>,
+    outer: Option<Box<Calls<'a>>>,
     shadowed: BTreeSet<&'a str>,
     writable_uses: BTreeSet<&'a str>,
 }
@@ -31,6 +33,8 @@ impl<'a> Calls<'a> {
             nodes: BTreeMap::new(),
             bindings: BTreeMap::new(),
             patterns: BTreeMap::new(),
+            captures: BTreeMap::new(),
+            outer: None,
             shadowed: BTreeSet::new(),
             writable_uses: BTreeSet::new(),
         };
@@ -104,6 +108,38 @@ impl<'a> Calls<'a> {
         result
     }
 
+    // capture0 等只是闭包内部的参数位置。逐层回到 MakeFn 传给该位置
+    // 的词法绑定。外层可有同名的节点或槽，每层各自建立索引。
+    pub fn with_captures(mut self, module: &'a Artifact, mut owner: &Id) -> Option<Self> {
+        let mut inner = &mut self;
+        while let Some(parent) = owner.derivation() {
+            let decl = module.decls.iter().find(|d| &d.id == owner)?;
+            if decl.api.captures.is_empty() {
+                break;
+            }
+            let enclosing =
+                super::all_nodes(module).filter_map(|(id, n)| (*id == *parent.owner).then_some(n));
+            let outer = Self::new(enclosing);
+            let maker = outer
+                .nodes
+                .values()
+                .find(|n| matches!(&n.op,Op::MakeFn{target} if target==owner))?;
+            if maker.edges.len() != decl.api.captures.len() {
+                return None;
+            }
+            for (slot, input) in decl.api.captures.iter().zip(&maker.edges) {
+                inner.captures.insert(&slot.key, input);
+            }
+            inner = inner.outer.insert(Box::new(outer));
+            owner = &parent.owner;
+        }
+        Some(self)
+    }
+
+    pub fn same_source(&self, after: &Calls<'_>, a: &Node, b: &Node) -> bool {
+        self.same(after, a, b, |x, y| x.op == y.op)
+    }
+
     pub(super) fn same(
         &self,
         after: &Calls<'_>,
@@ -114,17 +150,17 @@ impl<'a> Calls<'a> {
         let (Some(left), Some(right)) = (a.edges.first(), b.edges.first()) else {
             return false;
         };
-        let mut pending = vec![(left, right)];
+        let mut pending = vec![(self, after, left, right, 0)];
         let mut seen = BTreeSet::new();
-        while let Some((left, right)) = pending.pop() {
+        while let Some((before, after, left, right, depth)) = pending.pop() {
             if left.r#use != right.r#use {
                 return false;
             }
-            if !seen.insert((&left.child, &right.child)) {
+            if !seen.insert((depth, &left.child, &right.child)) {
                 continue;
             }
             let (Some(a), Some(b)) = (
-                self.nodes.get(left.child.as_str()),
+                before.nodes.get(left.child.as_str()),
                 after.nodes.get(right.child.as_str()),
             ) else {
                 return false;
@@ -136,21 +172,46 @@ impl<'a> Calls<'a> {
             {
                 return false;
             }
-            pending.extend(a.edges.iter().zip(&b.edges));
+            let mut pair = |x, y| pending.push((before, after, x, y, depth));
+            for (x, y) in a.edges.iter().zip(&b.edges) {
+                pair(x, y);
+            }
+            let matches = || {
+                if depth == 0 {
+                    aligned(a, b)
+                } else {
+                    a.op == b.op
+                }
+            };
             let (l, r) = match (&a.op, &b.op) {
                 (Op::Local { slot: l }, Op::Local { slot: r })
                 | (Op::LocalPos { slot: l }, Op::LocalPos { slot: r }) => (l, r),
-                _ if aligned(a, b) => continue,
+                _ if matches() => continue,
                 _ => return false,
             };
+            match (
+                before.captures.get(l.as_str()),
+                after.captures.get(r.as_str()),
+            ) {
+                (Some(&x), Some(&y)) => {
+                    let (Some(old), Some(new)) = (before.outer.as_deref(), after.outer.as_deref())
+                    else {
+                        return false;
+                    };
+                    pending.push((old, new, x, y, depth + 1));
+                    continue;
+                }
+                (None, None) => (),
+                _ => return false,
+            }
             let name = name_of_slot(l);
             if name != name_of_slot(r)
-                || (l != r && (self.shadowed.contains(name) || after.shadowed.contains(name)))
+                || (l != r && (before.shadowed.contains(name) || after.shadowed.contains(name)))
             {
                 return false;
             }
             match (
-                self.bindings.get(l.as_str()),
+                before.bindings.get(l.as_str()),
                 after.bindings.get(r.as_str()),
             ) {
                 (Some((old, x)), Some((new, y))) => {
@@ -162,25 +223,25 @@ impl<'a> Calls<'a> {
                     {
                         return false;
                     }
-                    pending.push((&old.edges[0], &new.edges[0]));
+                    pair(&old.edges[0], &new.edges[0]);
                     // 可写局部在调用前还可能重新赋值。不能仅凭相同初值自动对应。
                     if x.mode == Mode::Inout
-                        && (self.writable_uses.contains(l.as_str())
+                        && (before.writable_uses.contains(l.as_str())
                             || after.writable_uses.contains(r.as_str()))
                     {
-                        pending.push((&old.edges[1], &new.edges[1]));
+                        pair(&old.edges[1], &new.edges[1]);
                     }
                 }
                 (None, None) => match (
-                    self.patterns.get(l.as_str()),
+                    before.patterns.get(l.as_str()),
                     after.patterns.get(r.as_str()),
                 ) {
                     (Some(x), Some(y))
                         if x.kind == y.kind && x.index == y.index && x.path == y.path =>
                     {
-                        pending.push((x.input, y.input));
+                        pair(x.input, y.input);
                     }
-                    (None, None) if aligned(a, b) => (),
+                    (None, None) if matches() => (),
                     _ => return false,
                 },
                 _ => return false,
@@ -252,7 +313,7 @@ pub fn same_callee<'a, 'b>(
     a: &Node,
     b: &Node,
 ) -> bool {
-    Calls::new(old).same(&Calls::new(new), a, b, |a, b| a.op == b.op)
+    Calls::new(old).same_source(&Calls::new(new), a, b)
 }
 
 /// 返回函数值的计算节点及沿途的局部绑定。借用或可写位置的值可能已变化，

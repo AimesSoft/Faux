@@ -210,6 +210,82 @@ patch tip on quote.Status.Extra at #cost {around(x){next(x)+host.n+host.fee}}";
 }
 
 #[test]
+fn the_creation_site_supplies_the_function_called_in_a_nested_closure() {
+    let source = "module calls : sim
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 {
+    let cb=f
+    let fun = fn(x:i32) { BODY }
+    fun(n)
+}
+fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
+    for outer in ["let y=x; INNER", "let nested=fn(y:i32){ INNER }; nested(x)"] {
+        let host = source
+            .replace("BODY", outer)
+            .replace("INNER", "#spot cb(y)");
+        for at in ["#spot", "expr #spot"] {
+            let patch =
+                format!("module sale : sim\npatch apply on calls.run at {at} {{ map(x){{x+1}} }}");
+            let inputs = files(&[&host, &patch]);
+            let release = Release::compile(&inputs).unwrap();
+            let mut graph = faux::emit_artifacts(&inputs).unwrap();
+            let layer = graph.pop().unwrap();
+            let old = published(graph, &[]);
+            for (new, same) in [
+                (host.replace("#spot cb(y)", "#spot cb(y+1)"), true),
+                (
+                    host.replace("#spot cb(y)", "let offset=n; #spot cb(y+offset)"),
+                    true,
+                ),
+                (host.replace("let cb=f", "let cb=g"), false),
+                (host.replace("#spot cb(y)", "#spot g(y)"), false),
+            ] {
+                let next = published(faux::emit_artifacts(&files(&[&new])).unwrap(), &old);
+                assert_eq!(
+                    Ledgers(&next).translate(layer.clone(), "2").is_ok(),
+                    same,
+                    "{at} {new}"
+                );
+            }
+            // 直接修订最内层的闭包，保留其自身身份。
+            let owner = release.inspect("sale::apply").unwrap()["editableTarget"]["owner"].clone();
+            for (edit, same, result) in [
+                ("#spot cb(y+1)", true, 9),
+                ("let offset=n; #spot cb(y+offset)", true, 13),
+                ("#spot g(y)", false, 14),
+            ] {
+                let body = if outer.starts_with("let y=") {
+                    format!("{{let y=x; {edit}}}")
+                } else {
+                    format!("{{{edit}}}")
+                };
+                let mut edits = json!([{"revise":owner,"body":body}]);
+                assert_eq!(release.edit(&edits).is_ok(), same, "{at} {body}");
+                if !same {
+                    let report = release.preview_report(&edits, "").unwrap_err();
+                    let candidate = report["selectors"][0]["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["valid"] == true)
+                        .unwrap_or_else(|| panic!("{report}"));
+                    edits[0]["targets"] = candidate["targets"].clone();
+                }
+                let next = release.edit(&edits).unwrap();
+                let restored = Release::decode(&next.encode().unwrap()).unwrap();
+                assert_eq!(
+                    restored
+                        .instantiate()
+                        .unwrap()
+                        .invoke("calls::value", &[json!(3)])
+                        .unwrap(),
+                    result
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn pattern_bound_callbacks_keep_their_input_and_payload_position() {
     let source = "module calls : sim
 fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 BODY
