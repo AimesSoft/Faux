@@ -36,7 +36,23 @@ int main(int argc, char **argv) {
     same_output("\"export\"", edited);
     expect(score, FAUX_OK, "7", NULL);
     expect("{\"invoke\":{\"entry\":\"growth::scale\",\"args\":[2]}}", FAUX_OK, "4", NULL);
+    /* Checking edits on the linked target neither publishes nor changes the old plan. */
+    char *version = response("{\"invoke\":{\"entry\":\"notebook::version\",\"args\":[]}}", FAUX_OK);
+    char check[512];
+    int size = snprintf(check, sizeof(check),
+        "{\"check_edits\":{\"version\":%s,\"edits\":[{\"patch\":\"third::more\","
+        "\"target\":\"bonus::tip\",\"key\":\"$entry\",\"op\":\"add\",\"value\":5}],"
+        "\"name\":\"third::more\"}}", version);
+    assert(size > 0 && (size_t)size < sizeof(check));
+    free(version);
+    char *report = response(check, FAUX_OK);
+    assert(strstr(report, "\"candidate\":{") && strstr(report, "\"impact\":{"));
+    assert(strstr(report, "\"change\":{") && strstr(report, "\"id\":\"third::more\""));
+    free(report);
+    same_output("\"export\"", edited);
+    expect(score, FAUX_OK, "7", NULL);
     submit(argv[5], "7");
+    expect(check, FAUX_STALE, NULL, NULL);
     expect(score, FAUX_OK, "12", NULL);
     submit(argv[6], "12");
     initial_report();
