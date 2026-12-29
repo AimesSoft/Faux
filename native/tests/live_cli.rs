@@ -43,9 +43,14 @@ impl App {
     }
 
     fn run(&self, profile: &str, dir: &str, actions: &[Value], ok: bool) -> Vec<Value> {
+        self.stream(profile, &["run", dir], actions, ok)
+    }
+
+    fn stream(&self, profile: &str, args: &[&str], actions: &[Value], ok: bool) -> Vec<Value> {
         let mut child = self
             .tool()
-            .args(["--profile", profile, "run", dir])
+            .args(["--profile", profile])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -759,5 +764,106 @@ fn deeply_nested_records_restore_with_the_other_profile_and_after_republication(
         assert_eq!(reply["generation"], 1);
         assert_eq!(reply["version"], rows[3]["version"]);
         assert_eq!(reply["result"], 13);
+    }
+}
+
+#[test]
+fn renamed_fields_survive_cross_profile_restart_and_full_republication() {
+    let app = App::from_source(
+        "rename-fields",
+        "module ledger : sim\nstruct Account { rank:i32=2 }\nvar account:Account=default",
+    );
+    let addon = |name: &str, field: &str, initial: i32, scale: i32| {
+        format!(
+            "module {name} : sim\nuse ledger.*\nextend Account {{ {field}:i32={initial} }}\nfn book(n:i32)->i32 {{ account.{field}+={scale}*n; account.{field} }}"
+        )
+    };
+    let source = addon("source", "amount", 7, 1);
+    let target = addon("target", "qty", 99, 2);
+    let latest = addon("latest", "total", 100, 3);
+    let book = |name: &str, n| json!({"op":"call","entry":format!("{name}::book"),"args":[n]});
+    let movement = |remove: &str, add: &str, from: &str, to: &str| {
+        json!({
+            "op":"prepare", "background":true, "change":[{"remove":remove},{"add":add}],
+            "migration":[{"relocateField":["ledger::Account",from,to]}]
+        })
+    };
+    let resume = |mode: &str, dir: &str, saved: &str, actions: &[Value]| {
+        app.stream(mode, &["resume", dir, saved], actions, true)
+    };
+    let adopt = json!({"op":"adopt"});
+    let finish = json!({"op":"finish"});
+    let snapshot = json!({"op":"snapshot"});
+    for (start, other) in [("interpreter", "jit"), ("jit", "interpreter")] {
+        let modified = format!("modified-{start}");
+        let edited = format!("edited-{start}");
+        let full = format!("full-{start}");
+        let first = app.run(
+            start,
+            "base",
+            &[
+                json!({"op":"prepare","change":[{"add":source}]}),
+                adopt.clone(),
+                movement("source", &target, "amount", "qty"),
+                book("source", 3),
+                finish.clone(),
+                json!({"op":"preview"}),
+                adopt.clone(),
+                book("target", 5),
+                snapshot.clone(),
+                json!({"op":"export","dir":modified}),
+                json!({"op":"checkpoint","path":"first.json"}),
+            ],
+            true,
+        );
+        assert_eq!(first[3]["result"], 10);
+        assert_eq!(first[7]["result"], 20);
+        assert_eq!(
+            first[8]["result"]["resources"]["ledger::account"],
+            json!({"rank":2,"qty":20})
+        );
+        let second = resume(
+            other,
+            &modified,
+            "first.json",
+            &[
+                book("target", 2),
+                movement("target", &latest, "qty", "total"),
+                finish.clone(),
+                adopt.clone(),
+                book("latest", 3),
+                snapshot.clone(),
+                json!({"op":"export","dir":edited}),
+                json!({"op":"checkpoint","path":"second.json"}),
+                json!({"op":"republish","dir":full}),
+            ],
+        );
+        assert_eq!(second[0]["result"], 24);
+        assert_eq!(second[4]["result"], 33);
+        assert_eq!(
+            second[5]["result"]["resources"]["ledger::account"],
+            json!({"rank":2,"total":33})
+        );
+        let actions = [book("latest", 3), snapshot.clone(), json!({"op":"report"})];
+        let incremental = resume(start, &edited, "second.json", &actions);
+        let rebuilt = resume(start, &full, "second.json", &actions);
+        assert_eq!(incremental[0]["result"], 42);
+        assert_eq!(incremental[0]["generation"], 3);
+        assert_eq!(incremental[..2], rebuilt[..2]);
+        let report = &incremental[2]["result"];
+        if start == "jit" {
+            assert!(
+                report["compiled"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("latest::book"))
+            );
+            assert_eq!(report["bytecode"], json!({}));
+        } else {
+            assert!(report["bytecode"]["latest::book"].as_u64().unwrap() > 0);
+            assert_eq!(report["compiled"], json!([]));
+        }
+        assert_eq!(rebuilt[2]["result"]["compiled"], json!([]));
+        assert_eq!(rebuilt[2]["result"]["bytecode"], json!({}));
     }
 }
