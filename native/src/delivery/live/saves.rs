@@ -24,7 +24,9 @@ impl Instance {
             self.saves.push(batch.request(i, issued, slot, || {
                 let snapshot = snapshot.ok_or("存档快照已失效")?;
                 faux_vm::save::require_drained(snapshot.dropped_tasks)?;
-                serde_json::to_string(&snapshot).map_err(|e| e.to_string())
+                let text = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
+                faux_exec::document::save_depth(text.as_bytes(), "存档")?;
+                Ok(text)
             }));
         }
     }

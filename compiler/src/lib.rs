@@ -26,6 +26,8 @@ pub mod vm;
 pub mod walk;
 mod selector;
 mod number;
+#[path = "../../exec/src/document.rs"]
+mod document;
 #[path = "../../exec/src/exact.rs"]
 mod exact;
 mod effects;

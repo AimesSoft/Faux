@@ -20,46 +20,14 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    // v1 的每层记录包含 Record、内容、fields 和字段对四层 JSON，
-    // 另有检查点、世界、实体及组件等外层包装。读写使用同一格式边界。
-    fn depth(bytes: &[u8]) -> Result<usize, Error> {
-        const LIMIT: usize = 4 * 256 + 16;
-        let depth = faux_pipeline::release::json_depth(bytes);
-        if depth > LIMIT {
-            return Err(Error::Failed(format!("检查点嵌套超过 {LIMIT} 层")));
-        }
-        Ok(depth)
-    }
-
-    /// 直接解码检查点的原始字节，避免先转为通用 JSON 值丢失结构或遇到默认深度限制。
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let depth = Self::depth(bytes)?;
-        if depth < 128 {
-            return serde_json::from_slice(bytes).map_err(|e| Error::Failed(e.to_string()));
-        }
-        // 大型记录的 serde 访问器会为每个字段对递归。不要依赖宿主线程的栈大小。
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("faux-checkpoint".into())
-                .stack_size(depth * 16 * 1024)
-                .spawn_scoped(scope, || {
-                    let mut decoder = serde_json::Deserializer::from_slice(bytes);
-                    decoder.disable_recursion_limit();
-                    let data = Self::deserialize(&mut decoder)?;
-                    decoder.end()?;
-                    Ok::<_, serde_json::Error>(data)
-                })
-                .map_err(|e| Error::Failed(e.to_string()))?
-                .join()
-                .map_err(|_| Error::Failed("检查点解码异常退出".into()))?
-                .map_err(|e| Error::Failed(e.to_string()))
-        })
+        faux_exec::document::decode_save(bytes, "检查点").map_err(Error::Failed)
     }
 
     /// 嵌入式宿主与命令行文件共用检查点格式和嵌套上限。
     pub fn encode(&self) -> Result<String, Error> {
         let text = serde_json::to_string(self).map_err(|e| Error::Failed(e.to_string()))?;
-        Self::depth(text.as_bytes())?;
+        faux_exec::document::save_depth(text.as_bytes(), "检查点").map_err(Error::Failed)?;
         Ok(text)
     }
 

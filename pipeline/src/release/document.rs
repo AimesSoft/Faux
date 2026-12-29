@@ -40,28 +40,7 @@ pub(super) fn depth(bytes: &[u8]) -> Check<usize> {
     Ok(peak)
 }
 
-/// 只量出 JSON 容器的嵌套，跳过字符串和转义。具体格式仍由各自的解码器校验。
-pub fn json_depth(bytes: &[u8]) -> usize {
-    let mut level = 0usize;
-    let mut peak = 0;
-    let mut string = false;
-    let mut iter = bytes.iter();
-    while let Some(&byte) = iter.next() {
-        match byte {
-            b'\\' if string => {
-                iter.next();
-            }
-            b'"' => string = !string,
-            b'[' | b'{' if !string => {
-                level += 1;
-                peak = peak.max(level);
-            }
-            b']' | b'}' if !string => level = level.saturating_sub(1),
-            _ => (),
-        }
-    }
-    peak
-}
+pub use faux_exec::document::json_depth;
 
 /// 读取发布物、变更或承载结构化编辑的 JSON 消息。超过默认 JSON 深度时
 /// 只对此次解码使用预先核算的文档上限。语法、字段和尾随数据仍由 serde 校验。

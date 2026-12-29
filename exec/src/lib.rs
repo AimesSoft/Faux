@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod check;
 #[cfg(feature = "count")]
 pub mod count;
+pub mod document;
 pub mod exact;
 pub mod external;
 pub mod ir;

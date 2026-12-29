@@ -1297,3 +1297,61 @@ fn compact_enums_save_by_variant_name_without_an_external_table() {
     sim.import_save(&legacy).unwrap();
     assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
 }
+
+#[test]
+fn nested_storage_roundtrips_through_both_readers_and_rejects_incomplete_writes() {
+    let dir = fresh_temp_dir("depth");
+    let path = dir.join("deep.fauxsave.json");
+    let nested = |depth| {
+        let mut value = EncodedValue::Text(r#"["[]{\""#.repeat(512));
+        for i in 0..depth {
+            value = EncodedValue::Record {
+                name: format!("module.Layer{i}"),
+                fields: vec![("inner".into(), value)],
+            };
+        }
+        SaveData {
+            version: SAVE_FORMAT_VERSION,
+            frame: 74,
+            mods: vec![],
+            born: 0,
+            installs: 0,
+            tags: 0,
+            resources: vec![SavedResource {
+                name: "module.root".to_owned(),
+                value,
+            }],
+            entities: vec![],
+            timers: vec![],
+            dropped_tasks: 0,
+        }
+    };
+    let original = nested(77);
+    write_save_file(&path, &original).unwrap();
+    let from_vm = read_save_file(&path);
+    let from_source = faux::save::read_save_file(&path);
+    assert!(
+        from_vm.is_ok() && from_source.is_ok(),
+        "{:?}, {:?}",
+        from_vm.as_ref().err(),
+        from_source.as_ref().err()
+    );
+    assert_eq!(from_vm.unwrap(), original);
+    let from_source = from_source.unwrap();
+    faux::save::write_save_file(&path, &from_source).unwrap();
+    assert_eq!(read_save_file(&path).unwrap(), original);
+    let good = std::fs::read(&path).unwrap();
+    let oversized = nested(261);
+    assert!(write_save_file(&path, &oversized).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+    for bytes in [
+        serde_json::to_vec(&oversized).unwrap(),
+        [&good[..], b"0"].concat(),
+        good[..good.len() - 1].to_vec(),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(read_save_file(&path).is_err());
+        assert!(faux::save::read_save_file(&path).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

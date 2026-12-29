@@ -1256,6 +1256,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(save)
         .map_err(|e| format!("序列化存档 JSON 失败：{e}"))?;
 
+    crate::document::save_depth(&bytes, "存档")?;
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1332,7 +1333,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
 pub fn read_save_file(path: &Path) -> Result<SaveData, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("无法读取存档文件 `{}`：{e}", path.display()))?;
-    let save: SaveData = serde_json::from_str(&text)
+    let save: SaveData = crate::document::decode_save(text.as_bytes(), "存档")
         .map_err(|e| format!("存档文件 `{}` JSON 格式损坏：{e}", path.display()))?;
     if save.version != SAVE_FORMAT_VERSION {
         return Err(format!(
