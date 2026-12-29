@@ -36,12 +36,41 @@ def run_case(case, compiler, program, budget, delivery=False):
         return str(case.relative_to(ROOT / 'conformance')), ['超时', str(error.cmd[0])]
 
 
+def check_dispatch(row, modes):
+    """Check the frozen partition and observed edges independently of the source budget."""
+    if len({row[key]['execution'] for key in modes}) != 1:
+        raise ValueError('执行身份不一致')
+    vm, jit = row['interpreter'], row['jit']
+    if sorted(vm['bytecode']) != sorted(jit['jit']) or vm['aot'] != jit['aot']:
+        raise ValueError('两种增量策略选择了不同的入口集合')
+    if vm['jit'] or jit['bytecode']:
+        raise ValueError('增量入口不属于所选策略')
+    full = row.get('native', vm)
+    if full['bytecode'] or full['jit'] or full['aot'] != vm['aot'] + len(vm['bytecode']):
+        raise ValueError('全量原生与增量的入口覆盖不同')
+    if not row['counted']:
+        return
+    for key in modes:
+        plan = row[key]
+        stats = plan['counts']
+        if sum(stats['regions'].values()) != stats['ops']:
+            raise ValueError(f'{key} 各区域指令数与总数不符')
+        missing = stats['regions'].keys() - plan['bytecode'].keys()
+        if missing:
+            raise ValueError(f'{key} 计划外解释执行 {sorted(missing)}')
+        if not plan['bytecode'] and (stats['native_to_vm'] or stats['vm_to_native']):
+            raise ValueError(f'{key} 无解释入口却跨入或调出解释器')
+        if not plan['jit'] and (stats['aot_to_jit'] or stats['jit_to_aot']):
+            raise ValueError(f'{key} 无即时编译入口却跨入或调出 JIT')
+    left, right = vm['counts'], jit['counts']
+    if (left['native_to_vm'], left['vm_to_native']) != (right['aot_to_jit'], right['jit_to_aot']):
+        raise ValueError('两种增量的实际双向跨界次数不同')
+
+
 def check_delivery(row, modes, source, expect):
     """Compare delivery with the source interpreter, including semantic fault identity."""
     verify(source, expect)
     expected = faults(source)
-    if sorted(row['interpreter']['bytecode']) != sorted(row['jit']['jit']):
-        raise ValueError('两种增量策略选择了不同的入口集合')
     for key in modes:
         snapshot = row[key]['outcome']['snapshot']
         # 逐字段检查还包括用例指明的来源行号，跨后端比较按语义位点。
@@ -117,8 +146,10 @@ def compare_case(case, compiler, program, budget, delivery=False):
         row['required'] = [path.name for path in mods[:required]]
         incremental = required < len(mods)
         modes = ['interpreter', 'jit'] + (['native'] if incremental else [])
-        if len({row[key]['execution'] for key in modes}) != 1:
-            return str(name), ['失败', '执行身份不一致', row]
+        try:
+            check_dispatch(row, modes)
+        except (ValueError, KeyError, TypeError) as error:
+            return str(name), ['失败', str(error), row]
         for key in modes:
             actual = row[key]['outcome']
             if actual['committed'] != expect['frame'] or bool(actual['fault']) != ('fault' in expect):
