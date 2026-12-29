@@ -195,3 +195,37 @@ task later() { yield; send_text(\"queued\"); publish(8) }"}]))
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn a_legacy_request_without_a_result_needs_one_matching_signature() {
+    let base = Release::compile(&[SourceFile {
+        path: "queue.fx".into(),
+        text: "module queue : sim
+struct First {}
+extern fn empty<T>()->T
+fn send() { let a:First=empty() }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let next = base
+        .edit(&json!([{"add":"module extra : sim
+use queue.*
+struct Second {}
+fn send_again() { let b:Second=empty() }"}]))
+        .unwrap();
+    let decode = |program: &Release, request| {
+        let revision = Revision::from_release(program).unwrap();
+        let codec = faux_vm::extern_json::JsonExtern::new(
+            &revision.loaded().program,
+            &Default::default(),
+        );
+        codec.request(&serde_json::from_value(request).unwrap())
+    };
+    let mut old = json!({"call":"queue::empty","args":[]});
+    assert_eq!(decode(&base, old.clone()).unwrap().result, "queue::First");
+    assert!(decode(&next, old.clone()).is_err());
+    old["result"] = json!("extra::Second");
+    assert!(decode(&base, old.clone()).is_err());
+    assert_eq!(decode(&next, old).unwrap().result, "extra::Second");
+}

@@ -369,8 +369,11 @@ task wait() { record(4); yield; record(5) }",
             rows[0]["requests"],
             json!([{"call":"service::record","args":[1]},{"call":"service::record","args":[2]}])
         );
+        let layout = json!({"params":["i32"],"result":"unit"});
+        assert_eq!(rows[0]["requestLayouts"], json!([layout, layout]));
         assert_eq!(rows[1]["status"], "Fault");
         assert_eq!(rows[1]["requests"], json!([]));
+        assert_eq!(rows[1]["requestLayouts"], json!([]));
         assert_eq!(
             rows[2]["requests"],
             json!([{"call":"service::record","args":[4]}])
@@ -381,6 +384,99 @@ task wait() { record(4); yield; record(5) }",
         );
         assert_eq!(rows[4]["status"], "Checkpointed");
         assert_eq!(rows[4]["requests"], json!([]));
+    }
+}
+
+#[test]
+fn queued_signatures_are_from_the_actual_site_even_if_the_arguments_are_identical() {
+    let app = App::from_source(
+        "generic-outbox",
+        "module service : sim
+extern fn post<T>(n:T)
+extern fn empty<T>()->T
+struct Local {}
+fn send(n:i32) { post(n); let a:Local=empty() }",
+    );
+    let edit = "module update : sim
+use service.*
+use std.program.*
+struct Remote {}
+fn both(n:i32,m:i64) { send(n); post(m); let b:Remote=empty() }
+fn withdraw(n:i64,edits:Text) {
+    let _=request_adoption(build_change(edits))
+    post(n)
+}";
+    let remove = json!([{"remove":"update"}]).to_string();
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"prepare","change":[{"add":edit}]}),
+                json!({"op":"adopt"}),
+                json!({"op":"call","entry":"update::both","args":[1,1]}),
+                json!({"op":"call","entry":"update::withdraw","args":[1,remove]}),
+            ],
+            true,
+        );
+        assert_eq!(rows[2]["start"]["generation"], 1);
+        assert_eq!(rows[3]["start"]["version"], rows[2]["version"]);
+        assert_eq!(rows[3]["start"]["generation"], 1);
+        assert_eq!(rows[3]["generation"], 2);
+        assert_ne!(rows[3]["version"], rows[3]["start"]["version"]);
+        assert_eq!(
+            rows[3]["requestLayouts"],
+            json!([{"params":["i64"],"result":"unit"}])
+        );
+        let first = json!({"call":"service::post","args":[1]});
+        assert_eq!(rows[3]["requests"], json!([first]));
+        let second = json!({"call":"service::empty","args":[]});
+        assert_eq!(rows[2]["requests"], json!([first, second, first, second]));
+        assert_eq!(
+            rows[2]["requestLayouts"],
+            json!([
+                {"params":["i32"],"result":"unit"},
+                {"params":[],"result":"service::Local"},
+                {"params":["i64"],"result":"unit"},
+                {"params":[],"result":"update::Remote"}
+            ])
+        );
+
+        // 用另一进程领取的实际请求重放同一候选。两次 empty 均返回 {}，
+        // 颠倒它们必须在第二项停止，不能跳到签名相符的较晚记录。
+        let replay: Vec<_> = rows[2]["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(rows[2]["requestLayouts"].as_array().unwrap())
+            .map(|(item, layout)| {
+                json!({"entry":item["call"],"args":item["args"],"layout":layout,"result":{"Ok":{}}})
+            })
+            .collect();
+        let mut reversed = replay.clone();
+        reversed.swap(1, 3);
+        let branch = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"prepare","change":[{"add":edit}]}),
+                json!({"op":"trial","name":"bad","replay":reversed}),
+                json!({"op":"trialCall","name":"bad","entry":"update::both","args":[1,1]}),
+                json!({"op":"promote","name":"bad"}),
+                json!({"op":"trial","name":"good","replay":replay}),
+                json!({"op":"trialCall","name":"good","entry":"update::both","args":[1,1]}),
+                json!({"op":"promote","name":"good"}),
+            ],
+            false,
+        );
+        assert_eq!(branch[2]["status"], "Unavailable");
+        assert_eq!(branch[2]["trial"]["remaining"], 3);
+        assert_eq!(branch[3]["status"], "Unavailable");
+        assert_eq!(branch[5]["status"], "Returned");
+        assert_eq!(branch[5]["trial"]["remaining"], 0);
+        assert_eq!(branch[6]["version"], rows[2]["version"]);
+        assert_eq!(branch[6]["generation"], 1);
+        assert!(branch.iter().all(|reply| reply["requests"] == json!([])));
     }
 }
 
