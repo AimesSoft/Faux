@@ -1,7 +1,7 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
 use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value, json};
 use faux::core::Kind;
-use faux_exec::{abi::Ty, model::Projection, reference::HostRequest};
+use faux_exec::{model::Projection, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
 #[cfg(feature = "native")]
 use {
@@ -138,17 +138,9 @@ impl Backend {
             .modules()
             .iter()
             .flat_map(|m| &m.decls)
-            .filter(|d| {
-                matches!(d.kind, Kind::Function | Kind::Task)
-                    && d.api.captures.is_empty()
-                    && d.id.derivation().is_none()
-            })
             .filter_map(|d| {
                 let name = key(&d.id);
-                let params = &program.regions.get(&name)?.header.signature.params;
-                if !params.iter().all(|(_, ty)| matches!(ty, Ty::Value(_))) {
-                    return None;
-                }
+                self.loaded().value_entry(&name, true)?;
                 let kind = if d.kind == Kind::Function && !suspending.contains(&name) {
                     Entry::Synchronous
                 } else {

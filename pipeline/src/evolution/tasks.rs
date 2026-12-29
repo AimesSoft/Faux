@@ -2,7 +2,6 @@
 //! 队列只持有按值复制的实参和实例工作，绝不把机器栈或运行时地址交给另一任务。
 use super::{Error, Work, WorkHost};
 use crate::Loaded;
-use faux::core::Kind;
 use faux_exec::{abi::Ty, reference::ExternHandler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -95,14 +94,7 @@ impl<V> Default for Tasks<V> {
 
 fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
     let region = loaded
-        .program
-        .regions
-        .get(entry)
-        .filter(|_| {
-            loaded.linked.decls.get(entry).is_some_and(|d| {
-                d.kind == Kind::Function && d.api.captures.is_empty() && d.id.derivation().is_none()
-            })
-        })
+        .value_entry(entry, false)
         .ok_or_else(|| format!("未知子任务入口 {entry}"))?;
     loaded.check_synchronous(entry)?;
     super::registration::message_layouts(loaded, entry, &region.header.signature, |_, _| {})

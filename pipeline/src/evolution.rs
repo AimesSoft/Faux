@@ -646,17 +646,7 @@ impl<'p> Instance<'p> {
         work: Option<Work>,
         allow_task: bool,
     ) -> Result<Option<Value>, Error> {
-        if !self
-            .revision
-            .loaded
-            .linked
-            .decls
-            .get(entry)
-            .is_some_and(|decl| {
-                (decl.kind == Kind::Function || (allow_task && decl.kind == Kind::Task))
-                    && decl.api.captures.is_empty()
-            })
-        {
+        if self.revision.loaded.value_entry(entry, allow_task).is_none() {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         let state = self.next_state()?;

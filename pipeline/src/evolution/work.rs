@@ -34,6 +34,25 @@ impl AsRef<Loaded> for Revision {
 }
 
 impl Loaded {
+    /// 逻辑工作入口必须是独立声明。内部层、恢复位点和捕获环境不能由宿主传名字跳入。
+    pub fn value_entry(&self, entry: &str, allow_task: bool) -> Option<&faux_exec::ir::Region> {
+        let decl = self.linked.decls.get(entry)?;
+        if !(decl.kind == Kind::Function || (allow_task && decl.kind == Kind::Task))
+            || !decl.api.captures.is_empty()
+            || decl.id.derivation().is_some()
+        {
+            return None;
+        }
+        let region = self.program.regions.get(entry)?;
+        region
+            .header
+            .signature
+            .params
+            .iter()
+            .all(|(_, ty)| matches!(ty, faux_exec::abi::Ty::Value(_)))
+            .then_some(region)
+    }
+
     /// 从当前执行图检查同步入口，包含织入层和 next，异步排队不算同步调用。
     pub fn check_synchronous(&self, entry: &str) -> Result<(), String> {
         let path = faux_exec::live::suspension_path(&self.program, entry);
@@ -139,26 +158,9 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
     /// 宿主协议也可把续体装进包含 I/O 结果的操作记录。
     pub fn continuation(&self, callback: &str) -> Result<Continuation<V>, Error> {
         let loaded = self.revision().as_ref();
-        let sig = loaded
-            .program
-            .regions
-            .get(callback)
-            .filter(|_| {
-                loaded
-                    .linked
-                    .decls
-                    .get(callback)
-                    .is_some_and(|d| d.kind == Kind::Function && d.api.captures.is_empty())
-            })
-            .map(|r| &r.header.signature)
-            .ok_or_else(|| Error::Failed(format!("未知回调 {callback}")))?;
-        if !sig
-            .params
-            .iter()
-            .all(|(_, ty)| matches!(ty, faux_exec::abi::Ty::Value(_)))
-        {
-            return Err(Error::Failed(format!("回调 {callback} 需要按值传参")));
-        }
+        loaded
+            .value_entry(callback, false)
+            .ok_or_else(|| Error::Failed(format!("未知回调或参数不能按值传入：{callback}")))?;
         loaded.check_synchronous(callback).map_err(Error::Failed)?;
         Ok(Continuation {
             work: self.extend(Hold::Callback, callback)?,

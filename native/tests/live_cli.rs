@@ -421,3 +421,41 @@ fn apply(rule:Rule,x:i32)->i32 { rule.run(x) }"#,
         assert!(!child.wait().unwrap().success());
     }
 }
+
+#[test]
+fn only_source_entries_can_start_work_even_when_the_layer_has_a_machine_symbol() {
+    let app = App::from_source(
+        "layer",
+        "module book : sim
+var visits:i32 = 0
+fn read(n:i32)->i32 { visits+=1; n+1 }
+task job() { visits+=1 }
+fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }",
+    );
+    let report = app.cmd(&["report", "base"]);
+    let lambda = report["aot"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|name| name.as_str().unwrap().contains("#derived"))
+        .unwrap();
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(profile,"base",&[
+            json!({"op":"prepare","change":[{"add":"module more : sim\npatch override on book.read { around(n) { next(n)+5 } }"}]}),
+            json!({"op":"adopt"}),
+            json!({"op":"call","entry":"book::read","args":[3]}),
+            json!({"op":"call","entry":"book::read#layer1","args":[3]}),
+            json!({"op":"call","entry":lambda,"args":[3,7]}),
+            json!({"op":"call","entry":"$idle"}),
+            json!({"op":"call","entry":"book::job"}),
+            json!({"op":"snapshot"}),
+        ],false);
+        assert_eq!(rows[2]["result"], 9);
+        for reply in &rows[3..6] {
+            assert_eq!(reply["status"], "Failed", "{reply}");
+            assert!(reply["error"].as_str().unwrap().contains("无效的根入口"));
+        }
+        assert_eq!(rows[6]["status"], "Returned");
+        assert_eq!(rows[7]["result"]["resources"]["book::visits"], 2);
+    }
+}

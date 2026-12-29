@@ -437,7 +437,7 @@ impl Instance {
 
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         self.admit()?;
-        self.execute(name, args, None)
+        self.execute(name, args, None, true)
     }
 
     fn execute(
@@ -445,7 +445,11 @@ impl Instance {
         name: &str,
         args: &[Value],
         work: Option<Work>,
+        allow_task: bool,
     ) -> Result<Option<Value>, Error> {
+        if self.loaded().value_entry(name, allow_task).is_none() {
+            return Err(Error::Failed(format!("无效的根入口 {name}")));
+        }
         let next = self
             .revision
             .checked_add(1)
@@ -521,7 +525,7 @@ impl Instance {
         if self.bound.suspending.contains(name) {
             self.loaded().check_synchronous(name)?;
         }
-        self.execute(name, args, None)
+        self.execute(name, args, None, false)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "工作挂起".into())
     }

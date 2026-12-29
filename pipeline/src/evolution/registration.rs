@@ -1,7 +1,7 @@
 //! 尚未被接纳的消息只携带注册项和值。注册项持有声明身份与值契约，
 //! 不持有执行版本、工作、闭包或机器码。已发出的操作仍用 Continuation。
 use super::{Error, Instance, Loaded, Release};
-use faux::core::{Domain, Kind};
+use faux::core::Domain;
 use faux_exec::abi::{Layout, Names, Signature, Ty};
 use serde_json::Value;
 use std::sync::{
@@ -70,21 +70,10 @@ pub(super) fn message_layouts(
 
 impl Contract {
     fn read(loaded: &Loaded, release: Option<&Release>, name: &str) -> Result<Self, Error> {
-        let decl = loaded
-            .linked
-            .decls
-            .get(name)
-            .filter(|decl| {
-                decl.kind == Kind::Function
-                    && decl.api.captures.is_empty()
-                    && decl.id.derivation().is_none()
-            })
-            .ok_or_else(|| Error::Failed(format!("不能注册非独立函数 {name}")))?;
         let region = loaded
-            .program
-            .regions
-            .get(name)
-            .ok_or_else(|| Error::Failed(format!("缺少同步入口 {name}")))?;
+            .value_entry(name, false)
+            .ok_or_else(|| Error::Failed(format!("不能注册非独立值函数 {name}")))?;
+        let decl = &loaded.linked.decls[name];
         loaded.check_synchronous(name).map_err(Error::Failed)?;
         let signature = &region.header.signature;
         let origin = match release {
