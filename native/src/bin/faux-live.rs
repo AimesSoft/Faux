@@ -20,6 +20,7 @@ const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命�
   inspect 应用目录 [模块::定义]
   report 应用目录
   run 应用目录 [操作.jsonl]
+  resume 应用目录 检查点.json [操作.jsonl]
   republish 应用目录 新目录
 run 未给文件时从标准输入逐行读取操作，详见 examples/evolving/self_edit.md";
 
@@ -67,6 +68,9 @@ enum Action {
     Adopt,
     Drain,
     Snapshot,
+    Checkpoint {
+        path: PathBuf,
+    },
     Export {
         dir: PathBuf,
     },
@@ -144,6 +148,10 @@ impl Live {
                 "Drained",
                 json!(instance.drain_once().map_err(Error::Failed)?),
             ),
+            Action::Checkpoint { path } => {
+                instance.checkpoint()?.write(&path)?;
+                ("Checkpointed", json!(path))
+            }
             Action::Snapshot => {
                 let state = instance.snapshot();
                 (
@@ -272,8 +280,7 @@ fn run(args: &[String]) -> Result<(), String> {
             } else {
                 Release::decode(&read(&rest[0])?)?
             };
-            let script = serde_json::from_value(json!({"frames":0})).map_err(|e| e.to_string())?;
-            let app = Executable::build(release, script, &cache, profile)?;
+            let app = Executable::build_program(release, Default::default(), &cache, profile)?;
             app.export(dir)?;
             show(json!(app.report()))?;
         }
@@ -288,9 +295,18 @@ fn run(args: &[String]) -> Result<(), String> {
             app.republish(Path::new(new), &cache)?;
             show(json!({"version":app.release().version(),"dir":new}))?;
         }
-        ("run", [] | [_]) => {
+        ("run", [] | [_]) | ("resume", [_] | [_, _]) => {
+            let (instance, rest) = if command == "resume" {
+                let saved = serde_json::from_str(&read(&rest[0])?).map_err(|e| e.to_string())?;
+                (
+                    Instance::restore(std::rc::Rc::new(load()?), saved),
+                    &rest[1..],
+                )
+            } else {
+                (Instance::new(load()?), rest)
+            };
             let mut live = Live {
-                instance: Instance::new(load()?).map_err(|e| e.to_string())?,
+                instance: instance.map_err(|e| e.to_string())?,
                 plan: None,
                 cache,
             };

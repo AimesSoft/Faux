@@ -1,9 +1,13 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
+mod checkpoint;
+mod data;
 mod program;
 mod trial;
 mod work;
 use super::{Executable, ExternHandler, Loaded, Release, Report};
 use crate::aot::AotSession;
+pub use checkpoint::Checkpoint;
+pub use data::Handle;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
 use faux_pipeline::evolution::{Activity, Error, Hold, Lease, Migration};
 use faux_vm::{Failure, MixedSnapshot};
@@ -60,6 +64,7 @@ pub struct Instance {
     bound: Bound,
     activity: Arc<Activity>,
     draining: bool,
+    handles: data::Handles,
     handler: Option<ExternHandler>,
     mail: program::Inbox,
     pins: Vec<std::rc::Weak<Pin>>,
@@ -91,6 +96,7 @@ impl Instance {
             bound: Bound::new(executable, handler)?,
             activity: Arc::default(),
             draining: false,
+            handles: data::Handles::default(),
             handler: None,
         })
     }
@@ -139,7 +145,10 @@ impl Instance {
 
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
         migration.validate_origins(self.current_release(), &next)?;
-        let candidate = self.executable().prepare(next).map_err(Error::Unavailable)?;
+        let candidate = self
+            .executable()
+            .prepare(next)
+            .map_err(Error::Unavailable)?;
         let mut blockers = self.blockers();
         blockers.extend(migration.closure_blockers(self.loaded(), &self.snapshot().resources));
         Ok(Plan {
@@ -207,11 +216,14 @@ impl Instance {
     }
 
     pub fn adopt(&mut self, plan: impl std::borrow::Borrow<Plan>) -> Result<(), Error> {
-        let mut candidate = self.stage(plan.borrow())?;
+        let plan = plan.borrow();
+        let mut candidate = self.stage(plan)?;
         let generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        self.handles
+            .rebind(&self.bound, &candidate, &plan.migration);
         // 已提交的外部输出归原工作，换版不会重发或清除。
         candidate.session.output = std::mem::take(&mut self.bound.session.output);
         candidate.session.log = std::mem::take(&mut self.bound.session.log);
@@ -222,7 +234,7 @@ impl Instance {
     }
 
     fn meter(&self) -> FrameMeter {
-        let s = &self.executable().base.script;
+        let s = &self.executable().base.limits;
         FrameMeter {
             budget: s.budget,
             fuel: s.fuel,

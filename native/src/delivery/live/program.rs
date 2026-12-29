@@ -8,7 +8,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Mail {
     last: u64,
     pending: Vec<(u64, String)>,
@@ -18,6 +19,18 @@ pub(super) struct Mail {
 }
 
 pub(super) type Inbox = Arc<Mutex<Mail>>;
+
+impl Mail {
+    pub(super) fn check_quiescent(&self) -> Result<(), Error> {
+        if !self.pending.is_empty() || !self.deferred.is_empty() || !self.forget.is_empty() {
+            return Err(Error::Blocked(vec!["仍有未结算的变更请求".into()]));
+        }
+        if self.results.keys().any(|id| *id == 0 || *id > self.last) {
+            return Err(Error::Failed("变更请求序号与检查点不符".into()));
+        }
+        Ok(())
+    }
+}
 
 fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| e.to_string())

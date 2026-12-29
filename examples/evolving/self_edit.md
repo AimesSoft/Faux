@@ -30,6 +30,25 @@ JSON
 
 前三项 `result` 依次为 `2`、`"Adopted"`、`5`。每行的 `start` 是开始时的版本和发布代次，行末的 `version` 和 `generation` 是工作结算后的值。请求提出时 `observed` 中的状态是 `Pending`。旧工作结束后才采用，所以第一个返回值仍为 `2`。`notebook::report` 返回程序自己查询的影响报告，`report` 操作则列出各入口的实际执行方式和失效原因。
 
+## 保存状态并恢复
+
+要在另一个进程恢复同一程序的数据，在同一会话导出应用目录并写下检查点。先用 `drain` 让挂起的旧工作继续执行。未排空的工作、活动借用、尚未交付的输出或事件都会让 `checkpoint` 返回 `Blocked`。
+
+```sh
+faux_live --profile interpreter run initial <<'JSON'
+{"op":"call","entry":"notebook::change_after_wait","args":[9]}
+{"op":"drain"}
+{"op":"export","dir":"edited"}
+{"op":"checkpoint","path":"saved.json"}
+JSON
+faux_live --profile jit resume edited saved.json <<'JSON'
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+```
+
+`resume` 核对程序版本和执行限额。两种配置可互换。恢复后发布代次为 1，原请求的状态为 `Adopted`，评分为 11。旧进程的句柄和采用计划不能带到新实例。
+
 ## 重启后编辑刚增加的子句
 
 `export` 复制原生基础镜像及完整可编辑版本。新进程重建所需的增量实现。它从初值和发布代次 0 开始，不恢复上个进程的堆、请求票据、活动任务或 JIT 地址。

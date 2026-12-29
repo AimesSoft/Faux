@@ -1,6 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
 mod live;
-pub use live::{Continuation, Instance, Pin, Plan, Trial, Watch, Work};
+pub use live::{Checkpoint, Continuation, Handle, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
@@ -15,7 +15,7 @@ use crate::{
 };
 use faux_exec::abi::{Binding, Fact, Names, Premise, SessionPlan, Version};
 use faux_pipeline::{
-    Loaded, Script,
+    ExecutionLimits, Loaded, Script,
     premises::Flavor,
     release::{Change, Release},
 };
@@ -71,7 +71,8 @@ struct Baseline {
     library: Rc<Library>,
     path: Option<PathBuf>,
     release: Release,
-    script: Script,
+    limits: ExecutionLimits,
+    depth: u64,
 }
 
 struct Compiled {
@@ -100,10 +101,30 @@ impl Executable {
         cache: &Path,
         profile: Profile,
     ) -> Result<Self, String> {
-        let loaded = release.load(&script)?;
+        Self::build_with(release, (&script).into(), script.depth, cache, profile)
+    }
+
+    /// 普通应用不依赖事件循环或帧脚本。所有普通函数均可成为外部工作入口。
+    pub fn build_program(
+        release: Release,
+        limits: ExecutionLimits,
+        cache: &Path,
+        profile: Profile,
+    ) -> Result<Self, String> {
+        Self::build_with(release, limits, 1024, cache, profile)
+    }
+
+    fn build_with(
+        release: Release,
+        limits: ExecutionLimits,
+        depth: u64,
+        cache: &Path,
+        profile: Profile,
+    ) -> Result<Self, String> {
+        let loaded = release.load_program(limits)?;
         let domains = infer_domains(&loaded);
         let (catalog, mut image) = StaticBundle::build(&loaded, None, &domains)?;
-        let symbol = package::binding(&release, &script, &catalog)?;
+        let symbol = package::binding(&release, limits, depth, &catalog)?;
         let linkage = if cfg!(windows) { "dllexport " } else { "" };
         image.ll.push_str(&format!(
             "\ndefine {linkage}void @{symbol}() {{ ret void }}\n"
@@ -115,7 +136,8 @@ impl Executable {
             library: artifact.library,
             path: Some(artifact.path),
             release: release.clone(),
-            script,
+            limits,
+            depth,
         });
         Self::select(base, release, loaded, profile, None)
     }
@@ -130,13 +152,16 @@ impl Executable {
         catalog: StaticBundle,
         library: Library,
     ) -> Result<Self, String> {
-        let loaded = release.load(&script)?;
+        let limits = (&script).into();
+        let depth = script.depth;
+        let loaded = release.load_program(limits)?;
         let base = Rc::new(Baseline {
             catalog,
             library: Rc::new(library),
             path: None,
             release: release.clone(),
-            script,
+            limits,
+            depth,
         });
         Self::select(base, release, loaded, Profile::Interpreter, None)
     }
@@ -146,7 +171,7 @@ impl Executable {
     }
 
     pub fn prepare(&self, release: Release) -> Result<Self, String> {
-        let loaded = release.load(&self.base.script)?;
+        let loaded = release.load_program(self.base.limits)?;
         Self::select(
             self.base.clone(),
             release,
@@ -180,7 +205,7 @@ impl Executable {
             .collect();
         let mut report = Report {
             version: release.version().into(),
-            execution_id: package::execution_id(&release, &base.script),
+            execution_id: package::execution_id(&release, base.limits, base.depth),
             profile,
             aot: image.symbols.keys().cloned().collect(),
             compiled: BTreeSet::new(),
@@ -191,9 +216,18 @@ impl Executable {
             prepare_ns: 0,
         };
         if release.version() == base.release.version() && !todo.is_empty() {
-            let roots: Vec<_> = loaded.systems().iter().chain(loaded.views()).cloned().collect();
-            let gaps = todo.iter().map(|name| (name.clone(), "无有效候选".into())).collect();
-            let details = crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
+            let roots: Vec<_> = loaded
+                .systems()
+                .iter()
+                .chain(loaded.views())
+                .cloned()
+                .collect();
+            let gaps = todo
+                .iter()
+                .map(|name| (name.clone(), "无有效候选".into()))
+                .collect();
+            let details =
+                crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
             return Err(format!("基础发布物缺少 AOT 入口：{details}"));
         }
         let mut generated = Names::new();

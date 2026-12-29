@@ -9,17 +9,15 @@ use std::fs;
 const FORMAT: u32 = 2;
 
 /// 语言版本已在 Release 身份里。运行预算独立于逻辑编辑，仍须绑定到交付实例。
-pub(super) fn execution_id(release: &Release, script: &Script) -> String {
-    digest(
-        &serde_json::to_vec(&(release.version(), script.budget, script.fuel, script.depth))
-            .unwrap(),
-    )
+pub(super) fn execution_id(release: &Release, limits: ExecutionLimits, depth: u64) -> String {
+    digest(&serde_json::to_vec(&(release.version(), limits.budget, limits.fuel, depth)).unwrap())
 }
 
 /// 查找标识只验证来源一致性。动态库和发布目录仍由宿主提供并信任。
 pub(super) fn binding(
     release: &Release,
-    script: &Script,
+    limits: ExecutionLimits,
+    depth: u64,
     catalog: &StaticBundle,
 ) -> Result<String, String> {
     let record = (
@@ -28,7 +26,7 @@ pub(super) fn binding(
         LOWERING_VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        execution_id(release, script),
+        execution_id(release, limits, depth),
         catalog,
     );
     let fingerprint = digest(&serde_json::to_vec(&record).map_err(|e| e.to_string())?);
@@ -82,7 +80,6 @@ impl Executable {
         } else {
             atomic_write(&path, &bytes)?;
         }
-        let script = &self.base.script;
         let package = Package {
             format: FORMAT,
             abi: BUNDLE_ABI_VERSION.into(),
@@ -93,9 +90,9 @@ impl Executable {
             catalog: self.base.catalog.clone(),
             base: self.base.release.encode()?,
             current: self.release.encode()?,
-            budget: script.budget,
-            fuel: script.fuel,
-            depth: script.depth,
+            budget: self.base.limits.budget,
+            fuel: self.base.limits.fuel,
+            depth: self.base.depth,
         };
         atomic_write(
             &dir.join("release.json"),
@@ -105,16 +102,14 @@ impl Executable {
 
     /// 构建机再发布。当前定义成为新基础，启动时所有路径都已提前编译。
     pub fn republish(&self, dir: &Path, cache: &Path) -> Result<(), String> {
-        let s = &self.base.script;
-        let script = Script {
-            frames: 0,
-            call: None,
-            inputs: vec![],
-            budget: s.budget,
-            fuel: s.fuel,
-            depth: s.depth,
-        };
-        Self::build(self.release.clone(), script, cache, self.report.profile)?.export(dir)
+        Self::build_with(
+            self.release.clone(),
+            self.base.limits,
+            self.base.depth,
+            cache,
+            self.report.profile,
+        )?
+        .export(dir)
     }
 
     /// 从可信应用目录装载签名镜像。清单内的当前版本可以脱离原工程继续编辑。
@@ -140,25 +135,25 @@ impl Executable {
         {
             return Err("基础镜像内容不符".into());
         }
-        let script = Script {
-            frames: 0,
-            call: None,
-            inputs: vec![],
+        let limits = ExecutionLimits {
             budget: pkg.budget,
             fuel: pkg.fuel,
-            depth: pkg.depth,
         };
         let release = Release::decode(&pkg.current)?;
-        let loaded = release.load(&script)?;
+        let loaded = release.load_program(limits)?;
         let original = Release::decode(&pkg.base)?;
         let library = unsafe { Library::open(&path) }?;
-        verify(&library, &binding(&original, &script, &pkg.catalog)?)?;
+        verify(
+            &library,
+            &binding(&original, limits, pkg.depth, &pkg.catalog)?,
+        )?;
         let base = Rc::new(Baseline {
             catalog: pkg.catalog,
             library: Rc::new(library),
             path: Some(path),
             release: original,
-            script,
+            limits,
+            depth: pkg.depth,
         });
         Self::select(base, release, loaded, profile, None)
     }

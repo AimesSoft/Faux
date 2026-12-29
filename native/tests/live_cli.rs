@@ -189,3 +189,67 @@ task wait() { yield; tick() }";
     assert_eq!(rows[10]["generation"], 1);
     assert_eq!(rows[10]["result"]["resources"]["store::total"], 40);
 }
+
+#[test]
+fn checkpoint_requires_drain_and_restarts_only_the_bound_version() {
+    let app = App::from_source(
+        "checkpoint",
+        include_str!("../../examples/evolving/self_edit.fx"),
+    );
+    let save = json!({"op":"checkpoint","path":"saved.json"});
+    let rows = app.run(
+        "interpreter",
+        "base",
+        &[
+            json!({"op":"call","entry":"notebook::change_after_wait","args":[9]}),
+            save.clone(),
+            json!({"op":"drain"}),
+            json!({"op":"export","dir":"edited"}),
+            save,
+        ],
+        false,
+    );
+    assert_eq!(rows[0]["status"], "Suspended");
+    assert_eq!(rows[1]["status"], "Blocked");
+    assert_eq!(rows[2]["generation"], 1);
+    assert_eq!(rows[4]["status"], "Checkpointed");
+    let stale = app
+        .tool()
+        .args(["resume", "base", "saved.json"])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    let path = app.0.join("read.jsonl");
+    fs::write(
+        path,
+        r#"{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+"#,
+    )
+    .unwrap();
+    let resumed = app
+        .tool()
+        .args([
+            "--profile",
+            "jit",
+            "resume",
+            "edited",
+            "saved.json",
+            "read.jsonl",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let results = std::str::from_utf8(&resumed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results[0]["generation"], 1);
+    assert_eq!(results[0]["result"], "Adopted");
+    assert_eq!(results[1]["result"], 11);
+}

@@ -1,0 +1,281 @@
+use faux::SourceFile;
+use faux_exec::model::Projection;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::{
+    evolution::{Error, Hold, Migration},
+    release::Release,
+};
+use serde_json::json;
+
+fn profiles(name: &str, base: &str, edit: &str, run: impl Fn(&mut Instance, &Release, &Release)) {
+    let source = faux::library::complete(vec![SourceFile {
+        path: "base.fx".into(),
+        text: base.into(),
+        is_mod: false,
+    }]);
+    let base = Release::compile(&source).unwrap();
+    let next = base.edit(&json!([{"add":edit}])).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-data-{name}-{}", std::process::id()));
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let exe = Executable::build(
+            base.clone(),
+            serde_json::from_value(json!({"frames":0})).unwrap(),
+            &dir,
+            mode,
+        )
+        .unwrap();
+        let mut instance = Instance::new(exe).unwrap();
+        run(&mut instance, &base, &next);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+fn field(name: &str) -> Projection {
+    Projection::Field(name.into())
+}
+
+#[test]
+fn nested_handles_follow_shared_growth_and_never_revive_after_deletion() {
+    profiles(
+        "growth",
+        r#"
+module storage : sim
+struct Point { value:i32 = 7 }
+struct Batch { live:Point, history:[Point] = [], entries: OrderedMap<i32,i32> }
+var data:Batch = Batch { live:Point { value:7 }, history:[], entries:OrderedMap() }
+fn append() { data.live.value += 1; data.history.push(data.live); data.entries[1]=3 }
+fn reset() { data.history.clear(); data.entries.remove(1); append() }
+"#,
+        r#"
+module quality : sim
+use storage.*
+extend Point { confidence:i32 = 9 }
+fn rate() { data.live.confidence += 1 }
+"#,
+        |i, base, next| {
+            let root = "storage::data";
+            let other = Instance::shared(i.executable().clone()).unwrap();
+            let a = i.handle(root, &[field("live")]).unwrap();
+            let b = i.handle(root, &[field("live")]).unwrap();
+            assert_eq!(other.resolve(&a), Err(Error::Invalid));
+            let plan = i.prepare(next.clone(), Migration::default()).unwrap();
+            i.invoke("storage::append", &[]).unwrap();
+            let first = i
+                .handle(
+                    root,
+                    &[field("history"), Projection::Index(0), field("value")],
+                )
+                .unwrap();
+            let entry = i
+                .handle(root, &[field("entries"), Projection::Key("1".into())])
+                .unwrap();
+            let borrow = i.hold(Hold::Borrow, "device → storage::data.live");
+            assert!(
+                matches!(i.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains("data.live"))
+            );
+            drop(borrow);
+            i.adopt(&plan).unwrap();
+            assert_eq!(i.resolve(&first).unwrap(), 8);
+            assert_eq!(i.resolve(&entry).unwrap(), 3);
+            i.invoke("quality::rate", &[]).unwrap();
+            let score = i
+                .handle(root, &[field("live"), field("confidence")])
+                .unwrap();
+            i.invoke("storage::append", &[]).unwrap();
+            assert_eq!(i.resolve(&a).unwrap(), json!({"value":9,"confidence":10}));
+            assert_eq!(i.resolve(&b), i.resolve(&a));
+            assert_eq!(
+                i.snapshot().resources[root]["history"],
+                json!([{"value":8,"confidence":9},{"value":9,"confidence":10}])
+            );
+            let blocked = i.prepare(base.clone(), Migration::default()).unwrap();
+            assert!(
+                matches!(i.adopt(blocked),Err(Error::Blocked(paths)) if paths[0].contains("confidence"))
+            );
+            assert_eq!(i.resolve(&score).unwrap(), 10);
+            i.invoke("storage::reset", &[]).unwrap();
+            assert_eq!(i.resolve(&first), Err(Error::Stale));
+            assert_eq!(i.resolve(&entry), Err(Error::Stale));
+            let discard = Migration::default().discard_field("storage::Point", "confidence");
+            i.adopt(i.prepare(base.clone(), discard).unwrap()).unwrap();
+            assert_eq!(i.resolve(&score), Err(Error::Stale));
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            assert_eq!(i.resolve(&b).unwrap(), json!({"value":10,"confidence":9}));
+            for dead in [score, entry, first] {
+                assert_eq!(i.resolve(&dead), Err(Error::Stale));
+            }
+        },
+    );
+}
+
+#[test]
+fn component_aliases_preserve_birth_and_installation_until_replaced() {
+    profiles(
+        "entities",
+        r#"
+module links : sim
+use std.game.*
+struct Reading { value:i32 }
+impl Component for Reading {}
+struct Names { left:Entity, right:Entity }
+var names:Names=default
+fn build() { names.left=spawn(Reading { value:3 }); names.right=names.left }
+fn replace() { names.left.remove::<Reading>(); names.left.add(Reading { value:4 }) }
+"#,
+        r#"
+module edit : sim
+use links.*
+use std.game.*
+extend Reading { confidence:i32=9 }
+fn update() { for (id, r) in query1::<&Reading>() { if id==names.right {r.value+=10; r.confidence+=1} } }
+"#,
+        |i, _, next| {
+            i.invoke("links::build", &[]).unwrap();
+            let id = i.snapshot().resources["links::names"]["left"]
+                .as_u64()
+                .unwrap();
+            let left = i.component_handle(id, "links::Reading", &[]).unwrap();
+            let right = i
+                .component_handle(id, "links::Reading", &[field("value")])
+                .unwrap();
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            i.invoke("edit::update", &[]).unwrap();
+            assert_eq!(
+                i.resolve(&left).unwrap(),
+                json!({"value":13,"confidence":10})
+            );
+            assert_eq!(i.resolve(&right).unwrap(), 13);
+            assert_eq!(i.snapshot().entities.len(), 1);
+            let mut restored =
+                Instance::restore(i.executable().clone(), i.checkpoint().unwrap()).unwrap();
+            assert_eq!(restored.resolve(&right), Err(Error::Invalid));
+            let loaded = restored
+                .component_handle(id, "links::Reading", &[field("value")])
+                .unwrap();
+            restored.invoke("edit::update", &[]).unwrap();
+            assert_eq!(restored.resolve(&loaded).unwrap(), 23);
+            assert_eq!(i.resolve(&right).unwrap(), 13);
+            i.invoke("links::replace", &[]).unwrap();
+            assert_eq!(i.resolve(&left), Err(Error::Stale));
+            assert_eq!(i.resolve(&right), Err(Error::Stale));
+            let current = i.component_handle(id, "links::Reading", &[]).unwrap();
+            assert_eq!(
+                i.resolve(&current).unwrap(),
+                json!({"value":4,"confidence":9})
+            );
+        },
+    );
+}
+
+#[test]
+fn old_closure_in_a_container_blocks_field_removal_until_detached() {
+    profiles(
+        "closure",
+        r#"
+module storage : sim
+struct Point { value:i32=3 }
+struct Callbacks { items:[escaping sim fn(i32)->i32] = [] }
+var unit:Point=Point{value:3}
+var hooks:Callbacks=default
+fn invoke(x:i32)->i32 { let f=hooks.items[0]; f(x) }
+fn remove() { hooks.items.clear() }
+"#,
+        r#"
+module edit : sim
+use storage.*
+extend Point { confidence:i32=9 }
+fn install(bias:i32) {
+    let f: escaping sim fn(i32)->i32 = fn(x:i32) { x + bias + unit.confidence }
+    hooks.items.push(f)
+}
+"#,
+        |i, base, next| {
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            let discard = Migration::default().discard_field("storage::Point", "confidence");
+            let plan = i.prepare(base.clone(), discard.clone()).unwrap();
+            i.invoke("edit::install", &[json!(7)]).unwrap();
+            let blockers = i.prepare(base.clone(), discard).unwrap();
+            assert!(
+                blockers
+                    .blockers()
+                    .iter()
+                    .any(|p| p.contains("storage::hooks.items.0"))
+            );
+            assert!(
+                matches!(i.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains("storage::hooks.items.0"))
+            );
+            assert_eq!(i.invoke("storage::invoke", &[json!(3)]).unwrap(), 19);
+            let mut restored =
+                Instance::restore(i.executable().clone(), i.checkpoint().unwrap()).unwrap();
+            assert_eq!(restored.invoke("storage::invoke", &[json!(2)]).unwrap(), 18);
+            assert_eq!(restored.adopt(&plan), Err(Error::Invalid));
+            i.invoke("storage::remove", &[]).unwrap();
+            i.adopt(plan).unwrap();
+            assert_eq!(i.snapshot().resources["storage::unit"], json!({"value":3}));
+        },
+    );
+}
+
+#[test]
+fn migrating_a_scalar_preserves_its_identity_only_on_unique_relocation() {
+    profiles(
+        "statistics",
+        "module base : sim\nfn sample()->i32 { 3 }",
+        "module sum : sim\nvar total:i32=4\nfn add(){total+=3}",
+        |i, base, current| {
+            i.adopt(i.prepare(current.clone(), Migration::default()).unwrap())
+                .unwrap();
+            let total = "sum::total";
+            let points = "stats::samples";
+            let count = "stats::total";
+            let old = i.handle(total, &[]).unwrap();
+            let next = base
+                .edit(&json!([{"add":r#"
+module stats : sim
+var total:i32=0
+var samples:[i32]=[]
+fn fail(n:i32)->i32 { 1/(n-4) }
+fn rescale(n:i32)->i32 { 100*n }
+fn collect(n:i32) { total+=n; samples.push(n) }
+"#}]))
+                .unwrap();
+            for migration in [
+                Migration::default().relocate(total, points),
+                Migration::default()
+                    .relocate(total, count)
+                    .relocate(total, count),
+            ] {
+                let plan = i.prepare(next.clone(), migration).unwrap();
+                assert!(matches!(i.adopt(plan), Err(Error::Blocked(_))));
+                assert_eq!(i.resolve(&old).unwrap(), 4);
+            }
+            let bad = i
+                .prepare(
+                    next.clone(),
+                    Migration::default().convert(total, count, "stats::fail"),
+                )
+                .unwrap();
+            assert!(
+                matches!(i.adopt(bad),Err(Error::Failed(reason)) if reason.contains("DivideZero"))
+            );
+            assert_eq!(i.resolve(&old).unwrap(), 4);
+            let move_total = Migration::default()
+                .relocate(total, count)
+                .initialize(points);
+            let plan = i.prepare(next.clone(), move_total).unwrap();
+            i.invoke("sum::add", &[]).unwrap();
+            i.adopt(plan).unwrap();
+            assert_eq!(i.resolve(&old).unwrap(), 7);
+            i.invoke("stats::collect", &[json!(11)]).unwrap();
+            assert_eq!(i.snapshot().resources[points], json!([11]));
+            assert_eq!(i.resolve(&old).unwrap(), 18);
+            let unit = Migration::default().convert(count, count, "stats::rescale");
+            let plan = i.prepare(next, unit).unwrap();
+            i.adopt(plan).unwrap();
+            assert_eq!(i.resolve(&old), Err(Error::Stale));
+            assert_eq!(i.snapshot().resources[count], 1800);
+        },
+    );
+}

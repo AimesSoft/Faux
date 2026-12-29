@@ -1,0 +1,70 @@
+//! 在已排空的边界保存实例数据。机器码和签名库由发布物恢复，旧任务的栈不在此格式内。
+use super::{Error, Executable, Instance, program::Mail};
+use faux_vm::save::SaveData;
+use serde::{Deserialize, Serialize};
+use std::{path::Path, rc::Rc};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    execution_id: String,
+    generation: u64,
+    world: SaveData,
+    mail: Mail,
+}
+
+impl Checkpoint {
+    pub fn write(&self, path: &Path) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(self).map_err(|e| Error::Failed(e.to_string()))?;
+        crate::bundle::atomic_write(path, &bytes).map_err(Error::Failed)
+    }
+}
+
+impl Instance {
+    /// 等待宿主先处理已提交的输出。续体、定时动作及外部引用都要在旧实例上排空。
+    pub fn checkpoint(&self) -> Result<Checkpoint, Error> {
+        let mut blockers = self.blockers();
+        let session = &self.bound.session;
+        if !session.host_requests.is_empty() || !session.output.is_empty() {
+            blockers.push("还有未取走的宿主请求或输出".into());
+        }
+        if !session.scheduler.session().committed_events().is_empty() {
+            blockers.push("已发布事件仍在可见窗口内".into());
+        }
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
+        let world = session.export_save().map_err(Error::Failed)?;
+        let mail = self.mail.lock().unwrap();
+        mail.check_quiescent()?;
+        Ok(Checkpoint {
+            execution_id: self.executable().report().execution_id.clone(),
+            generation: self.generation,
+            world,
+            mail: mail.clone(),
+        })
+    }
+
+    /// 重新启动同一执行配置。旧进程的句柄、回调和采用计划不属于此实例。
+    pub fn restore(executable: Rc<Executable>, saved: Checkpoint) -> Result<Self, Error> {
+        if executable.report().execution_id != saved.execution_id {
+            return Err(Error::Stale);
+        }
+        if saved.world.dropped_tasks != 0 || !saved.world.timers.is_empty() {
+            return Err(Error::Failed("检查点必须来自已排空的实例".into()));
+        }
+        saved.mail.check_quiescent()?;
+        let mut instance = Self::shared(executable)?;
+        let report = instance
+            .bound
+            .session
+            .import_save(&saved.world)
+            .map_err(Error::Failed)?;
+        if !report.warnings.is_empty() {
+            return Err(Error::Failed(report.warnings.join("、")));
+        }
+        instance.generation = saved.generation;
+        *instance.mail.lock().unwrap() = saved.mail;
+        Ok(instance)
+    }
+}
