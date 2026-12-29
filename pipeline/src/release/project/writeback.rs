@@ -261,6 +261,11 @@ impl Plan<'_> {
             return Ok(true);
         }
         self.edits.truncate(mark);
+        self.replace(a, b, context)
+    }
+
+    // 只有确定替换这个节点后才物化整棵子树。递归遍历时不在每层栈上保留 AST。
+    fn replace(&mut self, a: &Value, b: &Value, context: Context) -> Check<bool> {
         if b.is_null() {
             return Ok(false);
         }
@@ -339,44 +344,16 @@ impl Plan<'_> {
                 // 选择器整体处理。Site::Position 和 Site::Node 中的位置与编号有语义。
                 "pos" | "name_pos" | "id" => (),
                 "linear" if x.is_null() == y.is_null() => (),
-                "site" if x != y => {
-                    let range = self.ranges.patch_sites.get(&self.index);
-                    let prefix = if range.is_some_and(Range::is_empty) {
-                        " "
-                    } else {
-                        ""
-                    };
-                    let site = render::site(&read(y)?).map(|s| {
-                        if s.is_empty() {
-                            s
-                        } else {
-                            format!("{prefix}at {s}")
-                        }
-                    });
-                    self.edit(range, site)?;
-                }
+                "site" if x != y => self.selector(y)?,
                 "target" if a.get("advice").is_some() && x != y => {
                     self.edit(
                         self.ranges.patch_targets.get(&self.index),
                         render::target(&read::<Path>(y)?),
                     )?;
                 }
-                "when" if x.is_null() != y.is_null() => {
-                    let when = if y.is_null() {
-                        Ok(String::new())
-                    } else {
-                        self.expression(&read(y)?, Context::Normal)
-                            .map(|s| format!(" when {s}"))
-                    };
-                    self.edit(self.ranges.patch_conditions.get(&self.index), when)?;
-                }
+                "when" if x.is_null() != y.is_null() => self.condition(y)?,
                 "value" if a.get("transient").is_some() && x.is_null() != y.is_null() => {
-                    let init = if y.is_null() {
-                        Ok("default".into())
-                    } else {
-                        self.expression(&read(y)?, Context::Normal)
-                    };
-                    self.edit(self.ranges.initializers.get(&self.index), init)?;
+                    self.initializer(y)?;
                 }
                 "advice" | "variants" | "fields"
                     if a.get("flavor").is_some()
@@ -403,6 +380,42 @@ impl Plan<'_> {
             }
         }
         Ok(true)
+    }
+
+    fn selector(&mut self, value: &Value) -> Check<()> {
+        let range = self.ranges.patch_sites.get(&self.index);
+        let prefix = if range.is_some_and(Range::is_empty) {
+            " "
+        } else {
+            ""
+        };
+        let site = render::site(&read(value)?).map(|s| {
+            if s.is_empty() {
+                s
+            } else {
+                format!("{prefix}at {s}")
+            }
+        });
+        self.edit(range, site)
+    }
+
+    fn condition(&mut self, value: &Value) -> Check<()> {
+        let when = if value.is_null() {
+            Ok(String::new())
+        } else {
+            self.expression(&read(value)?, Context::Normal)
+                .map(|s| format!(" when {s}"))
+        };
+        self.edit(self.ranges.patch_conditions.get(&self.index), when)
+    }
+
+    fn initializer(&mut self, value: &Value) -> Check<()> {
+        let init = if value.is_null() {
+            Ok("default".into())
+        } else {
+            self.expression(&read(value)?, Context::Normal)
+        };
+        self.edit(self.ranges.initializers.get(&self.index), init)
     }
 
     fn members(&mut self, key: &str, a: &Value, b: &Value) -> Check<bool> {
@@ -499,6 +512,16 @@ mod tests {
             revise("rule.fx", source, &old, &next).unwrap(),
             source.replace("4 )", "6 )")
         );
+    }
+
+    #[test]
+    fn deep_expression_can_be_replaced_as_a_whole_or_at_a_leaf() {
+        let source = "module deep : sim\nfn f() -> i32 { 8 }";
+        let expr = format!("8{}", " + 1".repeat(80));
+        let expanded = source.replace('8', &expr);
+        let revised = expanded.replace('8', "17");
+        assert_eq!(rewrite(source, &expanded), expanded);
+        assert_eq!(rewrite(&expanded, &revised), revised);
     }
 
     #[test]
