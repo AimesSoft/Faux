@@ -333,6 +333,8 @@ struct Interface {
     result: Ty,
     /// 节点处可见的宿主变量，内层的在后。
     slots: Vec<(Name, LocalId)>,
+    /// 包住入队操作时，记录已按入队规则检查过的实参在 around 中的绑定。
+    queued_inputs: Option<Vec<LocalId>>,
     /// 节点是一个匹配时，被匹配的值的类型。
     matched: Option<(Ty, Vec<Vec<Pat>>)>,
     /// 这段补丁里能不能用 `next`、能不能用 `return` 交出节点的结果。
@@ -1048,8 +1050,7 @@ impl<'a> Checker<'a> {
         // 其环境（含当前段的快照）从不逃逸的参数中泄出。
         for slot in &self.calls[&key].slots {
             if let Some(argument) = effects::argument(peel(call), slot.from)
-                && let Some(id) = self.local_slot(peel(argument))
-                && self.borrowed_callback(id)
+                && self.queue_argument_is_borrowed(argument, &[])
             {
                 self.error(argument.pos, "不能将不逃逸的函数值交给排队工作，请声明 `escaping` 参数");
                 break;
@@ -1655,6 +1656,10 @@ impl<'a> Checker<'a> {
     fn borrowed_callback(&self, id: LocalId) -> bool {
         self.locals.get(&id).is_some_and(|local|
             matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
+    }
+
+    fn queue_argument_is_borrowed(&self, expr: &Expr, ready: &[LocalId]) -> bool {
+        self.local_slot(peel(expr)).is_some_and(|id| self.borrowed_callback(id) && !ready.contains(&id))
     }
 
     fn read_local(&mut self, expr: &Expr, name: &Name, id: LocalId) -> (Ty, Access) {
@@ -2509,6 +2514,11 @@ impl<'a> Checker<'a> {
         for (arg, (want, mode)) in args.iter().zip(&interface.params) {
             let (ty, access) = self.argument(&arg.value, *mode, want);
             self.pass(*mode, &arg.value, &ty, access, want);
+            if let Some(ready) = &interface.queued_inputs
+                && self.queue_argument_is_borrowed(&arg.value, ready)
+            {
+                self.error(arg.value.pos, "不能通过 `next` 将不逃逸的函数值交给排队工作");
+            }
             if *mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
@@ -2716,6 +2726,7 @@ impl<'a> Checker<'a> {
             params: vec![],
             result: Ty::Unit,
             slots: vec![],
+            queued_inputs: None,
             matched: None,
             has_next: false,
             may_return: true,
@@ -2956,6 +2967,7 @@ impl<'a> Checker<'a> {
             self.error(pos, "选中的是一个位置，目前只能给产生值的节点打补丁");
             return None;
         }
+        let queued = self.calls.get(&(host, expr.id)).is_some_and(|plan| plan.queued);
         Some(Interface {
             node: Some(expr.id),
             // next、构造器和内建运算虽然写成调用，只有整式这个可选位置。
@@ -2963,7 +2975,8 @@ impl<'a> Checker<'a> {
             call: call.is_some(),
             params: call.unwrap_or_default(),
             // 任务和动作完成时的返回值属于后续工作。
-            result: if self.calls.get(&(host, expr.id)).is_some_and(|plan| plan.queued) {
+            queued_inputs: queued.then(Vec::new),
+            result: if queued {
                 Ty::Unit
             } else { self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)) },
             slots: res.visible.get(&(host, at)).cloned().unwrap_or_default(),
@@ -3001,6 +3014,9 @@ impl<'a> Checker<'a> {
             for (binder, (ty, mode)) in binders.iter().zip(&interface.params) {
                 c.declare(binder, ty.clone(), access_of(*mode));
                 let local = c.res.binders[&(c.file, binder.id)];
+                if let Some(ready) = &mut c.patch.as_mut().unwrap().queued_inputs {
+                    ready.push(local);
+                }
                 if matches!(mode, Mode::Ref | Mode::Inout) { c.position_params.insert(local); }
                 if *mode == Mode::Own { c.owned_collections.insert(local); }
             }

@@ -260,3 +260,58 @@ fn host_callbacks_keep_their_declared_lifetime_inside_advice() {
         );
     }
 }
+
+#[test]
+fn next_at_a_queued_call_can_forward_its_ready_arguments_but_not_a_borrowed_capture() {
+    use faux::{SourceFile, build, code::Value, emit_artifacts, run::Session};
+    for (routine, submit) in [
+        ("task", "start later(named)"),
+        ("action", "schedule(later(named),frames:1)"),
+    ] {
+        let host = SourceFile {
+            path: "runner.fx".into(),
+            is_mod: false,
+            text: format!(
+                "module runner : sim
+                var value:i32=0
+                fn read()->i32 {{ value }}
+                fn named()->i32 {{ 7 }}
+                {routine} later(cb:fn()->i32) {{ value=cb() }}
+                fn submit(cb:fn()->i32) {{ {submit} }}
+                fn entry() {{ let n=42; submit(fn(){{n}}) }}"
+            ),
+        };
+        for (name, target, argument) in [
+            ("bad", "submit at call later", "host.cb"),
+            ("good", "submit at call later", "ready"),
+            ("entry", "later", "host.cb"),
+        ] {
+            let patch = SourceFile {
+                path: "observer.fx".into(),
+                is_mod: true,
+                text: format!(
+                    "module observer : sim
+                    patch go on runner.{target} {{ around(ready) {{ next({argument}) }} }}"
+                ),
+            };
+            let files = [host.clone(), patch];
+            if name == "bad" {
+                for outcome in [build(&files).map(drop), emit_artifacts(&files).map(drop)] {
+                    let errors = outcome.expect_err(submit).join("\n");
+                    assert!(
+                        errors.contains("不逃逸") && errors.contains("排队"),
+                        "{errors}"
+                    );
+                }
+                continue;
+            }
+            emit_artifacts(&files).unwrap();
+            let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+            session.call("runner.entry", vec![]).unwrap();
+            for _ in 0..2 {
+                assert!(session.step(vec![]));
+            }
+            assert_eq!(session.call("runner.read", vec![]).unwrap(), Value::Int(7));
+        }
+    }
+}
