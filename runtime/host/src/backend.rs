@@ -9,7 +9,7 @@ use {
     faux_vm::extern_json::JsonExtern,
 };
 
-use faux_pipeline::evolution::Lease;
+use faux_pipeline::evolution::{Lease, Registration};
 use faux_runtime::host::io_service::Service;
 use std::sync::Arc;
 
@@ -99,6 +99,22 @@ impl Backend {
             Self::Reference(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Native),
+        }
+    }
+
+    pub fn register_entry(&self, name: &str) -> Result<Registration, Error> {
+        match self {
+            Self::Reference(i, _) => i.register_entry(name),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.register_entry(name),
+        }
+    }
+
+    pub fn deliver(&mut self, entry: &Registration, args: &[Value]) -> Result<Value, Error> {
+        match self {
+            Self::Reference(i, _) => i.deliver(entry, args),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.deliver(entry, args),
         }
     }
 

@@ -99,3 +99,89 @@ fn reset() { account.payments.clear(); record(12) }
         }
     });
 }
+
+#[test]
+fn registered_messages_follow_body_revisions_but_check_identity_and_nested_layouts() {
+    let handlers = r#"
+module handlers : sim
+struct Sample { n:i32 }
+struct Listener { on_event:escaping fn(i32)->i32 }
+fn add(n:i32)->i32 { n+1 }
+fn read(items:[Sample])->i32 { 17 }
+fn make()->[Sample] { [] }
+fn run(listener:Listener)->i32 { 0 }
+"#;
+    let base = Release::compile(&[
+        SourceFile {
+            text: "module svc : sim\nfn ready()->bool { true }".into(),
+            path: "svc.fx".into(),
+            is_mod: false,
+        },
+        SourceFile {
+            text: handlers.into(),
+            path: "events.fx".into(),
+            is_mod: true,
+        },
+    ])
+    .unwrap();
+    let patch = base
+        .change(&json!([
+            {"revise":"handlers::add","body":"{ n+2 }"},
+            {"add":"module schema : sim\nuse handlers.*\nextend Sample { price:i32=1 }"}
+        ]))
+        .unwrap();
+    let next = base.derive(&patch).unwrap();
+    let replace = next
+        .change(&json!([
+            {"remove":"schema"}, {"remove":"handlers"}, {"add":handlers.replace("n+1","n+8")}
+        ]))
+        .unwrap();
+    let register = |entry, params: Value, result| json!({"register":{"entry":entry,"params":params,"result":result}});
+    let int = register("handlers::add", json!(["i32"]), "i32");
+    let mut other = Host::open(base.clone()).unwrap();
+    let deliver = |id: &Value, args: Value| json!({"deliver":{"id":id,"args":args}});
+    profiles(&base, |host| {
+        for invalid in [
+            register("handlers::add", json!(["bool"]), "i32"),
+            register("handlers::add", json!([]), "i32"),
+            register("handlers::add", json!(["i32"]), "bool"),
+            register("handlers::run", json!(["handlers::Listener"]), "i32"),
+        ] {
+            assert!(matches!(call(host, invalid), Err(Error::Failed(_))));
+        }
+        let add = call(host, int.clone()).unwrap();
+        let input = call(
+            host,
+            register("handlers::read", json!(["array<handlers::Sample>"]), "i32"),
+        )
+        .unwrap();
+        let output = call(
+            host,
+            register("handlers::make", json!([]), "array<handlers::Sample>"),
+        )
+        .unwrap();
+        let message = deliver(&add, json!([2]));
+        assert_eq!(call(&mut other, message.clone()), Err(Error::Stale));
+        assert_eq!(call(host, message.clone()).unwrap(), 3);
+        assert_eq!(call(host, deliver(&input, json!([[]]))).unwrap(), 17);
+        assert_eq!(call(host, deliver(&output, json!([]))).unwrap(), json!([]));
+        let adopted = call(host, json!({"adopt":patch})).unwrap();
+        assert_eq!(adopted["blockers"], json!([]));
+        assert_eq!(adopted["registrations"], json!([add, input, output]));
+        assert_eq!(call(host, message.clone()).unwrap(), 4);
+        assert_eq!(call(host, deliver(&input, json!([[]]))), Err(Error::Stale));
+        assert_eq!(call(host, deliver(&output, json!([]))), Err(Error::Stale));
+        call(host, json!({"adopt":replace})).unwrap();
+        assert_eq!(call(host, message.clone()), Err(Error::Stale));
+        let fresh = call(host, int.clone()).unwrap();
+        assert_eq!(call(host, deliver(&fresh, json!([2]))).unwrap(), 10);
+        for id in [add, input, output, fresh] {
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
+        assert_eq!(call(host, message), Err(Error::Stale));
+        assert_eq!(
+            call(host, json!("status")).unwrap()["registrations"],
+            json!([])
+        );
+    });
+}

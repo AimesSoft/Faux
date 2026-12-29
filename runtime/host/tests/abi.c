@@ -45,6 +45,16 @@ static uint64_t begin(void) {
     return request_id("{\"begin\":{\"entry\":\"service::step\"}}");
 }
 
+static uint64_t register_step(void) {
+    return request_id("{\"register\":{\"entry\":\"service::step\",\"params\":[\"i32\"],\"result\":\"i32\"}}");
+}
+
+static void deliver(uint64_t id, int n, uint32_t status, const char *expected) {
+    char query[128];
+    snprintf(query, sizeof(query), "{\"deliver\":{\"id\":%" PRIu64 ",\"args\":[%d]}}", id, n);
+    expect(query, status, expected, NULL);
+}
+
 static uint64_t track_total(void) {
     return request_id("{\"track\":{\"name\":\"service::total\"}}");
 }
@@ -79,6 +89,10 @@ static void exercise(void) {
     expect(query, FAUX_OK, "10", NULL);
     expect(query, FAUX_STALE, NULL, NULL);
     position("read", handle, FAUX_OK, "10");
+    uint64_t entry = register_step();
+    deliver(entry, 0, FAUX_OK, "10");
+    position("release", entry, FAUX_OK, "null");
+    deliver(entry, 0, FAUX_STALE, NULL);
     snprintf(query, sizeof(query), "{\"borrow\":{\"id\":%" PRIu64 ",\"origin\":\"worker\"}}", handle);
     uint64_t borrow = request_id(query);
     position("release", handle, FAUX_OK, "null");
@@ -123,6 +137,7 @@ static void migrate(FauxBuffer fail, FauxBuffer scale) {
 static void update(FauxBuffer change, const char *profile) {
     FauxBuffer report, result;
     uint64_t handle = track_total();
+    uint64_t entry = register_step();
     uint64_t id = begin();
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_BLOCKED);
     api->release(result);
@@ -131,7 +146,8 @@ static void update(FauxBuffer change, const char *profile) {
     expect(query, FAUX_OK, NULL, NULL);
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
-    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
+    deliver(entry, 2, FAUX_OK, "22");
+    position("release", entry, FAUX_OK, "null");
     position("read", handle, FAUX_OK, "22");
     position("release", handle, FAUX_OK, "null");
     assert(api->call(host,span("\"report\""),NULL,NULL,&report) == FAUX_OK);

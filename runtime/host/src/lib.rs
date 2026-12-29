@@ -6,7 +6,7 @@ use faux_exec::{
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Lease, Migration, Revision},
+    evolution::{Error, Instance, Lease, Migration, Registration, Revision},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -55,6 +55,15 @@ pub enum Command {
         entry: String,
         args: Vec<Value>,
     },
+    Register {
+        entry: String,
+        params: Vec<String>,
+        result: String,
+    },
+    Deliver {
+        id: u64,
+        args: Vec<Value>,
+    },
     Begin {
         entry: String,
     },
@@ -87,7 +96,7 @@ struct Pending {
     io: Option<Receiver<(Callback, Reply)>>,
 }
 
-/// 句柄和借用号在进程内不复用，避免把来自另一实例的编号解析为本地位置。
+/// 逻辑入口、句柄和借用号在进程内不复用，避免跨实例误认。
 fn reference_id() -> Result<u64, Error> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
@@ -100,6 +109,7 @@ pub struct Host {
     entries: std::collections::BTreeSet<String>,
     requests: Vec<faux_exec::reference::HostRequest>,
     operations: BTreeMap<u64, Pending>,
+    registrations: BTreeMap<u64, Registration>,
     handles: BTreeMap<u64, Handle>,
     borrows: BTreeMap<u64, Lease>,
 }
@@ -119,6 +129,7 @@ impl Host {
             entries,
             requests: Vec::new(),
             operations: BTreeMap::new(),
+            registrations: BTreeMap::new(),
             handles: BTreeMap::new(),
             borrows: BTreeMap::new(),
         }
@@ -167,6 +178,7 @@ impl Host {
     fn status(&self) -> Value {
         json!({"version":self.release.version(),"generation":self.instance.generation(),
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
+               "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
     }
 
@@ -233,7 +245,10 @@ impl Host {
                 Ok(json!(id))
             }
             Command::Release { id } => {
-                if self.handles.remove(&id).is_none() && self.borrows.remove(&id).is_none() {
+                if self.handles.remove(&id).is_none()
+                    && self.borrows.remove(&id).is_none()
+                    && self.registrations.remove(&id).is_none()
+                {
                     return Err(Error::Stale);
                 }
                 Ok(Value::Null)
@@ -242,6 +257,31 @@ impl Host {
                 self.check_entry(&entry)?;
                 self.instance.invoke(&entry, &args)
             }
+            Command::Register {
+                entry,
+                params,
+                result,
+            } => {
+                self.check_entry(&entry)?;
+                let registered = self.instance.register_entry(&entry)?;
+                let signature = registered.signature();
+                if result != signature.result
+                    || signature.params.len() != params.len()
+                    || signature
+                        .params
+                        .iter()
+                        .zip(&params)
+                        .any(|((_, ty), id)| !matches!(ty, Ty::Value(t) if t == id))
+                {
+                    return Err(Error::Failed(format!("入口 {entry} 的参数或结果签名不符")));
+                }
+                let id = reference_id()?;
+                self.registrations.insert(id, registered);
+                Ok(json!(id))
+            }
+            Command::Deliver { id, args } => self
+                .instance
+                .deliver(self.registrations.get(&id).ok_or(Error::Stale)?, &args),
             Command::Begin { entry } => self.submit(entry, None),
             Command::Complete { id, args } => {
                 let item = self.operations.get(&id).ok_or(Error::Stale)?;

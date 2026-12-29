@@ -106,6 +106,8 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
             other.drain_and_adopt(&plan, Instant::now(), |_| panic!()),
             Err(Error::Invalid)
         );
+        drop(other);
+        let old = instance.watch();
         let mut times = 0;
         let (entry, args) = message.join().unwrap();
         instance
@@ -135,6 +137,7 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
         assert_eq!(times, 2);
         assert!(!op.pending());
         assert_eq!(instance.generation(), 1);
+        assert!(!old.alive());
         assert_eq!(instance.snapshot().resources["service::total"], 70);
         assert_eq!(instance.invoke("service::add", &[json!(1)]).unwrap(), 72);
         assert_eq!(instance.deliver(&entry, &args).unwrap(), 78);
