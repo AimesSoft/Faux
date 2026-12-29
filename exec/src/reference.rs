@@ -215,11 +215,14 @@ impl<'a> Session<'a> {
     /// 列出仍能让后续执行观察到旧版工作上下文的项。到期但尚未执行的定时器也须排空。
     pub fn rebind_blockers(&self) -> Vec<String> {
         let mut blockers = Vec::new();
-        if !self.queue.is_empty() {
-            blockers.push(format!("待启动或挂起的任务还有 {} 个", self.queue.len()));
+        for task in &self.queue {
+            let path = task.segments.iter()
+                .map(|s| format!("{}#{}@{}", s.region, s.activation, s.point))
+                .collect::<Vec<_>>().join(" → ");
+            blockers.push(format!("待启动或挂起的任务 {path}"));
         }
-        if !self.timers.is_empty() {
-            blockers.push(format!("未结算的定时器还有 {} 个", self.timers.len()));
+        for (due, launch) in &self.timers {
+            blockers.push(format!("未结算的定时器 {}@{due}", launch.target));
         }
         // root 可读取上次输入和事件，step 还会按段次序读取 published。
         if !self.inputs.is_empty() {
@@ -368,7 +371,7 @@ impl<'a> Session<'a> {
         position: u64,
         meter: &mut FrameMeter,
         visible: &[Event],
-    ) -> Result<(Option<Task>, Outbox), ExecutionFault> {
+    ) -> Result<(Option<Task>, Outbox, Option<Value>), ExecutionFault> {
         let mut state = State {
             world: std::mem::take(&mut self.world),
             task,
@@ -402,6 +405,10 @@ impl<'a> Session<'a> {
             (
                 (status == Status::Suspended).then_some(state.task),
                 driver.outbox,
+                match status {
+                    Status::Done(value) => Some(value),
+                    _ => None,
+                },
             )
         })
     }
@@ -411,22 +418,41 @@ impl<'a> Session<'a> {
         target: &str,
         position: u64,
         view: bool,
-        mut meter: FrameMeter,
+        meter: FrameMeter,
     ) -> Result<Result<(), ExecutionFault>, String> {
+        self.root_values(target, &[], position, view, meter)
+            .map(|result| result.map(|_| ()))
+    }
+
+    /// 根工作只从宿主复制布局验证过的值，不能从另一个工作传入位置。
+    /// 正常返回 Some，挂起返回 None。故障时不发布本次写入或排队动作。
+    pub fn root_values(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        mut meter: FrameMeter,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
         let program = self.program;
-        if !program
-            .regions
-            .get(target)
-            .is_some_and(|region| region.header.signature.params.is_empty())
-        {
-            return Err("根入口不存在或需要参数".into());
+        let region = program.regions.get(target).ok_or("根入口不存在")?;
+        let params = &region.header.signature.params;
+        if params.len() != values.len() {
+            return Err("根入口参数个数不符".into());
+        }
+        let mut args = Names::new();
+        for ((name, ty), value) in params.iter().zip(values) {
+            if !matches!(ty, Ty::Value(id) if crate::check::fits(value, id, &program.config.layouts)) {
+                return Err(format!("根入口参数 {name} 需要匹配布局的值"));
+            }
+            args.insert(name.clone(), Operand::Data(value.clone()));
         }
         let mut pending = self.clone();
         let task = pending.launch(
             program,
             Launch {
                 target: target.into(),
-                args: Names::new(),
+                args,
                 owner: None,
             },
         );
@@ -434,7 +460,7 @@ impl<'a> Session<'a> {
         // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
         let waiting = std::mem::take(&mut pending.timers);
         match pending.run_segment(program, task, position, &mut meter, &visible) {
-            Ok((sleeping, outbox)) => {
+            Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
                 pending.output.extend(outbox.output);
                 if view {
@@ -452,7 +478,7 @@ impl<'a> Session<'a> {
                 // 帧已提交：句柄只在本帧内有效。
                 pending.snapshots.clear();
                 *self = pending;
-                Ok(Ok(()))
+                Ok(Ok(result))
             }
             Err(fault) => Ok(Err(fault)),
         }
@@ -508,7 +534,7 @@ impl<'a> Session<'a> {
                 .chain(&published)
                 .map(|(_, event): &(u64, Event)| event.clone())
                 .collect::<Vec<_>>();
-            let (sleeping, outbox) =
+            let (sleeping, outbox, _) =
                 match pending.run_segment(program, task, position, &mut meter, &visible) {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),

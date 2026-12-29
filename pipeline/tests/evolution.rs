@@ -290,6 +290,56 @@ fn incompatible_state_cannot_be_silently_reinitialized() {
     let change = Change::compile(&sources([COUNTER, state])).unwrap();
     let mut instance = Instance::new(&p0).unwrap();
     instance.call("counter::tick").unwrap();
-    assert!(matches!(p0.derive(&change), Err(Error::Conflict(_))));
+    // 版本本身合法。实例必须保留 counter 的值，并明确处理新模块的同名状态。
+    let next = p0.derive(&change).unwrap();
+    let plan = instance.prepare(&next).unwrap();
+    assert!(matches!(instance.adopt(&plan), Err(Error::Failed(_))));
     check(&instance, &p0, 0, 1);
+}
+
+#[test]
+fn checked_value_arguments_and_results_cross_the_work_boundary() {
+    use serde_json::json;
+    let host = r#"
+        module counter : sim
+        var count: i32 = 0
+        fn advance(delta: i32) -> i32 { count += delta; count }
+    "#;
+    let revision = Revision::compile(&sources([host])).unwrap();
+    let mut instance = Instance::new(&revision).unwrap();
+    for args in [
+        vec![],
+        vec![json!(false)],
+        vec![json!(1_i64 << 35)],
+        vec![json!(3), json!(5)],
+    ] {
+        assert!(matches!(
+            instance.invoke("counter::advance", &args),
+            Err(Error::Failed(_))
+        ));
+        check(&instance, &revision, 0, 0);
+    }
+    assert_eq!(
+        instance.invoke("counter::advance", &[json!(7)]).unwrap(),
+        json!(7)
+    );
+    assert!(matches!(
+        instance.invoke("counter::advance", &[json!(i32::MAX)]),
+        Err(Error::Fault(_))
+    ));
+    check(&instance, &revision, 0, 7);
+}
+
+#[test]
+fn multiple_edits_can_share_one_checked_change_and_one_publication() {
+    let p0 = Revision::compile(&sources([COUNTER])).unwrap();
+    let batch = Change::compose(&sources([COUNTER, A, B]), 2).unwrap();
+    let next = p0.derive(&batch).unwrap();
+    let reloaded = Revision::from_modules(next.modules().to_vec(), 1).unwrap();
+    assert!(next.same_program(&reloaded));
+    let mut instance = Instance::new(&p0).unwrap();
+    let plan = instance.prepare(&next).unwrap();
+    instance.adopt(&plan).unwrap();
+    instance.call("counter::tick").unwrap();
+    check(&instance, &next, 1, 5);
 }

@@ -49,6 +49,33 @@ pub fn suspending(program: &Program) -> BTreeSet<Id> {
     }
 }
 
+/// 返回通向实际挂起点的最短同步调用路径。Start 和 Schedule 属于新工作。
+pub fn suspension_path(program: &Program, root: &str) -> Vec<String> {
+    let mut paths = VecDeque::from([(root, Vec::new())]);
+    let mut seen = BTreeSet::new();
+    while let Some((id, mut path)) = paths.pop_front() {
+        if !seen.insert(id) { continue; }
+        let Some(region) = program.regions.get(id) else { continue };
+        for step in &region.steps {
+            let next = match &step.op {
+                Op::Yield => {
+                    path.push(format!("{id}@{}", step.site));
+                    return path;
+                }
+                Op::Call(_, callee, _) => Some(callee),
+                Op::Next(..) => region.header.lower.as_ref(),
+                _ => None,
+            };
+            if let Some(next) = next {
+                let mut edge = path.clone();
+                edge.push(format!("{id}@{}", step.site));
+                paths.push_back((next, edge));
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// 一个槽值的一次定义：入口参数，或某一步在一条边上写出。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Def {

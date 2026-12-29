@@ -1,15 +1,11 @@
-//! 参考执行中的串行换版实验。版本值只由前端构造，运行阶段不再访问源文件。
-//! 一次派生追加一个已检查的模块，持久状态限于标量，不迁移活动计算。
+//! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
 
-use crate::{Loaded, Script, link::key, load_modules};
+use crate::{Loaded, Script, load_modules};
 use faux::{
     SourceFile,
-    core::{Artifact, Domain, Kind, Ty},
+    core::{Artifact, Kind},
 };
-use faux_exec::{
-    model::{Body, Root},
-    reference::{ExecutionFault, FrameMeter, Session},
-};
+use faux_exec::reference::{ExecutionFault, FrameMeter, Session};
 use serde_json::Value;
 use std::rc::Rc;
 
@@ -61,57 +57,16 @@ impl Definition {
 
     fn extends(&self, base: &Self) -> bool {
         self.hosts == base.hosts
-            && self.modules.len() == base.modules.len() + 1
+            && self.modules.len() > base.modules.len()
             && self.modules.starts_with(&base.modules)
-    }
-
-    // 扩展只能引入普通函数或修改函数入口。这里不接受具有独立生命周期的
-    // 资源、宿主回调、注册表和持久函数值，避免仅凭相同内存布局判断兼容。
-    fn check_scope(&self) -> Result<(), Error> {
-        for (index, module) in self.modules.iter().enumerate() {
-            let base = index < self.hosts;
-            if module.domain != Domain::Sim || !module.extensions.is_empty() {
-                return Err(Error::Conflict(format!(
-                    "{} 不在代码换版实验范围内",
-                    module.pkg
-                )));
-            }
-            for decl in &module.decls {
-                let supported = match decl.kind {
-                    Kind::Resource if base => matches!(&decl.api.result, Ty::Prim { name }
-                        if matches!(name.as_str(), "i32" | "i64" | "bool" | "text")),
-                    Kind::Function => decl.body.is_some(),
-                    Kind::Task | Kind::Action if base => decl.body.is_some(),
-                    _ => false,
-                };
-                if !supported || !decl.generics.is_empty() || decl.id.derivation().is_some() {
-                    return Err(Error::Conflict(format!(
-                        "不支持换版的声明 {}",
-                        key(&decl.id)
-                    )));
-                }
-            }
-            for patch in &module.patches {
-                if patch.target.key != "$entry"
-                    || !self
-                        .modules
-                        .iter()
-                        .flat_map(|m| &m.decls)
-                        .any(|d| d.id == patch.target.decl && d.kind == Kind::Function)
-                {
-                    return Err(Error::Conflict(format!(
-                        "仅支持函数入口补丁 {}",
-                        key(&patch.id)
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 }
 
-/// 末项是新扩展，其余制品完整记录编译时看到的基础版本。
-pub struct Change(Definition);
+/// 保存预期的完整前缀和一组同时检查的扩展。
+pub struct Change {
+    base_len: usize,
+    definition: Definition,
+}
 
 impl Change {
     /// 输入顺序为完整基础源码、已采用的扩展、新扩展。编译器检查整个组合。
@@ -120,13 +75,27 @@ impl Change {
         if definition.modules.len() == definition.hosts {
             return Err(Error::Conflict("缺少待应用的扩展".into()));
         }
-        Ok(Self(definition))
+        Ok(Self {
+            base_len: definition.modules.len() - 1,
+            definition,
+        })
+    }
+
+    /// 将最后 count 个模块作为一次变更，所有互相依赖的编辑一起检查。
+    pub fn compose(sources: &[SourceFile], count: usize) -> Result<Self, Error> {
+        let mut change = Self::compile(sources)?;
+        if count == 0 || count > change.definition.modules.len() - change.definition.hosts {
+            return Err(Error::Conflict("变更模块数不符".into()));
+        }
+        change.base_len = change.definition.modules.len() - count;
+        Ok(change)
     }
 }
 
 /// 版本同时保留组合前的定义与检查后的执行程序，不含实例状态。
 pub struct Revision {
     definition: Definition,
+    parent_len: usize,
     loaded: Loaded,
 }
 
@@ -140,7 +109,9 @@ impl Revision {
     }
 
     fn load(definition: Definition) -> Result<Self, Error> {
-        definition.check_scope()?;
+        if definition.hosts == 0 || definition.hosts > definition.modules.len() {
+            return Err(Error::Conflict("基础模块数量不合法".into()));
+        }
         let script = Script {
             frames: 0,
             call: None,
@@ -151,9 +122,7 @@ impl Revision {
         };
         let loaded = load_modules(definition.modules.clone(), definition.hosts, &script)
             .map_err(Error::Conflict)?;
-        if !loaded.linked.closures.is_empty() {
-            return Err(Error::Conflict("本实验不迁移闭包".into()));
-        }
+        loaded.program.check().map_err(Error::Conflict)?;
         // start 可以排队一个会挂起的任务，发起它的同步函数本身仍可正常返回。
         // 按织入后的实际同步调用和 next 边检查，不能用声明的保守效果代替。
         for id in faux_exec::live::suspending(&loaded.program) {
@@ -163,20 +132,38 @@ impl Revision {
                 .get(&id)
                 .is_some_and(|decl| matches!(decl.kind, Kind::Function | Kind::Action))
             {
-                return Err(Error::Conflict(format!("同步函数 {id} 可能挂起")));
+                let path = faux_exec::live::suspension_path(&loaded.program, &id).join(" → ");
+                return Err(Error::Conflict(format!("同步函数可能挂起：{path}")));
             }
         }
-        Ok(Self { definition, loaded })
+        Ok(Self {
+            parent_len: definition.modules.len() - 1,
+            definition,
+            loaded,
+        })
+    }
+
+    /// 从已发布的类型化定义装入版本，也可包含已应用的扩展。
+    pub fn from_modules(modules: Vec<Artifact>, hosts: usize) -> Result<Self, Error> {
+        Self::load(Definition { hosts, modules })
+    }
+
+    pub fn loaded(&self) -> &Loaded {
+        &self.loaded
     }
 
     pub fn derive(&self, change: &Change) -> Result<Self, Error> {
-        if !change.0.extends(&self.definition) {
+        if change.base_len != self.definition.modules.len()
+            || !change.definition.extends(&self.definition)
+        {
             return Err(Error::Conflict("变更预期的基础版本不符".into()));
         }
-        Self::load(Definition {
+        let mut next = Self::load(Definition {
             hosts: self.definition.hosts,
-            modules: change.0.modules.clone(),
-        })
+            modules: change.definition.modules.clone(),
+        })?;
+        next.parent_len = change.base_len;
+        Ok(next)
     }
 
     pub fn same_program(&self, other: &Self) -> bool {
@@ -231,7 +218,9 @@ impl<'p> Instance<'p> {
 
     /// 只接受当前版本的直接后继。计划不冻结实例状态，可以在准备后继续处理调用。
     pub fn prepare(&self, next: &'p Revision) -> Result<Plan<'p>, Error> {
-        if !next.definition.extends(&self.revision.definition) {
+        if next.parent_len != self.revision.modules().len()
+            || !next.definition.extends(&self.revision.definition)
+        {
             return Err(Error::Conflict("目标必须从当前版本直接派生".into()));
         }
         Ok(Plan {
@@ -276,20 +265,26 @@ impl<'p> Instance<'p> {
 
     /// 调用无参数的普通函数。名字为 module::name，不允许直接进入内部补丁层。
     pub fn call(&mut self, entry: &str) -> Result<(), Error> {
+        self.invoke(entry, &[]).map(drop)
+    }
+
+    /// 普通根工作只允许按值传入参数。执行入口和结果均使用执行布局。
+    pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
         if !self
             .revision
             .loaded
             .linked
             .decls
             .get(entry)
-            .is_some_and(|decl| decl.kind == Kind::Function && decl.api.params.is_empty())
+            .is_some_and(|decl| decl.kind == Kind::Function && decl.api.captures.is_empty())
         {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         self.session
-            .root(entry, 0, false, self.meter())
+            .root_values(entry, args, 0, false, self.meter())
             .map_err(Error::Failed)?
-            .map_err(Error::Fault)
+            .map_err(Error::Fault)?
+            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
     }
 
     /// 仅推进当前版本的延迟工作，不启动框架系统。
@@ -302,12 +297,6 @@ impl<'p> Instance<'p> {
     }
 
     pub fn value(&self, name: &str) -> Option<Value> {
-        self.session
-            .world
-            .roots()
-            .find_map(|(root, cell)| match (root, cell.body()) {
-                (Root::Resource(id), Body::Scalar(value)) if id == name => Some(value.clone()),
-                _ => None,
-            })
+        self.session.world.resource_snapshot().remove(name)
     }
 }
