@@ -230,6 +230,7 @@ impl Backend {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        let handler = handler.map(|host| self.closures().callback(host));
         match self {
             Self::Reference(i, io) => {
                 let io = io.clone();

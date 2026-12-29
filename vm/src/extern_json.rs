@@ -5,20 +5,15 @@ use crate::{
     runtime::{pack, unpack},
 };
 use faux_exec::{
-    abi::{Names, Ty},
+    abi::Names,
     check::fits,
-    ir::{Config, Op, Program},
+    external::{Signature, signatures},
+    ir::{Config, Program},
     reference,
 };
 use faux_runtime::RuntimeIds;
 use serde_json::Value;
 use std::sync::Arc;
-
-#[derive(PartialEq)]
-struct Signature {
-    params: Vec<String>,
-    result: String,
-}
 
 pub struct JsonExtern {
     signatures: Names<Option<Signature>>,
@@ -29,45 +24,8 @@ pub struct JsonExtern {
 impl JsonExtern {
     /// 须提供同一次装载产生的执行形和运行时编号。
     pub fn new(program: &Program, ids: &RuntimeIds) -> Self {
-        let mut signatures = Names::new();
-        for region in program.regions.values() {
-            let layout = |id: &String| {
-                let ty = region.header.slots.get(id).or_else(|| {
-                    region
-                        .header
-                        .signature
-                        .params
-                        .iter()
-                        .find(|(key, _)| key == id)
-                        .map(|(_, ty)| ty)
-                });
-                if let Some(Ty::Value(name)) = ty {
-                    Some(name.clone())
-                } else {
-                    None
-                }
-            };
-            for step in &region.steps {
-                if let Op::ExternCall(dst, entry, args, _) = &step.op {
-                    let signature = layout(dst).and_then(|result| {
-                        Some(Signature {
-                            params: args.iter().map(layout).collect::<Option<Vec<_>>>()?,
-                            result,
-                        })
-                    });
-                    signatures
-                        .entry(entry.clone())
-                        .and_modify(|prior| {
-                            if *prior != signature {
-                                *prior = None;
-                            }
-                        })
-                        .or_insert(signature);
-                }
-            }
-        }
         Self {
-            signatures,
+            signatures: signatures(program),
             ids: ids.clone(),
             config: program.config.clone(),
         }

@@ -664,6 +664,7 @@ impl<'p> Instance<'p> {
             .closures
             .arguments(self.revision.loaded(), entry, args)?;
         let observed = std::cell::Cell::new(false);
+        let prior = self.session.host_requests.len();
         let mut result = self
             .session
             .root_cancellable(entry, &decoded, 0, false, self.meter(), &|| {
@@ -683,6 +684,9 @@ impl<'p> Instance<'p> {
         if let Ok(Some(value)) = &mut result {
             self.closures
                 .returned(self.revision.loaded(), entry, value)?;
+        }
+        if result.is_ok() {
+            self.bind_requests(prior)?;
         }
         let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(entry))
@@ -739,9 +743,11 @@ impl<'p> Instance<'p> {
             })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(Error::Fault));
+        let start = prior.len();
         prior.append(&mut self.session.host_requests);
         self.session.host_requests = prior;
         if result.is_ok() {
+            self.bind_requests(start)?;
             self.state_revision = state;
         }
         self.tasks
@@ -761,6 +767,13 @@ impl<'p> Instance<'p> {
     pub fn set_extern_handler(&mut self, handler: Option<faux_exec::reference::ExternHandler>) {
         self.handler = handler;
         self.bind_host();
+    }
+
+    fn bind_requests(&mut self, start: usize) -> Result<(), Error> {
+        for request in &mut self.session.host_requests[start..] {
+            self.closures.request(&request.call, &mut request.args)?;
+        }
+        Ok(())
     }
 
     pub fn take_host_requests(&mut self) -> Vec<faux_exec::reference::HostRequest> {

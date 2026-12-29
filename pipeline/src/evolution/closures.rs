@@ -3,7 +3,9 @@
 use super::{Activity, Error, Hold, Lease, Loaded};
 use faux_exec::{
     abi::{Layout, Names, Ty},
+    external::{self, Signature},
     model::Projection,
+    reference::ExternHandler,
 };
 use serde_json::{Value, json};
 use std::{
@@ -30,8 +32,9 @@ struct Bound {
 
 pub struct Closures {
     activity: Arc<Activity>,
-    paths: Names<Layout>,
-    values: Mutex<BTreeMap<u64, Bound>>,
+    paths: Arc<Names<Layout>>,
+    external: Arc<Names<Option<Signature>>>,
+    values: Arc<Mutex<BTreeMap<u64, Bound>>>,
 }
 
 impl Closures {
@@ -62,10 +65,22 @@ impl Closures {
                 }
             }
         }
+        let mut external = if paths.is_empty() {
+            Names::new()
+        } else {
+            external::signatures(&loaded.program)
+        };
+        external.retain(|_, signature| {
+            signature.as_ref().is_none_or(|sig| {
+                paths.contains_key(&sig.result)
+                    || sig.params.iter().any(|ty| paths.contains_key(ty))
+            })
+        });
         Self {
             activity,
-            paths,
-            values: Mutex::default(),
+            paths: Arc::new(paths),
+            external: Arc::new(external),
+            values: Arc::default(),
         }
     }
 
@@ -203,6 +218,16 @@ impl Closures {
     }
 
     pub fn encode(&self, origin: &str, ty: &str, value: &mut Value) -> Result<(), Error> {
+        self.issue(origin, ty, value, &mut |_| {})
+    }
+
+    fn issue(
+        &self,
+        origin: &str,
+        ty: &str,
+        value: &mut Value,
+        track: &mut impl FnMut(u64),
+    ) -> Result<(), Error> {
         self.walk(ty, value, &mut |ty, v| {
             let id = reference_id()?;
             let name = v
@@ -219,7 +244,61 @@ impl Closures {
             };
             self.values.lock().unwrap().insert(id, bound);
             *v = json!({"$closure":id});
+            track(id);
             Ok(())
+        })
+    }
+
+    pub fn external(&self, name: &str) -> bool {
+        self.external.contains_key(name)
+    }
+
+    pub fn request(&self, name: &str, args: &mut [Value]) -> Result<Vec<u64>, Error> {
+        let mut ids = Vec::new();
+        let Some(signature) = self.external.get(name) else {
+            return Ok(ids);
+        };
+        let signature = signature
+            .as_ref()
+            .filter(|sig| sig.params.len() == args.len())
+            .ok_or_else(|| Error::Failed(format!("外部声明 {name} 缺少唯一的调用布局")))?;
+        for (ty, arg) in signature.params.iter().zip(args) {
+            self.issue(name, ty, arg, &mut |id| ids.push(id))?;
+        }
+        Ok(ids)
+    }
+
+    /// 回调参数交给宿主后，寿命独立于调用栈。没有处理器接纳的请求等提交后再登记。
+    pub fn callback(&self, handler: ExternHandler) -> ExternHandler {
+        if self.external.is_empty() {
+            return handler;
+        }
+        let scope = Self {
+            activity: self.activity.clone(),
+            paths: self.paths.clone(),
+            external: self.external.clone(),
+            values: self.values.clone(),
+        };
+        Arc::new(move |name, args| {
+            if !scope.external(name) {
+                return handler(name, args);
+            }
+            let mut args = args.to_vec();
+            let ids = match scope.request(name, &mut args) {
+                Ok(ids) => ids,
+                Err(error) => return Some(Err(error.to_string())),
+            };
+            let Some(result) = handler(name, &args) else {
+                for id in ids {
+                    let _ = scope.release(id);
+                }
+                return None;
+            };
+            Some(result.and_then(|mut value| {
+                let ty = &scope.external[name].as_ref().unwrap().result;
+                scope.decode(ty, &mut value).map_err(|e| e.to_string())?;
+                Ok(value)
+            }))
         })
     }
 

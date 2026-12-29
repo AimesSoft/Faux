@@ -76,6 +76,9 @@ pub struct Instance {
     io: Option<Arc<Service<Lease>>>,
     // 尚未交付的原生参数按产生它们的布局解码。只留有请求的代次，不保留旧机器码。
     request_layouts: Vec<(usize, JsonExtern)>,
+    // 已提交的闭包实参须在结算本工作申请的更新前登记。普通请求仍延迟解码。
+    request_closures:
+        std::collections::BTreeMap<usize, (faux_exec::reference::HostRequest, Vec<u64>)>,
     pins: Vec<std::rc::Weak<Pin>>,
 }
 
@@ -109,6 +112,7 @@ impl Instance {
             mail,
             tasks: Default::default(),
             request_layouts: vec![],
+            request_closures: Default::default(),
             pins: vec![],
             owner: Arc::new(()),
             generation: 0,
@@ -188,8 +192,30 @@ impl Instance {
 
     /// 领取底层值。需要自行保存发出请求时的运行时编号。跨代次领取请用 take_json_requests。
     pub fn take_host_requests(&mut self) -> Vec<faux_vm::HostRequest> {
+        for (_, (_, ids)) in std::mem::take(&mut self.request_closures) {
+            for id in ids {
+                let _ = self.closures.release(id);
+            }
+        }
         self.request_layouts.clear();
         self.bound.session.take_host_requests()
+    }
+
+    fn bind_requests(&mut self, start: usize) -> Result<(), Error> {
+        let mut codec = None;
+        for (offset, item) in self.bound.session.host_requests[start..].iter().enumerate() {
+            if !self.closures.external(&item.call) {
+                continue;
+            }
+            let codec = codec
+                .get_or_insert_with(|| JsonExtern::new(&self.loaded().program, self.runtime_ids()));
+            let mut value = codec.request(item).map_err(Error::Failed)?;
+            let ids = self.closures.request(&item.call, &mut value.args)?;
+            if !ids.is_empty() {
+                self.request_closures.insert(start + offset, (value, ids));
+            }
+        }
+        Ok(())
     }
 
     /// 未领取的请求不随排空或换版消失。全部解码成功才从出箱中取走。
@@ -208,6 +234,9 @@ impl Instance {
             for item in &requests[start..] {
                 output.push(codec.request(item).map_err(Error::Failed)?);
             }
+        }
+        for (index, (value, _)) in std::mem::take(&mut self.request_closures) {
+            output[index] = value;
         }
         self.take_host_requests();
         Ok(output)
@@ -439,6 +468,7 @@ impl Instance {
             previous
         });
         let cancelled = || work.as_ref().is_some_and(Work::cancelled);
+        let prior = self.bound.session.host_requests.len();
         let mut result = self
             .bound
             .session
@@ -456,6 +486,9 @@ impl Instance {
         }
         if let Ok(Some(value)) = &mut result {
             self.closures.returned(self.loaded(), name, value)?;
+        }
+        if result.is_ok() {
+            self.bind_requests(prior)?;
         }
         let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(name))
@@ -523,9 +556,11 @@ impl Instance {
             })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(fault));
+        let start = prior.len();
         prior.append(&mut self.bound.session.host_requests);
         self.bound.session.host_requests = prior;
         if count.is_ok() {
+            self.bind_requests(start)?;
             self.revision = next;
         }
         self.tasks.commit(count.is_ok(), || self.task_root("queue"));

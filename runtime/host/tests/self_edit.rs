@@ -469,3 +469,84 @@ fn run(batch:Batch)->i32 {
         assert_eq!(call(host, "notebook::score", &[json!(3)]), 9);
     });
 }
+
+#[test]
+fn closure_arguments_outlive_an_external_call_or_the_queue_that_published_them() {
+    use faux_pipeline::evolution::Error;
+    use std::sync::{Arc, Mutex};
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        r#"
+extern fn reflect(f:escaping fn(i32)->i32)->escaping fn(i32)->i32
+extern fn publish(f:escaping fn(i32)->i32)
+fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { score(x)+n } }
+fn use_it(f:escaping fn(i32)->i32)->i32 { f(3) }
+fn relay()->i32 { let f=reflect(make(4)); f(3) }
+fn emit_bad(n:i32)->i32 { publish(make(n)); 1/(n-n) }
+task emit_later() { yield; revise(2); publish(make(7)) }
+fn emit_now() { revise(2); publish(make(6)) }
+"#
+    );
+    exercise(&text, |host, _, _| {
+        let held = Arc::new(Mutex::new(Value::Null));
+        let captured = held.clone();
+        let command = invoke("notebook::relay", &[]);
+        let result = host
+            .dispatch(
+                command,
+                Some(Arc::new(move |entry, args| {
+                    assert_eq!(entry, "notebook::reflect");
+                    *captured.lock().unwrap() = args[0].clone();
+                    Some(Ok(args[0].clone()))
+                })),
+            )
+            .unwrap();
+        assert_eq!(result, 8);
+        let f = held.lock().unwrap().clone();
+        let id = f["$closure"].as_u64().unwrap();
+        assert_eq!(call(host, "notebook::use_it", &[f.clone()]), 8);
+        assert!(matches!(
+            host.dispatch(Command::Export, None),
+            Err(Error::Blocked(_))
+        ));
+        run(host, Command::Release { id });
+        assert!(matches!(
+            host.dispatch(
+                invoke("notebook::relay", &[]),
+                Some(Arc::new(move |_, _| Some(Ok(f.clone()))))
+            ),
+            Err(Error::Fault(_))
+        ));
+        // 回调已实际发生，宿主拿到的参数仍须释放。
+        let pending = run(host, Command::Status)["closures"][0].as_u64().unwrap();
+        run(host, Command::Release { id: pending });
+        assert!(matches!(
+            host.dispatch(invoke("notebook::emit_bad", &[json!(2)]), None),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(run(host, Command::Requests), json!([]));
+        assert_eq!(run(host, Command::Status)["closures"], json!([]));
+        for (entry, expected) in [("notebook::emit_now", 10), ("notebook::emit_later", 11)] {
+            let result = run(
+                host,
+                Command::Work {
+                    entry: entry.into(),
+                    args: vec![],
+                },
+            );
+            if result["status"] == "Suspended" {
+                run(host, Command::Drain);
+            }
+            assert_eq!(call(host, "notebook::status", &[]), "Blocked");
+            let requests = run(host, Command::Requests);
+            let f = requests[0]["args"][0].clone();
+            let id = f["$closure"].as_u64().unwrap();
+            assert_eq!(requests, json!([{"call":"notebook::publish","args":[f]}]));
+            assert_eq!(call(host, "notebook::use_it", &[f]), expected);
+            run(host, Command::Release { id });
+            assert_eq!(run(host, Command::Status)["blockers"], json!([]));
+        }
+        call(host, "notebook::revise", &[json!(2)]);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+    });
+}

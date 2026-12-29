@@ -6,6 +6,7 @@ pub mod check;
 #[cfg(feature = "count")]
 pub mod count;
 pub mod exact;
+pub mod external;
 pub mod ir;
 pub mod key;
 pub mod live;
