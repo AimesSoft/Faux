@@ -71,7 +71,7 @@ impl Field<'_> {
         let Some(expr) = self.expression(file) else {
             return Ok(None);
         };
-        syntax::expression_block(file, expr).map(Some)
+        syntax::expression_block(expr).map(Some)
     }
 
     pub(in crate::release) fn editable_body(
@@ -143,8 +143,20 @@ pub(super) fn erase(file: &mut File) {
             kind: ExprKind::None,
         };
     };
+    for (_, app) in &mut file.applications {
+        app.routine
+            .params
+            .iter_mut()
+            .filter_map(|p| p.default.as_mut())
+            .for_each(&mut clear);
+    }
     for decl in &mut file.decls {
         match &mut decl.kind {
+            DeclKind::Routine(routine) => routine
+                .params
+                .iter_mut()
+                .filter_map(|p| p.default.as_mut())
+                .for_each(&mut clear),
             DeclKind::Const { value, .. } => clear(value),
             DeclKind::Patch(patch) => {
                 for advice in &mut patch.advice {

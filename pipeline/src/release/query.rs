@@ -99,6 +99,9 @@ impl Release {
                         key(&syntax::root(file, &id))
                     };
                     origin["owner"] = json!(owner);
+                    if let Some((parameter, _)) = syntax::argument_lambda(file, &id) {
+                        origin["parameter"] = json!(parameter);
+                    }
                 }
                 origins.insert(key(&id), origin);
             }
@@ -315,6 +318,7 @@ impl Release {
             }
         }
         let mut sites = Vec::new();
+        let mut defaults = BTreeMap::<String, Vec<Value>>::new();
         let mut anonymous = Vec::new();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
@@ -322,7 +326,21 @@ impl Release {
                 let (mut deps, _) = references(node);
                 deps.extend(fields::mentioned(node, &nodes));
                 if deps.iter().any(|dep| dep == name) {
-                    uses.push(json!({"owner":owner,"key":node.key,"site":node.site}));
+                    let usage = json!({"owner":owner,"key":node.key,"site":node.site});
+                    if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } =
+                        &node.op
+                        && matches!(&plan.target,PlanTarget::Decl(callee) if callee==id)
+                    {
+                        for (param, origin) in &plan.slots {
+                            if matches!(origin, faux::core::Origin::DefaultValue) {
+                                defaults
+                                    .entry(param.clone())
+                                    .or_default()
+                                    .push(usage.clone());
+                            }
+                        }
+                    }
+                    uses.push(usage);
                 }
                 if owner == name {
                     if let Op::MakeFn { target } = &node.op
@@ -367,11 +385,12 @@ impl Release {
             .find(|(_, m)| m.pkg == id.pkg)
             .unwrap();
         let file = &self.syntax()[at].1;
+        let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id)?,
-            "introducedBody":self.introduced_body(file,id)?,
+            "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.conditions.get(id),
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),

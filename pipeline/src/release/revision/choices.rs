@@ -73,7 +73,7 @@ impl Release {
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
                 Edit::Revise(edit) => {
-                    positions.insert(batch::target(&edit.revise)?, at);
+                    positions.insert((batch::target(&edit.revise)?, edit.parameter.clone()), at);
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
@@ -94,7 +94,9 @@ impl Release {
         self.revise(&mut files, &removed, revisions)?;
         let mut selectors = vec![];
         for (id, anchor) in self.selectors() {
-            let Some(&at) = positions.get(&anchor.decl) else {
+            let parameter = self.parameter(anchor);
+            let Some(&at) = positions.get(&(anchor.decl.clone(), parameter.map(str::to_owned)))
+            else {
                 continue;
             };
             // 同一补丁的多个操作共用一个选择器。
@@ -107,47 +109,55 @@ impl Release {
             else {
                 continue;
             };
-            let Some(body) = syntax::editable_body(file, &anchor.decl)? else {
-                continue;
-            };
             let Some(old) = operation(self, anchor) else {
                 continue;
             };
             let whole = anchor.key.ends_with("$expr");
             let mut candidates = vec![];
-            for (proposed, pos) in alternatives(&body.block, &old.op, whole) {
-                let mut batch = edits.clone();
-                let targets = &mut batch[at]["targets"];
-                for (related, _) in self
-                    .selectors()
-                    .filter(|(peer, _)| peer.pkg == id.pkg && clause(&peer.name).0 == id.name)
-                {
-                    if related == id || targets.get(key(related)).is_some() {
-                        targets[key(related)] = json!(proposed);
-                    }
-                }
-                let mut item = json!({"key":proposed,"position":pos,"targets":targets});
-                match self.edit(&batch) {
-                    Ok(next) => {
-                        item["valid"] = json!(true);
-                        let selected = Anchor {
-                            decl: anchor.decl.clone(),
-                            key: proposed,
-                        };
-                        if let Some(node) = operation(&next, &selected) {
-                            item["node"] = json!(node);
-                            item["references"] = json!(query::references(node).0);
+            // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
+            for (_, dest) in positions.keys().filter(|(owner, _)| owner == &anchor.decl) {
+                let body = match dest {
+                    Some(name) => parameters::body(file, &anchor.decl, name)?,
+                    None => match syntax::editable_body(file, &anchor.decl)? {
+                        Some(body) => body,
+                        None => continue,
+                    },
+                };
+                for (proposed, pos) in alternatives(&body.block, &old.op, whole) {
+                    let mut batch = edits.clone();
+                    let targets = &mut batch[at]["targets"];
+                    for (related, _) in self
+                        .selectors()
+                        .filter(|(peer, _)| peer.pkg == id.pkg && clause(&peer.name).0 == id.name)
+                    {
+                        if related == id || targets.get(key(related)).is_some() {
+                            targets[key(related)] = json!(proposed);
                         }
                     }
-                    Err(reason) => {
-                        item["valid"] = json!(false);
-                        item["error"] = json!(reason);
+                    let mut item =
+                        json!({"key":proposed,"position":pos,"parameter":dest,"targets":targets});
+                    match self.edit(&batch) {
+                        Ok(next) => {
+                            item["valid"] = json!(true);
+                            let selected = Anchor {
+                                decl: anchor.decl.clone(),
+                                key: proposed,
+                            };
+                            if let Some(node) = operation(&next, &selected) {
+                                item["node"] = json!(node);
+                                item["references"] = json!(query::references(node).0);
+                            }
+                        }
+                        Err(reason) => {
+                            item["valid"] = json!(false);
+                            item["error"] = json!(reason);
+                        }
                     }
+                    candidates.push(item);
                 }
-                candidates.push(item);
             }
             selectors.push(
-                json!({"edit":at,"clause":key(id),"origin":self.origins[&key(id)],
+                json!({"edit":at,"parameter":parameter,"clause":key(id),"origin":self.origins[&key(id)],
                 "target":key(&anchor.decl),"targetOrigin":self.origins[&key(&anchor.decl)],
                 "key":anchor.key,"node":old,"candidates":candidates}),
             );

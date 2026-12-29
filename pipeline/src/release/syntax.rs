@@ -132,6 +132,19 @@ pub(super) fn application<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Applic
         .find_map(|(_, app)| (app.routine.name.join(".") == id.name).then_some(app))
 }
 
+pub(super) fn routine<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Routine> {
+    if id.derivation().is_some() {
+        return None;
+    }
+    file.decls
+        .iter()
+        .find_map(|decl| match &decl.kind {
+            DeclKind::Routine(routine) if routine.name.join(".") == id.name => Some(routine),
+            _ => None,
+        })
+        .or_else(|| application(file, id).map(|app| &app.routine))
+}
+
 // 一个补丁的子句共用源码声明名，第二条起的发布身份带 @序号。
 // 在原声明里按节点号定位，不能把所有匿名函数归到第一条子句。
 pub(super) fn root(file: &File, id: &Id) -> Id {
@@ -190,10 +203,39 @@ impl EditableBody {
     }
 }
 
+pub(super) fn argument_lambda<'a>(file: &'a File, id: &Id) -> Option<(&'a str, &'a Block)> {
+    let node = id
+        .derivation()?
+        .node
+        .strip_prefix('e')?
+        .parse::<u32>()
+        .ok()?;
+    let routine = routine(file, &root(file, id))?;
+    for param in &routine.params {
+        let Some(expr) = &param.default else {
+            continue;
+        };
+        let mut found = None;
+        faux::walk::expr(expr, &mut |_| {}, &mut |item| {
+            if item.id.0 == node
+                && let ExprKind::Lambda { body, .. } = &item.kind
+            {
+                found = Some((param.binder.name.as_str(), body));
+            }
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
     if id.derivation().is_some() {
         let root = root(file, id);
-        return lambda(body(file, &root)?, id);
+        return body(file, &root)
+            .and_then(|outer| lambda(outer, id))
+            .or_else(|| argument_lambda(file, id).map(|(_, block)| block));
     }
     let (name, number) = revision::clause(&id.name);
     file.decls
@@ -209,17 +251,26 @@ pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
         .or_else(|| application(file, id)?.routine.body.as_ref())
 }
 
-pub(super) fn expression_block(file: &File, expr: &Expr) -> Check<Block> {
+pub(super) fn expression_block(expr: &Expr) -> Check<Block> {
     if let ExprKind::Block(body) = &expr.kind {
         return Ok(body.clone());
     }
     let pos = expr.pos;
-    let id = |i| file.nodes.checked_add(i).map(NodeId).ok_or("节点号耗尽");
+    // 对外单独传递的块以其自身为编号范围。其他体新增节点，不能改变这里的
+    // 包装块或其中匿名函数的来源。
+    let mut used = BTreeSet::new();
+    let mut tree = serde_json::to_value(expr).map_err(|e| e.to_string())?;
+    nodes(&mut tree, &mut |id, _| {
+        used.insert(id);
+        Ok(id)
+    })?;
+    let mut fresh = (1..=u32::MAX).map(NodeId).filter(|id| !used.contains(id));
+    let mut id = || fresh.next().ok_or("节点号耗尽");
     Ok(Block {
-        id: id(1)?,
+        id: id()?,
         pos,
         stmts: vec![Stmt {
-            id: id(2)?,
+            id: id()?,
             pos,
             label: None,
             kind: StmtKind::Expr(expr.clone()),
@@ -247,7 +298,7 @@ pub(super) fn editable_body(file: &File, id: &Id) -> Check<Option<EditableBody>>
         return Ok(Some(extract(file, body)));
     }
     expression(file, id)
-        .map(|expr| expression_block(file, expr).map(|b| extract(file, &b)))
+        .map(|expr| expression_block(expr).map(|b| extract(file, &b)))
         .transpose()
 }
 

@@ -6,12 +6,14 @@ use ast::{Advice, Block, DeclKind, File, Site};
 mod choices;
 mod closures;
 mod members;
+mod parameters;
 mod sources;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BodyEdit {
     revise: String,
+    parameter: Option<String>,
     body: syntax::Input,
     #[serde(default)]
     targets: BTreeMap<String, String>,
@@ -179,7 +181,7 @@ fn same_body(
 fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     let (name, number) = clause(&id.name);
     if let Some(expr) = syntax::expression(file, id) {
-        let previous = syntax::expression_block(file, expr)?;
+        let previous = syntax::expression_block(expr)?;
         let expr = members::replacement(file, edit, &previous)?;
         let destination = file
             .decls
@@ -253,6 +255,7 @@ impl Release {
         }
         let groups = self.introduction_groups()?;
         let mut changed = BTreeSet::new();
+        let mut changed_parameters = BTreeSet::new();
         let mut remember = |pkg: &str| -> Check<usize> {
             let index = files
                 .iter()
@@ -301,7 +304,11 @@ impl Release {
             if field.is_some() && !edit.targets.is_empty() {
                 return Err("成员修订不能改写其他子句的选择器".into());
             }
-            if !changed.insert(id.clone()) {
+            if let Some(parameter) = &edit.parameter {
+                if field.is_some() || !changed_parameters.insert((id.clone(), parameter.clone())) {
+                    return Err(format!("目标参数无效或重复：{} {parameter}", edit.revise));
+                }
+            } else if !changed.insert(id.clone()) {
                 return Err(format!("目标重复：{}", edit.revise));
             }
             let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
@@ -313,6 +320,9 @@ impl Release {
                     .selectors()
                     .find(|(p, target)| **p == dependent && target.decl == id)
                     .ok_or_else(|| format!("{} 没有作用于 {}", key(&dependent), edit.revise))?;
+                if self.parameter(old) != edit.parameter.as_deref() {
+                    return Err(format!("{} 的目标不在被修订的体中", key(&dependent)));
+                }
                 if old.key == "$entry" || anchor.is_empty() || anchor == "$entry" {
                     return Err("内部位置的对应不能改变为声明边界".into());
                 }
@@ -334,9 +344,11 @@ impl Release {
                 }
             }
         }
-        self.remember_closures(&changed, &mut introductions)?;
+        self.remember_closures(&changed, &changed_parameters, &mut introductions)?;
         for (index, id, field, edit) in prepared {
-            if let Some(field) = field {
+            if let Some(parameter) = &edit.parameter {
+                parameters::replace(&mut files[index].1, &id, parameter, edit)?;
+            } else if let Some(field) = field {
                 field.replace(&mut files[index].1, edit)?;
             } else if id.derivation().is_some() {
                 closures::replace(&mut files[index].1, &id, edit)?;
@@ -384,6 +396,9 @@ impl Release {
             let expected = targets.get(id).unwrap_or(&old.key);
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
+                if self.parameter(old) != next.parameter(now) {
+                    return false;
+                }
                 let old_node = operation(self, old);
                 let new_node = operation(next, now);
                 old_node.zip(new_node).is_some_and(|(a, b)| {

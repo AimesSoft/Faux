@@ -6,6 +6,8 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub(in crate::release) struct Source {
     owner: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameter: Option<String>,
     body: Option<syntax::EditableBody>,
     bindings: BTreeMap<String, String>,
     retained: BTreeSet<Id>,
@@ -13,8 +15,12 @@ pub(in crate::release) struct Source {
 
 impl Source {
     fn digest(&self, change: &str) -> Check<String> {
-        let bytes = serde_json::to_vec(&(change, &self.owner, &self.body, &self.bindings))
-            .map_err(|e| e.to_string())?;
+        let input = (change, &self.owner, &self.body, &self.bindings);
+        let bytes = match &self.parameter {
+            Some(parameter) => serde_json::to_vec(&(input, parameter)),
+            None => serde_json::to_vec(&input),
+        }
+        .map_err(|e| e.to_string())?;
         Ok(digest(&bytes))
     }
 
@@ -37,6 +43,7 @@ pub(super) fn validate(file: &File, sources: &[Source]) -> Check<()> {
             if id.pkg != file.module.join(".")
                 || !seen.insert(id)
                 || syntax::root(file, id) != source.owner
+                || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
                 || syntax::body(file, id).is_none()
                 || source.introduced_body(id).is_none()
             {
@@ -47,13 +54,22 @@ pub(super) fn validate(file: &File, sources: &[Source]) -> Check<()> {
     Ok(())
 }
 
+type Owner = (Id, Option<String>);
+
+fn enclosing(file: &File, id: &Id) -> Owner {
+    (
+        syntax::root(file, id),
+        syntax::argument_lambda(file, id).map(|(p, _)| p.to_owned()),
+    )
+}
+
 // 新体可能引用原包引入时尚不存在的外部声明。
 fn current(
     module: &Artifact,
     file: &File,
     packages: &BTreeMap<&str, &String>,
     saved: &[Source],
-) -> Check<BTreeMap<Id, Source>> {
+) -> Check<BTreeMap<Owner, Source>> {
     let mut owners = BTreeMap::new();
     for id in module
         .decls
@@ -64,11 +80,15 @@ fn current(
         if saved.iter().any(|source| source.retained.contains(id)) {
             continue;
         }
-        let owner = syntax::root(file, id);
-        let entry = match owners.entry(owner.clone()) {
+        let (owner, parameter) = enclosing(file, id);
+        let entry = match owners.entry((owner.clone(), parameter.clone())) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
-                body: syntax::editable_body(file, &owner)?,
+                body: match parameter.as_deref() {
+                    Some(name) => Some(parameters::body(file, &owner, name)?),
+                    None => syntax::editable_body(file, &owner)?,
+                },
                 owner,
+                parameter,
                 bindings: BTreeMap::new(),
                 retained: BTreeSet::new(),
             }),
@@ -79,21 +99,32 @@ fn current(
     if owners.is_empty() {
         return Ok(owners);
     }
-    for scope in faux::lineage::scopes(module) {
-        let owner = if scope.id.derivation().is_some() {
-            syntax::root(file, scope.id)
-        } else {
-            scope.id.clone()
+    let mut record = |owner: &Owner, node: &Node| {
+        let Some(source) = owners.get_mut(owner) else {
+            return;
         };
-        let Some(source) = owners.get_mut(&owner) else {
-            continue;
-        };
-        for name in scope.nodes().flat_map(|node| query::references(node).0) {
+        for name in query::references(node).0 {
             if let Some((pkg, _)) = name.split_once("::")
                 && pkg != module.pkg
                 && let Some(change) = packages.get(pkg)
             {
                 source.bindings.insert(name, (*change).clone());
+            }
+        }
+    };
+    for scope in faux::lineage::scopes(module) {
+        let owner = enclosing(file, scope.id);
+        if let Some(body) = scope.body {
+            for node in &body.nodes {
+                record(&owner, node);
+            }
+        }
+    }
+    for decl in module.decls.iter().filter(|d| !d.default_nodes.is_empty()) {
+        let locations = parameters::locations(decl);
+        for node in &decl.default_nodes {
+            if let Some(parameter) = locations.get(node.key.as_str()) {
+                record(&(decl.id.clone(), Some(parameter.to_string())), node);
             }
         }
     }
@@ -142,9 +173,10 @@ impl Release {
     pub(super) fn remember_closures(
         &self,
         changed: &BTreeSet<Id>,
+        changed_parameters: &BTreeSet<(Id, String)>,
         introductions: &mut Introductions,
     ) -> Check<()> {
-        let mut roots = BTreeMap::<String, BTreeSet<Id>>::new();
+        let mut roots = BTreeMap::<String, BTreeSet<Owner>>::new();
         for id in changed.iter().filter(|id| id.derivation().is_some()) {
             let file = &self
                 .syntax()
@@ -152,15 +184,18 @@ impl Release {
                 .find(|(_, f)| f.module.join(".") == id.pkg)
                 .unwrap()
                 .1;
-            let root = syntax::root(file, id);
+            let root = enclosing(file, id);
             let mut current = id;
             while let Some(derived) = current.derivation() {
                 current = &derived.owner;
-                if changed.contains(if current.derivation().is_some() {
-                    current
+                let overlap = if current.derivation().is_some() {
+                    changed.contains(current)
+                } else if let Some(name) = &root.1 {
+                    changed_parameters.contains(&(root.0.clone(), name.clone()))
                 } else {
-                    &root
-                }) {
+                    changed.contains(&root.0)
+                };
+                if overlap {
                     return Err(format!("匿名函数与外层的修订重叠：{}", key(id)));
                 }
             }
@@ -182,7 +217,11 @@ impl Release {
             };
             let saved = &mut introductions.get_mut(&module.pkg).unwrap().closures;
             let added = current(module, file, &packages, saved)?;
-            saved.extend(added.into_values().filter(|s| owners.contains(&s.owner)));
+            saved.extend(
+                added
+                    .into_iter()
+                    .filter_map(|(owner, source)| owners.contains(&owner).then_some(source)),
+            );
         }
         Ok(())
     }

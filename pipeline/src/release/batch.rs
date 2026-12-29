@@ -108,14 +108,20 @@ fn named(files: &[Syntax], target: &Id, anchor: &str) -> bool {
         .iter()
         .filter(|(_, file)| file.module.join(".") == target.pkg)
     {
-        if let Some(body) =
-            syntax::application(file, target).and_then(|app| app.routine.body.as_ref())
-        {
-            faux::walk::block(body, &mut |_| {}, &mut check);
+        if let Some(app) = syntax::application(file, target) {
+            for expr in app.routine.params.iter().filter_map(|p| p.default.as_ref()) {
+                faux::walk::expr(expr, &mut |_| {}, &mut check);
+            }
+            if let Some(body) = &app.routine.body {
+                faux::walk::block(body, &mut |_| {}, &mut check);
+            }
         }
         for decl in &file.decls {
             match &decl.kind {
                 DeclKind::Routine(routine) if routine.name.join(".") == target.name => {
+                    for expr in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+                        faux::walk::expr(expr, &mut |_| {}, &mut check);
+                    }
                     if let Some(body) = &routine.body {
                         faux::walk::block(body, &mut |_| {}, &mut check);
                     }

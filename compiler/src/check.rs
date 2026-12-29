@@ -2623,7 +2623,16 @@ impl<'a> Checker<'a> {
             _ => {}
         };
         match &decl.kind {
-            DeclKind::Routine(Routine { body: Some(body), .. }) => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Routine(routine) => {
+                // 省略实参时才在调用处求值。选择器仍在声明内绑定一次，
+                // 默认表达式的环境只含前面的形参。
+                for default in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+                    crate::walk::expr(default, &mut on_stmt, &mut on_expr);
+                }
+                if let Some(body) = &routine.body {
+                    crate::walk::block(body, &mut on_stmt, &mut on_expr);
+                }
+            }
             DeclKind::Patch(patch) => for body in patch.advice.iter().filter_map(Advice::body) {
                 crate::walk::block(body, &mut on_stmt, &mut on_expr);
             },
