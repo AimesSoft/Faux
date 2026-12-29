@@ -535,6 +535,83 @@ fn qualified_runner_calls_use_the_same_contract_as_direct_imports() {
 }
 
 #[test]
+fn explicit_external_effects_are_not_replaced_by_runner_operations() {
+    use faux::{code::Value, core::Kind};
+
+    let game = file(
+        "std.game",
+        "
+        var last:i32=0
+        var other:i32=1
+        interface Event {}
+        extern fn emit<T:Event>(value:T) touches last
+        struct Price { n:i32 }
+        impl Event for Price {}",
+    );
+    let client = |root: &str| {
+        file(
+            "app",
+            &format!(
+                "use std.game.*
+        fn send() touches {root} {{ emit(Price {{ n:17 }}) }}"
+            ),
+        )
+    };
+    let errors = faux::emit_artifacts(&[game.clone(), client("other")])
+        .unwrap_err()
+        .join(" ");
+    assert!(errors.contains("std.game.last"), "{errors}");
+    let files = [game, client("last")];
+    let modules = faux::emit_artifacts(&files).unwrap();
+    assert_eq!(
+        modules[0]
+            .decls
+            .iter()
+            .find(|d| d.id.name == "Price")
+            .unwrap()
+            .kind,
+        Kind::Record
+    );
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    session.call("app.send", vec![]).unwrap();
+    assert_eq!(session.host_requests.len(), 1);
+    assert_eq!(session.host_requests[0].name, "std.game.emit");
+
+    let external = [
+        file(
+            "std.game",
+            "extern struct Entity
+            extern fn spawn()->Entity pure",
+        ),
+        file(
+            "std.shell",
+            "extern struct WorldSnapshot
+            extern fn snapshot()->WorldSnapshot pure",
+        ),
+        file(
+            "app",
+            "fn allocate()->std.game.Entity pure { std.game.spawn() }
+            fn read()->std.shell.WorldSnapshot pure { std.shell.snapshot() }",
+        ),
+    ];
+    faux::emit_artifacts(&external).unwrap();
+    build(&external).unwrap();
+
+    // 单独声明不会挂起与同步运行器的效果一致。
+    let protocol = file(
+        "std.game",
+        "interface Event {}
+        extern fn emit<T:Event>(value:T) nosuspend
+        struct Sample { n:i32 }
+        impl Event for Sample {}
+        fn send() { emit(Sample { n:4 }) }",
+    );
+    let mut session = Session::new(build(&[protocol]).unwrap().code, &[]).unwrap();
+    assert_eq!(session.call("std.game.send", vec![]).unwrap(), Value::Unit);
+    assert!(session.host_requests.is_empty());
+}
+
+#[test]
 fn strengthening_a_runner_bound_rechecks_every_use_as_a_regular_external_call() {
     use faux::core::{Kind, Op, PlanTarget};
 

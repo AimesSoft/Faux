@@ -298,6 +298,10 @@ function testOptionalFramework() {
   assert.deepEqual(roles(), [undefined, undefined]);
   index.updateDocument(protocol, runner.replace('T:Event', 'T:Event + Tagged'));
   assert.deepEqual(roles(), [undefined, 'component']);
+  for (const [effect, expected] of [['nosuspend', 'event'], ['pure', undefined], ['touches last', undefined]]) {
+    index.updateDocument(protocol, runner.replace('(value:T)', '(value:T) ' + effect));
+    assert.deepEqual(roles(), [expected, 'component']);
+  }
   index.updateDocument(protocol, 'module std.game : sim\nfn events()->i32 { 5 }');
   assert.deepEqual(roles(), [undefined, undefined]);
   assert.equal(load(['use std.game.*'], data).hover, undefined);

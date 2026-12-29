@@ -535,7 +535,7 @@ function runnerRole(name, modules) {
         runner.decls.some(d => d.external && d.kind === 'struct' && d.name === 'Entity')) return role;
   } else if (runner.decls.some(d => {
     if (!d.external || d.kind !== 'fn') return false;
-    const signature = d.signature.replace(/\s+/g, '');
+    const signature = d.signature.replace(/(?:\bnosuspend\s*)+$/u, '').replace(/\s+/g, '');
     return /^externfnemit<([^:<>]+):Event>\([^():]+:\1\)$/u.test(signature) ||
       /^externfnevents<([^:<>]+):Event>\(\)->\[\1\]$/u.test(signature);
   })) return role;

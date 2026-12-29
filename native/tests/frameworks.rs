@@ -26,6 +26,54 @@ fn panel_rebuilds_and_rejects_retargeted_input() {
 }
 
 #[test]
+fn revised_effect_contract_preserves_the_external_call_across_versions() {
+    use faux_native::delivery::{Executable, Instance};
+    use faux_pipeline::release::Release;
+    use serde_json::json;
+
+    let file = faux::SourceFile {
+        path: "feed.fx".into(),
+        text: "module std.game : sim
+            var last:i32=0
+            interface Event {}
+            extern fn emit<T:Event>(v:T) touches last
+            impl Event for i32 {}
+            fn send(n:i32) touches last { emit(n) }"
+            .into(),
+        is_mod: false,
+    };
+    let base = Release::decode(&Release::compile(&[file]).unwrap().encode().unwrap()).unwrap();
+    let revised = base
+        .edit(&json!([{"revise":"std.game::send", "body":"{ emit(n+4) }"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-external-effects-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut instance = Instance::new(executable).unwrap();
+        let verify = |instance: &mut Instance, release: &Release, offset| {
+            let mut reference = release.instantiate().unwrap();
+            for argument in [17, 33] {
+                let args = [json!(argument)];
+                let result = reference.invoke("std.game::send", &args).unwrap();
+                assert_eq!(instance.invoke("std.game::send", &args).unwrap(), result);
+                let requests = reference.take_host_requests();
+                assert_eq!(instance.take_json_requests().unwrap(), requests);
+                assert_eq!(
+                    json!(requests),
+                    json!([{"call":"std.game::emit","args":[argument + offset]}])
+                );
+            }
+        };
+        verify(&mut instance, &base, 0);
+        let plan = instance.prepare(revised.clone(), Default::default()).unwrap();
+        instance.adopt(plan).unwrap();
+        verify(&mut instance, &revised, 4);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn custom_shell_names_keep_their_record_layouts_and_host_signatures() {
     use faux::{SourceFile, build, code::Value, run::Session};
     use faux_native::delivery::{Executable, Instance};

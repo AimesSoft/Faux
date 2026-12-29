@@ -2,7 +2,7 @@
 //! 没有相应外部协议的同名函数、状态和接口仍由普通的解析与派发路径处理。
 use super::query;
 use crate::{
-    ast::{DeclKind, File, Imported, Mode, Record, Routine, Type},
+    ast::{Claim, DeclKind, File, Imported, Mode, Record, Routine, Type},
     resolve::{Program, Resolution, SymId},
 };
 use std::collections::{HashMap, HashSet};
@@ -49,6 +49,12 @@ fn handle(file: &File, wanted: &str) -> bool {
 
 fn argument(routine: &Routine, expected: &str) -> bool {
     matches!(routine.params.as_slice(), [p] if p.mode == Mode::Value && p.default.is_none() && named(&p.ty, expected))
+}
+
+// 原语有固定的状态访问规则。改写外部操作的 pure 或 touches 契约后，
+// 调用必须经过普通的效果检查和宿主派发，不能在降级时丢弃这些契约。
+fn compatible_contract(r: &Routine) -> bool {
+    r.const_generics.is_empty() && r.claims.iter().all(|claim| matches!(claim, Claim::NoSuspend))
 }
 
 fn game_primitive(file: &File, r: &Routine, entity: bool) -> bool {
@@ -112,7 +118,7 @@ pub fn column_role(file: &File, name: &str) -> Option<Record> {
     let events = file.decls.iter().any(|d| {
         d.external
             && matches!(&d.kind, DeclKind::Routine(r)
-            if r.const_generics.is_empty()
+            if compatible_contract(r)
                 && (r.name == ["events"] || r.name == ["emit"])
                 && game_primitive(file, r, false))
     });
@@ -139,7 +145,7 @@ impl Bindings {
                     {
                         bindings.primitives.insert(id);
                     }
-                    DeclKind::Routine(r) if decl.external && r.const_generics.is_empty() => {
+                    DeclKind::Routine(r) if decl.external && compatible_contract(r) => {
                         if game && game_primitive(file, r, entity) {
                             bindings.primitives.insert(id);
                         }

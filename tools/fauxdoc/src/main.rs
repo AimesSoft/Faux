@@ -579,6 +579,9 @@ patch more on inc { map(v) { v } }
             ("", false, false),
             ("extern struct Entity", true, false),
             ("extern fn emit<T:Event>(v:T)", false, true),
+            ("extern fn emit<T:Event>(v:T) nosuspend", false, true),
+            ("extern fn emit<T:Event>(v:T) pure", false, false),
+            ("var last:i32=0\nextern fn emit<T:Event>(v:T) touches last", false, false),
             ("extern fn emit<T:Event + Stamped>(v:T)", false, false),
         ] {
             let replacement = format!("{protocol}\n{extension}");
