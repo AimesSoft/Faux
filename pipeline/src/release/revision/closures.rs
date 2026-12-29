@@ -1,0 +1,235 @@
+//! 一次整体替换会引入新的匿名函数。直接修改其中一个时，保留同批仍在的
+//! 各匿名函数的首次语法和外部绑定。最后一个消失后即可丢弃该批记录。
+use super::*;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::release) struct Source {
+    owner: Id,
+    body: Option<syntax::EditableBody>,
+    bindings: BTreeMap<String, String>,
+    retained: BTreeSet<Id>,
+}
+
+impl Source {
+    fn digest(&self, change: &str) -> Check<String> {
+        let bytes = serde_json::to_vec(&(change, &self.owner, &self.body, &self.bindings))
+            .map_err(|e| e.to_string())?;
+        Ok(digest(&bytes))
+    }
+
+    fn introduced_body(&self, id: &Id) -> Option<syntax::EditableBody> {
+        self.body.as_ref()?.nested(id)
+    }
+}
+
+pub(super) fn validate(file: &File, sources: &[Source]) -> Check<()> {
+    let mut seen = BTreeSet::new();
+    for source in sources {
+        if source.retained.is_empty()
+            || source.bindings.iter().any(|(k, v)| {
+                !k.contains("::") || v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err("匿名函数的引入绑定无效".into());
+        }
+        for id in &source.retained {
+            if id.pkg != file.module.join(".")
+                || !seen.insert(id)
+                || syntax::root(file, id) != source.owner
+                || syntax::body(file, id).is_none()
+                || source.introduced_body(id).is_none()
+            {
+                return Err(format!("匿名函数的引入记录与声明不符：{}", key(id)));
+            }
+        }
+    }
+    Ok(())
+}
+
+// 新体可能引用原包引入时尚不存在的外部声明。
+fn current(
+    module: &Artifact,
+    file: &File,
+    packages: &BTreeMap<&str, &String>,
+    saved: &[Source],
+) -> Check<BTreeMap<Id, Source>> {
+    let mut owners = BTreeMap::new();
+    for id in module
+        .decls
+        .iter()
+        .map(|decl| &decl.id)
+        .filter(|id| id.derivation().is_some())
+    {
+        if saved.iter().any(|source| source.retained.contains(id)) {
+            continue;
+        }
+        let owner = syntax::root(file, id);
+        let entry = match owners.entry(owner.clone()) {
+            std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
+                body: syntax::editable_body(file, &owner)?,
+                owner,
+                bindings: BTreeMap::new(),
+                retained: BTreeSet::new(),
+            }),
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+        };
+        entry.retained.insert(id.clone());
+    }
+    if owners.is_empty() {
+        return Ok(owners);
+    }
+    for scope in faux::lineage::scopes(module) {
+        let owner = if scope.id.derivation().is_some() {
+            syntax::root(file, scope.id)
+        } else {
+            scope.id.clone()
+        };
+        let Some(source) = owners.get_mut(&owner) else {
+            continue;
+        };
+        for name in scope.nodes().flat_map(|node| query::references(node).0) {
+            if let Some((pkg, _)) = name.split_once("::")
+                && pkg != module.pkg
+                && let Some(change) = packages.get(pkg)
+            {
+                source.bindings.insert(name, (*change).clone());
+            }
+        }
+    }
+    Ok(owners)
+}
+
+impl Release {
+    pub(in crate::release) fn derived_bodies(
+        &self,
+        module: &Artifact,
+        file: &File,
+        packages: &BTreeMap<&str, &String>,
+    ) -> Check<BTreeMap<Id, String>> {
+        let saved = self
+            .archive
+            .introductions
+            .get(&module.pkg)
+            .map_or(&[][..], |intro| intro.closures.as_slice());
+        let next = current(module, file, packages, saved)?;
+        let mut result = BTreeMap::new();
+        for source in saved.iter().chain(next.values()) {
+            let change = source.digest(packages[module.pkg.as_str()])?;
+            for id in &source.retained {
+                result.insert(id.clone(), change.clone());
+            }
+        }
+        Ok(result)
+    }
+
+    pub(in crate::release) fn introduced_body(
+        &self,
+        file: &File,
+        id: &Id,
+    ) -> Check<Option<syntax::EditableBody>> {
+        if let Some(initial) = self.archive.introductions.get(&id.pkg) {
+            if id.derivation().is_none() {
+                return syntax::editable_body(&initial.file, id);
+            }
+            if let Some(source) = initial.closures.iter().find(|s| s.retained.contains(id)) {
+                return Ok(source.introduced_body(id));
+            }
+        }
+        syntax::editable_body(file, id)
+    }
+
+    pub(super) fn remember_closures(
+        &self,
+        changed: &BTreeSet<Id>,
+        introductions: &mut Introductions,
+    ) -> Check<()> {
+        let mut roots = BTreeMap::<String, BTreeSet<Id>>::new();
+        for id in changed.iter().filter(|id| id.derivation().is_some()) {
+            let file = &self
+                .syntax()
+                .iter()
+                .find(|(_, f)| f.module.join(".") == id.pkg)
+                .unwrap()
+                .1;
+            let root = syntax::root(file, id);
+            let mut current = id;
+            while let Some(derived) = current.derivation() {
+                current = &derived.owner;
+                if changed.contains(if current.derivation().is_some() {
+                    current
+                } else {
+                    &root
+                }) {
+                    return Err(format!("匿名函数与外层的修订重叠：{}", key(id)));
+                }
+            }
+            roots.entry(id.pkg.clone()).or_default().insert(root);
+        }
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let sources = self.source_identities()?;
+        let packages = self
+            .modules()
+            .iter()
+            .map(|m| m.pkg.as_str())
+            .zip(&sources)
+            .collect();
+        for (module, (_, file)) in self.modules().iter().zip(self.syntax()) {
+            let Some(owners) = roots.get(&module.pkg) else {
+                continue;
+            };
+            let saved = &mut introductions.get_mut(&module.pkg).unwrap().closures;
+            let added = current(module, file, &packages, saved)?;
+            saved.extend(added.into_values().filter(|s| owners.contains(&s.owner)));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn prune(files: &[Syntax], introductions: &mut Introductions) {
+    for (_, file) in files {
+        if let Some(initial) = introductions.get_mut(&file.module.join(".")) {
+            initial.closures.retain_mut(|s| {
+                s.retained.retain(|id| syntax::body(file, id).is_some());
+                !s.retained.is_empty()
+            });
+        }
+    }
+}
+
+// 整份文件通过节点唯一性检查。只替换该节点下的块，保留参数和匿名函数自己的编号。
+pub(super) fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
+    fn find(tree: &mut Value, node: u32) -> Option<&mut Value> {
+        match tree {
+            Value::Object(map) => {
+                if map.get("id").and_then(Value::as_u64) == Some(node.into()) {
+                    return map.get_mut("kind")?.get_mut("Lambda")?.get_mut("body");
+                }
+                map.values_mut().find_map(|value| find(value, node))
+            }
+            Value::Array(items) => items.iter_mut().find_map(|value| find(value, node)),
+            _ => None,
+        }
+    }
+    let missing = || format!("没有可修订的匿名函数体：{}", edit.revise);
+    let body = edit.body.insert(file, &edit.revise)?;
+    let previous = syntax::body(file, id).ok_or_else(missing)?.clone();
+    if same_body(&previous, &body, &file.state_args)? {
+        return Err(format!("重复修订：{}", edit.revise));
+    }
+    discard_args(&previous, &mut file.state_args);
+    let node = id
+        .derivation()
+        .unwrap()
+        .node
+        .strip_prefix('e')
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(missing)?;
+    let mut tree = serde_json::to_value(&*file).map_err(|e| e.to_string())?;
+    *find(&mut tree, node).ok_or_else(missing)? =
+        serde_json::to_value(body).map_err(|e| e.to_string())?;
+    *file = serde_json::from_value(tree).map_err(|e| e.to_string())?;
+    Ok(())
+}

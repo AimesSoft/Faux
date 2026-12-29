@@ -3,6 +3,7 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
 
+mod closures;
 mod members;
 mod sources;
 
@@ -22,6 +23,8 @@ pub(super) struct Introduction {
     pub dependencies: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<sources::Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closures: Vec<closures::Source>,
 }
 
 pub(super) type Introductions = BTreeMap<String, Introduction>;
@@ -120,6 +123,7 @@ pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check
         let file = current
             .get(pkg)
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
+        closures::validate(file, &initial.closures)?;
         if signature(&initial.file)? != signature(file)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
@@ -267,6 +271,7 @@ impl Release {
                         file: file.clone(),
                         dependencies: dependencies(self, module),
                         group: None,
+                        closures: vec![],
                     }
                 });
                 initial.group = Some(group.clone());
@@ -276,7 +281,7 @@ impl Release {
         let fields = self.fields();
         let mut prepared = vec![];
         for edit in &edits {
-            let id = qualified(&edit.revise)?;
+            let id = batch::target(&edit.revise)?;
             let field = fields.get(&edit.revise);
             if field.is_none() && !self.origins.contains_key(&edit.revise) {
                 return Err(format!("目标没有可修订的体：{}", edit.revise));
@@ -317,13 +322,17 @@ impl Release {
                 }
             }
         }
+        self.remember_closures(&changed, &mut introductions)?;
         for (index, id, field, edit) in prepared {
             if let Some(field) = field {
                 field.replace(&mut files[index].1, edit)?;
+            } else if id.derivation().is_some() {
+                closures::replace(&mut files[index].1, &id, edit)?;
             } else {
                 replace(&mut files[index].1, &id, edit)?;
             }
         }
+        closures::prune(files, &mut introductions);
         for (id, anchor) in &targets {
             let file = &mut files
                 .iter_mut()

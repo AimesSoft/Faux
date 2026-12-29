@@ -71,50 +71,6 @@ pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     (output.into_iter().collect(), unknown)
 }
 
-// 替换整个具名体会重新引入其中的匿名函数。这个体新引用的外部
-// 声明不一定在初始包的绑定表中，所以同一层嵌套一起收集当前绑定。
-fn derived_bodies<'a>(
-    module: &'a Artifact,
-    file: &ast::File,
-    packages: &BTreeMap<&str, &String>,
-) -> Check<BTreeMap<&'a str, String>> {
-    let mut owners = BTreeMap::new();
-    for d in &module.decls {
-        if let Some(derived) = d.id.derivation() {
-            let mut owner = &*derived.owner;
-            while let Some(parent) = owner.derivation() {
-                owner = &parent.owner;
-            }
-            owners
-                .entry(owner.name.as_str())
-                .or_insert_with(|| (owner, BTreeMap::new()));
-        }
-    }
-    for scope in faux::lineage::scopes(module) {
-        let Some((_, bindings)) = owners.get_mut(scope.id.name.as_str()) else {
-            continue;
-        };
-        for name in scope.nodes().flat_map(|node| references(node).0) {
-            if let Some((pkg, _)) = name.split_once("::")
-                && pkg != module.pkg
-                && let Some(source) = packages.get(pkg)
-            {
-                bindings.insert(name, *source);
-            }
-        }
-    }
-    let change = packages[module.pkg.as_str()];
-    owners
-        .into_iter()
-        .map(|(name, (owner, bindings))| {
-            let body = syntax::editable_body(file, owner)?;
-            let bytes =
-                serde_json::to_vec(&(change, owner, body, bindings)).map_err(|e| e.to_string())?;
-            Ok((name, digest(&bytes)))
-        })
-        .collect()
-}
-
 impl Release {
     // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
     // 另一个体内新增匿名函数而变化，不能拿来标识某个匿名函数。
@@ -130,13 +86,19 @@ impl Release {
         for (at, module) in self.modules().iter().enumerate() {
             let change = &changes[at];
             let (path, file) = &self.syntax()[at];
-            let bodies = derived_bodies(module, file, &packages)?;
+            let bodies = self.derived_bodies(module, file, &packages)?;
             for (ordinal, id) in revision::definition_order(module, file).enumerate() {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
                 if let Some(derived) = id.derivation() {
-                    origin["change"] = json!(bodies[id.name.as_str()]);
+                    origin["change"] = json!(bodies[&id]);
                     origin["ordinal"] = json!(derived.node);
-                    origin["owner"] = json!(key(&derived.owner));
+                    // 一个 patch 的各通知可以各自引入匿名函数。
+                    let owner = if derived.owner.derivation().is_some() {
+                        key(&derived.owner)
+                    } else {
+                        key(&syntax::root(file, &id))
+                    };
+                    origin["owner"] = json!(owner);
                 }
                 origins.insert(key(&id), origin);
             }
@@ -353,6 +315,7 @@ impl Release {
             }
         }
         let mut sites = Vec::new();
+        let mut anonymous = Vec::new();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
             for node in &nodes {
@@ -362,6 +325,11 @@ impl Release {
                     uses.push(json!({"owner":owner,"key":node.key,"site":node.site}));
                 }
                 if owner == name {
+                    if let Op::MakeFn { target } = &node.op
+                        && target.derivation().is_some()
+                    {
+                        anonymous.push(key(target));
+                    }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
                     sites.push(item);
@@ -399,20 +367,15 @@ impl Release {
             .find(|(_, m)| m.pkg == id.pkg)
             .unwrap();
         let file = &self.syntax()[at].1;
-        let introduced = self
-            .archive
-            .introductions
-            .get(&id.pkg)
-            .map_or(file, |initial| &initial.file);
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id)?,
-            "introducedBody":syntax::editable_body(introduced,id)?,
+            "introducedBody":self.introduced_body(file,id)?,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.conditions.get(id),
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
-            "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
+            "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }
 

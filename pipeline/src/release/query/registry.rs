@@ -29,15 +29,11 @@ impl Release {
         let Ty::Named { id } = arg.as_ref() else {
             return None;
         };
-        let mut root = owner;
-        while let Some(derived) = root.derivation() {
-            root = &derived.owner;
-        }
         let index = self
             .modules()
             .iter()
-            .position(|module| module.pkg == root.pkg)?;
-        let body = syntax::body(&self.syntax()[index].1, root)?;
+            .position(|module| module.pkg == owner.pkg)?;
+        let body = syntax::body(&self.syntax()[index].1, owner)?;
         let mut result = None;
         faux::walk::block(body, &mut |_| {}, &mut |expr| {
             let value = match &expr.kind {

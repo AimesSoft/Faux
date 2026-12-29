@@ -557,3 +557,189 @@ define Items.one = Item { rank: 1 }",
     }
     assert_eq!(call(&base), 2);
 }
+
+#[test]
+fn changing_one_anonymous_body_preserves_its_origin_and_its_siblings() {
+    let base = release(&["module counter : sim
+fn step(n:i32)->i32 {
+    let f = fn(x:i32) { #seed (x + n) }
+    let g = fn(y:i32) { y * 2 }
+    g(f(3))
+}"]);
+    let mut names = base.inspect("").unwrap()["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|id| {
+            id.as_str()
+                .filter(|id| id.contains("#derived"))
+                .map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    let first = names.remove(
+        names
+            .iter()
+            .position(|name| {
+                base.inspect(name).unwrap()["sites"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|site| site["key"] == "seed")
+            })
+            .unwrap(),
+    );
+    let second = &names[0];
+    let initial = base.inspect(&first).unwrap();
+    assert!(initial["editableBody"].is_object());
+    let patched = restore(
+        base.edit(
+            &json!([{"patch":"extra::bonus","target":first,"key":"seed","op":"add","value":1}]),
+        )
+        .unwrap(),
+    );
+    assert_eq!(call(&patched), 10);
+    let new = json!({"revise":first,"body":"{ #amount (x * 3 + n) }","targets":{"extra::bonus":"amount"}});
+    let outer = json!({"revise":"counter::step","body":"{ n + 1 }"});
+    for invalid in [
+        json!([{"revise":first,"body":"{ #amount (x * 3 + n) }"}]),
+        json!([{"revise":first,"body":"{ #seed (missing + n) }"}]),
+        json!([{"revise":first,"body":"{ yield; #seed (x + n) }"}]),
+        json!([new, outer]),
+        json!([outer, new]),
+    ] {
+        assert!(patched.edit(&invalid).is_err(), "{invalid}");
+    }
+    let next = restore(patched.edit(&json!([new])).unwrap());
+    assert_eq!(call(&next), 22);
+    assert_eq!(patched.impact(&next)["reintroduced"], json!([]));
+    for name in ["counter::step", &first, second, "extra::bonus"] {
+        assert_eq!(
+            patched.inspect(name).unwrap()["origin"],
+            next.inspect(name).unwrap()["origin"]
+        );
+    }
+    let current = next.inspect(&first).unwrap();
+    assert_ne!(current["editableBody"], current["introducedBody"]);
+    assert_eq!(current["introducedBody"], initial["editableBody"]);
+    let undo =
+        json!({"revise":first,"body":current["introducedBody"],"targets":{"extra::bonus":"seed"}});
+    let both = restore(
+        next.edit(&json!([undo,{"revise":second,"body":"{ y * 3 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(call(&both), 15);
+    assert_eq!(patched.impact(&both)["reintroduced"], json!([]));
+}
+
+#[test]
+fn nested_anonymous_bodies_follow_their_actual_parent_after_its_revision() {
+    let base = release(&[COUNTER]);
+    let outer = restore(
+        base.edit(
+            &json!([{"revise":"counter::step","body":"{ let f = fn(x:i32) { x+n }; f(2) }"}]),
+        )
+        .unwrap(),
+    );
+    let parent = derived(&outer, "counter::step");
+    let next = restore(
+        outer
+            .edit(
+                &json!([{"revise":parent["id"],"body":"{ let g = fn(y:i32) { y * 2 }; g(x+n) }"}]),
+            )
+            .unwrap(),
+    );
+    let inner = derived(&next, parent["id"].as_str().unwrap());
+    let child = json!({"revise":inner["id"],"body":"{ y * 4 }"});
+    let undo = json!({"revise":parent["id"],"body":parent["editableBody"]});
+    for overlapping in [json!([undo, child]), json!([child, undo])] {
+        let why = next.edit(&overlapping).err().unwrap();
+        assert!(why.contains("重叠"), "{why}");
+    }
+    let edited = restore(next.edit(&json!([child])).unwrap());
+    assert_eq!(call(&edited), 12);
+    assert_eq!(
+        edited.inspect(inner["id"].as_str().unwrap()).unwrap()["introducedBody"],
+        inner["editableBody"]
+    );
+    assert_eq!(next.impact(&edited)["reintroduced"], json!([]));
+    let previous = restore(edited.edit(&json!([undo])).unwrap());
+    assert_eq!(call(&previous), 3);
+    assert!(previous.inspect(inner["id"].as_str().unwrap()).is_err());
+    assert_eq!(
+        derived(&previous, "counter::step")["origin"],
+        parent["origin"]
+    );
+}
+
+#[test]
+fn anonymous_revisions_are_scoped_to_the_containing_advice() {
+    let base = release(&[
+        COUNTER,
+        "module multi : sim
+patch wrap on counter.step {
+    before { let event = fn(y:i32) { y * 2 }; let ignored = event(2) }
+    around(n) { let f = fn(x:i32) { x + 3 }; f(next(n)) }
+}",
+    ]);
+    let first = derived(&base, "multi::wrap");
+    let second = derived(&base, "multi::wrap@2");
+    assert_ne!(first["id"], second["id"]);
+    assert_eq!(second["origin"]["owner"], "multi::wrap@2");
+    assert!(second["editableBody"].is_object());
+    let update = json!({"revise": second["id"],"body":"{ x + 8 }"});
+    let overlap = json!({"revise":"multi::wrap@2","body":"{ next(n) }"});
+    assert!(
+        base.edit(&json!([overlap, update]))
+            .err()
+            .unwrap()
+            .contains("重叠")
+    );
+    let next = restore(
+        base.edit(&json!([update,{"revise":"multi::wrap","body":"{ let other = 0 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(call(&next), 10);
+    assert!(next.inspect(first["id"].as_str().unwrap()).is_err());
+    assert_eq!(next.impact(&base)["reintroduced"], json!([]));
+    let outer = next.inspect("multi::wrap@2").unwrap();
+    assert_ne!(outer["introducedBody"], outer["editableBody"]);
+    let cleared = restore(next.edit(&json!([overlap])).unwrap());
+    assert_eq!(call(&cleared), 2);
+    let encoded: Value = serde_json::from_str(&cleared.encode().unwrap()).unwrap();
+    assert!(encoded["introductions"]["multi"]["closures"].is_null());
+}
+
+#[test]
+fn anonymous_revisions_preserve_the_introduced_generic_state_arguments() {
+    let base = release(&["module counter : sim
+var count<T>:i32 = 0
+fn step(n:i32)->i32 {
+    count<bool> = 5
+    let f:sim fn(i32)->i32 = fn(x:i32) { count<bool>+x }
+    f(n)
+}"]);
+    let initial = derived(&base, "counter::step");
+    let id = initial["id"].as_str().unwrap();
+    let next = restore(
+        base.edit(&json!([{"revise":id,"body":"{ count<i32>+x }"}]))
+            .unwrap(),
+    );
+    assert_eq!(call(&next), 1);
+    let introduced = next.inspect(id).unwrap()["introducedBody"].clone();
+    assert_eq!(introduced, initial["editableBody"]);
+    assert_eq!(introduced["stateArgs"].as_array().unwrap().len(), 1);
+    let undo = restore(
+        next.edit(&json!([{"revise":id,"body":introduced}]))
+            .unwrap(),
+    );
+    assert_eq!(call(&undo), 6);
+    let mut malformed: Value = serde_json::from_str(&next.encode().unwrap()).unwrap();
+    malformed["introductions"]["counter"]["closures"][0]["retained"][0]["derived"]["node"] =
+        json!("e9999");
+    assert!(
+        Release::decode(&malformed.to_string())
+            .err()
+            .unwrap()
+            .contains("引入记录")
+    );
+}

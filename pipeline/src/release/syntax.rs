@@ -3,7 +3,7 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, Expr, ExprKind, File, NodeId, Stmt, StmtKind, Type};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditableBody {
     block: Block,
@@ -132,9 +132,67 @@ pub(super) fn application<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Applic
         .find_map(|(_, app)| (app.routine.name.join(".") == id.name).then_some(app))
 }
 
+// 一个补丁的子句共用源码声明名，第二条起的发布身份带 @序号。
+// 在原声明里按节点号定位，不能把所有匿名函数归到第一条子句。
+pub(super) fn root(file: &File, id: &Id) -> Id {
+    let mut owner = id;
+    while let Some(derived) = owner.derivation() {
+        owner = &derived.owner;
+    }
+    if let Some(patch) = file.decls.iter().find_map(|d| match &d.kind {
+        DeclKind::Patch(patch) if patch.name == owner.name => Some(patch),
+        _ => None,
+    }) {
+        for (i, advice) in patch.advice.iter().enumerate().skip(1) {
+            if advice.body().and_then(|block| lambda(block, id)).is_some() {
+                return Id::named(owner.pkg.clone(), format!("{}@{}", owner.name, i + 1));
+            }
+        }
+    }
+    owner.clone()
+}
+
+fn lambda<'a>(block: &'a Block, id: &Id) -> Option<&'a Block> {
+    let node = id
+        .derivation()?
+        .node
+        .strip_prefix('e')?
+        .parse::<u32>()
+        .ok()?;
+    let mut found = None;
+    faux::walk::block(block, &mut |_| {}, &mut |expr| {
+        if expr.id.0 == node
+            && let ExprKind::Lambda { body, .. } = &expr.kind
+        {
+            found = Some(body);
+        }
+    });
+    found
+}
+
+impl EditableBody {
+    pub(super) fn nested(&self, id: &Id) -> Option<EditableBody> {
+        let block = lambda(&self.block, id)?;
+        let mut nodes = BTreeSet::new();
+        faux::walk::block(block, &mut |_| {}, &mut |expr| {
+            nodes.insert(expr.id);
+        });
+        Some(Self {
+            block: block.clone(),
+            state_args: self
+                .state_args
+                .iter()
+                .filter(|(node, _)| nodes.contains(node))
+                .cloned()
+                .collect(),
+        })
+    }
+}
+
 pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
     if id.derivation().is_some() {
-        return None;
+        let root = root(file, id);
+        return lambda(body(file, &root)?, id);
     }
     let (name, number) = revision::clause(&id.name);
     file.decls
