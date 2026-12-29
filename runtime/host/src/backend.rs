@@ -208,7 +208,7 @@ impl Backend {
         match self {
             Self::Reference(i, _) => i.drain_once(),
             #[cfg(feature = "native")]
-            Self::Native(i, _) => i.drain_once().map(drop).map_err(Error::Failed),
+            Self::Native(i, _) => i.advance().map(drop),
         }
     }
 
@@ -230,11 +230,7 @@ impl Backend {
         match self {
             Self::Reference(i, _) => Ok(i.take_host_requests()),
             #[cfg(feature = "native")]
-            Self::Native(i, codec) => i
-                .take_host_requests()
-                .iter()
-                .map(|r| codec.request(r).map_err(Error::Failed))
-                .collect(),
+            Self::Native(i, _) => i.take_json_requests(),
         }
     }
 
