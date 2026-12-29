@@ -1,0 +1,483 @@
+//! 可选的源码快照。执行身份由定义归档确定，文件身份另外固定原文字节、
+//! 对应表和派生基础。编辑时只产生新快照，不写入原工程或安装目录。
+use super::*;
+mod delta;
+mod diff;
+pub use diff::{project_diff, project_file_diff};
+mod mapping;
+mod merge;
+mod positions;
+mod rebuild;
+mod render;
+mod store;
+mod writeback;
+use positions::{correspondence, equivalent, relocate};
+pub use store::ProjectStore;
+
+const FORMAT: &str = "faux.project.1";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Snapshot {
+    revision: String,
+    version: String,
+    parent: Option<(String, String)>,
+    files: Vec<Document>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Document {
+    path: String,
+    text: String,
+    is_mod: bool,
+    reconstructed: bool,
+    index: Value,
+    layout: rebuild::Layout,
+}
+
+impl Snapshot {
+    fn identity(&self) -> Check<String> {
+        let bytes =
+            serde_json::to_vec(&(FORMAT, LANGUAGE, &self.version, &self.parent, &self.files))
+                .map_err(|e| e.to_string())?;
+        Ok(digest(&bytes))
+    }
+    fn sources(&self) -> Vec<SourceFile> {
+        self.files
+            .iter()
+            .map(|d| SourceFile {
+                path: d.path.clone(),
+                text: d.text.clone(),
+                is_mod: d.is_mod,
+            })
+            .collect()
+    }
+}
+
+pub fn validate_path(path: &str) -> Check<()> {
+    let invalid = path.contains(['\\', ':', '\0'])
+        || std::path::Path::new(path)
+            .extension()
+            .is_none_or(|ext| ext != "fx")
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || matches!(
+            path.split('/').next(),
+            Some(".faux-project.json" | ".faux-base.json")
+        );
+    if invalid {
+        return Err(format!("需要工程内的相对 .fx 路径：{path}"));
+    }
+    Ok(())
+}
+
+fn inventory<'a>(paths: impl Iterator<Item = &'a str>) -> Check<()> {
+    let mut seen = BTreeSet::new();
+    for path in paths {
+        validate_path(path)?;
+        if !seen.insert(path) {
+            return Err(format!("工程文件重复：{path}"));
+        }
+    }
+    for path in &seen {
+        if path
+            .match_indices('/')
+            .any(|(index, _)| seen.contains(&path[..index]))
+        {
+            return Err(format!("工程中同一路径不能既是文件又是目录：{path}"));
+        }
+    }
+    Ok(())
+}
+
+fn read(file: &SourceFile) -> Check<ast::File> {
+    faux::parse_with_ranges(&file.text)
+        .map(|(f, _)| f)
+        .map_err(|e| format!("{}:{e}", file.path))
+}
+
+pub(super) fn verify_source(file: &ast::File, text: &str) -> Check<()> {
+    let (parsed, _) = faux::parse_with_ranges(text)?;
+    if !equivalent(&parsed, file) {
+        return Err(format!("{} 的原文和追加模块不一致", file.module.join(".")));
+    }
+    Ok(())
+}
+
+impl Release {
+    pub fn compile_project(sources: &[SourceFile]) -> Check<Self> {
+        let release = Self::compile(sources)?;
+        let mut files = Vec::new();
+        for (path, syntax) in &release.syntax()[..release.syntax().len() - sources.len()] {
+            let pkg = syntax.module.join(".");
+            let text =
+                dependencies::embedded(&pkg).ok_or_else(|| format!("缺少依赖源码：{pkg}"))?;
+            files.push(SourceFile {
+                path: path.clone(),
+                text: text.into(),
+                is_mod: false,
+            });
+        }
+        files.extend_from_slice(sources);
+        release.attach(files, None, &BTreeSet::new())
+    }
+
+    pub fn project_revision(&self) -> Option<&str> {
+        self.archive.project.as_ref().map(|s| s.revision.as_str())
+    }
+
+    pub fn project_parent(&self) -> Option<(&str, &str)> {
+        self.archive
+            .project
+            .as_ref()?
+            .parent
+            .as_ref()
+            .map(|(p, s)| (p.as_str(), s.as_str()))
+    }
+
+    pub fn check_project_base(&self, base: &Release) -> Check<()> {
+        let pair = (base.version(), base.snapshot()?.revision.as_str());
+        if pair != (self.version(), self.snapshot()?.revision.as_str())
+            && self.project_parent() != Some(pair)
+        {
+            return Err("基础程序版本或工程修订已过期".into());
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Check<&Snapshot> {
+        self.archive
+            .project
+            .as_deref()
+            .ok_or_else(|| "此版本没有附带源码工程".into())
+    }
+
+    pub fn without_project(&self) -> Self {
+        let mut result = self.clone();
+        if result.archive.project.is_some() {
+            Arc::make_mut(&mut result.archive).project = None;
+        }
+        result
+    }
+
+    pub fn project_files(&self) -> Check<Vec<SourceFile>> {
+        Ok(self.snapshot()?.sources())
+    }
+
+    pub(super) fn source_mapping(&self, at: usize) -> Option<(&str, &Value)> {
+        let file = self.archive.project.as_ref()?.files.get(at)?;
+        Some((&file.path, &file.index))
+    }
+
+    pub fn project_info(&self) -> Check<Value> {
+        let snapshot = self.snapshot()?;
+        let files = snapshot
+            .files
+            .iter()
+            .map(|f| {
+                let mut record = f.index.clone();
+                record["path"] = json!(f.path);
+                record["isMod"] = json!(f.is_mod);
+                record["reconstructed"] = json!(f.reconstructed);
+                record["bytes"] = json!(f.text.len());
+                record
+            })
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"format":FORMAT,"language":LANGUAGE,"version":self.version(),
+            "projectRevision":snapshot.revision,"parent":snapshot.parent,"hosts":self.hosts(),
+            "files":files}),
+        )
+    }
+
+    pub fn merge_project(&self, base: &Release, draft: &[SourceFile]) -> Check<Vec<SourceFile>> {
+        merge::merge_project(base, self, draft)
+    }
+
+    pub fn with_project_files(
+        &self,
+        files: &[SourceFile],
+        moves: &BTreeMap<String, String>,
+        extra: &Value,
+    ) -> Check<Release> {
+        inventory(files.iter().map(|f| f.path.as_str()))?;
+        let old = self.project_files()?;
+        let next = delta::derive(self, &old, files, moves, extra, &self.snapshot()?.revision)?;
+        self.reconcile(next, files, extra, true)
+    }
+
+    pub(super) fn write_project(&self, next: Release, edits: &Value) -> Check<Self> {
+        if self.project_revision().is_none() {
+            return Ok(next);
+        }
+        if !faux::HAS_SOURCE_FRONTEND {
+            return Err("写回工程需要文本前端，请提供已核对的候选工程或显式另存结构化版本".into());
+        }
+        self.reconcile(next, &self.project_files()?, edits, false)
+    }
+
+    fn selector_positions(
+        &self,
+        at: usize,
+        file: &ast::File,
+        ids: &positions::Ids,
+    ) -> BTreeMap<ast::NodeId, Pos> {
+        if self.position_sites.values().any(|(host, _)| *host == at) {
+            positions::physical_positions(file, ids)
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    fn reconcile(
+        &self,
+        next: Release,
+        files: &[SourceFile],
+        extra: &Value,
+        draft: bool,
+    ) -> Check<Self> {
+        let previous = self.snapshot()?;
+        let mut inputs = BTreeMap::new();
+        let mut selected = BTreeMap::new();
+        let mut reconstructed = BTreeSet::new();
+        for (i, file) in files.iter().enumerate() {
+            let pkg = if draft {
+                let parsed = read(file)?;
+                let pkg = parsed.module.join(".");
+                for decl in &parsed.decls {
+                    if let ast::DeclKind::Patch(p) = &decl.kind
+                        && matches!(p.site, ast::Site::Node { .. } | ast::Site::Position(_))
+                    {
+                        selected.insert((pkg.clone(), p.name.clone()), json!([p.target, p.site]));
+                    }
+                }
+                pkg
+            } else {
+                self.modules()[i].pkg.clone()
+            };
+            inputs.insert(pkg, file.clone());
+        }
+        for (module, old) in self.modules().iter().zip(&previous.files) {
+            if old.reconstructed {
+                reconstructed.insert(module.pkg.clone());
+            }
+        }
+        for raw in extra.as_array().ok_or("变更需要操作数组")? {
+            if let Some(name) = raw["remove"].as_str()
+                && !draft
+            {
+                inputs.remove(name);
+                reconstructed.remove(name);
+            }
+        }
+        for raw in extra.as_array().unwrap() {
+            let text = raw["source"].as_str().or_else(|| raw["add"].as_str());
+            if let Some(text) = text {
+                let path = raw["path"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("change/{}.fx", digest(text.as_bytes())));
+                let file = SourceFile {
+                    path,
+                    text: text.to_owned(),
+                    is_mod: true,
+                };
+                let parsed = read(&file)?;
+                let pkg = parsed.module.join(".");
+                if inputs.insert(pkg.clone(), file).is_some() {
+                    return Err(format!("重复的工程原文：{pkg}"));
+                }
+            }
+        }
+        let mut result = vec![];
+        let mut ids = BTreeMap::new();
+        let mut positions = vec![];
+        for (i, (path, syntax)) in next.syntax().iter().enumerate() {
+            let pkg = &next.modules()[i].pkg;
+            let mut file = if let Some(file) = inputs.remove(pkg) {
+                file
+            } else if let Some(text) = dependencies::embedded(pkg)
+                && path == &format!("std/{}.fx", &pkg[4..])
+                && !self.modules().iter().any(|m| &m.pkg == pkg)
+            {
+                SourceFile {
+                    path: path.clone(),
+                    text: text.into(),
+                    is_mod: true,
+                }
+            } else {
+                reconstructed.insert(pkg.clone());
+                SourceFile {
+                    path: path.clone(),
+                    text: render::file(syntax).map_err(|e| format!("{path}:{e}"))?,
+                    is_mod: true,
+                }
+            };
+            file.is_mod = i >= next.hosts();
+            let mut parsed = read(&file)?;
+            if correspondence(syntax, &parsed).is_err() {
+                file.text = writeback::revise(&file.path, &file.text, &parsed, syntax)?;
+                parsed = read(&file)?;
+            }
+            let map = correspondence(syntax, &parsed).map_err(|e| format!("{}:{e}", file.path))?;
+            positions.push(next.selector_positions(i, &parsed, &map));
+            ids.insert(pkg.clone(), map);
+            result.push(file);
+        }
+        for (file, (_, syntax)) in result.iter_mut().zip(next.syntax()) {
+            let relocated = relocate(&next, syntax, &ids, &positions)?;
+            if draft && !selected.is_empty() {
+                self.check_site_edits(&relocated, &selected, extra)?;
+            }
+            let parsed = read(file)?;
+            if !equivalent(&parsed, &relocated) {
+                file.text = writeback::revise(&file.path, &file.text, &parsed, &relocated)?;
+            }
+        }
+        if next.version() == self.version() && result == previous.sources() {
+            return Ok(self.clone());
+        }
+        next.attach(
+            result,
+            Some((self.version.clone(), previous.revision.clone())),
+            &reconstructed,
+        )
+    }
+
+    // 只有仍写着旧位置的选择器才可随宿主一起移动。作者直接编辑过的
+    // 节点号必须精确命中候选原文，不能把新选择重新解释为旧归档的逻辑号。
+    fn check_site_edits(
+        &self,
+        projected: &ast::File,
+        selected: &BTreeMap<(String, String), Value>,
+        extra: &Value,
+    ) -> Check<()> {
+        let pkg = projected.module.join(".");
+        for decl in &projected.decls {
+            let ast::DeclKind::Patch(p) = &decl.kind else {
+                continue;
+            };
+            let Some(request) = selected.get(&(pkg.clone(), p.name.clone())) else {
+                continue;
+            };
+            let name = format!("{pkg}::{}", p.name);
+            if *request == json!([p.target, p.site])
+                || extra
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op["retarget"] == name)
+            {
+                continue;
+            }
+            if let Some(at) = self.modules().iter().position(|m| m.pkg == pkg) {
+                let old = &self.snapshot()?.files[at];
+                let (file, _) = faux::parse_with_ranges(&old.text)?;
+                if file.decls.iter().any(|decl| {
+                    matches!(&decl.kind,ast::DeclKind::Patch(q)
+                    if q.name==p.name && *request==json!([q.target,q.site]))
+                }) {
+                    continue;
+                }
+            }
+            return Err(format!(
+                "补丁 {name} 的目标节点与候选源码不符，需要明确重绑"
+            ));
+        }
+        Ok(())
+    }
+
+    fn attach(
+        mut self,
+        sources: Vec<SourceFile>,
+        parent: Option<(String, String)>,
+        reconstructed: &BTreeSet<String>,
+    ) -> Check<Self> {
+        inventory(sources.iter().map(|f| f.path.as_str()))?;
+        if sources.len() != self.syntax().len() {
+            return Err("源码工程与定义文件数不符".into());
+        }
+        let mut parsed = vec![];
+        let mut ids = BTreeMap::new();
+        let mut positions = vec![];
+        for (i, source) in sources.iter().enumerate() {
+            if source.is_mod != (i >= self.hosts()) {
+                return Err(format!("{} 的模块角色不符", source.path));
+            }
+            let (file, ranges) = faux::parse_with_ranges(&source.text)
+                .map_err(|e| format!("{}:{e}", source.path))?;
+            let map = correspondence(&self.syntax()[i].1, &file)
+                .map_err(|e| format!("{}:{e}", source.path))?;
+            positions.push(self.selector_positions(i, &file, &map));
+            ids.insert(self.modules()[i].pkg.clone(), map);
+            parsed.push((file, ranges));
+        }
+        let origins = self.source_identities()?;
+        let mut files = vec![];
+        for (i, (source, (file, ranges))) in sources.into_iter().zip(parsed).enumerate() {
+            let (logical, syntax) = &self.syntax()[i];
+            let module = &self.modules()[i];
+            let pkg = &module.pkg;
+            if !equivalent(&relocate(&self, syntax, &ids, &positions)?, &file) {
+                return Err(format!("{}:补丁指向的源码位置与定义不符", source.path));
+            }
+            let mut index = mapping::index(&self, i, &file, &ranges, &ids[pkg])?;
+            index["module"] = json!(pkg);
+            index["origin"] = json!(origins[i]);
+            index["sourcePath"] = json!(logical);
+            index["dependencies"] = json!(revision::dependencies(&self, module));
+            index["nodes"] = json!(ids[pkg]);
+            index["content"] = json!(digest(source.text.as_bytes()));
+            files.push(Document {
+                layout: rebuild::Layout::record(syntax, &file, &ids[pkg])
+                    .map_err(|e| format!("{}:{e}", source.path))?,
+                path: source.path,
+                text: source.text,
+                is_mod: source.is_mod,
+                reconstructed: reconstructed.contains(pkg),
+                index,
+            });
+        }
+        let mut snapshot = Snapshot {
+            version: self.version.clone(),
+            parent,
+            files,
+            revision: String::new(),
+        };
+        snapshot.revision = snapshot.identity()?;
+        Arc::make_mut(&mut self.archive).project = Some(Arc::new(snapshot));
+        Ok(self)
+    }
+
+    pub(super) fn open_project(mut self, snapshot: Arc<Snapshot>) -> Check<Self> {
+        if snapshot.version != self.version()
+            || snapshot.revision != snapshot.identity()?
+            || snapshot.files.len() != self.syntax().len()
+        {
+            return Err("工程修订与程序版本、内容或对应记录不符".into());
+        }
+        inventory(snapshot.files.iter().map(|d| d.path.as_str()))?;
+        let mut reconstructed = BTreeSet::new();
+        for (i, doc) in snapshot.files.iter().enumerate() {
+            let pkg = &self.modules()[i].pkg;
+            if doc.is_mod != (i >= self.hosts())
+                || doc.index["module"] != *pkg
+                || doc.index["content"] != digest(doc.text.as_bytes())
+            {
+                return Err(format!("{}:工程文件与模块不符", doc.path));
+            }
+            if doc.reconstructed {
+                reconstructed.insert(pkg.clone());
+            }
+        }
+        if faux::HAS_SOURCE_FRONTEND {
+            self = self.attach(snapshot.sources(), snapshot.parent.clone(), &reconstructed)?;
+            if self.project_revision() != Some(&snapshot.revision) {
+                return Err("工程重建结果与发布记录不符".into());
+            }
+        } else {
+            Arc::make_mut(&mut self.archive).project = Some(snapshot);
+        }
+        Ok(self)
+    }
+}

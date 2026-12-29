@@ -3,6 +3,11 @@
 use super::*;
 use faux::library::{MODULES, needs_index_prelude, standard_module};
 
+pub(super) fn embedded(pkg: &str) -> Option<&'static str> {
+    let name = pkg.strip_prefix("std.")?;
+    MODULES.iter().find_map(|&(library, source)| (library == name).then_some(source))
+}
+
 fn uses(imports: &[ast::Use], provided: &BTreeSet<String>, pending: &mut Vec<String>) {
     pending.extend(imports.iter().filter_map(|import| {
         standard_module(import, |path| provided.contains(&path.join("."))).map(str::to_owned)
@@ -80,13 +85,17 @@ impl Release {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
                     for (path, file) in parsed(&[SourceFile {
-                        text: add,
+                        text: add.clone(),
                         path,
                         is_mod: true,
                     }])? {
                         provided.insert(file.module.join("."));
                         register(&file);
-                        body.push(json!({"module":file,"path":path}));
+                        let mut edit = json!({"module":file,"path":path});
+                        if self.project_revision().is_some() {
+                            edit["source"] = json!(add);
+                        }
+                        body.push(edit);
                     }
                 }
                 Edit::Module { module, .. } => {
@@ -104,7 +113,13 @@ impl Release {
         uses(&imports, &provided, &mut pending);
         let mut pinned = resolve(provided, pending)?
             .into_iter()
-            .map(|(path, file)| json!({"module":file,"path":path,"dependency":true}))
+            .map(|(path, file)| {
+                let mut edit = json!({"module":file,"path":path,"dependency":true});
+                if self.project_revision().is_some() {
+                    edit["source"] = json!(embedded(&file.module.join(".")));
+                }
+                edit
+            })
             .collect::<Vec<_>>();
         pinned.extend(body);
         Ok(Value::Array(pinned))

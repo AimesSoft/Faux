@@ -27,6 +27,8 @@ pub(crate) use document::{read_property, replace_property};
 mod fields;
 mod inline;
 mod legacy;
+mod project;
+pub use project::{ProjectStore, project_diff, project_file_diff, validate_path};
 mod query;
 mod revision;
 mod syntax;
@@ -54,6 +56,7 @@ pub struct Release {
     member_aliases: Arc<BTreeMap<String, Id>>,
     extension_uses: Arc<BTreeMap<String, BTreeMap<Id, String>>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
+    position_sites: Arc<BTreeMap<Id, (usize, ast::NodeId)>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
 }
@@ -71,6 +74,9 @@ struct Archive {
     state_type_imports: Vec<(usize, usize)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     introductions: Introductions,
+    // 程序身份在附加工程前计算。同一程序可以有多个工程修订。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<Arc<project::Snapshot>>,
 }
 
 // 外调效果、标准协议和空记录的外部标记由语法和绑定唯一导出。格式 1 的版本摘要保持
@@ -114,12 +120,17 @@ impl Archive {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     base: String,
+    #[serde(default, rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    project_revision: Option<String>,
     edits: Value,
 }
 
 impl Change {
     pub fn base(&self) -> &str {
         &self.base
+    }
+    pub fn project_revision(&self) -> Option<&str> {
+        self.project_revision.as_deref()
     }
     pub fn edits(&self) -> &Value {
         &self.edits
@@ -142,6 +153,9 @@ enum Edit {
         // 变更首次引入库时附带的模块。未标识的旧变更仍按显式模块处理。
         #[serde(default)]
         dependency: bool,
+        // 工程变更携带首次加入的原文，接收方不必提供同版的内嵌库。
+        #[serde(default)]
+        source: Option<String>,
     },
     Remove {
         remove: String,
@@ -226,6 +240,7 @@ impl Release {
             modules,
             state_type_imports: bindings.state_type_imports,
             introductions,
+            project: None,
         };
         let version = archive.version()?;
         let aliases = fields::aliases(&archive.modules);
@@ -242,6 +257,7 @@ impl Release {
             entry_values: Arc::new(bindings.registrations.values()
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
+            position_sites: Arc::new(bindings.position_sites),
             forms: Arc::new(bindings.forms),
             folded_initializers: Arc::new(folded_initializers),
             member_aliases: Arc::new(aliases),
@@ -294,7 +310,10 @@ impl Release {
         if result.modules() != archive.modules && !legacy::matches(&result, &archive.modules) {
             return Err("发布物的类型图与语法和绑定不一致".into());
         }
-        Ok(result)
+        match archive.project {
+            Some(snapshot) => result.open_project(snapshot),
+            None => Ok(result),
+        }
     }
 
     pub fn version(&self) -> &str {
@@ -372,7 +391,8 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        self.compose(names, batch::Packages::default(), vec![], vec![])
+        let next = self.compose(names, batch::Packages::default(), vec![], vec![], None)?;
+        self.write_project(next, &json!([]))
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
@@ -385,6 +405,7 @@ impl Release {
         let next = self.apply_edits(&edits)?;
         let change = Change {
             base: self.version.clone(),
+            project_revision: self.project_revision().map(String::from),
             edits,
         };
         Ok((change, next))
@@ -393,6 +414,9 @@ impl Release {
     pub fn derive(&self, change: &Change) -> Check<Self> {
         if change.base != self.version {
             return Err("变更预期的基础版本不符".into());
+        }
+        if self.project_revision() != change.project_revision() {
+            return Err("变更预期的工程修订不符".into());
         }
         self.apply_edits(&change.edits)
     }
@@ -403,6 +427,12 @@ impl Release {
     }
 
     fn apply_edits(&self, edits: &Value) -> Check<Self> {
+        let next = self.apply_edits_with_layout(edits, None)?;
+        self.write_project(next, edits)
+    }
+
+    // 源码工程提交的清单同时固定模块顺序和基础模块范围。
+    fn apply_edits_with_layout(&self, edits: &Value, layout: Option<(&[String], usize)>) -> Check<Self> {
         document::check_value(edits, 1)?;
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
@@ -429,7 +459,10 @@ impl Release {
                         added.source(file)?;
                     }
                 }
-                Edit::Module { module, path, .. } => {
+                Edit::Module { module, path, source, .. } => {
+                    if let Some(text) = source.as_deref() {
+                        project::verify_source(&module, text)?;
+                    }
                     added.source((
                         path.unwrap_or_else(|| format!("{}.fx", module.module.join("."))),
                         *module,
@@ -451,7 +484,7 @@ impl Release {
                 }
             }
         }
-        self.compose(removed, added, revisions, moves)
+        self.compose(removed, added, revisions, moves, layout)
     }
 
     fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
@@ -476,6 +509,7 @@ impl Release {
         added: batch::Packages,
         revisions: Vec<BodyEdit>,
         moves: Vec<revision::Retarget>,
+        layout: Option<(&[String], usize)>,
     ) -> Check<Self> {
         // 基础模块可以在同一批里交回一份新定义。它保留原来的发布顺序与角色，
         // 但既不继承旧来源，也不把旧引用悄悄接到新名字上。
@@ -484,7 +518,7 @@ impl Release {
         let mut missing = removed.clone();
         for (at, (module, file)) in self.modules().iter().zip(self.syntax()).enumerate() {
             if missing.remove(&module.pkg) {
-                if at < self.hosts() {
+                if layout.is_none() && at < self.hosts() {
                     // 仅以同名子句合成的扩展包不算重交了基础模块。
                     if !added.has_source(&module.pkg) {
                         return Err(format!("基础模块 {} 必须在同一变更中给出替代定义", module.pkg));
@@ -499,7 +533,7 @@ impl Release {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
         let (mut added, patches) = added.split();
-        if added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
+        if layout.is_none() && added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
             return Err("缺少变更".into());
         }
         let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves)?;
@@ -514,8 +548,25 @@ impl Release {
         let mut anchors = self.retarget(&mut files, &mut introductions, &targets, &moves)?;
         let moved = anchors.iter().map(|(id, _, _)| id.clone()).collect::<BTreeSet<_>>();
         anchors.extend(batch::apply(self, &mut files, patches)?);
-        let result = Self::checked(files, self.hosts(), introductions)?;
-        self.check_dependencies(&result, &removed, &moved)?;
+        let host_count = if let Some((order, count)) = layout {
+            let positions = order.iter().enumerate()
+                .map(|(index, pkg)| (pkg.as_str(), index))
+                .collect::<BTreeMap<_, _>>();
+            // 初次引入的随附依赖和同时追加的扩展仍按普通变更的先后排列。
+            files.sort_by_key(|(_, file)| {
+                positions.get(file.module.join(".").as_str()).copied().unwrap_or(order.len())
+            });
+            if count == 0 || count > order.len() || files.len() < order.len()
+                || !files.iter().zip(order).all(|((_, file), pkg)| file.module.join(".") == *pkg)
+            {
+                return Err("工程清单顺序与变更结果不符".into());
+            }
+            count
+        } else {
+            self.hosts()
+        };
+        let result = Self::checked(files, host_count, introductions)?;
+        self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
         self.check_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets)?;
@@ -526,6 +577,10 @@ impl Release {
     }
 
     fn check_dependencies(&self, result: &Release, removed: &BTreeSet<String>, moved: &BTreeSet<Id>) -> Check<()> {
+        self.check_composed_dependencies(result, removed, moved, false)
+    }
+
+    fn check_composed_dependencies(&self, result: &Release, removed: &BTreeSet<String>, moved: &BTreeSet<Id>, project: bool) -> Check<()> {
         self.check_form_bindings(result, removed)?;
         if removed.is_empty() { return Ok(()); }
         // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
@@ -546,7 +601,8 @@ impl Release {
             let imports = revision::unconfirmed_dependencies(result, now, moved);
             if let Some(name) = revision::dependencies(self, old)
                 .intersection(removed)
-                .find(|name| imports.contains(*name))
+                .find(|name| imports.contains(*name)
+                    && !(project && revision::renamed_imports(self, old, result, now, moved, name)))
             {
                 return Err(format!("{} 仍依赖已撤销的 {}", old.pkg, name));
             }

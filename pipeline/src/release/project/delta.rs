@@ -21,11 +21,9 @@ mod tests;
 /// 没有编辑过的选择器沿用归档内的目标号，不能拿物理号重绑。
 fn preserve_sites(old: &File, source: &SourceFile, file: &mut File) -> Result<(), String> {
     use ast::{DeclKind::Patch, Site};
-    if !file
-        .decls
-        .iter()
-        .any(|d| matches!(&d.kind, Patch(p) if matches!(p.site, Site::Node{..})))
-    {
+    if !file.decls.iter().any(
+        |d| matches!(&d.kind, Patch(p) if matches!(p.site, Site::Node{..} | Site::Position(_))),
+    ) {
         return Ok(());
     }
     let (_, text) = parsed(std::slice::from_ref(source))?
@@ -42,7 +40,7 @@ fn preserve_sites(old: &File, source: &SourceFile, file: &mut File) -> Result<()
         .collect::<BTreeMap<_, _>>();
     for decl in &mut file.decls {
         if let Patch(patch) = &mut decl.kind
-            && matches!(patch.site, Site::Node { .. })
+            && matches!(patch.site, Site::Node { .. } | Site::Position(_))
             && let Some((logical, physical)) = originals.get(&patch.name)
             && patch.target == physical.target
             && json!(patch.site) == json!(physical.site)

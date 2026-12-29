@@ -39,7 +39,7 @@ pub(super) enum Input {
 
 // AST 线协议的 id 均是文件内定义，只有 Site::Node 是另一份文件里的目标号。
 // 语法树中同号复用会破坏类型与名称解析对节点的唯一索引。
-fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId, bool) -> Check<NodeId>) -> Check<()> {
+pub(super) fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId, bool) -> Check<NodeId>) -> Check<()> {
     match value {
         Value::Object(fields) => {
             // 状态根的类型实参只允许附着到名字或限定名。其余节点

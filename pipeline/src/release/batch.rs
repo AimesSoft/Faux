@@ -20,6 +20,9 @@ impl Release {
             if change.base() != self.version() {
                 return Err("变更预期的基础版本不符".into());
             }
+            if change.project_revision() != self.project_revision() {
+                return Err("变更预期的工程修订不符".into());
+            }
             let edits = change.edits().as_array().ok_or("变更需要操作数组")?;
             if edits.is_empty() {
                 return Err("缺少变更".into());
@@ -84,7 +87,11 @@ impl Release {
                 part.check_dependencies(&next, &removed_elsewhere, &moved_elsewhere)?;
             }
         }
-        Ok((Change { base: self.version.clone(), edits }, next))
+        Ok((Change {
+            base: self.version.clone(),
+            project_revision: self.project_revision().map(String::from),
+            edits,
+        }, next))
     }
 }
 
