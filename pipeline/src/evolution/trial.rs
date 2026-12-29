@@ -79,8 +79,9 @@ impl Trial {
     }
 
     fn bind(&mut self, replay: Replay) {
-        let callback = replay.handler(self.instance.revision.loaded(), self.unhandled.clone());
-        self.instance.set_extern_handler(Some(callback));
+        let callback =
+            replay.typed_handler(self.instance.revision.loaded(), self.unhandled.clone());
+        self.instance.set_typed_handler(Some(callback));
         self.replay = Some((self.generation(), replay));
     }
 

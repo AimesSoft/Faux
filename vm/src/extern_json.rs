@@ -36,12 +36,15 @@ impl JsonExtern {
         entry: &str,
         args: &[faux_runtime::Value],
         params: Option<&[String]>,
+        result: Option<&str>,
     ) -> Result<(Vec<Value>, &Signature), String> {
         let signature = self
             .signatures
             .get(entry)
             .and_then(|signatures| match params {
-                Some(params) => signatures.iter().find(|sig| sig.params == params),
+                Some(params) => signatures
+                    .iter()
+                    .find(|sig| sig.params == params && result.is_none_or(|ty| sig.result == ty)),
                 None => match &signatures[..] {
                     [single] => Some(single),
                     _ => None,
@@ -64,7 +67,7 @@ impl JsonExtern {
         // 老请求可能只携带参数值。这种情况下仍须有唯一的签名。
         let params = (request.args.is_empty() || !request.params.is_empty())
             .then_some(request.params.as_ref());
-        let (args, signature) = self.arguments(&request.call, &request.args, params)?;
+        let (args, signature) = self.arguments(&request.call, &request.args, params, None)?;
         Ok(reference::HostRequest {
             call: request.call.clone(),
             args,
@@ -88,13 +91,29 @@ impl JsonExtern {
         self: &Arc<Self>,
         callback: TypedHandler<Value>,
     ) -> TypedHandler<faux_runtime::Value> {
+        self.typed_handler_with_layout_error(callback, |_| {})
+    }
+
+    pub fn typed_handler_with_layout_error(
+        self: &Arc<Self>,
+        callback: TypedHandler<Value>,
+        on_error: impl Fn(&str) + Send + Sync + 'static,
+    ) -> TypedHandler<faux_runtime::Value> {
         let codec = self.clone();
         Arc::new(move |site, args| {
-            let (values, _) = match codec.arguments(site.name, args, Some(site.params)) {
-                Ok(values) => values,
-                Err(error) => return Some(Err(error)),
-            };
-            callback(site, &values).map(|output| codec.result(site.name, site.result, output?))
+            let (values, _) =
+                match codec.arguments(site.name, args, Some(site.params), Some(site.result)) {
+                    Ok(values) => values,
+                    Err(error) => {
+                        on_error(&error);
+                        return Some(Err(error));
+                    }
+                };
+            callback(site, &values).map(|output| {
+                codec
+                    .result(site.name, site.result, output?)
+                    .inspect_err(|reason| on_error(reason))
+            })
         })
     }
 
@@ -110,7 +129,7 @@ impl JsonExtern {
     ) -> ExternHandler {
         let codec = self.clone();
         Arc::new(move |entry, args| {
-            let (values, signature) = match codec.arguments(entry, args, None) {
+            let (values, signature) = match codec.arguments(entry, args, None, None) {
                 Ok(values) => values,
                 Err(e) => {
                     on_error(&e);

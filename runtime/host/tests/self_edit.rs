@@ -1013,3 +1013,113 @@ patch release on sampling.close { around(id) { next(id) } }"}]))
         },
     );
 }
+
+#[test]
+fn replay_matches_the_concrete_call_even_when_both_arguments_are_the_same_json_number() {
+    use faux_pipeline::evolution::Error;
+    let text = "module calc : sim
+use std.program.*
+extern fn external<T>(x:T)->T
+var count:i32=0
+fn read(n:i32)->i32 { count+=1; external(n) }
+fn describe()->Text { inspect_definition(\"calc::external\") }
+fn revise(s:Text)->i64 { request_adoption(build_change(s)) }";
+    exercise(text, |host, base, _| {
+        let edit =
+            json!([{"add":"module update : sim\nuse calc.*\nfn wide(t:i64)->i64 { external(t) }"}]);
+        let (change, next) = base.preview(&edit).unwrap();
+        let info = next.inspect("calc::external").unwrap();
+        let layout = |ty: &str| json!({"params":[ty],"result":ty});
+        let layouts = info["externalLayouts"].as_array().unwrap();
+        assert_eq!(layouts.len(), 2);
+        for ty in ["i32", "i64"] {
+            assert!(layouts.contains(&layout(ty)));
+        }
+        let original = base.inspect("calc::external").unwrap();
+        assert_eq!(original["externalLayouts"], json!([layout("i32")]));
+        let start = |host: &mut Host, replay: Value| {
+            let command = json!({"trial":{"generation":0,"change":change,"replay":replay}});
+            run(host, serde_json::from_value(command).unwrap()).as_u64().unwrap()
+        };
+        let work = |id, entry: &str, args| Command::TrialWork {
+            id,
+            entry: entry.to_owned(),
+            args,
+        };
+        let read = |id| work(id, "calc::read", vec![json!(1)]);
+        let record = |ty: &str, result: Value| json!({"entry":"calc::external","layout":layout(ty),"args":[1],"result":result});
+        // 即使记录中的值在两份签名下都能通过，参数、结果也须来自实际调用点。
+        for wrong in [
+            record("i64", json!({"Ok":5})),
+            record("i64", json!({"Err":"wrong call"})),
+            record("i32", json!({"Ok":2147483648_i64})),
+            json!({"entry":"calc::external","layout":{"params":["i32"],"result":"i64"},"args":[1],"result":{"Ok":5}}),
+        ] {
+            let id = start(host, json!([wrong]));
+            assert!(matches!(
+                host.dispatch(read(id), None),
+                Err(Error::Unavailable(_))
+            ));
+            assert_eq!(run(host, Command::TrialStatus { id })["remaining"], 1);
+            assert_eq!(
+                run(host, Command::TrialSnapshot { id })["resources"]["calc::count"],
+                0
+            );
+            assert!(matches!(
+                host.dispatch(Command::Promote { id }, None),
+                Err(Error::Unavailable(_))
+            ));
+            run(host, Command::Release { id });
+        }
+        let id = start(
+            host,
+            json!([
+                record("i32",json!({"Err":"offline"})),
+                record("i32",json!({"Ok":5})),
+                record("i64",json!({"Ok":2147483648_i64})),
+                {"entry":"calc::external","args":[1],"result":{"Ok":7}}
+            ]),
+        );
+        let own = run(host, work(id, "calc::describe", vec![]));
+        assert_eq!(
+            serde_json::from_str::<Value>(own["value"].as_str().unwrap()).unwrap(),
+            info
+        );
+        assert!(matches!(
+            host.dispatch(read(id), None),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(run(host, Command::TrialStatus { id })["remaining"], 3);
+        assert_eq!(run(host, read(id))["value"], 5);
+        assert_eq!(
+            run(host, work(id, "update::wide", vec![json!(1)]))["value"],
+            2147483648_i64
+        );
+        let undo = json!([{"remove":"update"}]);
+        run(
+            host,
+            work(id, "calc::revise", vec![json!(undo.to_string())]),
+        );
+        assert_eq!(
+            run(host, Command::TrialStatus { id })["version"],
+            base.version()
+        );
+        assert_eq!(run(host, read(id))["value"], 7);
+        assert_eq!(
+            run(host, Command::TrialSnapshot { id })["resources"]["calc::count"],
+            2
+        );
+        assert_eq!(run(host, Command::TrialStatus { id })["remaining"], 0);
+        assert_eq!(
+            host.dispatch(Command::Promote { id }, None),
+            Err(Error::Stale)
+        );
+        let ok = start(host, json!([record("i32", json!({"Ok":6}))]));
+        assert_eq!(run(host, read(ok))["value"], 6);
+        assert_eq!(
+            run(host, Command::Promote { id: ok })["version"],
+            next.version()
+        );
+        assert_eq!(run(host, Command::Snapshot)["resources"]["calc::count"], 0);
+    });
+}

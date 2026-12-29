@@ -13,6 +13,7 @@ use std::{
 struct Recorded {
     entry: String,
     args: Vec<Value>,
+    layout: Option<external::Signature>,
     result: Result<Value, String>,
 }
 
@@ -32,16 +33,42 @@ impl Replay {
         self.0.lock().unwrap().len()
     }
 
-    /// 只有记录严格匹配才前进。分支换版后必须按当前执行布局重新绑定。
+    /// 旧接口没有调用点信息，不能从记录反推当前执行的签名。
     pub fn handler(
         &self,
         loaded: &Loaded,
         unavailable: Arc<Mutex<Option<String>>>,
     ) -> ExternHandler {
-        let records = self.0.clone();
         let signatures = external::signatures(&loaded.program);
-        let layouts = loaded.program.config.layouts.clone();
+        let handler = self.typed_handler(loaded, unavailable.clone());
         Arc::new(move |entry, args| {
+            let Some(Some(signature)) = signatures.get(entry) else {
+                let reason = format!("分支外调 {entry} 没有唯一的执行布局");
+                *unavailable.lock().unwrap() = Some(reason.clone());
+                return Some(Err(reason));
+            };
+            handler(
+                external::Call {
+                    name: entry,
+                    params: &signature.params,
+                    result: &signature.result,
+                },
+                args,
+            )
+        })
+    }
+
+    /// 只有记录严格匹配才前进。分支换版后必须按当前执行布局重新绑定。
+    pub fn typed_handler(
+        &self,
+        loaded: &Loaded,
+        unavailable: Arc<Mutex<Option<String>>>,
+    ) -> external::TypedHandler<Value> {
+        let records = self.0.clone();
+        let signatures = external::overloads(&loaded.program);
+        let layouts = loaded.program.config.layouts.clone();
+        Arc::new(move |site, args| {
+            let entry = site.name;
             let fail = |reason: String| {
                 *unavailable.lock().unwrap() = Some(reason.clone());
                 Some(Err(reason))
@@ -56,14 +83,27 @@ impl Replay {
                     record.entry
                 ));
             }
-            let Some(Some(signature)) = signatures.get(entry) else {
-                return fail(format!("分支外调 {entry} 没有唯一的执行布局"));
+            let choices = signatures.get(entry).map(Vec::as_slice).unwrap_or_default();
+            let Some(signature) = choices.iter().find(|s| s.matches(site)) else {
+                return fail(format!("分支外调 {entry} 没有匹配的执行布局"));
             };
+            match &record.layout {
+                Some(layout) if layout != signature => {
+                    return fail(format!("分支外调 {entry} 与记录的参数或结果布局不符"));
+                }
+                None if choices.len() != 1 => {
+                    return fail(format!(
+                        "分支外调 {entry} 没有唯一的执行布局，需要记录 layout"
+                    ));
+                }
+                _ => {}
+            }
             // 内部函数值携带创建版本。即使布局完全相同也不能从记录重建旧环境。
-            if args
-                .iter()
-                .zip(&signature.params)
-                .any(|(v, t)| contains_function(&layouts, t, v))
+            if args.len() != signature.params.len()
+                || args
+                    .iter()
+                    .zip(&signature.params)
+                    .any(|(v, t)| !fits(v, t, &layouts) || contains_function(&layouts, t, v))
                 || record.result.as_ref().is_ok_and(|value| {
                     !fits(value, &signature.result, &layouts)
                         || contains_function(&layouts, &signature.result, value)
@@ -81,8 +121,14 @@ fn contains_function(
     ty: &str,
     value: &Value,
 ) -> bool {
-    crate::evolution::closures::visit(layouts, ty, value, &"", (), &|_, _, _| Some(()), &mut |_, _| {
-        std::ops::ControlFlow::Break(())
-    })
+    crate::evolution::closures::visit(
+        layouts,
+        ty,
+        value,
+        &"",
+        (),
+        &|_, _, _| Some(()),
+        &mut |_, _| std::ops::ControlFlow::Break(()),
+    )
     .is_break()
 }

@@ -135,3 +135,14 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 ```
 
 最外层 `Ok` 表示宿主成功交付一个符合当前签名的值，`Err` 表示已发生的外部故障，故障记录也只消费一次。业务错误放在 `Ok` 内。缺记录、次序或实参不符、返回布局不符、试图从记录复制旧函数值时返回 `FAUX_UNAVAILABLE`，后续不会再推进或采用这份试验。可以另开分支重试。分支自行换版或在线实例已换版时 `promote` 返回 `FAUX_STALE`。采用不会把分支写入覆盖到线上，也不会自动释放分支。C11 测试中的 `tests/trial.sh` 根据 `release change` 的输出生成完整请求。
+
+同名泛型外调有多种具体签名时，记录还需要 `layout`。通过 `inspect` 或 `trial_inspect` 查询外调声明，`externalLayouts` 列出该版本各调用点使用的参数与结果布局。以下两条记录只适用于先调用整数宽度为 32 位的版本，再调用 64 位版本的情况。
+
+```json
+[
+  {"entry":"calc::external","args":[1],"layout":{"params":["i32"],"result":"i32"},"result":{"Ok":5}},
+  {"entry":"calc::external","args":[1],"layout":{"params":["i64"],"result":"i64"},"result":{"Ok":6}}
+]
+```
+
+结果是宿主故障时同样核对签名。当前版本只有一种调用布局时可以省略 `layout`，给出后仍须匹配。分支自行换版后，按新版本的调用点重新检查剩余记录。

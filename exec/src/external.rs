@@ -21,10 +21,17 @@ pub fn by_name<T: 'static>(handler: Handler<T>) -> TypedHandler<T> {
     Arc::new(move |site, args| handler(site.name, args))
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Signature {
     pub params: Vec<String>,
     pub result: String,
+}
+
+impl Signature {
+    pub fn matches(&self, call: Call<'_>) -> bool {
+        self.params == call.params && self.result == call.result
+    }
 }
 
 pub fn signatures(program: &Program) -> Names<Option<Signature>> {

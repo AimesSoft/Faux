@@ -496,16 +496,25 @@ impl Release {
             .and_then(|d| self.registration_revision(d))
             .or_else(|| self.patch_revision(id, definition));
         let revision = diff::revision(normalized.as_ref().unwrap_or(definition))?;
-        Ok(
-            json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
+        let mut info = json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.inspect_condition(file,id)?,"order":order,"active":active,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,
-            "stateRoots":roots,"unknown":unknown}),
-        )
+            "stateRoots":roots,"unknown":unknown});
+        // 外部实现仍为未知。列出本版所有实际调用形，让工具按布局构造试验记录。
+        if unknown.iter().any(|item| item["kind"] == "external") {
+            match self.analysis_program() {
+                Ok(loaded) => {
+                    let mut signatures = faux_exec::external::overloads(&loaded.program);
+                    info["externalLayouts"] = json!(signatures.remove(name).unwrap_or_default());
+                }
+                Err(reason) => info["unavailable"] = json!(reason),
+            }
+        }
+        Ok(info)
     }
 
     pub(crate) fn reintroduced<'a>(&'a self, next: &'a Release) -> impl Iterator<Item = &'a String> {

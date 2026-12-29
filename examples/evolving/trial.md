@@ -39,3 +39,5 @@ done
 `trialReport`、`trialInspect` 和 `trialFrames` 分别查询分支当前的执行计划、定义和选版帧。即使分支自行修改了程序，也可继续查看它的新版本。查询不会消费重放记录。
 
 给 `trialCall` 或 `trialDrain` 加上 `"sample":true` 可以[按工作采样](self_edit.md#按一次工作采样)。`sample` 中的版本、执行身份、代次和 `sample.trial.remaining` 取自该分支接单时，外层的 `trial` 列出结算后的值。本例两次采样前的剩余记录数依次为 2 和 1，工作结束后分别为 1 和 0。
+
+如果同一个泛型外调有多个具体签名，向 `trialInspect` 传入外调声明名可查到 `externalLayouts`。重放时在每条记录的 `layout` 中提供对应的参数与结果布局。即使 JSON 实参相等，也要区分 `i32` 和 `i64`。格式和 [C 宿主](../../runtime/host/README.md#分支试验) 一致。
