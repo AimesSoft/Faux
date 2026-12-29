@@ -108,6 +108,13 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 同一个泛型外调可以在旧机器码和新增代码中使用不同布局。执行器按本次调用的参数类型解码，按本次返回类型检查写回值。宿主仍收 `entry` 和 `args`。例如 [泛型回调测试](tests/generic_external.rs) 中，整数 `1` 与布尔 `true` 在同名入口分别往返。整数调用写回布尔值会产生 `FAUX_FAULT`，本段托管写入作废。未拦截的无返回值请求也保留各自的参数布局，跨换版后仍能按发出时的类型领取。
 
+当不同签名的参数有相同的 JSON 表示时，可用函数表末尾的 `call_typed`。先检查 `api->size >= offsetof(FauxHostApi, call_typed) + sizeof(api->call_typed)`。旧版 `call` 的回调格式保持不变。新入口额外提供与[试验记录](../../examples/evolving/trial.md)相同的 `layout`，包括本次调用的具体参数和结果类型。以下两次外调都收到整数 1，[C 客户端](tests/abi.c)分别写回 5 和 2147483648。
+
+```jsonl
+{"entry":"service::reflect","args":[1],"layout":{"params":["i32"],"result":"i32"}}
+{"entry":"service::reflect","args":[1],"layout":{"params":["i64"],"result":"i64"}}
+```
+
 宿主按当前版本的声明绑定 `std.io`、`std.tasks` 和 `std.program`。更改参数类型、返回类型或将有外部效果的操作声明为 `pure` 后，同名调用可由自定义回调接管。返回枚举可以新增分支，原服务会产生的每个分支及其负载都须保留。[契约测试](tests/service_contracts.rs)把 `write_file` 改为返回 `i32`，确认它不会写磁盘或产生操作号。缺少自定义回调时这次调用报告宿主故障。
 
 外调传出的函数值也使用闭包编号。同步回调可以把对应的编号原样写回，在外层调用结束后再用 JSON `release` 释放。回调一旦收到了编号，即使程序稍后故障，宿主也要负责释放。没有同步处理器时，只有已提交请求才创建编号。它们在工作结算前开始阻止换版，通过 `"requests"` 取出后仍有效，寿命与输出缓冲区分开。

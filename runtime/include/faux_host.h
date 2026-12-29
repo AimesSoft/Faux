@@ -51,6 +51,10 @@ typedef struct {
        open. Its function addresses must remain valid for the process. */
     uint32_t (*open_linked)(FauxSpan release, FauxSpan catalog, FauxResolve resolver,
                             FauxHost **instance, FauxBuffer *out);
+    /* Same contract as call. The callback request also includes the concrete
+       layout {params: [...], result: ...}. Check size before using this field. */
+    uint32_t (*call_typed)(const FauxHost *instance, FauxSpan command, FauxCallback callback,
+                           void *context, FauxBuffer *out);
 } FauxHostApi;
 
 /* The table lives for the duration of the process. Unsupported versions return NULL. */

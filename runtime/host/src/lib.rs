@@ -1,6 +1,7 @@
 //! 版本化宿主边界。所有请求都使用已发布程序的执行布局。
 use faux_exec::{
     abi::{Layout, Ty},
+    external::{TypedHandler, by_name},
     model::Projection,
     operation::Operation,
     reference::ExternHandler,
@@ -327,6 +328,15 @@ impl Host {
         &mut self,
         command: Command,
         callback: Option<ExternHandler>,
+    ) -> Result<Value, Error> {
+        self.dispatch_typed(command, callback.map(by_name))
+    }
+
+    /// 保留具体调用点的签名，即使不同实例化的实参编码相同。
+    pub fn dispatch_typed(
+        &mut self,
+        command: Command,
+        callback: Option<TypedHandler<Value>>,
     ) -> Result<Value, Error> {
         self.plans.admit(&command)?;
         let generation = self.instance.generation();

@@ -461,8 +461,16 @@ impl Closures {
 
     /// 回调参数交给宿主后，寿命独立于调用栈。没有处理器接纳的请求等提交后再登记。
     pub fn typed_callback(&self, handler: ExternHandler) -> external::TypedHandler<Value> {
+        self.wrap_callback(external::by_name(handler))
+    }
+
+    /// 登记回调拿到的闭包号，同时把当前调用点的具体签名交给宿主。
+    pub fn wrap_callback(
+        &self,
+        handler: external::TypedHandler<Value>,
+    ) -> external::TypedHandler<Value> {
         if self.paths.is_empty() {
-            return external::by_name(handler);
+            return handler;
         }
         let scope = Self {
             activity: self.activity.clone(),
@@ -473,14 +481,14 @@ impl Closures {
         Arc::new(move |site, args| {
             let name = site.name;
             if !scope.external(name) {
-                return handler(name, args);
+                return handler(site, args);
             }
             let mut args = args.to_vec();
             let ids = match scope.issue_arguments(name, site.params, &mut args) {
                 Ok(ids) => ids,
                 Err(error) => return Some(Err(error.to_string())),
             };
-            let Some(result) = handler(name, &args) else {
+            let Some(result) = handler(site, &args) else {
                 for id in ids {
                     let _ = scope.release(id);
                 }

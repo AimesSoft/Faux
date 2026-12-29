@@ -1,7 +1,7 @@
 //! 输入借用至当前函数返回，输出交给调用方且只能由同一函数表释放。
 //! 回调同步执行，借用的上下文和写入器不进入等待队列。
 use super::{Command, Error, Host, Release};
-use faux_exec::reference::ExternHandler;
+use faux_exec::external::TypedHandler;
 use serde_json::{Value, json};
 use std::{
     ffi::c_void,
@@ -45,13 +45,20 @@ pub struct Api {
     pub open_linked: Option<
         unsafe extern "C" fn(Span, Span, Option<Resolver>, *mut *mut Handle, *mut Buffer) -> u32,
     >,
+    pub call_typed: unsafe extern "C" fn(
+        *const Handle,
+        Span,
+        Option<Callback>,
+        *mut c_void,
+        *mut Buffer,
+    ) -> u32,
 }
 
 static API: Api = Api {
     version: 1,
     size: size_of::<Api>(),
     open,
-    call,
+    call: dispatch::<false>,
     close,
     release,
     #[cfg(feature = "native")]
@@ -66,6 +73,7 @@ static API: Api = Api {
     open_linked: Some(open_linked),
     #[cfg(not(feature = "native"))]
     open_linked: None,
+    call_typed: dispatch::<true>,
 };
 
 #[unsafe(no_mangle)]
@@ -280,17 +288,21 @@ unsafe extern "C" fn write(destination: *mut c_void, value: Span) -> u32 {
     let Ok(bytes) = (unsafe { input(value) }) else {
         return 1;
     };
-    let Ok(value) = serde_json::from_slice(bytes) else {
+    let Ok(value) = faux_pipeline::release::decode_document(bytes) else {
         return 1;
     };
     *output = Some(value);
     0
 }
 
-unsafe fn callback(handler: Callback, context: *mut c_void) -> ExternHandler {
+unsafe fn callback<const TYPED: bool>(handler: Callback, context: *mut c_void) -> TypedHandler<Value> {
     let address = context as usize;
-    Arc::new(move |entry, args| {
-        let request = json!({"entry":entry,"args":args}).to_string();
+    Arc::new(move |site, args| {
+        let mut request = json!({"entry":site.name,"args":args});
+        if TYPED {
+            request["layout"] = json!({"params":site.params,"result":site.result});
+        }
+        let request = request.to_string();
         let bytes = Span {
             data: request.as_ptr(),
             len: request.len(),
@@ -311,7 +323,7 @@ unsafe fn callback(handler: Callback, context: *mut c_void) -> ExternHandler {
     })
 }
 
-unsafe extern "C" fn call(
+unsafe extern "C" fn dispatch<const TYPED: bool>(
     host: *const Handle,
     request: Span,
     handler: Option<Callback>,
@@ -327,7 +339,7 @@ unsafe extern "C" fn call(
                 TryLockError::WouldBlock => Error::Blocked(vec!["另一次工作尚在执行".into()]),
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),
             })?;
-            guard.dispatch(command, handler.map(|f| callback(f, context)))
+            guard.dispatch(command, handler.map(|f| callback::<TYPED>(f, context)))
         })
     }
 }

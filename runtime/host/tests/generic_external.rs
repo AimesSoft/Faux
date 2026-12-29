@@ -207,3 +207,35 @@ fn generic_callbacks_encode_only_closure_arguments_and_check_returned_handles() 
         );
     });
 }
+
+#[test]
+fn matching_numbers_reach_the_host_with_their_actual_input_and_result_layouts() {
+    let (base, _) = service(false);
+    let patch = base
+        .change(&json!([{"add":"module added : sim\nuse calc.*\nfn wide(n:i64)->i64 { echo(n) }"}]))
+        .unwrap();
+    exercise(&base, |host| {
+        let callback: faux_exec::external::TypedHandler<Value> = Arc::new(|site, values| {
+            assert_eq!(site.name, "calc::echo");
+            assert_eq!(values, &[json!(1)]);
+            assert_eq!(site.params, [site.result]);
+            Some(Ok(match site.result {
+                "i32" => json!(5),
+                "i64" => json!(2147483648_i64),
+                other => panic!("unexpected layout {other}"),
+            }))
+        });
+        let invoke_number = |host: &mut Host, name: &str| {
+            host.dispatch_typed(invoke(name, &[json!(1)]), Some(callback.clone()))
+                .unwrap()
+        };
+        assert_eq!(invoke_number(host, "calc::number"), 5);
+        host.dispatch(Command::Adopt(patch.clone()), None).unwrap();
+        assert_eq!(invoke_number(host, "added::wide"), 2147483648_i64);
+        assert_eq!(invoke_number(host, "calc::number"), 5);
+        assert!(matches!(
+            host.dispatch(invoke("added::wide", &[json!(1)]), None),
+            Err(Error::Fault(_))
+        ));
+    });
+}

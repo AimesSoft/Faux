@@ -1,5 +1,5 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
-use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value};
+use super::{Change, Error, Instance, Migration, Release, Revision, TypedHandler, Value};
 use faux::core::Kind;
 use faux_exec::{model::Projection, operation::Operation, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
@@ -259,8 +259,8 @@ impl Backend {
         }
     }
 
-    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        let handler = handler.map(|host| self.closures().typed_callback(host));
+    pub fn set_extern_handler(&mut self, handler: Option<TypedHandler<Value>>) {
+        let handler = handler.map(|host| self.closures().wrap_callback(host));
         match self {
             Self::Reference(i, io) => {
                 let io = io.clone();

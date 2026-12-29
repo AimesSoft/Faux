@@ -1,6 +1,7 @@
 //! 原生代码和会话含线程本地资源。在所有者线程创建、执行和释放。
 //! 调用者线程只在一次同步调用内接收按值传来的外部请求。
-use super::{Command, Error, ExternHandler, Host, Value};
+use super::{Command, Error, Host, TypedHandler, Value};
+use faux_exec::external::{Call, Signature};
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
@@ -9,7 +10,12 @@ use std::thread::{self, JoinHandle};
 
 type Response = Result<Value, Error>;
 enum Event {
-    External(String, Vec<Value>, Sender<Option<Result<Value, String>>>),
+    External(
+        String,
+        Signature,
+        Vec<Value>,
+        Sender<Option<Result<Value, String>>>,
+    ),
     Returned(Response),
 }
 
@@ -45,16 +51,25 @@ impl Worker {
                 for (command, has_callback) in queue {
                     let handler = has_callback.then(|| {
                         let output = notify.clone();
-                        let callback: ExternHandler = Arc::new(move |entry, args| {
+                        let callback: TypedHandler<Value> = Arc::new(move |site, args| {
                             let (reply, receiver) = mpsc::channel();
+                            let signature = Signature {
+                                params: site.params.to_vec(),
+                                result: site.result.to_owned(),
+                            };
                             output
-                                .send(Event::External(entry.to_owned(), args.to_vec(), reply))
+                                .send(Event::External(
+                                    site.name.to_owned(),
+                                    signature,
+                                    args.to_vec(),
+                                    reply,
+                                ))
                                 .ok()?;
                             receiver.recv().ok()?
                         });
                         callback
                     });
-                    let result = host.dispatch(command, handler);
+                    let result = host.dispatch_typed(command, handler);
                     if notify.send(Event::Returned(result)).is_err() {
                         break;
                     }
@@ -72,7 +87,7 @@ impl Worker {
         Ok((worker, info?))
     }
 
-    pub fn dispatch(&mut self, command: Command, handler: Option<ExternHandler>) -> Response {
+    pub fn dispatch(&mut self, command: Command, handler: Option<TypedHandler<Value>>) -> Response {
         self.calls
             .as_ref()
             .ok_or_else(closed)?
@@ -81,10 +96,13 @@ impl Worker {
         loop {
             match self.events.recv().map_err(|_| closed())? {
                 Event::Returned(result) => return result,
-                Event::External(entry, args, reply) => {
-                    let response = handler
-                        .as_ref()
-                        .and_then(|callback| callback(&entry, &args));
+                Event::External(entry, signature, args, reply) => {
+                    let site = Call {
+                        name: &entry,
+                        params: &signature.params,
+                        result: &signature.result,
+                    };
+                    let response = handler.as_ref().and_then(|callback| callback(site, &args));
                     reply.send(response).map_err(|_| closed())?;
                 }
             }

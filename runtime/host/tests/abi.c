@@ -80,7 +80,31 @@ static uint32_t scalar(void *context, FauxSpan json, FauxWrite write, void *dest
     return write(dest, span(start + 1));
 }
 
+/* The JSON input 1 is identical at the two call sites. */
+static uint32_t by_layout(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    char text[256] = {0};
+    assert(context == host && json.len < sizeof(text));
+    memcpy(text, json.data, json.len);
+    assert(strstr(text, "\"entry\":\"service::reflect\"") && strstr(text, "\"args\":[1]"));
+    assert(strstr(text, "\"layout\":{"));
+    if (strstr(text, "\"params\":[\"i64\"]")) {
+        assert(strstr(text, "\"result\":\"i64\""));
+        return write(dest, span("2147483648"));
+    }
+    assert(strstr(text, "\"params\":[\"i32\"]") && strstr(text, "\"result\":\"i32\""));
+    return write(dest, span("5"));
+}
+
+static void number_by_layout(const char *query, const char *expected) {
+    FauxBuffer result;
+    assert(api->call_typed(host, span(query), by_layout, host, &result) == FAUX_OK);
+    assert(equal(result, expected));
+    api->release(result);
+}
+
 static void new_instantiations(void) {
+    number_by_layout("{\"invoke\":{\"entry\":\"service::number\",\"args\":[1]}}", "5");
+    number_by_layout("{\"invoke\":{\"entry\":\"adjust::wide\",\"args\":[1]}}", "2147483648");
     expect("{\"invoke\":{\"entry\":\"service::number\",\"args\":[1]}}", FAUX_OK, "1", scalar);
     expect("{\"invoke\":{\"entry\":\"adjust::enabled\",\"args\":[true]}}", FAUX_OK, "true", scalar);
     expect("{\"invoke\":{\"entry\":\"adjust::text\",\"args\":[\"ok\"]}}", FAUX_OK, "\"ok\"", scalar);
