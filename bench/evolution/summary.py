@@ -20,11 +20,17 @@ samples = [row for row in rows if "entry" in row]
 def check_samples(rows):
     """Reject mixed versions, incomplete intervals or inconsistent summaries."""
     version = rows[0]["version"]
+    reopenings = {}
     for row in rows:
         if "edit" in row:
             version = row["version"]
         if row["version"] != version:
             raise ValueError(f"unexpected version for {row.get('entry', 'publication')}")
+        if "restart" in row and "same_thread" in row:
+            key = row["restart"], row["same_thread"]
+            if key in reopenings:
+                raise ValueError(f"duplicate reopen sample {key}")
+            reopenings[key] = row
         if "entry" not in row:
             continue
         series = ("plain", "unchanged") if "plain" in row else ("aot", "interp", "jit")
@@ -75,10 +81,25 @@ def check_samples(rows):
                     raise ValueError(f"overlap in {row['entry']}")
                 end = start + duration
 
+    if reopenings:
+        keys = {(p, live) for p in ("Interpreter", "Jit") for live in (True, False)}
+        if set(reopenings) != keys:
+            raise ValueError("need fresh-process and same-thread reloads in both profiles")
+        cold = reopenings["Jit", False]
+        for (profile, live), row in reopenings.items():
+            if any(row[k] != cold[k] for k in ("version", "result", "input")):
+                raise ValueError("reloaded programs, inputs or results differ")
+            jit = profile == "Jit"
+            if (set(row["bytecode"]) != (set() if jit else set(cold["compiled"]))
+                    or row["compiled"] != (cold["compiled"] if jit and not live else [])
+                    or row["reused_jit"] != (cold["compiled"] if jit and live else [])
+                    or bool(row["compile_ns"]) != (jit and not live)):
+                raise ValueError("inconsistent native reuse or interpretation on reload")
+
 
 def attach_counts(timed, measured):
     """Attach counters only when both builds selected the same program and implementations."""
-    fields = ("version", "edit", "prepare", "restart", "reused", "inlined", "compiled", "bytecode",
+    fields = ("version", "edit", "prepare", "restart", "same_thread", "reused_jit", "reused", "inlined", "compiled", "bytecode",
               "rejected", "entry", "input", "result", "rounds", "repeat", "warmup")
     for a, b in zip(timed, measured, strict=True):
         for key in fields:

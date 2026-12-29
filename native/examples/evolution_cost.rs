@@ -182,11 +182,22 @@ fn prepare(base: &Rc<Executable>, next: &Release) -> Result<Rc<Executable>, Stri
     Ok(exe)
 }
 
-fn restart(path: &Path, profile: Profile) -> Result<(), String> {
+fn reopen(path: &Path, profile: Profile, active: Option<&Executable>) -> Result<(), String> {
     let before = memory();
     let start = Instant::now();
     let app = Executable::load(path, profile)?;
     let wall = start.elapsed().as_nanos();
+    let report = app.report();
+    if let Some(original) = active {
+        assert_eq!(original.report().version, report.version);
+        assert_eq!(original.report().aot, report.aot);
+        assert_eq!(original.report().bytecode, report.bytecode);
+        assert_eq!(original.report().compiled, report.reused_jit);
+        assert!(report.compiled.is_empty() && report.compile_ns == 0);
+    } else {
+        assert!(report.reused_jit.is_empty());
+        assert_eq!(!report.compiled.is_empty(), profile == Profile::Jit);
+    }
     let result = run(
         &mut app.session(None)?,
         "load::outer",
@@ -198,7 +209,9 @@ fn restart(path: &Path, profile: Profile) -> Result<(), String> {
     );
     println!(
         "{}",
-        json!({"restart":profile,"version":app.report().version,"wall_ns":wall,"compile_ns":app.report().compile_ns,
+        json!({"restart":profile,"same_thread":active.is_some(),"version":report.version,
+        "result":result,"input":[SEED,TOTAL,TOTAL],"wall_ns":wall,"compile_ns":report.compile_ns,
+        "compiled":report.compiled,"reused_jit":report.reused_jit,"bytecode":report.bytecode,
         "before":before,"after":memory()})
     );
     Ok(())
@@ -263,6 +276,9 @@ fn experiment(dir: &Path) -> Result<(), String> {
                 .unwrap();
             assert!(status.success());
         }
+        // 保留同一基础镜像的活动会话，另从磁盘重开。上面两个子进程没有这些引用。
+        reopen(&path, Profile::Interpreter, Some(&delta))?;
+        reopen(&path, Profile::Jit, Some(&machine))?;
         for n in [0, TOTAL] {
             println!(
                 "{}",
@@ -302,13 +318,14 @@ fn experiment(dir: &Path) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     if let Some(path) = env::args_os().nth(1) {
-        return restart(
+        return reopen(
             Path::new(&path),
             match env::args().nth(2).as_deref() {
                 Some("interp") => Profile::Interpreter,
                 Some("jit") => Profile::Jit,
                 _ => return Err("重启模式无效".into()),
             },
+            None,
         );
     }
     let work = env::temp_dir().join(format!("faux-evolution-cost-{}", std::process::id()));
