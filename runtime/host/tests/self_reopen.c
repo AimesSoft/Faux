@@ -58,6 +58,25 @@ int main(int argc, char **argv) {
     initial_report();
     expect(score, FAUX_OK, "2", NULL);
     same_output("\"export\"", original);
+    /* No parser or external editor participates in changing this literal. */
+    const char *caption = "{\"invoke\":{\"entry\":\"notebook::caption\",\"args\":[]}}";
+    const char *get_version = "{\"invoke\":{\"entry\":\"notebook::version\",\"args\":[]}}";
+    version = response(get_version, FAUX_OK);
+    size = snprintf(check, sizeof(check),
+        "{\"invoke\":{\"entry\":\"notebook::edit_text\",\"args\":[%s,\"notebook::caption\","
+        "\"/block/stmts/0/kind/Expr/kind/Str\",\"new \\\"label\\\"\"]}}", version);
+    free(version);
+    assert(size > 0 && (size_t)size < sizeof(check));
+    expect(caption, FAUX_OK, "\"before\"", NULL);
+    expect(check, FAUX_OK, "\"Pending\"", NULL);
+    expect(caption, FAUX_OK, "\"new \\\"label\\\"\"", NULL);
+    FauxBuffer revised = command(span("\"export\""));
+    api->close(host);
+    open_revision(view(program), view(revised), view(catalog), FAUX_OK);
+    api->release(revised);
+    expect(check, FAUX_OK, "\"Stale\"", NULL);
+    expect(caption, FAUX_OK, "\"new \\\"label\\\"\"", NULL);
+    expect(score, FAUX_OK, "2", NULL);
     puts("2");
     api->close(host);
     api->release(edited);

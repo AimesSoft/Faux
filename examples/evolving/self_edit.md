@@ -198,6 +198,33 @@ JSON
 
 第一次试图把返回文本的函数体给整数函数，得到 `2` 和 `"Conflict"`。第二次移植 `alternate` 的函数体，发起工作依旧返回 `2`，随后读到 `"Adopted"`，新评分为 `11`。
 
+## 在程序里改写函数体的一部分
+
+`notebook::edit_text` 接收查询时的版本、定义、该版函数体内的位置和新文本。它核对工作版本，从发布物取得当前的 `editableBody`，用 `quote_text` 编码文本，再用 `replace_property` 替换指定位置。这里只改文档副本。调用 `revise_definition` 时，编译器才在声明原来的词法环境中重新检查整个函数体。通过后，程序分析影响并申请采用。
+
+```sh
+cd "$work"
+faux_live inspect initial notebook::caption > caption.json
+python3 - <<'PY' > body.jsonl
+import json
+with open("caption.json") as f:
+    info = json.load(f)
+path = "/block/stmts/0/kind/Expr/kind/Str"
+edit = {"op":"call", "entry":"notebook::edit_text",
+        "args":[info["version"], info["id"], path, 'a "quoted" title']}
+caption = {"op":"call", "entry":"notebook::caption"}
+for action in [caption, edit, {"op":"call","entry":"notebook::status"}, caption, edit, {"op":"report"}]:
+    print(json.dumps(action))
+PY
+faux_live --profile interpreter run initial body.jsonl
+faux_live --profile jit run initial body.jsonl
+cd "$faux_root"
+```
+
+两次运行各自从 `before` 开始。发起工作读到 `Pending`，下一次查询读到 `Adopted`，标题为 `a "quoted" title`。再次发送原请求得到 `Stale`。两种配置都只有 `notebook::caption` 需要新实现。
+
+`read_property` 与 `replace_property` 用 JSON Pointer 指定位置。成员名里的 `~` 写成 `~0`，`/` 写成 `~1`。例如，读取成员 `~2` 的路径是 `/~02`，写成 `/~2` 会报错。`replace_property` 的第三个参数可以是任意一个完整的 JSON 值。若位置不存在、值无法解析或合成的文档超过 256 层，返回带 `error` 的对象。这个位置只用来编辑刚查询的文档，不能用它在另一个版本中寻找对应的调用。
+
 ## 有限次观察现场字段
 
 ```sh
