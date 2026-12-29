@@ -1360,3 +1360,99 @@ fn review(edits:Text)->Text { preview_edits(edits, \"calc::step\") }".into(),
         index = 1 - index;
     });
 }
+
+#[test]
+fn draining_an_accepted_callback_settles_its_subtree_before_competing_with_the_host() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "callbacks.fx".into(),
+        text: r#"module callbacks : sim
+use std.program.*
+use std.tasks.*
+var n:i32=0
+var ticket:i64=0
+fn score()->i32 { 2 }
+extern fn publish(f:escaping fn(i32)->i32)
+task adjust() {
+    n+=score()
+    print("first")
+    yield
+    n+=score()
+    print("last")
+}
+fn complete(change:Text)->Child {
+    let prior=score()
+    publish(fn(x:i32) { x+prior })
+    ticket=request_adoption(change)
+    start_child("callbacks::adjust","[]")
+}
+fn receipt()->Text { read_property(adoption_result(ticket), "/status") }
+fn result(id:i64)->ChildResult { poll_child(id) }"#
+            .into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let revise = |n| {
+        base.preview(&json!([{"revise":"callbacks::score","body":format!("{{ {n} }}")}]))
+            .unwrap()
+    };
+    let (local, inner) = revise(4);
+    let (competing, outer) = revise(7);
+    let request = serde_json::to_string(&local).unwrap();
+    let invoke = |name: &str, args: Value| json!({"invoke":{"entry":format!("callbacks::{name}"),"args":args}});
+    for keep in [false, true] {
+        profiles(&base, |host| {
+            let callback = call(host, json!({"begin":{"entry":"callbacks::complete"}})).unwrap();
+            let plan = call(host, json!({"prepare":{"generation":0,"change":competing}})).unwrap();
+            let start = json!({"drain_plan":{"id":plan,"timeout_ms":30000}});
+            assert_eq!(call(host, start).unwrap()["draining"], plan);
+            let complete = json!({"complete":{"id":callback,"args":[request]}});
+            assert_eq!(call(host, complete.clone()).unwrap(), json!({"Ok":1}));
+            assert_eq!(call(host, complete), Err(Error::Stale));
+            let out = call(host, json!("requests")).unwrap();
+            let id = out[0]["args"][0]["$closure"].as_u64().unwrap();
+            assert_eq!(
+                out,
+                json!([{"call":"callbacks::publish","args":[{"$closure":id}]}])
+            );
+            let release = json!({"release":{"id":id}});
+            let poll = json!({"drain_plan":{"id":plan}});
+            let first = call(host, poll.clone()).unwrap();
+            assert_eq!(first["generation"], 0);
+            assert_eq!(first["closures"], json!([id]));
+            assert_eq!(call(host, json!("output")).unwrap(), json!(["first"]));
+            let (target, score, receipt) = if keep {
+                let second = call(host, poll.clone()).unwrap();
+                assert_eq!(second["draining"], plan);
+                assert_eq!(second["closures"], json!([id]));
+                assert_eq!(second["blockers"].as_array().unwrap().len(), 1);
+                call(host, release).unwrap();
+                assert_eq!(call(host, poll.clone()).unwrap()["generation"], 1);
+                (&outer, 7, "Blocked")
+            } else {
+                call(host, release).unwrap();
+                assert_eq!(call(host, poll.clone()), Err(Error::Stale));
+                (&inner, 4, "Adopted")
+            };
+            assert_eq!(call(host, poll), Err(Error::Stale));
+            let status = call(host, json!("status")).unwrap();
+            assert_eq!(status["version"], target.version());
+            assert_eq!(status["generation"], 1);
+            assert_eq!(status["draining"], Value::Null);
+            for key in ["operations", "plans", "closures", "blockers"] {
+                assert_eq!(status[key], json!([]), "{key}");
+            }
+            assert_eq!(
+                call(host, json!("snapshot")).unwrap()["resources"]["callbacks::n"],
+                4
+            );
+            assert_eq!(call(host, invoke("receipt", json!([]))).unwrap(), receipt);
+            assert_eq!(call(host, invoke("score", json!([]))).unwrap(), score);
+            let result = invoke("result", json!([1]));
+            assert_eq!(call(host, result.clone()).unwrap(), json!({"Done":"{}"}));
+            assert_eq!(call(host, result).unwrap(), json!({"Unknown":1}));
+            assert_eq!(call(host, json!("output")).unwrap(), json!(["last"]));
+            assert_eq!(call(host, json!("output")).unwrap(), json!([]));
+            assert_eq!(call(host, json!("requests")).unwrap(), json!([]));
+        });
+    }
+}

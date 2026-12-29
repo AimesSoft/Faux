@@ -135,7 +135,9 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 `status.plans` 列出保留的计划号。将有效计划号交给另一实例会得到 `FAUX_INVALID`。仅准备时，计划采用边界上的最新值。显式预演成功后，期间的普通提交也会使该计划过期。宿主在命令结束时清理过期计划及其持有的执行器，之后查旧编号得到 `FAUX_STALE`。采用任一候选会使同代的其他计划都过期。
 
-`drain_plan` 每次返回都释放 C 调用栈。成功返回的状态若有 `draining:6`，说明仍在等待。此时 `invoke`、`work`、`begin`、`submit`、`deliver` 和其他有效的采用操作返回 `FAUX_BLOCKED`。过期迁移和过期分支仍返回 `FAUX_STALE`，其他实例的活计划返回 `FAUX_INVALID`，基础版本不符的定义变更返回 `FAUX_CONFLICT`。其他线程可以在两次调用之间用 `complete` 或 `poll` 交付已接纳的旧回调，也可以取消操作或释放借用。宿主准备好后再轮询。成功采用时，`draining` 为空、发布代次加一。
+`drain_plan` 每次返回都释放 C 调用栈。成功返回的状态若有 `draining:6`，说明仍在等待。此时 `invoke`、`work`、`begin`、`submit`、`deliver` 和宿主新提交的其他有效采用命令返回 `FAUX_BLOCKED`。过期迁移和过期分支仍返回 `FAUX_STALE`，其他实例的活计划返回 `FAUX_INVALID`，基础版本不符的定义变更返回 `FAUX_CONFLICT`。其他线程可以在两次调用之间用 `complete` 或 `poll` 交付已接纳的旧回调，也可以取消操作或释放借用。宿主准备好后再轮询。成功采用时，`draining` 为空、发布代次加一。
+
+已接纳的旧回调仍可启动结构化子任务并申请自更新。等这项工作的子孙都退出，程序内的申请只尝试一次。如果它先采用，本轮宿主计划失效，轮询得到 `FAUX_STALE`。如果宿主仍持有回调传出的闭包，程序内申请得到 `Blocked`。宿主可在排空期间用 `requests` 领取请求、用 `release` 释放闭包，再继续轮询原计划。两种顺序见[交错测试](tests/handles.rs)。
 
 期限包含迁移，从第一次轮询使用单调时钟计算，不能在等待中重设。没有后台重试。超时后下一次接单不再受本轮排空阻塞。如果下一次调用就是继续排空，返回 `FAUX_BLOCKED` 和超时原因。此前已提交的旧工作和仍有效的计划保留。恢复故障或迁移失败也会结束本轮排空。
 
