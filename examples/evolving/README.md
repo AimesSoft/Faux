@@ -149,3 +149,31 @@ done
 ```
 
 快照中两条路径各有独立的 relay、paused 和下层，已提交的总值是 2。取消 2 号后，第一次查询分别得到 `Pending` 和 `Cancelled`。再排空一步，1 号完成。保存的参数是 4，恢复后加 2，再记入总值，得到 8。子句给结果加 7，relay 再加 10，所以领取到 `{"Done":"25"}`。尚有普通队列工作时，调度器在该队列和就绪子任务之间轮流推进。
+
+## 修改模块内部函数
+
+[计价库](quote.fx) 的 `quote::adjust` 只在库内参与普通名字查找。库可以把它作为函数值交给使用者。[修订模块](reprice.fx) 查询私有声明，将自己的一个函数体移入库中，随后给这个内部函数增加子句。移入的 `unit` 按计价库的作用域绑定为 1。修订模块中同名常量的值为 100。
+
+在仓库根目录执行以下命令，两种配置各运行一个新实例。
+
+```sh
+work=$(mktemp -d)
+run_quote() {
+    cargo run --quiet --locked --offline --manifest-path native/Cargo.toml \
+        --bin faux-live -- --cache "$work/cache" "$@"
+}
+run_quote build "$work/initial" examples/evolving/quote.fx --mods examples/evolving/reprice.fx
+for profile in interpreter jit; do
+    run_quote --profile "$profile" run "$work/initial" <<'JSON'
+{"op":"call","entry":"reprice::visibility"}
+{"op":"call","entry":"reprice::update"}
+{"op":"call","entry":"reprice::status"}
+{"op":"call","entry":"reprice::bonus"}
+{"op":"call","entry":"reprice::status"}
+{"op":"call","entry":"reprice::indirect","args":[1]}
+{"op":"call","entry":"quote::total","args":[1]}
+JSON
+done
+```
+
+七行 `result` 依次是 `"true"`、2、`"Adopted"`、3、`"Adopted"`、7、7。两次发起请求的工作各返回修改前的值。最后两次分别用函数值和普通调用取得同一结果。[交付测试](../../native/tests/visibility.rs) 还在删除编译缓存后装入发布物，再把最终版本重建为全量原生，比较四组输入。
