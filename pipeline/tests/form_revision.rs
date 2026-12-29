@@ -360,3 +360,34 @@ define Rules.bonus = Rule { run: fn(x:i32) { x+1 } }"}
     assert_eq!(source["editableBody"], revised["introducedBody"]);
     assert!(second.edit(&json!([{"revise":nested,"body":"{ 3 }"},{"revise":name,"body":entry["editableBody"]}])).is_err());
 }
+
+#[test]
+fn a_form_dependency_tracks_imported_definitions_across_republication() {
+    let base = restore(Release::compile(&[SourceFile {
+        path: "menu.fx".into(),
+        is_mod: false,
+        text: "module menu : sim
+            struct Item { needs:[Id<Items>] }
+            registry Items:Item
+            form item for Items { after:needs }
+            item checkout after optional login
+            fn count()->i32 {
+                var n = 0
+                for dep in Items[Items.checkout].needs { n += 1 }
+                n
+            }"
+            .into(),
+    }]).unwrap());
+    let other = restore(base.edit(&json!([{"add":"module unrelated : sim
+        use menu.*
+        registry Items:menu.Item
+        define Items.login = menu.Item { needs:[] }"}])).unwrap());
+    let installed = restore(other.edit(&json!([{"add":"module access : sim
+        use menu.Items
+        define Items.login = menu.Item { needs:[] }"}])).unwrap());
+    let withdrawn = restore(installed.remove(&["access"]).unwrap());
+    for (program, expected) in [(&base, 0), (&other, 0), (&installed, 1), (&withdrawn, 0)] {
+        assert_eq!(run(program, "menu::count", &[]), expected);
+    }
+    assert_eq!(withdrawn.version(), other.version());
+}

@@ -1,5 +1,5 @@
 //! 声明形式只展开到普通的函数和登记，所有名字仍交给名字解析器。
-use crate::{ast::*, lexer::Pos, resolve::as_path};
+use crate::{ast::*, lexer::Pos, resolve::{Program, as_path, top_level}};
 use std::collections::{HashMap, HashSet};
 
 struct Schema {
@@ -30,21 +30,26 @@ fn full(module: &[Name], name: &str) -> Path {
     path
 }
 
-fn qualify(file: &File, path: &Path) -> Path {
-    if path.len() == 1 { full(&file.module, &path[0]) } else { path.clone() }
-}
-
-fn schema(file: &File, form: &Form) -> Result<Schema, String> {
-    let registry = qualify(file, &form.registry);
-    let record = file.decls.iter().find_map(|d| match &d.kind {
-        DeclKind::Registry { name, entry: Type::Named { path, .. } }
-            if full(&file.module, name) == registry => Some(qualify(file, path)),
-        _ => None,
-    }).ok_or("声明形式的目标必须是记录注册表")?;
-    let members = file.decls.iter().find_map(|d| match &d.kind {
-        DeclKind::Record { name, fields, .. } if full(&file.module, name) == record => Some(fields),
-        _ => None,
-    }).ok_or("找不到注册表条目类型")?;
+// 声明形式、记录、注册表和登记使用者可以在不同的模块中。
+// 依赖按表的声明身份核对。短名和模块名都遵守普通引入的优先级。
+fn schema(
+    owner: usize,
+    form: &Form,
+    program: &Program,
+    lookup: &impl Fn(usize, &Path) -> Option<(usize, usize)>,
+) -> Result<Schema, String> {
+    let table_error = "声明形式的目标必须是记录注册表";
+    let (table_owner, index) = lookup(owner, &form.registry).ok_or(table_error)?;
+    let table = &program.files[table_owner].1;
+    let DeclKind::Registry { name, entry: Type::Named { path, .. } } = &table.decls[index].kind
+        else { return Err(table_error.into()) };
+    let registry = full(&table.module, name);
+    let record_error = "找不到注册表条目类型";
+    let (record_owner, index) = lookup(table_owner, path).ok_or(record_error)?;
+    let file = &program.files[record_owner].1;
+    let DeclKind::Record { name, fields: members, .. } = &file.decls[index].kind
+        else { return Err(record_error.into()) };
+    let record = full(&file.module, name);
     let mut fields = Vec::<FieldSpec>::new();
     for (keyword, name) in &form.fields {
         if fields.iter().any(|f| f.keyword == *keyword || f.name == *name) {
@@ -57,7 +62,13 @@ fn schema(file: &File, form: &Form) -> Result<Schema, String> {
         let (list, ty) = match &field.ty { Type::Array(t) => (true, &**t), ty => (false, ty) };
         let registry = match ty {
             Type::Named { path, args, .. } if path == &["Id"] => match args.as_slice() {
-                [Type::Named { path, .. }] => Some(qualify(file, path)),
+                [Type::Named { path, .. }] => {
+                    let (module, index) = lookup(record_owner, path).ok_or("编号缺注册表")?;
+                    let target = &program.files[module].1;
+                    let DeclKind::Registry { name, .. } = &target.decls[index].kind
+                        else { return Err("编号缺注册表".into()) };
+                    Some(full(&target.module, name))
+                }
                 _ => return Err("编号缺注册表".into()),
             },
             _ => None,
@@ -80,7 +91,30 @@ fn path_expr(nodes: &mut u32, pos: Pos, path: &[Name]) -> Result<Expr, String> {
     Ok(expr)
 }
 
-fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashSet<Path>) -> Result<Vec<Decl>, String> {
+// 完整表名与登记所在模块都可以限定条目名。分表保存，避免另一个表的
+// 登记碰巧放在与本表同名的模块中，导致可选依赖被误判为存在。
+#[derive(Default)]
+struct Entries(HashMap<Path, HashSet<Path>>);
+
+impl Entries {
+    fn insert(&mut self, table: &Path, module: &Path, name: &str) {
+        let entries = self.0.entry(table.clone()).or_default();
+        entries.insert(full(table, name));
+        entries.insert(full(module, name));
+    }
+
+    fn contains(&self, table: &Path, path: &Path) -> bool {
+        self.0.get(table).is_some_and(|entries| entries.contains(path))
+    }
+}
+
+fn apply(
+    nodes: &mut u32,
+    schema: &Schema,
+    mut app: Application,
+    entries: &Entries,
+    qualified: &HashMap<NodeId, Path>,
+) -> Result<Vec<Decl>, String> {
     let pos = app.pos;
     let decl = |kind| Decl { pos, was: None, private: false, external: false, kind };
     let name = &app.routine.name[0];
@@ -100,12 +134,19 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
                         return Err("optional 需要注册表编号列表".into());
                     }
                     if let Some(registry) = &spec.registry && let Some(path) = as_path(&arg) {
+                        let table = qualified.get(&arg.id);
                         let path = match path.as_slice() {
                             [key] => full(registry, key),
-                            [name, key] if Some(name) == registry.last() => full(registry, key),
+                            [name, key] if table.is_none() && Some(name) == registry.last() => full(registry, key),
                             _ => path,
                         };
-                        if optional && !entries.contains(&path) { continue; }
+                        if optional {
+                            let present = match (table, path.last()) {
+                                (Some(table), Some(name)) => entries.contains(table, &full(table, name)),
+                                _ => entries.contains(registry, &path),
+                            };
+                            if !present { continue; }
+                        }
                         arg = path_expr(nodes, arg.pos, &path)?;
                     }
                     values.push(arg);
@@ -131,23 +172,43 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
     Ok(result)
 }
 
-pub fn expand(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
+pub fn expand(program: &mut Program) -> Result<(), Vec<String>> {
+    let files = &program.files;
+    if files.iter().all(|(_, file)| file.forms.is_empty() && file.applications.is_empty()) {
+        return Ok(());
+    }
+    let resolve = top_level(program);
+    let registry = |owner: usize, expr: &Expr| -> Option<Path> {
+        let ExprKind::Field { base, .. } = &expr.kind else { return None };
+        let (module, index) = resolve(owner, &as_path(base)?)?;
+        let file = &files[module].1;
+        let DeclKind::Registry { name: table, .. } = &file.decls[index].kind else { return None };
+        Some(full(&file.module, table))
+    };
+    let mut qualified = vec![];
     let mut forms = HashMap::new();
-    let mut entries = HashSet::new();
+    let mut entries = Entries::default();
     let error = |path: &str, pos: Pos, msg: String| vec![format!("{path}:{}:{}: {msg}", pos.line, pos.col)];
-    for (path, file) in files.iter() {
+    for (owner, (path, file)) in files.iter().enumerate() {
         for form in &file.forms {
-            let schema = schema(file, form).map_err(|e| error(path, form.pos, e))?;
+            let schema = schema(owner, form, program, &resolve).map_err(|e| error(path, form.pos, e))?;
             if forms.insert(full(&file.module, &form.name), schema).is_some() {
                 return Err(error(path, form.pos, "声明形式重名".into()));
             }
         }
         for decl in &file.decls {
-            if let DeclKind::Define(d) = &decl.kind && let Some(mut path) = as_path(&d.target) {
-                if path.len() == 2 { path.splice(..0, file.module.clone()); }
-                entries.insert(path);
+            if let DeclKind::Define(d) = &decl.kind
+                && let ExprKind::Field { name, .. } = &d.target.kind
+                && let Some(table) = registry(owner, &d.target)
+            {
+                entries.insert(&table, &file.module, name);
             }
         }
+        qualified.push(file.applications.iter()
+            .flat_map(|(_, app)| &app.clauses)
+            .flat_map(|(_, args)| args)
+            .filter_map(|(_, arg)| Some((arg.id, registry(owner, arg)?)))
+            .collect::<HashMap<_, _>>());
     }
     let lookup = |file: &File, app: &Application| {
         let mut found = forms.iter().filter(|(path, _)| path.last() == Some(&app.form) && visible(file, path));
@@ -158,15 +219,15 @@ pub fn expand(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
     for (path, file) in files.iter() {
         for (_, app) in &file.applications {
             let schema = lookup(file, app).map_err(|e| error(path, app.pos, e))?;
-            entries.insert(full(&schema.registry, &app.routine.name[0]));
-            entries.insert(full(&file.module, &app.routine.name[0]));
+            entries.insert(&schema.registry, &file.module, &app.routine.name[0]);
         }
     }
-    for (path, file) in files {
+    drop(resolve);
+    for ((path, file), references) in program.files.iter_mut().zip(qualified) {
         for (index, app) in std::mem::take(&mut file.applications).into_iter().rev() {
             let pos = app.pos;
             let schema = lookup(file, &app).unwrap();
-            let decls = apply(&mut file.nodes, schema, app, &entries).map_err(|e| error(path, pos, e))?;
+            let decls = apply(&mut file.nodes, schema, app, &entries, &references).map_err(|e| error(path, pos, e))?;
             file.decls.splice(index..index, decls);
         }
         file.uses.retain_mut(|u| match &mut u.names {

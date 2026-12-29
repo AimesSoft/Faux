@@ -115,3 +115,101 @@ fn direct_system_entries_require_concrete_function_values() {
         assert!(err.contains("非泛型"), "{declaration}: {err}");
     }
 }
+
+#[test]
+fn optional_form_arguments_use_the_registry_of_each_named_definition() {
+    for (import, table) in [
+        ("use route.api.*", "Routes"),
+        ("use route.api.Routes", "Routes"),
+        ("use route.api.{Routes}", "Routes"),
+        ("use route.api", "api.Routes"),
+        ("", "route.api.Routes"),
+    ] {
+        let files = [
+            input("module route.api : sim
+                struct Route {}
+                registry Routes: Route"),
+            input(&format!("module provider : sim
+                {import}
+                define {table}.first = route.api.Route {{}}")),
+            input(&format!("module library : sim
+                {import}
+                struct Item {{ deps:[Id<{table}>] }}
+                registry Items: Item
+                form item for Items {{ needs:deps }}")),
+            input("module client : sim
+                use library.item
+                use route.api
+                item a needs optional absent, optional first
+                item b needs optional api.Routes.first"),
+        ];
+        let session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+        for key in ["a", "b"] {
+            assert_eq!(snapshot["registries"]["Items"][key]["deps"],
+                       serde_json::json!(["first"]), "{import}: {key}");
+        }
+        faux::emit_artifacts(&files).unwrap();
+    }
+}
+
+#[test]
+fn optional_system_order_sees_an_entry_defined_through_an_import() {
+    let files = [
+        support::runner(),
+        input("module app : sim
+            use std.game.*
+            phase tick
+            var total:i32 = 1
+            system second in tick after optional first { total *= 2 }
+            fn first() { total += 3 }
+            define Systems.first = System { phase:Phases.tick, run:first, before:[], after:[] }"),
+    ];
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert!(session.step(vec![]));
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"]["total"], 8);
+}
+
+#[test]
+fn table_record_form_and_contributor_can_be_declared_in_separate_modules() {
+    let files = [
+        input("module shape : sim\nstruct Entry { deps:[Id<api.Items>] }"),
+        input("module api : sim\nuse shape.Entry\nregistry Items:Entry"),
+        input("module ui : sim\nuse api.{Items}\nform command for Items { after:deps }"),
+        input("module api.Items : sim
+            struct Route { n:i32 }
+            registry Routes:Route
+            form route for Routes { rank:n }
+            route absent rank 3"),
+        input("module menu : sim
+            use ui.command
+            command checkout after optional login, optional absent
+            define api.Items.login = shape.Entry { deps:[] }"),
+    ];
+    let source = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&source.snapshot()).unwrap();
+    assert_eq!(snapshot["registries"]["Items"]["checkout"]["deps"], serde_json::json!(["login"]));
+    faux::emit_artifacts(&files).unwrap();
+}
+
+#[test]
+fn orders_can_name_the_module_that_explicitly_contributed_an_entry() {
+    let files = [
+        support::runner(),
+        input("module app : sim
+            use std.game.*
+            phase tick
+            var total:i32 = 1
+            system second in tick after optional provider.first { total *= 2 }"),
+        input("module provider : sim
+            use std.game.*
+            use app.tick
+            fn first() { app.total += 3 }
+            define Systems.first = System { phase:Phases.tick, run:first, before:[], after:[] }"),
+    ];
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert!(session.step(vec![]));
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"]["total"], 8);
+}

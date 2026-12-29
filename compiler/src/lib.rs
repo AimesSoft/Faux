@@ -175,9 +175,9 @@ pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections
     }).collect())
 }
 
-fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
-    forms::expand(&mut files)?;
+fn infer_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     let mut program = resolve::Program { files };
+    forms::expand(&mut program)?;
     framework::registrations(&mut program)?;
     forms::entries(&mut program.files)?;
     resolve::default_fields::expand(&mut program)?;

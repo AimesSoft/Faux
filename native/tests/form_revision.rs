@@ -234,3 +234,47 @@ fn status()->Text { read_property(adoption_result(ticket),"/status") }
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
+    let source = SourceFile {
+        path: "menu.fx".into(),
+        text: "module menu : sim
+            struct Item { deps:[Id<Items>] }
+            registry Items:Item
+            form item for Items { after:deps }
+            item checkout after optional login
+            fn count()->i32 {
+                var n = 0
+                for dep in Items[Items.checkout].deps { n += 1 }
+                n
+            }"
+            .into(),
+        is_mod: false,
+    };
+    let base = Release::compile(&[source]).unwrap();
+    let changed = base
+        .edit(&json!([{"add":"module auth : sim
+            use menu.Items
+            define Items.login = menu.Item { deps:[] }"}]))
+        .unwrap();
+    let changed = Release::decode(&changed.encode().unwrap()).unwrap();
+    let original = changed.remove(&["auth"]).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-menu-{}", std::process::id()));
+    let full = Executable::build_program(changed.clone(), Default::default(), &dir, Profile::default())
+        .unwrap();
+    let mut fresh = Instance::new(full).unwrap();
+    assert_eq!(fresh.invoke("menu::count", &[]).unwrap(), 1);
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let executable = Executable::build_program(base.clone(), Default::default(), &dir, profile)
+            .unwrap();
+        let mut live = Instance::new(executable).unwrap();
+        assert_eq!(live.invoke("menu::count", &[]).unwrap(), 0);
+        for (release, expected) in [(&changed, 1), (&original, 0)] {
+            let plan = live.prepare(release.clone(), Default::default()).unwrap();
+            live.adopt(plan).unwrap();
+            assert_eq!(live.invoke("menu::count", &[]).unwrap(), expected);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
