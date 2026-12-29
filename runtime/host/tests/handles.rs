@@ -83,18 +83,32 @@ fn reset() { account.payments.clear(); record(12) }
         assert_eq!(call(host, borrow), Err(Error::Stale));
         let fresh = call(host, track.clone()).unwrap();
         assert_eq!(call(host, json!({"read":{"id":fresh}})).unwrap(), 12);
-        let held = call(host, json!({"borrow":{"id":fresh,"origin":"closing"}})).unwrap();
+        let borrow = json!({"borrow":{"id":fresh,"origin":"closing"}});
+        let held = call(host, borrow.clone()).unwrap();
+        let second = call(host, borrow).unwrap();
         for n in [id.clone(), fresh.clone()] {
             call(host, json!({"release":{"id":n}})).unwrap();
         }
+        let origin = "closing → ledger::account.payments[0]";
+        let first = json!({"id":held,"handle":fresh,"generation":1,"origin":origin});
+        let last = json!({"id":second,"handle":fresh,"generation":1,"origin":origin});
+        assert_eq!(
+            call(host, json!("status")).unwrap()["borrow_details"],
+            json!([first, last])
+        );
+        call(host, json!({"release":{"id":held}})).unwrap();
+        assert_eq!(
+            call(host, json!("status")).unwrap()["borrow_details"],
+            json!([last])
+        );
         assert!(matches!(
             call(host, json!("export")),
             Err(Error::Blocked(_))
         ));
-        call(host, json!({"release":{"id":held}})).unwrap();
+        call(host, json!({"release":{"id":second}})).unwrap();
         assert_eq!(call(host, read), Err(Error::Stale));
         let end = call(host, json!("status")).unwrap();
-        for name in ["handles", "borrows", "blockers"] {
+        for name in ["handles", "borrows", "borrow_details", "blockers"] {
             assert_eq!(end[name], json!([]));
         }
     });

@@ -92,7 +92,7 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
             instance
                 .blockers()
                 .iter()
-                .any(|p| p.contains("request@0 → worker → service::add"))
+                .any(|p| p.contains(&format!("request@0 → worker → service::add #{}", op.id())))
         );
         assert!(matches!(
             instance.preview(&mut plan),

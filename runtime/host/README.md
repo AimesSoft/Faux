@@ -25,7 +25,7 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | --- | --- |
 | `"report"` | 查看执行配置、基础入口和实际编译的增量 |
 | `"requests"` | 取走未注册同步处理器的已提交无返回值请求 |
-| `"status"` | 取版本、代次、阻塞者、未结算操作号及尚未释放的注册号、闭包号、句柄号和借用号 |
+| `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、注册、闭包、句柄和借用 |
 | `{"track":{"name":"service::total"}}` | 跟踪根的位置，返回句柄号 |
 | `{"track":{"entity":2,"name":"sensor::Reading","path":[{"Field":"value"}]}}` | 跟踪出生号为 2 的对象上的组件字段 |
 | `{"read":{"id":1}}` | 复核位置见证并复制当前值 |
@@ -56,7 +56,11 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 
 同一份宿主库为 `begin`、`submit` 和所有宿主引用统一发号。编号不复用，也不保证连续。用闭包号 `cancel` 或用操作号 `release` 会返回 `FAUX_STALE`，原操作和引用保持有效。程序内部的 `std.io` 操作号只用于该实例的语言接口。
 
+`status.operations` 列出操作号，`status.blockers` 的回调路径以 `#操作号` 结尾。`operation_details` 逐项列出 `id`、接纳代次 `generation`、回调入口 `entry`、种类 `kind` 和状态 `state`。`pending` 时仍可竞争取消。`claimed` 表示完成线程已取得续体，旧版仍受它阻塞，宿主应继续 `poll` 至收到结果。交付或成功取消后移除记录。种类取 `begin`、`read`、`write`、`exchange` 或 `clock`，不保留请求内容。
+
 注册、句柄和借用只属于打开它们的实例。路径可以按顺序组合 `{"Field":"字段名"}`、`{"Case":"分支名"}`、`{"Index":0}` 和 `{"Key":"规范键名"}`。句柄不阻塞换版，兼容迁移时重绑。删除或重新构造位置后旧句柄返回 `FAUX_STALE`，仍须释放。借用固定当前布局，阻塞换版和导出程序，但业务可以继续更新数据。释放句柄不会替宿主结束借用。每个借用号都要单独调用 JSON `release` 命令，函数表中的 `release` 仍只释放本次调用的输出缓冲区。关闭实例时回收剩余引用。
+
+`status.borrows` 列出借用号，`borrow_details` 中每个 `id` 可查取得借用时的代次 `generation`、原句柄号 `handle` 和完整来源路径 `origin`。即使同一来源登记多份借用，或原句柄已释放，仍可逐项定位。
 
 `migration` 接受与 [程序内请求和发布工具](../../examples/evolving/self_edit.md) 一致的操作数组。代次或版本不符返回 `FAUX_STALE`，还有回调在途时返回 `FAUX_BLOCKED`。转换函数在隔离会话中执行，故障时返回 `FAUX_FAILED`，旧实例的版本、代次和业务数据不变。
 

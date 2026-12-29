@@ -1,7 +1,7 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
 use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value, json};
 use faux::core::Kind;
-use faux_exec::{model::Projection, reference::HostRequest};
+use faux_exec::{model::Projection, operation::Operation, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
 #[cfg(feature = "native")]
 use {
@@ -107,11 +107,11 @@ impl Backend {
         }
     }
 
-    pub fn bind(&mut self, entry: &str) -> Result<Callback, Error> {
+    pub fn bind(&mut self, entry: &str) -> Result<Operation<Callback>, Error> {
         match self {
-            Self::Reference(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
+            Self::Reference(i, _) => i.begin(entry)?.submit_with(entry, Callback::Reference),
             #[cfg(feature = "native")]
-            Self::Native(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Native),
+            Self::Native(i, _) => i.begin(entry)?.submit_with(entry, Callback::Native),
         }
     }
 

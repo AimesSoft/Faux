@@ -62,7 +62,35 @@ fn file_results_are_delivered_to_faux_and_an_unsettled_callback_blocks_the_next_
         host.dispatch(Command::Adopt(change.clone()), None),
         Err(Error::Blocked(_))
     ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = host.dispatch(Command::Status, None).unwrap();
+        let operation = &status["operation_details"][0];
+        assert_eq!(operation["id"], write);
+        assert_eq!(operation["kind"], "write");
+        assert_eq!(operation["generation"], 0);
+        assert_eq!(operation["entry"], "service::delivered");
+        assert!(status["blockers"].as_array().unwrap().iter().any(|p| {
+            p.as_str()
+                .unwrap()
+                .ends_with(&format!("service::delivered #{write}"))
+        }));
+        if operation["state"] == "claimed" {
+            break;
+        }
+        assert_eq!(operation["state"], "pending");
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        host.dispatch(Command::Cancel { id: write }, None),
+        Err(Error::Stale)
+    );
     assert_eq!(wait(&mut host, write), 0);
+    assert_eq!(
+        host.dispatch(Command::Status, None).unwrap()["operation_details"],
+        json!([])
+    );
     let read = submit(&mut host, Request::Read { path: path.clone() });
     assert_eq!(wait(&mut host, read), 256);
     std::fs::remove_file(&path).unwrap();

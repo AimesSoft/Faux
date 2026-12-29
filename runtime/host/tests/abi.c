@@ -52,6 +52,18 @@ static uint64_t begin(void) {
     return request_id("{\"begin\":{\"entry\":\"service::step\"}}");
 }
 
+static void callback_status(uint64_t id, int live) {
+    FauxBuffer result;
+    assert(api->call(host, span("\"status\""), NULL, NULL, &result) == FAUX_OK);
+    char *text = calloc(result.len + 1, 1), chain[96];
+    assert(text);
+    memcpy(text, result.data, result.len);
+    api->release(result);
+    snprintf(chain, sizeof(chain), "service::step@0 → service::step #%" PRIu64 "\"", id);
+    assert((strstr(text, chain) != NULL) == live);
+    free(text);
+}
+
 static uint64_t register_step(void) {
     return request_id("{\"register\":{\"entry\":\"service::step\",\"params\":[\"i32\"],\"result\":\"i32\"}}");
 }
@@ -143,9 +155,16 @@ static void exercise(void) {
     uint64_t handle = track_total();
     position("read", handle, FAUX_OK, "6");
     uint64_t id = begin();
+    uint64_t sibling = begin();
+    callback_status(id, 1);
+    callback_status(sibling, 1);
+    position("cancel", sibling, FAUX_OK, NULL);
+    callback_status(sibling, 0);
+    callback_status(id, 1);
     char query[128];
     snprintf(query, sizeof(query), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[4]}}", id);
     expect(query, FAUX_OK, "10", NULL);
+    callback_status(id, 0);
     expect(query, FAUX_STALE, NULL, NULL);
     position("read", handle, FAUX_OK, "10");
     uint64_t entry = register_step();

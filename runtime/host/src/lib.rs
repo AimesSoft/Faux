@@ -127,8 +127,17 @@ pub enum Command {
 }
 
 struct Pending {
+    entry: String,
+    generation: u64,
+    kind: &'static str,
     op: Operation<Callback>,
     io: Option<Receiver<(Callback, Reply)>>,
+}
+
+struct Borrow {
+    handle: u64,
+    generation: u64,
+    lease: Lease,
 }
 
 fn work_result(value: Option<Value>) -> Value {
@@ -146,7 +155,7 @@ pub struct Host {
     operations: BTreeMap<u64, Pending>,
     registrations: BTreeMap<u64, Registration>,
     handles: BTreeMap<u64, Handle>,
-    borrows: BTreeMap<u64, Lease>,
+    borrows: BTreeMap<u64, Borrow>,
     trials: BTreeMap<u64, Branch>,
 }
 
@@ -197,9 +206,16 @@ impl Host {
 
     fn submit(&mut self, entry: String, request: Option<Request>) -> Result<Value, Error> {
         self.check_entry(&entry)?;
-        let callback = self.instance.bind(&entry)?;
-        let op = Operation::new(callback).map_err(Error::Failed)?;
+        let op = self.instance.bind(&entry)?;
         let id = op.id();
+        let generation = self.instance.generation();
+        let kind = match &request {
+            None => "begin",
+            Some(Request::Read { .. }) => "read",
+            Some(Request::Write { .. }) => "write",
+            Some(Request::Exchange { .. }) => "exchange",
+            Some(Request::Clock) => "clock",
+        };
         let io = if let Some(request) = request {
             let program = &self.instance.loaded().program;
             let callback = &program.regions[&entry].header.signature;
@@ -223,13 +239,31 @@ impl Host {
         } else {
             None
         };
-        self.operations.insert(id, Pending { op, io });
+        self.operations.insert(
+            id,
+            Pending {
+                entry,
+                generation,
+                kind,
+                op,
+                io,
+            },
+        );
         Ok(json!(id))
     }
 
     fn status(&self) -> Value {
+        // 完成线程取得续体后，仍须由宿主 poll 才能解除旧版引用。
+        let operations: Vec<_> = self.operations.iter().map(|(id,p)| {
+            let state = if p.op.pending() { "pending" } else { "claimed" };
+            json!({"id":id,"generation":p.generation,"entry":p.entry,"kind":p.kind,"state":state})
+        }).collect();
+        let borrows: Vec<_> = self.borrows.iter().map(|(id,b)| {
+            json!({"id":id,"generation":b.generation,"handle":b.handle,"origin":b.lease.origin()})
+        }).collect();
         json!({"version":self.release.version(),"generation":self.instance.generation(),
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
+               "operation_details":operations, "borrow_details":borrows,
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "closures":self.instance.closures().ids(),
                "trials":self.trials.keys().collect::<Vec<_>>(),
@@ -294,9 +328,17 @@ impl Host {
             Command::Borrow { id, origin } => {
                 let handle = self.handles.get(&id).ok_or(Error::Stale)?;
                 let lease = self.instance.borrow(handle, origin)?;
-                let id = reference_id()?;
-                self.borrows.insert(id, lease);
-                Ok(json!(id))
+                let token = reference_id()?;
+                let generation = self.instance.generation();
+                self.borrows.insert(
+                    token,
+                    Borrow {
+                        handle: id,
+                        generation,
+                        lease,
+                    },
+                );
+                Ok(json!(token))
             }
             Command::Release { id } => {
                 if self.handles.remove(&id).is_none()

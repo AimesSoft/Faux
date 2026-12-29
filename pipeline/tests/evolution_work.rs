@@ -47,11 +47,10 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
     drop(parent);
     assert!(operation.complete(operation.id() + 1).is_none());
     let plan = i.prepare(&q).unwrap();
-    assert!(
-        plan.blockers()
-            .iter()
-            .any(|s| s.contains("request@0 → worker → service::commit"))
-    );
+    assert!(plan.blockers().iter().any(|s| s.contains(&format!(
+        "request@0 → worker → service::commit #{}",
+        operation.id()
+    ))));
     i.drain_and_adopt(&plan, Instant::now() + Duration::from_secs(5), |session| {
         assert!(matches!(
             session.invoke("service::commit", &[json!(99)]),

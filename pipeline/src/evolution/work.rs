@@ -152,18 +152,34 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
 
     /// 回调绑定在提交操作的工作上。结算胜者取走续体，之后可以在串行边界内重入。
     pub fn submit(&self, callback: &str) -> Result<Operation<Continuation<V>>, Error> {
-        Operation::new(self.continuation(callback)?).map_err(Error::Failed)
+        self.submit_with(callback, std::convert::identity)
+    }
+
+    /// 多执行器宿主可在同一操作号下包装不同类型的续体。
+    pub fn submit_with<T>(
+        &self,
+        callback: &str,
+        wrap: impl FnOnce(Continuation<V>) -> T,
+    ) -> Result<Operation<T>, Error> {
+        Operation::try_new(Error::Failed, |id| {
+            self.bind_callback(callback, &format!("{callback} #{id}"))
+                .map(wrap)
+        })
     }
 
     /// 宿主协议也可把续体装进包含 I/O 结果的操作记录。
     pub fn continuation(&self, callback: &str) -> Result<Continuation<V>, Error> {
+        self.bind_callback(callback, callback)
+    }
+
+    fn bind_callback(&self, callback: &str, origin: &str) -> Result<Continuation<V>, Error> {
         let loaded = self.revision().as_ref();
         loaded
             .value_entry(callback, false)
             .ok_or_else(|| Error::Failed(format!("未知回调或参数不能按值传入：{callback}")))?;
         loaded.check_synchronous(callback).map_err(Error::Failed)?;
         Ok(Continuation {
-            work: self.extend(Hold::Callback, callback)?,
+            work: self.extend(Hold::Callback, origin)?,
             callback: callback.to_owned(),
         })
     }

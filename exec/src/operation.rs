@@ -27,9 +27,18 @@ impl<T> Clone for Operation<T> {
 
 impl<T> Operation<T> {
     pub fn new(continuation: T) -> Result<Self, String> {
+        Self::try_new(std::convert::identity, |_| Ok(continuation))
+    }
+
+    /// 先分配操作号，构造续体时即可把它记入活引用链。构造失败也不复用该号。
+    pub fn try_new<E>(
+        id_error: impl FnOnce(String) -> E,
+        bind: impl FnOnce(u64) -> Result<T, E>,
+    ) -> Result<Self, E> {
+        let id = reference_id().map_err(id_error)?;
         Ok(Self {
-            id: reference_id()?,
-            pending: Arc::new(Mutex::new(Some(continuation))),
+            id,
+            pending: Arc::new(Mutex::new(Some(bind(id)?))),
         })
     }
 
