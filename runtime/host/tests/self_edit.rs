@@ -552,6 +552,68 @@ fn emit_now() { revise(2); publish(make(6)) }
 }
 
 #[test]
+fn submitted_io_outlives_a_fault_without_committing_the_failed_work() {
+    use faux_pipeline::evolution::Error;
+    use std::time::{Duration, Instant};
+    let text = concat!(
+        include_str!("../../../examples/evolving/io.fx"),
+        r#"
+var attempts:i32=0
+fn count()->i32 { attempts }
+fn fail(path:Text, n:i32)->i32 {
+    attempts+=1
+    save(path,[1,127,255])
+    attempts/n
+}
+"#
+    );
+    let path = std::env::temp_dir().join(format!("faux-fault-write-{}.dat", std::process::id()));
+    exercise(text, |host, base, _| {
+        let change = base
+            .change(&json!([{"revise":"client::count","body":"{ attempts+2 }"}]))
+            .unwrap();
+        let command = invoke("client::fail", &[json!(path), json!(0)]);
+        assert!(matches!(host.dispatch(command, None), Err(Error::Fault(_))));
+        assert_eq!(call(host, "client::count", &[]), 0);
+        assert_eq!(call(host, "client::pending", &[]), json!([1]));
+        assert_eq!(run(host, Command::Requests), json!([]));
+        for action in [Command::Adopt(change.clone()), Command::Export] {
+            assert!(matches!(host.dispatch(action, None),
+                Err(Error::Blocked(paths)) if paths.len() == 1
+                    && paths[0].contains("std.io::write_file #1")));
+        }
+        assert_eq!(run(host, Command::Status)["generation"], 0);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = call(host, "client::result", &[json!(1)]);
+            if status != json!({"Pending":1}) {
+                assert_eq!(status, json!({"Ok":[]}));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 127, 255]);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(run(host, Command::Adopt(change))["generation"], 1);
+        assert_eq!(call(host, "client::count", &[]), 2);
+        assert_eq!(call(host, "client::pending", &[]), json!([]));
+        assert_eq!(
+            call(host, "client::cancel", &[json!(1)]),
+            json!({"Unknown":1})
+        );
+        assert_eq!(call(host, "client::time", &[]), json!({"Ok":2}));
+        let settled = call(host, "client::cancel", &[json!(2)]);
+        assert!(settled == json!({"Cancelled":2}) || settled["Ok"].is_array());
+        assert_eq!(
+            call(host, "client::result", &[json!(2)]),
+            json!({"Unknown":2})
+        );
+        assert_eq!(run(host, Command::Status)["blockers"], json!([]));
+    });
+}
+
+#[test]
 fn trial_replays_io_and_faults_in_order_without_touching_the_host_or_replacing_live_progress() {
     use faux_pipeline::evolution::Error;
     use std::sync::Arc;

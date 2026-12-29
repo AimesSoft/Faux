@@ -25,6 +25,9 @@ use trial::Branch;
 mod worker;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
 
+#[cfg(test)]
+mod lifetime;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -145,6 +148,15 @@ pub struct Host {
     handles: BTreeMap<u64, Handle>,
     borrows: BTreeMap<u64, Lease>,
     trials: BTreeMap<u64, Branch>,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // 阻塞中的系统调用仍可完成。它持有的操作副本无需再保留旧程序的续体。
+        for (&id, pending) in &self.operations {
+            pending.op.cancel(id);
+        }
+    }
 }
 
 impl Host {
