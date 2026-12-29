@@ -4,11 +4,13 @@ mod migration;
 mod origins;
 mod program;
 mod registration;
+mod tasks;
 mod trial;
 mod work;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
 pub use registration::Registration;
+pub use tasks::{TaskSnapshot, Tasks};
 pub use trial::{Pin, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 
@@ -120,6 +122,7 @@ pub struct Revision {
     definition: Arc<Definition>,
     parent_len: usize,
     loaded: Arc<Loaded>,
+    suspending: Arc<std::collections::BTreeSet<String>>,
 }
 
 impl AsRef<faux_exec::ir::Program> for Loaded {
@@ -134,10 +137,10 @@ impl Revision {
         if definition.modules.len() != definition.hosts {
             return Err(Error::Conflict("请通过 derive 添加扩展".into()));
         }
-        Self::load(definition)
+        Self::load(definition, None)
     }
 
-    fn load(definition: Definition) -> Result<Self, Error> {
+    fn load(definition: Definition, release: Option<Arc<Release>>) -> Result<Self, Error> {
         if definition.hosts == 0 || definition.hosts > definition.modules.len() {
             return Err(Error::Conflict("基础模块数量不合法".into()));
         }
@@ -152,19 +155,24 @@ impl Revision {
         loaded.program.check().map_err(Error::Conflict)?;
         // start 可以排队一个会挂起的任务，发起它的同步函数本身仍可正常返回。
         // 按织入后的实际同步调用和 next 边检查，不能用声明的保守效果代替。
-        for id in faux_exec::live::suspending(&loaded.program) {
-            if loaded
-                .linked
-                .decls
-                .get(&id)
-                .is_some_and(|decl| matches!(decl.kind, Kind::Function | Kind::Action))
+        // 早期追加接口把每个函数都承诺为同步根。完整发布物支持异步进入，
+        // 只在实际注册或调用同步入口时对其检查。
+        let suspending = faux_exec::live::suspending(&loaded.program);
+        for id in &suspending {
+            if release.is_none()
+                && loaded
+                    .linked
+                    .decls
+                    .get(id)
+                    .is_some_and(|decl| matches!(decl.kind, Kind::Function | Kind::Action))
             {
-                let path = faux_exec::live::suspension_path(&loaded.program, &id).join(" → ");
+                let path = faux_exec::live::suspension_path(&loaded.program, id).join(" → ");
                 return Err(Error::Conflict(format!("同步函数可能挂起：{path}")));
             }
         }
         Ok(Self {
-            release: None,
+            release,
+            suspending: Arc::new(suspending),
             parent_len: definition.modules.len() - 1,
             definition: Arc::new(definition),
             loaded: Arc::new(loaded),
@@ -173,7 +181,7 @@ impl Revision {
 
     /// 从已发布的类型化定义装入版本，也可包含已应用的扩展。
     pub fn from_modules(modules: Vec<Artifact>, hosts: usize) -> Result<Self, Error> {
-        Self::load(Definition { hosts, modules })
+        Self::load(Definition { hosts, modules }, None)
     }
 
     pub fn loaded(&self) -> &Loaded {
@@ -211,10 +219,13 @@ impl Revision {
             }
             return self.derive_release(&appended);
         }
-        let mut next = Self::load(Definition {
-            hosts: self.definition.hosts,
-            modules: change.definition.modules.clone(),
-        })?;
+        let mut next = Self::load(
+            Definition {
+                hosts: self.definition.hosts,
+                modules: change.definition.modules.clone(),
+            },
+            None,
+        )?;
         next.parent_len = change.base_len;
         Ok(next)
     }
@@ -269,6 +280,7 @@ pub struct Instance<'p> {
     session: Session<'p>,
     handler: Option<faux_exec::reference::ExternHandler>,
     mail: crate::program::Inbox,
+    tasks: Tasks<Revision>,
     activity: Arc<Activity>,
     draining: bool,
     state_revision: u64,
@@ -280,6 +292,7 @@ impl<'p> Instance<'p> {
         let mut instance = Self {
             handler: None,
             mail: Default::default(),
+            tasks: Tasks::default(),
             owner: Arc::new(()),
             generation: 0,
             revision: revision.clone(),
@@ -549,13 +562,39 @@ impl<'p> Instance<'p> {
     }
 
     fn execute(&mut self, entry: &str, args: &[Value], work: Option<Work>) -> Result<Value, Error> {
+        if self.revision.suspending.contains(entry) {
+            self.revision
+                .loaded
+                .check_synchronous(entry)
+                .map_err(Error::Failed)?;
+        }
+        self.run_work(entry, args, work, false)?
+            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
+    }
+
+    /// 异步根也在接纳时选版。挂起后返回 None，旧版恢复栈由 drain_once 推进。
+    pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+        self.accepting()?;
+        self.run_work(entry, args, None, true)
+    }
+
+    fn run_work(
+        &mut self,
+        entry: &str,
+        args: &[Value],
+        work: Option<Work>,
+        allow_task: bool,
+    ) -> Result<Option<Value>, Error> {
         if !self
             .revision
             .loaded
             .linked
             .decls
             .get(entry)
-            .is_some_and(|decl| decl.kind == Kind::Function && decl.api.captures.is_empty())
+            .is_some_and(|decl| {
+                (decl.kind == Kind::Function || (allow_task && decl.kind == Kind::Task))
+                    && decl.api.captures.is_empty()
+            })
         {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
@@ -576,14 +615,22 @@ impl<'p> Instance<'p> {
                         Error::Fault(fault)
                     }
                 })
-            })
-            .and_then(|value| value.ok_or_else(|| Error::Failed("同步根工作挂起".into())));
+            });
+        self.tasks.commit(result.is_ok(), || {
+            work.clone().unwrap_or_else(|| self.task_root(entry))
+        });
         // 先释放已消费的回调。还有父任务或其他引用时采用仍会被阻塞。
         drop(work);
         if result.is_ok() {
             self.state_revision = state;
         }
-        crate::program::settle(self, result.is_ok(), false, false, Some((entry, args)));
+        crate::program::settle(
+            self,
+            result.is_ok(),
+            matches!(result, Ok(None)),
+            false,
+            Some((entry, args)),
+        );
         result
     }
 
@@ -593,8 +640,24 @@ impl<'p> Instance<'p> {
             .ok_or_else(|| Error::Failed("工作修订耗尽".into()))
     }
 
-    /// 仅推进当前版本的延迟工作，不启动框架系统。
+    fn task_root(&self, name: &str) -> Work {
+        Work::bind(
+            self.owner.clone(),
+            self.generation,
+            self.revision.clone(),
+            self.activity.clone(),
+            name,
+        )
+    }
+
+    /// 只推进当前版本的一次子任务或延迟工作，不启动框架系统。
     pub fn drain_once(&mut self) -> Result<(), Error> {
+        if self.tasks.clone().advance(self) {
+            if !self.tasks.busy() && self.session.task_count() == 0 {
+                crate::program::finish_deferred(self);
+            }
+            return Ok(());
+        }
         let state = self.next_state()?;
         let result = self
             .session
@@ -604,6 +667,8 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.state_revision = state;
         }
+        self.tasks
+            .commit(result.is_ok(), || self.task_root("queue"));
         let waiting = self.session.task_count() > 0;
         crate::program::settle(self, result.is_ok(), waiting, !waiting, None);
         result.map(drop)

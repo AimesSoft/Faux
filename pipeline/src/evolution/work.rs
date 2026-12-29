@@ -229,7 +229,7 @@ impl Instance<'_> {
                 if blockers.is_empty() {
                     return self.adopt(plan);
                 }
-                if !self.session.migration_blockers().is_empty() {
+                if self.tasks.busy() || !self.session.migration_blockers().is_empty() {
                     self.drain_once()?;
                 }
                 progress(self)?;

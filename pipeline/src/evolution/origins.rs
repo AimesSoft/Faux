@@ -118,9 +118,13 @@ impl Migration {
 
 impl Revision {
     pub fn from_release(release: &Release) -> Result<Self, Error> {
-        let mut revision = Self::from_modules(release.modules().to_vec(), release.hosts())?;
-        revision.release = Some(std::sync::Arc::new(release.clone()));
-        Ok(revision)
+        Self::load(
+            super::Definition {
+                modules: release.modules().to_vec(),
+                hosts: release.hosts(),
+            },
+            Some(std::sync::Arc::new(release.clone())),
+        )
     }
 }
 

@@ -15,6 +15,9 @@ impl LiveProgram for Instance<'_> {
     fn inbox(&self) -> &Inbox {
         &self.mail
     }
+    fn children_pending(&self) -> bool {
+        self.tasks.busy()
+    }
     fn generation(&self) -> u64 {
         self.generation
     }
@@ -68,6 +71,12 @@ impl Instance<'_> {
         let builtin = self
             .current_release()
             .and_then(|program| program::bind(program, &self.mail));
+        let builtin = match (builtin, self.tasks.bind(self.revision.loaded.clone())) {
+            (Some(program), Some(tasks)) => Some(Arc::new(move |name: &str, args: &[Value]| {
+                tasks(name, args).or_else(|| program(name, args))
+            }) as ExternHandler),
+            (one, other) => one.or(other),
+        };
         let callback: Option<ExternHandler> = match (builtin, self.handler.clone()) {
             (Some(builtin), Some(host)) => Some(Arc::new(move |name, args| {
                 builtin(name, args).or_else(|| host(name, args))

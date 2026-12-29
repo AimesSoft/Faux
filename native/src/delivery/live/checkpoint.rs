@@ -13,6 +13,8 @@ pub struct Checkpoint {
     last_io: i64,
     world: SaveData,
     mail: Mail,
+    #[serde(default)]
+    tasks: faux_pipeline::evolution::TaskSnapshot,
 }
 
 impl Checkpoint {
@@ -43,6 +45,7 @@ impl Instance {
             last_io: self.io.as_ref().map_or(0, |io| io.last_id()),
             world,
             mail: self.mail.checkpoint()?,
+            tasks: self.tasks.snapshot()?,
         })
     }
 
@@ -68,6 +71,7 @@ impl Instance {
         }
         instance.generation = saved.generation;
         instance.mail.restore(saved.mail)?;
+        instance.tasks.restore(saved.tasks)?;
         Ok(instance)
     }
 }

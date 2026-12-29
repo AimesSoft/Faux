@@ -93,6 +93,7 @@ impl Instance<'_> {
         let mut instance = Instance::new(plan.next)?;
         // 业务根可能持有旧票据。分支保留其结果和序号，之后独立结算和释放。
         instance.mail.restore(self.mail.checkpoint()?)?;
+        instance.tasks.restore(self.tasks.snapshot()?)?;
         instance
             .session
             .publish_migrated_with_events(plan.next.loaded.clone(), state.world, state.events)

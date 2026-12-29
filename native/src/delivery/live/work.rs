@@ -64,7 +64,7 @@ impl Instance {
             if blockers.is_empty() {
                 return self.adopt(plan);
             }
-            if !self.bound.session.scheduler.blockers().is_empty() {
+            if self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
                 self.advance()?;
             }
             progress(self)?;

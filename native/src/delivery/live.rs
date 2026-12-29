@@ -71,6 +71,7 @@ pub struct Instance {
     handles: data::Handles,
     handler: Option<ExternHandler>,
     mail: program::Inbox,
+    tasks: faux_pipeline::evolution::Tasks<Arc<Loaded>>,
     io: Option<Arc<Service<Lease>>>,
     pins: Vec<std::rc::Weak<Pin>>,
 }
@@ -103,6 +104,7 @@ impl Instance {
         let mut instance = Self {
             io,
             mail,
+            tasks: Default::default(),
             pins: vec![],
             owner: Arc::new(()),
             generation: 0,
@@ -139,11 +141,12 @@ impl Instance {
         let exe = &target.executable;
         let release = exe.release();
         let program = faux_pipeline::program::bind(release, &self.mail);
+        let tasks = self.tasks.bind(exe.loaded.clone());
         let io = self
             .io
             .clone()
             .filter(|_| release.modules().iter().any(|m| m.pkg == "std.io"));
-        if program.is_none() && io.is_none() {
+        if program.is_none() && io.is_none() && tasks.is_none() {
             return host;
         }
         let codec = Arc::new(JsonExtern::new(
@@ -154,10 +157,13 @@ impl Instance {
             program
                 .as_ref()
                 .and_then(|service| service(name, args))
+                .or_else(|| tasks.as_ref().and_then(|service| service(name, args)))
                 .or_else(|| io.as_ref().and_then(|service| service.invoke(name, args)))
         }));
         Some(Arc::new(move |name, args| {
-            if (name.starts_with("std.io::") || name.starts_with("std.program::"))
+            if (name.starts_with("std.io::")
+                || name.starts_with("std.program::")
+                || name.starts_with("std.tasks::"))
                 && let Some(result) = dispatch(name, args)
             {
                 return Some(result);
@@ -377,6 +383,9 @@ impl Instance {
         if let Some(handler) = restore {
             self.bound.session.set_extern_handler(handler);
         }
+        self.tasks.commit(result.is_ok(), || {
+            work.clone().unwrap_or_else(|| self.task_root(name))
+        });
         // 结算自更新意图前先释放已消费的回调，仍有父任务时租约会继续阻塞。
         drop(work);
         if result.is_ok() {
@@ -406,7 +415,23 @@ impl Instance {
         self.advance().map_err(|error| error.to_string())
     }
 
+    fn task_root(&self, name: &str) -> Work {
+        Work::bind(
+            self.owner.clone(),
+            self.generation,
+            self.executable().loaded.clone(),
+            self.activity.clone(),
+            name,
+        )
+    }
+
     fn advance(&mut self) -> Result<u64, Error> {
+        if self.tasks.clone().advance(self) {
+            if !self.tasks.busy() && self.bound.session.task_count() == 0 {
+                faux_pipeline::program::finish_deferred(self);
+            }
+            return Ok(1);
+        }
         let next = self
             .revision
             .checked_add(1)
@@ -420,6 +445,7 @@ impl Instance {
         if count.is_ok() {
             self.revision = next;
         }
+        self.tasks.commit(count.is_ok(), || self.task_root("queue"));
         let waiting = self.bound.session.task_count() > 0;
         faux_pipeline::program::settle(self, count.is_ok(), waiting, !waiting, None);
         count

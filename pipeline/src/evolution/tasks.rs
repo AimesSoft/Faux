@@ -1,0 +1,292 @@
+//! 普通包提交结构化子任务。每个子任务在自己的同步事务里进入，子孙完成后才可领取。
+//! 队列只持有按值复制的实参和实例工作，绝不把机器栈或运行时地址交给另一任务。
+use super::{Error, Work, WorkHost};
+use crate::Loaded;
+use faux::core::Kind;
+use faux_exec::{abi::Ty, reference::ExternHandler};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Outcome {
+    Done(String),
+    Failed(String),
+    Cancelled,
+}
+
+impl Outcome {
+    fn value(&self, id: i64) -> Value {
+        match self {
+            Self::Done(x) => json!({"Done":x}),
+            Self::Failed(e) => json!({"Failed":e}),
+            Self::Cancelled => json!({"Cancelled":id}),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSnapshot {
+    last: i64,
+    results: BTreeMap<i64, Outcome>,
+}
+
+struct Call {
+    entry: String,
+    args: Vec<Value>,
+}
+
+struct Node<V> {
+    parent: Option<i64>,
+    work: Work<V>,
+    call: Option<Call>,
+    children: usize,
+    outcome: Option<Outcome>,
+}
+
+enum Action {
+    Start(i64, Call),
+    Cancel(i64),
+    Take(i64),
+}
+
+struct State<V> {
+    saved: TaskSnapshot,
+    active: Option<i64>,
+    nodes: BTreeMap<i64, Node<V>>,
+    actions: Vec<Action>,
+}
+
+pub struct Tasks<V>(Arc<Mutex<State<V>>>);
+
+impl<V> Clone for Tasks<V> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<V> Default for Tasks<V> {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(State {
+            saved: TaskSnapshot::default(),
+            active: None,
+            nodes: BTreeMap::new(),
+            actions: vec![],
+        })))
+    }
+}
+
+fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
+    let region = loaded
+        .program
+        .regions
+        .get(entry)
+        .filter(|_| {
+            loaded
+                .linked
+                .decls
+                .get(entry)
+                .is_some_and(|d| d.kind == Kind::Function && d.api.captures.is_empty())
+        })
+        .ok_or_else(|| format!("未知子任务入口 {entry}"))?;
+    loaded.check_synchronous(entry)?;
+    let args: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let params = &region.header.signature.params;
+    if args.len() != params.len() || params.iter().zip(&args).any(|((_,ty),v)|
+        !matches!(ty, Ty::Value(t) if faux_exec::check::fits(v,t,&loaded.program.config.layouts))) {
+        return Err(format!("子任务 {entry} 需要与签名匹配的按值参数"));
+    }
+    Ok(Call {
+        entry: entry.to_owned(),
+        args,
+    })
+}
+
+impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
+    pub fn bind(&self, loaded: Arc<Loaded>) -> Option<ExternHandler> {
+        if !loaded.linked.decls.contains_key("std.tasks::start_child") {
+            return None;
+        }
+        let tasks = self.clone();
+        Some(Arc::new(move |entry, args| {
+            let name = entry.strip_prefix("std.tasks::")?;
+            let mut state = tasks.0.lock().unwrap();
+            let value = match (name, args) {
+                ("start_child", [Value::String(entry), Value::String(text)]) => {
+                    match check(&loaded, entry, text) {
+                        Ok(call) => {
+                            let Some(id) = state.saved.last.checked_add(1) else {
+                                return Some(Ok(json!({"Error":"子任务编号耗尽"})));
+                            };
+                            state.saved.last = id;
+                            state.actions.push(Action::Start(id, call));
+                            json!({"Ok":id})
+                        }
+                        Err(e) => json!({"Error":e}),
+                    }
+                }
+                ("cancel_child", [id]) => {
+                    let id = id.as_i64()?;
+                    let mut cursor = state.active;
+                    while let Some(active) = cursor {
+                        if active == id {
+                            return Some(Ok(json!(false)));
+                        }
+                        cursor = state.nodes[&active].parent;
+                    }
+                    let can_cancel = state.pending(id)
+                        && !state
+                            .actions
+                            .iter()
+                            .any(|a| matches!(a,Action::Cancel(n) if *n==id))
+                        && !state.nodes.get(&id).is_some_and(|job| job.work.cancelled());
+                    if can_cancel {
+                        state.actions.push(Action::Cancel(id));
+                    }
+                    json!(can_cancel)
+                }
+                ("poll_child", [id]) => {
+                    let id = id.as_i64()?;
+                    if state.pending(id) {
+                        json!({"Pending":id})
+                    } else if let Some(result) = state.saved.results.get(&id)
+                        && !state
+                            .actions
+                            .iter()
+                            .any(|a| matches!(a,Action::Take(n) if *n==id))
+                    {
+                        let value = result.value(id);
+                        state.actions.push(Action::Take(id));
+                        value
+                    } else {
+                        json!({"Unknown":id})
+                    }
+                }
+                _ => return None,
+            };
+            Some(Ok(value))
+        }))
+    }
+
+    /// 工作失败时丢弃提交、取消和领取，已分配的标识不再使用。
+    pub fn commit(&self, success: bool, parent: impl FnOnce() -> Work<V>) {
+        let mut state = self.0.lock().unwrap();
+        let actions = std::mem::take(&mut state.actions);
+        if !success || actions.is_empty() {
+            return;
+        }
+        let root = std::cell::LazyCell::new(parent);
+        for action in actions {
+            match action {
+                Action::Start(id, call) => {
+                    let Ok(work) = root.child(&format!("{} #{id}", call.entry)) else {
+                        state.saved.results.insert(id, Outcome::Cancelled);
+                        continue;
+                    };
+                    let parent = state.active;
+                    if let Some(p) = parent {
+                        state.nodes.get_mut(&p).unwrap().children += 1;
+                    }
+                    state.nodes.insert(
+                        id,
+                        Node {
+                            parent,
+                            work,
+                            call: Some(call),
+                            children: 0,
+                            outcome: None,
+                        },
+                    );
+                }
+                Action::Cancel(id) => {
+                    if let Some(node) = state.nodes.get(&id) {
+                        node.work.cancel();
+                    }
+                }
+                Action::Take(id) => {
+                    state.saved.results.remove(&id);
+                }
+            }
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.0.lock().unwrap().nodes.is_empty()
+    }
+
+    /// 在实例线程上执行一个待进入的子任务。执行时释放任务表的锁，允许普通嵌套提交。
+    pub fn advance(&self, host: &mut impl WorkHost<V>) -> bool {
+        let (id, work, call) = {
+            let mut state = self.0.lock().unwrap();
+            let Some((&id, node)) = state.nodes.iter_mut().find(|(_, n)| n.call.is_some()) else {
+                return false;
+            };
+            let work = node.work.clone();
+            let call = node.call.take().unwrap();
+            state.active = Some(id);
+            (id, work, call)
+        };
+        let outcome = match host.resume_work(work, &call.entry, &call.args) {
+            Ok(value) => Outcome::Done(value.to_string()),
+            Err(Error::Cancelled) => Outcome::Cancelled,
+            Err(error) => Outcome::Failed(error.to_string()),
+        };
+        let mut state = self.0.lock().unwrap();
+        state.active = None;
+        state.nodes.get_mut(&id).unwrap().outcome = Some(outcome);
+        let mut current = Some(id);
+        while let Some(id) = current {
+            if state.nodes[&id].children != 0 {
+                break;
+            }
+            let node = state.nodes.remove(&id).unwrap();
+            current = node.parent;
+            let result = if node.work.cancelled() {
+                Outcome::Cancelled
+            } else {
+                node.outcome.unwrap()
+            };
+            if let Some(p) = current {
+                let parent = state.nodes.get_mut(&p).unwrap();
+                parent.children -= 1;
+                if !matches!(result, Outcome::Done(_))
+                    && matches!(parent.outcome, Some(Outcome::Done(_)))
+                {
+                    parent.outcome = Some(result.clone());
+                }
+            }
+            state.saved.results.insert(id, result);
+        }
+        true
+    }
+
+    pub fn snapshot(&self) -> Result<TaskSnapshot, Error> {
+        let s = self.0.lock().unwrap();
+        if !s.nodes.is_empty() || !s.actions.is_empty() {
+            return Err(Error::Blocked(vec!["子任务尚未排空".into()]));
+        }
+        Ok(s.saved.clone())
+    }
+
+    pub fn restore(&self, data: TaskSnapshot) -> Result<(), Error> {
+        if data.last < 0 || data.results.keys().any(|id| *id < 1 || *id > data.last) {
+            return Err(Error::Failed("子任务检查点序号无效".into()));
+        }
+        self.0.lock().unwrap().saved = data;
+        Ok(())
+    }
+}
+
+impl<V> State<V> {
+    fn pending(&self, id: i64) -> bool {
+        self.nodes.contains_key(&id)
+            || self
+                .actions
+                .iter()
+                .any(|a| matches!(a,Action::Start(n,_) if *n==id))
+    }
+}

@@ -20,6 +20,7 @@ use std::{
 pub trait LiveProgram {
     fn program(&self) -> Option<&Release>;
     fn inbox(&self) -> &Inbox;
+    fn children_pending(&self) -> bool;
     fn generation(&self) -> u64;
     fn state_revision(&self) -> u64;
     fn config(&self) -> &Config;
@@ -254,6 +255,7 @@ pub fn settle(
     if instance.program().is_none() {
         return;
     }
+    let children = instance.children_pending();
     let (requests, forget) = {
         let mut mail = instance.inbox().mail();
         mail.monitor.finish(instance, committed, suspended, root);
@@ -263,16 +265,26 @@ pub fn settle(
             return;
         }
         // 让出只结束事务段。工作完成前保留请求，此时绝不调用 adopt。
-        if suspended {
+        if suspended || children {
             mail.deferred.append(&mut pending);
         }
-        if drained {
+        if drained && !children {
             let mut earlier = std::mem::take(&mut mail.deferred);
             earlier.append(&mut pending);
             pending = earlier;
         }
         (pending, forget)
     };
+    respond(instance, requests, forget);
+}
+
+/// 最后一个子任务退出后再结算自更新。这里没有再次执行或提交业务工作。
+pub fn finish_deferred(instance: &mut impl LiveProgram) {
+    let requests = std::mem::take(&mut instance.inbox().mail().deferred);
+    respond(instance, requests, Vec::new());
+}
+
+fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>, forget: Vec<u64>) {
     let base = instance.generation();
     for item in requests {
         let id = item.id;
