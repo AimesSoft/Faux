@@ -54,9 +54,10 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
     }).unzip();
     let methods: HashSet<_> = rules.iter().flat_map(|rule| rule.1.methods.values().map(key)).collect();
     let patches: Vec<_> = artifacts.iter().flat_map(|artifact| &artifact.patches).collect();
+    let roots = patch_roots(patches.iter().copied())?;
     let calls = declarations.iter().map(|(id, decl)| {
         let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes))
-            .chain(patches.iter().filter(|patch| patch.target.decl == decl.id)
+            .chain(patches.iter().filter(|patch| roots[&patch.id] == &decl.id)
                 .flat_map(|patch| patch.body.iter().flat_map(|body| &body.nodes)));
         let mut targets = HashSet::new();
         for node in nodes {
@@ -214,7 +215,7 @@ impl<'a> Loader<'a> {
             self.nodes(&body.nodes, &bindings, Some(&decl.id))?;
         }
         for patch in self.patches.clone().into_iter().filter(|patch| patch.target.decl == decl.id && patch.target.key == "$entry") {
-            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, None)?; }
+            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, Some(&patch.id))?; }
         }
         self.active.pop();
         Ok(())
@@ -265,7 +266,7 @@ impl<'a> Loader<'a> {
                 }
             }
             for patch in self.patches.clone().into_iter().filter(|patch| owner == Some(&patch.target.decl) && patch.target.key == node.key) {
-                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, None)?; }
+                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id))?; }
             }
         }
         Ok(())

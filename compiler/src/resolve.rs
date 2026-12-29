@@ -1229,8 +1229,13 @@ impl<'a> Resolver<'a> {
             .is_some_and(|target| {
                 let target = &self.out.symbols[target.0];
                 let mut found = false;
-                if let DeclKind::Routine(Routine { body: Some(body), .. }) = &self.program.files[target.file].1.decls[target.decl].kind {
+                let mut scan = |body: &Block| {
                     crate::walk::block(body, &mut |stmt| found |= stmt.label.as_ref() == Some(name), &mut |_| {});
+                };
+                match &self.program.files[target.file].1.decls[target.decl].kind {
+                    DeclKind::Routine(Routine { body: Some(body), .. }) => scan(body),
+                    DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body).for_each(scan),
+                    _ => (),
                 }
                 found
             }));

@@ -223,21 +223,23 @@ pub fn load_modules_with_options(
         .into_iter()
         .partition(|id| linked.domains[&linked.decls[id].id.pkg] == Domain::View);
     let mut changes = linked.changes.clone();
+    let roots = faux::core::patch_roots(&linked.patches)?;
     for id in &linked.order {
         let decl = &linked.decls[id];
         let mut by_anchor = BTreeMap::<_, Vec<_>>::new();
         let mut layers = Vec::new();
         let mut overlay = Vec::new();
-        for patch in linked.patches.iter().filter(|patch| key(&patch.target.decl) == *id) {
+        for patch in linked.patches.iter().filter(|patch| key(roots[&patch.id]) == *id) {
             let patch_id = key(&patch.id);
             if patch.target.key != "$entry" && matches!(patch.advice,
                 faux::core::Advice::Around | faux::core::Advice::Before | faux::core::Advice::After
                     | faux::core::Advice::Replace | faux::core::Advice::Map
             ) {
-                by_anchor.entry(&patch.target.key).or_default().push(patch_id.clone());
+                by_anchor.entry((key(&patch.target.decl), &patch.target.key)).or_default().push(patch_id.clone());
             }
             layers.push(patch_id);
-            overlay.push(json!([patch.id, patch.target.key, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
+            let anchor = if patch.target.decl == decl.id { json!(patch.target.key) } else { json!(patch.target) };
+            overlay.push(json!([patch.id, anchor, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
         }
         let mut causes = layers.iter().cloned().collect::<BTreeSet<_>>();
         for (source, anchor, variant, tag) in fallback_uses.get(id).into_iter().flatten() {
@@ -271,9 +273,9 @@ pub fn load_modules_with_options(
                 patch: layers.join(","),
             })
         }
-        for (anchor, layers) in by_anchor {
+        for ((owner, anchor), layers) in by_anchor {
             changes.push(Change {
-                key: Fact::Layers(format!("{id}/{anchor}")),
+                key: Fact::Layers(format!("{owner}/{anchor}")),
                 before: "[]".into(),
                 after: json!(layers).to_string(),
                 patch: layers.join(","),

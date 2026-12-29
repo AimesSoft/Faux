@@ -280,13 +280,18 @@ impl<'a> Lower<'a> {
 
         // 同一个节点上的补丁排成一串。没有约束时，模组列表里靠前的在外面；
         // `order after X` 表示排在 X 之后进入，也就是在 X 里面。
-        let patches: Vec<_> = self.checked.bindings.iter().map(|binding| binding.patch).collect();
+        let mut bindings = self.checked.bindings.iter().collect::<Vec<_>>();
+        bindings.sort_by_key(|binding| {
+            let symbol = &res.symbols[binding.patch.0];
+            (symbol.file, symbol.decl)
+        });
+        let patches: Vec<_> = bindings.iter().map(|binding| binding.patch).collect();
         let edges = self.order_edges(&patches);
         let order = self.order(&patches, &edges);
         if !self.diagnostics.is_empty() { return; }
         let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
         for index in order {
-            let binding = &self.checked.bindings[index];
+            let binding = bindings[index];
             groups.entry((binding.target, binding.node)).or_default().push(binding);
         }
         self.woven = groups;

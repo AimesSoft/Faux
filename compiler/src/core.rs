@@ -681,6 +681,29 @@ pub struct Artifact {
     pub patches: Vec<Patch>,
 }
 
+/// 每个子句在织入时最终附着的声明。不可把子句自身当作独立函数入口。
+pub fn patch_roots<'a>(patches: impl IntoIterator<Item = &'a Patch>) -> Result<std::collections::BTreeMap<&'a Id, &'a Id>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut owners = BTreeMap::new();
+    for patch in patches {
+        if owners.insert(&patch.id, &patch.target.decl).is_some() {
+            return Err(format!("重复的补丁身份：{}.{}", patch.id.pkg, patch.id.name));
+        }
+    }
+    let mut roots = BTreeMap::new();
+    for &id in owners.keys() {
+        let mut path = BTreeSet::new();
+        let mut at = id;
+        while let Some(&parent) = owners.get(at) {
+            if let Some(&known) = roots.get(at) { at = known; break; }
+            if !path.insert(at) { return Err(format!("补丁目标成环：{}.{}", at.pkg, at.name)); }
+            at = parent;
+        }
+        for item in path { roots.insert(item, at); }
+    }
+    Ok(roots)
+}
+
 pub fn encode(artifact: &Artifact) -> Result<String, String> {
     serde_json::to_string(artifact).map_err(|error| format!("制品编码失败：{error}"))
 }

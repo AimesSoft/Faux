@@ -165,7 +165,7 @@ type StageAction<'a> = dyn Fn(&mut Locals, Names<Slot>) -> Flow<Value> + 'a;
 struct Scope<'a> {
     linked: &'a Linked,
     tables: &'a Tables,
-    decl: &'a Decl,
+    owner: &'a Id,
     body: &'a Body,
     next: Option<&'a StageAction<'a>>,
 }
@@ -200,7 +200,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, original: &
             slots.insert("$result".into(), slot);
         }
         locals.activation(slots, |locals|
-            evaluate(Scope { body, next: Some(&downstream), ..scope }, &body.root, locals))
+            evaluate(Scope { owner: &patch.id, body, next: Some(&downstream), ..scope }, &body.root, locals))
     };
     match patch.advice {
         Advice::Around | Advice::Replace => advice(locals, None),
@@ -216,8 +216,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, original: &
 fn evaluate(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
     locals.steps += 1;
     if locals.steps > STEPS { return Err("数据阶段执行的步数太多".into()); }
-    let layers: Vec<_> = scope.linked.patches.iter().filter(|patch| patch.target.key == id && patch.target.decl == scope.decl.id
-        && scope.decl.body.as_ref().is_some_and(|source| std::ptr::eq(source, scope.body))).collect();
+    let layers: Vec<_> = scope.linked.patches.iter().filter(|patch| patch.target.key == id && &patch.target.decl == scope.owner).collect();
     if layers.is_empty() {
         evaluate_node(scope, id, locals)
     } else {
@@ -289,7 +288,7 @@ fn call(scope: Scope<'_>, target: &Decl, args: Vec<Slot>, captures: Names<Slot>,
     if !matches!(target.kind, Kind::Function) { return Err(format!("数据阶段里只能调用函数：{}", key(&target.id)).into()); }
     let mut slots = captures;
     for (param, arg) in target.api.params.iter().zip(args) { slots.insert(param.key.clone(), arg); }
-    let inner = Scope { decl: target, body, next: None, ..scope };
+    let inner = Scope { owner: &target.id, body, next: None, ..scope };
     locals.activation(slots, |locals| layered(inner, &layers, locals, &|locals, _| {
         // 本体里提前的 `return` 只离开本体，外面的补丁还要接着走。
         match evaluate(inner, &body.root, locals) {
@@ -558,7 +557,7 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
                         let tree = Body { nodes: target.default_nodes.clone(), root: root.clone() };
                         let slots = target.api.params.iter().zip(&args).map(|(param, arg)| (param.key.clone(), arg.clone())).collect();
                         let value = locals.activation(slots, |locals|
-                            evaluate(Scope { decl: target, body: &tree, next: None, ..scope }, root, locals))?;
+                            evaluate(Scope { owner: &target.id, body: &tree, next: None, ..scope }, root, locals))?;
                         locals.data(value)
                     }
                 });
@@ -674,7 +673,7 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
             Ok(result)
         }
         (Op::Block | Op::Mark { .. }, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
-        _ => Err(format!("未支持阶段操作：{} / {:?}", key(&scope.decl.id), n.op).into()),
+        _ => Err(format!("未支持阶段操作：{} / {:?}", key(scope.owner), n.op).into()),
     }
 }
 use faux_exec::number::{Number, Coefficient};
@@ -737,7 +736,7 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
         for id in &pending {
             let decl = &linked.decls[id];
             let body = decl.body.as_ref().unwrap();
-            let scope = Scope { linked, tables, decl, body, next: None };
+            let scope = Scope { linked, tables, owner: &decl.id, body, next: None };
             let mut locals = Locals::default();
             match locals.activation(Names::new(), |locals| evaluate(scope, &body.root, locals)) {
                 Ok(value) => {
@@ -810,7 +809,7 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
             let body = d.body.as_ref().ok_or("生成器没有函数体")?;
             let layers: Vec<_> = linked.patches.iter().filter(|patch|
                 patch.target.decl == d.id && patch.target.key == "$entry").collect();
-            let scope = Scope { linked, tables: &visible, decl: d, body, next: None };
+            let scope = Scope { linked, tables: &visible, owner: &d.id, body, next: None };
             let mut locals = Locals::default();
             match locals.activation(Names::new(), |locals|
                 layered(scope, &layers, locals, &|locals, _| evaluate(scope, &body.root, locals)))

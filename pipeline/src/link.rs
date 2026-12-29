@@ -380,6 +380,18 @@ pub fn link_modules(
     for art in &artifacts {
         for import in &art.imports {
             let id = key(&import.target);
+            if let Some(clause) = patches.get(&id) {
+                if import.kind != Kind::Function || !import.members.is_empty()
+                    || !import.anchor.as_ref().is_some_and(|anchor| clause.body.as_ref()
+                        .is_some_and(|body| body.nodes.iter().any(|node| &node.key == anchor)))
+                    || !art.patches.iter().any(|p| p.target.decl == import.target
+                        && Some(&p.target.key) == import.anchor.as_ref()
+                        && p.api.params == import.api.params && p.api.result == import.api.result)
+                {
+                    return Err(format!("子句引入的锚点或接口不符：{id}"));
+                }
+                continue;
+            }
             let target = decls
                 .get(&id)
                 .ok_or_else(|| format!("引入目标不存在：{id}"))?;
@@ -428,9 +440,14 @@ pub fn link_modules(
         .into_iter()
         .map(|id| patches.remove(&id).unwrap())
         .collect::<Vec<_>>();
+    let roots = patch_roots(&patches)?;
+    let mut replacements = BTreeSet::new();
     for patch in &patches {
         let id = key(&patch.target.decl);
-        let host = decls.get(&id).ok_or("补丁目标不存在")?;
+        let host = decls.get(&key(roots[&patch.id])).ok_or_else(|| format!("补丁目标不存在：{id}"))?;
+        if patch.advice == Advice::Replace && !replacements.insert(&patch.target) {
+            return Err(format!("互斥替换：{id} @ {}", patch.target.key));
+        }
         if let Some(body) = &patch.body {
             let nexts = body
                 .nodes
@@ -447,7 +464,7 @@ pub fn link_modules(
             }
         }
         if patch.target.key == "$entry" {
-            if host.api.params != patch.api.params || host.api.result != patch.api.result {
+            if patch.target.decl != host.id || host.api.params != patch.api.params || host.api.result != patch.api.result {
                 return Err("边界签名不符".into());
             }
         }

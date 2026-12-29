@@ -147,9 +147,30 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         c.file_decls();
     }
     // 本体的每个节点都有类型了，现在可以定补丁落在哪里，并检查补丁体。
-    for file in 0..program.files.len() {
-        c.file = file;
-        c.file_patches();
+    // 子句未织入的体先取得类型，之后才能绑定以它为目标的下一份变更。
+    // 此顺序仅供检查与发射，组合的先后仍由原模块序和显式约束确定。
+    let mut pending = resolution.patch_targets.keys().copied().collect::<Vec<_>>();
+    pending.sort_unstable();
+    let mut checked_targets = HashSet::new();
+    while !pending.is_empty() {
+        let start = pending.len();
+        pending.retain(|&(file, index)| {
+            let target = resolution.patch_targets[&(file, index)];
+            if resolution.symbols[target.0].kind == SymKind::Patch && !checked_targets.contains(&target) {
+                return true;
+            }
+            c.file = file;
+            c.file_patch(index, target);
+            checked_targets.insert(resolution.decl_syms[&(file, index)]);
+            false
+        });
+        if start == pending.len() {
+            for (file, index) in pending {
+                c.file = file;
+                c.error(program.files[file].1.decls[index].pos, "补丁目标成环");
+            }
+            break;
+        }
     }
     if c.diagnostics.is_empty() && !c.skippable.is_empty() {
         let mut woven = checker();
@@ -2417,63 +2438,60 @@ fn irrefutable(pattern: &Pattern) -> bool {
 // ---- 补丁 ----
 
 impl<'a> Checker<'a> {
-    fn file_patches(&mut self) {
-        let program = self.program;
-        for (index, decl) in program.files[self.file].1.decls.iter().enumerate() {
-            let DeclKind::Patch(patch) = &decl.kind else { continue };
-            let Some(&target) = self.res.patch_targets.get(&(self.file, index)) else { continue };
-            if let Some(when) = &patch.when {
-                let from = self.vars.len();
-                self.check(when, &Ty::Bool);
-                self.settle(from);
+    fn file_patch(&mut self, index: usize, target: SymId) {
+        let decl = &self.program.files[self.file].1.decls[index];
+        let DeclKind::Patch(patch) = &decl.kind else { unreachable!() };
+        if let Some(when) = &patch.when {
+            let from = self.vars.len();
+            self.check(when, &Ty::Bool);
+            self.settle(from);
+        }
+        let named = self.res.selectors.get(&(self.file, index));
+        let structural = self.res.structural_selectors.get(&(self.file, index));
+        let Some(interface) = self.interface(target, &patch.site, named, structural, decl.pos) else { return };
+        let patch_sym = self.res.decl_syms[&(self.file, index)];
+        self.bindings.push(Binding {
+            patch: patch_sym,
+            target,
+            node: interface.node,
+            whole: interface.whole,
+            captures: interface.slots.clone(),
+            params: interface.params.clone(),
+            result: interface.result.clone(),
+        });
+        let host = self.res.symbols[target.0].file;
+        let mut capture_access = Vec::new();
+        if let Some(lambda) = interface.node.and_then(|node| self.res.lambda_sites.get(&(host, node))) {
+            for capture in &self.res.lambda_captures[&(host, *lambda)] {
+                let local = self.locals.get_mut(capture).unwrap();
+                capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
             }
-            let named = self.res.selectors.get(&(self.file, index));
-            let structural = self.res.structural_selectors.get(&(self.file, index));
-            let Some(interface) = self.interface(target, &patch.site, named, structural, decl.pos) else { continue };
-            let patch_sym = self.res.decl_syms[&(self.file, index)];
-            self.bindings.push(Binding {
-                patch: patch_sym,
-                target,
-                node: interface.node,
-                whole: interface.whole,
-                captures: interface.slots.clone(),
-                params: interface.params.clone(),
-                result: interface.result.clone(),
-            });
-            let host = self.res.symbols[target.0].file;
-            let mut capture_access = Vec::new();
-            if let Some(lambda) = interface.node.and_then(|node| self.res.lambda_sites.get(&(host, node))) {
-                for capture in &self.res.lambda_captures[&(host, *lambda)] {
-                    let local = self.locals.get_mut(capture).unwrap();
-                    capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
-                }
+        }
+        for advice in &patch.advice {
+            if let Advice::Around { body, linear: Some(pos), .. } = advice
+                && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
+            {
+                self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
             }
-            for advice in &patch.advice {
-                if let Advice::Around { body, linear: Some(pos), .. } = advice
-                    && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
-                {
-                    self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
-                }
-                if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
-                    && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
-                {
-                    let mut entered = false;
-                    for stmt in &body.stmts {
-                        if matches!(&stmt.kind, StmtKind::Expr(expr) if matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next))) {
-                            entered = true;
-                            break;
-                        }
-                        let mut exits = false;
-                        crate::walk::stmt(stmt, &mut |inner| exits |= matches!(inner.kind, StmtKind::Return(_)), &mut |_| {});
-                        if exits { break; }
+            if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
+                && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
+            {
+                let mut entered = false;
+                for stmt in &body.stmts {
+                    if matches!(&stmt.kind, StmtKind::Expr(expr) if matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next))) {
+                        entered = true;
+                        break;
                     }
-                    if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
+                    let mut exits = false;
+                    crate::walk::stmt(stmt, &mut |inner| exits |= matches!(inner.kind, StmtKind::Return(_)), &mut |_| {});
+                    if exits { break; }
                 }
-                self.advice(advice, &interface, decl.pos);
+                if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
             }
-            for (capture, access) in capture_access {
-                self.locals.get_mut(&capture).unwrap().access = access;
-            }
+            self.advice(advice, &interface, decl.pos);
+        }
+        for (capture, access) in capture_access {
+            self.locals.get_mut(&capture).unwrap().access = access;
         }
     }
 
@@ -2545,6 +2563,9 @@ impl<'a> Checker<'a> {
         };
         match &decl.kind {
             DeclKind::Routine(Routine { body: Some(body), .. }) => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Patch(patch) => for body in patch.advice.iter().filter_map(Advice::body) {
+                crate::walk::block(body, &mut on_stmt, &mut on_expr);
+            },
             DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
             _ => {}
         }

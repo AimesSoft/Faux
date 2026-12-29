@@ -213,6 +213,16 @@ pub struct Patch {
     pub advice: Vec<Advice>,
 }
 
+impl Advice {
+    pub fn body(&self) -> Option<&Block> {
+        match self {
+            Self::Around { body, .. } | Self::Replace { body, .. } | Self::Before(body)
+            | Self::After { body, .. } | Self::Map { body, .. } | Self::Case { body, .. } => Some(body),
+            Self::Adjust { .. } => None,
+        }
+    }
+}
+
 /// 补丁落在目标声明的哪个节点上。
 #[derive(Debug)]
 pub enum Site {

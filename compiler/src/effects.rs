@@ -195,6 +195,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     } else {
                         Key::Decl(binding.target)
                     };
+                    // 以补丁声明为词法宿主的节点变更也必须向外传播。
+                    graph.entry(key).or_default().edges.push(Edge { key: Key::Decl(sym()), args: None });
+                    graph.entry(Key::Decl(sym())).or_default();
                     if let Some(when) = &patch.when {
                         synchronous.push((expr(when), file, when.pos, "补丁的 `when`"));
                         guards.push((expr(when), file, when.pos));

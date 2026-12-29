@@ -311,9 +311,12 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             crate::ownership::check_locals(patch, body)?;
         }
         if patch.target.key == "$entry" { continue; }
-        let host = &linked.decls[&key(&patch.target.decl)];
-        let (nodes, anchor) = std::iter::once(host.default_nodes.as_slice())
-            .chain(host.body.iter().map(|body| body.nodes.as_slice()))
+        let host = linked.decls.get(&key(&patch.target.decl));
+        let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
+        let (nodes, anchor) = host.into_iter().flat_map(|decl| {
+                std::iter::once(decl.default_nodes.as_slice())
+                    .chain(decl.body.iter().map(|body| body.nodes.as_slice()))
+            }).chain(clause.and_then(|p| p.body.as_ref()).map(|body| body.nodes.as_slice()))
             .find_map(|nodes| nodes.iter().find(|node| node.key == patch.target.key)
                 .map(|node| (nodes, node)))
             .ok_or("锚点不存在")?;

@@ -37,7 +37,7 @@ fn mode(mode: ast::Mode) -> Mode {
 
 struct Context<'a> {
     instance_check: bool,
-    keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), String>>,
+    keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), (String, Option<Id>)>>,
     names: std::cell::RefCell<HashMap<LocalId, String>>,
     derived: std::cell::RefCell<Vec<Decl>>,
     program: &'a Program,
@@ -104,6 +104,7 @@ impl Context<'_> {
 
     fn tree(&self, file: usize, result: Ty) -> Tree<'_> {
         Tree {
+            clause: None,
             ctx: self,
             file,
             pkg: self.program.files[file].1.module.join("."),
@@ -440,6 +441,7 @@ impl Context<'_> {
                 decl.api.result = self.ty(&signature.result);
                 decl.nosuspend = routine.claims.iter().any(|claim| matches!(claim, ast::Claim::NoSuspend));
                 let mut tree = Tree {
+                    clause: None,
                     ctx: self,
                     file,
                     pkg: decl.id.pkg.clone(),
@@ -483,6 +485,7 @@ impl Context<'_> {
 }
 
 struct Tree<'a> {
+    clause: Option<Id>,
     ctx: &'a Context<'a>,
     file: usize,
     pkg: String,
@@ -1146,17 +1149,17 @@ impl Tree<'_> {
                 let child = self.expr(inner, place)?;
                 self.nodes[child].key = label.clone();
                 self.nodes[child].named = true;
-                ctx.keys.borrow_mut().insert((self.file, inner.id, false), label.clone());
+                ctx.keys.borrow_mut().insert((self.file, inner.id, false), (label.clone(), self.clause.clone()));
                 if matches!(self.nodes[child].op, Op::Apply { .. }) {
                     let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
                     self.nodes[outer].key = format!("{label}$expr");
                     self.nodes[outer].named = true;
                     ctx.keys
                         .borrow_mut()
-                        .insert((self.file, inner.id, true), self.nodes[outer].key.clone());
+                        .insert((self.file, inner.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
                     outer
                 } else {
-                    ctx.keys.borrow_mut().insert((self.file, inner.id, true), label.clone());
+                    ctx.keys.borrow_mut().insert((self.file, inner.id, true), (label.clone(), self.clause.clone()));
                     child
                 }
             }
@@ -1532,7 +1535,7 @@ impl Tree<'_> {
         for whole in [false, true] {
             ctx.keys
                 .borrow_mut()
-                .insert((self.file, expr.id, whole), self.nodes[index].key.clone());
+                .insert((self.file, expr.id, whole), (self.nodes[index].key.clone(), self.clause.clone()));
         }
         Ok(index)
     }
@@ -1541,7 +1544,7 @@ impl Tree<'_> {
         let root = self.block(&block.stmts, block.pos, result)?;
         let key = format!("b{}", block.id.0);
         self.nodes[root].key = key.clone();
-        self.ctx.keys.borrow_mut().insert((self.file, block.id, true), key);
+        self.ctx.keys.borrow_mut().insert((self.file, block.id, true), (key, self.clause.clone()));
         Ok(root)
     }
 
@@ -1552,7 +1555,7 @@ impl Tree<'_> {
         }
         let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
         self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
-        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), self.nodes[outer].key.clone());
+        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
         Ok(outer)
     }
 
@@ -1560,7 +1563,7 @@ impl Tree<'_> {
         let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
         self.nodes[binding].key = anchor.clone();
         self.nodes[binding].named = stmt.label.is_some();
-        self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+        self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (anchor, self.clause.clone()));
         binding
     }
 
@@ -1813,7 +1816,7 @@ impl Tree<'_> {
                     let register = self.val(Op::Mark { label: key.clone() }, unit(), pos, &[store]);
                     self.nodes[register].key = key.clone();
                     self.nodes[register].named = stmt.label.is_some();
-                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), key);
+                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (key, self.clause.clone()));
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
                     let tail = self.val(Op::Block, result.clone(), pos, &[register, tail]);
                     let cleanup = self.source_block(body, &unit())?;
@@ -1837,7 +1840,7 @@ impl Tree<'_> {
                 let mark = self.val(Op::Mark { label: anchor.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
                 self.nodes[mark].key = anchor.clone();
                 self.nodes[mark].named = stmt.label.is_some();
-                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (anchor, self.clause.clone()));
                 mark
             } else {
                 index
@@ -2216,6 +2219,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         derived: Default::default(),
     };
     let mut artifacts = vec![];
+    let mut indices = HashMap::new();
     for (file, (path, module)) in program.files.iter().enumerate() {
         if !instance_check && module.implicit { continue; }
         let pkg = module.module.join(".");
@@ -2314,214 +2318,230 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 });
                 continue;
             }
-            if let DeclKind::Patch(patch) = &source.kind {
-                let sym = res.decl_syms[&(file, index)];
-                let binding = checked.bindings.iter().find(|binding| binding.patch == sym).unwrap();
-                // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
-                let when = match patch.when.as_ref().map(|when| (when, ctx.known(file, when))) {
-                    Some((_, Some(false))) => continue,
-                    Some((when, None)) => Some(when),
-                    _ => None,
-                };
-                if let Some(when) = when && instance_check {
-                    let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
-                    artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
-                }
-                let host = &res.symbols[binding.target.0];
-                let declaration = ctx.declaration(host.file, host.decl)?;
-                let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
-                let target = lambda.map_or_else(|| ctx.id(binding.target), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
-                let key = match binding.node {
-                    Some(node) => ctx
-                        .keys
-                        .borrow()
-                        .get(&(host.file, node, binding.whole))
-                        .cloned()
-                        .ok_or("选中的节点没有发射身份")?,
-                    None => "$entry".into(),
-                };
-                let anchor = Anchor { decl: target.clone(), key };
-                let mut api = if binding.node.is_none() {
-                    declaration.api.clone()
-                } else {
-                    interface(ctx.ty(&binding.result))
-                };
-                if let Some(node) = binding.node
-                    && !binding.whole
-                    && let Some(plan) = checked.calls.get(&(host.file, node))
-                {
-                    for (param, slot) in plan.names.iter().zip(&plan.slots) {
-                        api.params.push(Slot {
-                            key: param.clone(),
-                            ty: ctx.ty(&slot.ty),
-                            mode: mode(slot.mode),
-                            default_root: None,
-                        });
-                    }
-                }
-                let mut uses = vec![];
-                let mut captures = Vec::<Slot>::new();
-                for (number, advice) in patch.advice.iter().enumerate() {
-                    let mut api = api.clone();
-                    let mut id = ctx.id(sym);
-                    if number > 0 {
-                        id.name = format!("{}@{}", id.name, number + 1)
-                    }
-                    if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. } | ast::Advice::Case { .. }) {
-                        return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
-                    }
-                    let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
-                        let n = match checked.literals.get(&(file, amount.id)) {
-                            Some(crate::code::Value::Int(value)) => json!(value),
-                            Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
-                                crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?
-                            }
-                            _ => return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line)),
-                        };
-                        let advice = match op {
-                            ast::Adjust::Add => Advice::Add { n },
-                            ast::Adjust::Scale => Advice::Scale { n },
-                            ast::Adjust::AtLeast => Advice::AtLeast { n },
-                            ast::Adjust::AtMost => Advice::AtMost { n },
-                        };
-                        (advice, None)
-                    } else {
-                        let mut tree = Tree {
-                            ctx: &ctx,
-                            file,
-                            pkg: id.pkg.clone(),
-                            nodes: vec![],
-                            offset: 0,
-                            locals: HashMap::new(),
-                            result: api.result.clone(),
-                            params: api.params.clone(),
-                            hosts: HashMap::new(),
-                        };
-                        let (mut advice, block) = match advice {
-                            ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
-                                for (binder, slot) in params.iter().zip(&api.params) {
-                                    tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
-                                }
-                                (
-                                    if matches!(advice, ast::Advice::Around { .. }) {
-                                        Advice::Around
-                                    } else {
-                                        Advice::Replace
-                                    },
-                                    body,
-                                )
-                            }
-                            ast::Advice::Map { result, body } => {
-                                tree.locals.insert(res.binders[&(file, result.id)], "$result".into());
-                                (Advice::Map, body)
-                            }
-                            ast::Advice::Case { pattern, body } => {
-                                (Advice::ExtraCase { pattern: tree.pattern(pattern)? }, body)
-                            }
-                            ast::Advice::Before(body) => {
-                                tree.result = unit();
-                                (Advice::Before, body)
-                            }
-                            ast::Advice::After { result: None, body } => {
-                                tree.result = unit();
-                                (Advice::After, body)
-                            }
-                            ast::Advice::After { result: Some(binder), body } if instance_check => {
-                                tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
-                                tree.result = unit();
-                                (Advice::After, body)
-                            }
-                            _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
-                        };
-                        let mut host = |expr: &Expr| {
-                            if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
-                                && !tree.hosts.contains_key(name)
-                            {
-                                let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
-                                let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
-                                let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
-                                let (ty, _) = &checked.locals[local];
-                                tree.hosts.insert(name.clone(), key.clone());
-                                let slot = Slot {
-                                    key,
-                                    ty: ctx.ty(ty),
-                                    mode: if checked.host_writes[&(file, block.id)].contains(name) { Mode::Inout } else { Mode::Ref },
-                                    default_root: None,
-                                };
-                                if let Some(existing) = captures.iter_mut().find(|existing| existing.key == slot.key) {
-                                    if slot.mode == Mode::Inout { existing.mode = Mode::Inout; }
-                                } else {
-                                    captures.push(slot.clone());
-                                }
-                                api.captures.push(slot);
-                            }
-                        };
-                        crate::walk::block(block, &mut |_| {}, &mut host);
-                        if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
-                        let mut root = tree.source_block(block, &tree.result.clone())?;
-                        if let Some(when) = when {
-                            let (ty, pos) = (tree.result.clone(), when.pos);
-                            let test = tree.expr(when, false)?;
-                            let skip = match advice {
-                                Advice::Around | Advice::Replace => {
-                                    advice = Advice::Around;
-                                    tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
-                                }
-                                Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
-                                _ => tree.empty(pos),
-                            };
-                            root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
-                        }
-                        (
-                            advice,
-                            Some(Body {
-                                root: tree.nodes[root].key.clone(),
-                                nodes: tree.nodes,
-                            }),
-                        )
-                    };
-                    let downstream_counts = match advice {
-                        Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
-                        Advice::Replace => DownstreamCounts::exact(0),
-                        _ => DownstreamCounts::exact(1),
-                    };
-                    uses.push(Usage::Wrap {
-                        downstream_counts,
-                    });
-                    artifact.patches.push(Patch {
-                        id,
-                        target: anchor.clone(),
-                        api: api.clone(),
-                        advice,
-                        body,
-                        after: declaration_order(&ctx, file, source.pos, sym),
-                    });
-                }
-                if target.pkg != artifact.pkg {
-                    api.captures = captures;
-                    artifact.imports.push(Import {
-                        target,
-                        kind: if lambda.is_some() { Kind::Function } else { declaration.kind },
-                        anchor: Some(anchor.key),
-                        api,
-                        members: vec![],
-                        uses,
-                        domain: artifact.domain.clone(),
-                        allowed: Effects {
-                            read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
-                            write: artifact.domain == Domain::Sim,
-                            suspend: true,
-                        },
-                    })
-                }
-                continue;
-            }
+            if matches!(source.kind, DeclKind::Patch(_)) { continue; }
             let decl = ctx
                 .declaration(file, index)
                 .map_err(|err| format!("{path}:{}:{}: {err}", source.pos.line, source.pos.col))?;
             artifact.decls.push(decl);
         }
+        indices.insert(file, artifacts.len());
         artifacts.push(artifact);
+    }
+    // 先发射声明，再按词法依赖发射各子句。包内的最终顺序取原声明序。
+    let signatures = artifacts.iter().flat_map(|a| &a.decls).map(|d| (d.id.clone(), (d.kind.clone(), d.api.clone())))
+        .collect::<BTreeMap<_, _>>();
+    let mut order = BTreeMap::new();
+    for binding in &checked.bindings {
+        let sym = binding.patch;
+        let (file, index) = (res.symbols[sym.0].file, res.symbols[sym.0].decl);
+        let Some(&at) = indices.get(&file) else { continue };
+        let artifact = &mut artifacts[at];
+        let (path, module) = &program.files[file];
+        let source = &module.decls[index];
+        let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
+        // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
+        let when = match patch.when.as_ref().map(|when| (when, ctx.known(file, when))) {
+            Some((_, Some(false))) => continue,
+            Some((when, None)) => Some(when),
+            _ => None,
+        };
+        if let Some(when) = when && instance_check {
+            let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
+            artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
+        }
+        let host = &res.symbols[binding.target.0];
+        let declaration = signatures.get(&ctx.id(binding.target));
+        let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
+        let (key, clause) = match binding.node {
+            Some(node) => ctx
+                .keys
+                .borrow()
+                .get(&(host.file, node, binding.whole))
+                .cloned()
+                .ok_or("选中的节点没有发射身份")?,
+            None => ("$entry".into(), None),
+        };
+        let target = lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
+        let anchor = Anchor { decl: target.clone(), key };
+        let mut api = if binding.node.is_none() {
+            declaration.ok_or("缺少目标声明的边界签名")?.1.clone()
+        } else {
+            interface(ctx.ty(&binding.result))
+        };
+        if let Some(node) = binding.node
+            && !binding.whole
+            && let Some(plan) = checked.calls.get(&(host.file, node))
+        {
+            for (param, slot) in plan.names.iter().zip(&plan.slots) {
+                api.params.push(Slot {
+                    key: param.clone(),
+                    ty: ctx.ty(&slot.ty),
+                    mode: mode(slot.mode),
+                    default_root: None,
+                });
+            }
+        }
+        let mut uses = vec![];
+        let mut captures = Vec::<Slot>::new();
+        for (number, advice) in patch.advice.iter().enumerate() {
+            let mut api = api.clone();
+            let mut id = ctx.id(sym);
+            if number > 0 {
+                id.name = format!("{}@{}", id.name, number + 1)
+            }
+            if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. } | ast::Advice::Case { .. }) {
+                return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
+            }
+            let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
+                let n = match checked.literals.get(&(file, amount.id)) {
+                    Some(crate::code::Value::Int(value)) => json!(value),
+                    Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
+                        crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?
+                    }
+                    _ => return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line)),
+                };
+                let advice = match op {
+                    ast::Adjust::Add => Advice::Add { n },
+                    ast::Adjust::Scale => Advice::Scale { n },
+                    ast::Adjust::AtLeast => Advice::AtLeast { n },
+                    ast::Adjust::AtMost => Advice::AtMost { n },
+                };
+                (advice, None)
+            } else {
+                let mut tree = Tree {
+                    clause: Some(id.clone()),
+                    ctx: &ctx,
+                    file,
+                    pkg: id.pkg.clone(),
+                    nodes: vec![],
+                    offset: 0,
+                    locals: HashMap::new(),
+                    result: api.result.clone(),
+                    params: api.params.clone(),
+                    hosts: HashMap::new(),
+                };
+                let (mut advice, block) = match advice {
+                    ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
+                        for (binder, slot) in params.iter().zip(&api.params) {
+                            tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
+                        }
+                        (
+                            if matches!(advice, ast::Advice::Around { .. }) {
+                                Advice::Around
+                            } else {
+                                Advice::Replace
+                            },
+                            body,
+                        )
+                    }
+                    ast::Advice::Map { result, body } => {
+                        tree.locals.insert(res.binders[&(file, result.id)], "$result".into());
+                        (Advice::Map, body)
+                    }
+                    ast::Advice::Case { pattern, body } => {
+                        (Advice::ExtraCase { pattern: tree.pattern(pattern)? }, body)
+                    }
+                    ast::Advice::Before(body) => {
+                        tree.result = unit();
+                        (Advice::Before, body)
+                    }
+                    ast::Advice::After { result: None, body } => {
+                        tree.result = unit();
+                        (Advice::After, body)
+                    }
+                    ast::Advice::After { result: Some(binder), body } if instance_check => {
+                        tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
+                        tree.result = unit();
+                        (Advice::After, body)
+                    }
+                    _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
+                };
+                let mut host = |expr: &Expr| {
+                    if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
+                        && !tree.hosts.contains_key(name)
+                    {
+                        let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
+                        let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
+                        let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
+                        let (ty, _) = &checked.locals[local];
+                        tree.hosts.insert(name.clone(), key.clone());
+                        let slot = Slot {
+                            key,
+                            ty: ctx.ty(ty),
+                            mode: if checked.host_writes[&(file, block.id)].contains(name) { Mode::Inout } else { Mode::Ref },
+                            default_root: None,
+                        };
+                        if let Some(existing) = captures.iter_mut().find(|existing| existing.key == slot.key) {
+                            if slot.mode == Mode::Inout { existing.mode = Mode::Inout; }
+                        } else {
+                            captures.push(slot.clone());
+                        }
+                        api.captures.push(slot);
+                    }
+                };
+                crate::walk::block(block, &mut |_| {}, &mut host);
+                if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
+                let mut root = tree.source_block(block, &tree.result.clone())?;
+                if let Some(when) = when {
+                    let (ty, pos) = (tree.result.clone(), when.pos);
+                    let test = tree.expr(when, false)?;
+                    let skip = match advice {
+                        Advice::Around | Advice::Replace => {
+                            advice = Advice::Around;
+                            tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
+                        }
+                        Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
+                        _ => tree.empty(pos),
+                    };
+                    root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
+                }
+                ctx.names.borrow_mut().extend(tree.locals);
+                (
+                    advice,
+                    Some(Body {
+                        root: tree.nodes[root].key.clone(),
+                        nodes: tree.nodes,
+                    }),
+                )
+            };
+            let downstream_counts = match advice {
+                Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
+                Advice::Replace => DownstreamCounts::exact(0),
+                _ => DownstreamCounts::exact(1),
+            };
+            uses.push(Usage::Wrap {
+                downstream_counts,
+            });
+            order.insert(id.clone(), (index, number));
+            artifact.patches.push(Patch {
+                id,
+                target: anchor.clone(),
+                api: api.clone(),
+                advice,
+                body,
+                after: declaration_order(&ctx, file, source.pos, sym),
+            });
+        }
+        if target.pkg != artifact.pkg {
+            api.captures = captures;
+            artifact.imports.push(Import {
+                target,
+                kind: if lambda.is_some() { Kind::Function } else { declaration.map_or(Kind::Function, |(kind, _)| kind.clone()) },
+                anchor: Some(anchor.key),
+                api,
+                members: vec![],
+                uses,
+                domain: artifact.domain.clone(),
+                allowed: Effects {
+                    read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
+                    write: artifact.domain == Domain::Sim,
+                    suspend: true,
+                },
+            })
+        }
+    }
+    for artifact in &mut artifacts {
+        artifact.patches.sort_by_key(|patch| order[&patch.id]);
     }
     for decl in ctx.derived.into_inner() {
         artifacts.iter_mut().find(|artifact| artifact.pkg == decl.id.pkg).unwrap().decls.push(decl);
