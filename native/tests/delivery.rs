@@ -229,3 +229,57 @@ patch adjust on chain.step {{ replace(x) {{
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reverse_scalar_call_preserves_nested_faults_and_relinks_reused_callers() {
+    let dir = std::env::temp_dir().join(format!("faux-jit-back-{}", std::process::id()));
+    let p = Release::compile(&[SourceFile {
+        path: "reciprocal.fx".into(),
+        text: "module reciprocal : sim
+fn divide(x:i32, n:i32)->i32 { n / x }
+fn adjust(x:i32)->i32 { x + 1 }
+fn outer(x:i32)->i32 { adjust(x) + 3 }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    let a = p
+        .edit(&json!([{"add":"module adjuster : sim
+patch through on reciprocal.adjust { replace(x) { reciprocal.divide(x, 42) + 2 } }"}]))
+        .unwrap();
+    let b = a
+        .edit(&json!([{"add":"module divisor : sim
+patch offset on reciprocal.divide { replace(x,n) { n / (x + 1) } }"}]))
+        .unwrap();
+    let base = Executable::build(p, script(), &dir, Profile::Jit).unwrap();
+    let first = base.prepare(a.clone()).unwrap();
+    let second = first.prepare(b.clone()).unwrap();
+    assert!(first.report().aot.contains("reciprocal::divide"));
+    assert!(second.report().compiled.contains("reciprocal::divide"));
+    assert!(second.report().reused_jit.contains("reciprocal::adjust"));
+    for (candidate, release) in [(&first, a), (&second, b)] {
+        let full = Executable::build(release, script(), &dir, Profile::Interpreter).unwrap();
+        assert!(candidate.report().aot.contains("reciprocal::outer"));
+        for input in [-1, 0, 2, i32::MAX] {
+            for budget in 0..6 {
+                for fuel in 0..6 {
+                    let call = |app: &Executable| {
+                        app.session(None)
+                            .unwrap()
+                            .invoke(
+                                "reciprocal::outer",
+                                &[json!(input)],
+                                FrameMeter { budget, fuel },
+                            )
+                            .unwrap()
+                    };
+                    assert_eq!(call(candidate), call(&full), "{input}/{budget}/{fuel}");
+                }
+            }
+        }
+    }
+    assert_eq!(invoke(&first, "reciprocal::outer", 2), 26);
+    assert_eq!(invoke(&second, "reciprocal::outer", 2), 19);
+    std::fs::remove_dir_all(dir).unwrap();
+}

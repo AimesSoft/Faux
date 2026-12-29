@@ -346,7 +346,7 @@ pub unsafe fn play_linked(
         return Err("静态镜像编号与会话不符".into());
     }
     let image = Image {
-        leaves: Default::default(),
+        scalar_entries: Default::default(),
         ll: String::new(),
         symbols: spec.symbols,
         sites: spec.sites,
@@ -1369,9 +1369,8 @@ struct HostedActivation {
 /// 区域代码调用的解释函数：入口槽指向通用桩，桩经宿主回调回到解释器。
 struct Interpreted {
     /// `id` 是它在会话解释函数表里的下标。
-    _data: Box<super::hosted::Entry>,
+    _data: Rc<scalar::Stub>,
     code: faux_vm::MixedCode,
-    scalar: Option<scalar::Leaf>,
     /// 参数的布局、字宽，以及是不是位置。
     params: Vec<(String, usize, bool)>,
     result: (String, usize),
@@ -1392,10 +1391,10 @@ const INTERPRET: u32 = 31;
 const FOREIGN_FAULT: u32 = 24;
 
 impl Interpreted {
-    fn link(data: Box<super::hosted::Entry>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
+    fn link(data: Rc<scalar::Stub>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
         widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
     {
-        Self { _data: data, code, scalar: None,
+        Self { _data: data, code,
             params: signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
@@ -1552,29 +1551,26 @@ impl HostedSession {
         // 入口槽指向被调者的代码和描述符；描述符在 `entries` 的堆上，之后不再移动。
         // 共享世界里，没有区域入口或要按次准备事件的被调者改由解释器进入。
         let mut interpreted = Vec::<Interpreted>::new();
-        let mut stubs = BTreeMap::<String, *const super::hosted::Entry>::new();
+        let mut stubs = BTreeMap::<String, (rt::RegionEntryV2, *const super::hosted::Entry)>::new();
         let mut guarded = BTreeMap::<String, u64>::new();
         let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
                 let native = calls.get(name).copied().filter(|&callee| interpret.is_none() || entries[callee].lowering.inputs.is_none());
                 if let (None, Some(interpret)) = (native, interpret) {
-                    let entry = match stubs.get(name) {
-                        Some(&entry) => entry,
+                    let (code, entry) = match stubs.get(name) {
+                        Some(&slot) => slot,
                         None => {
                             let signature = &program.regions[name].header.signature;
-                                                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
-                                buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
-                            let entry = ptr::from_ref(&*data);
-                            let mut target = Interpreted::link(data, interpret(name)?, signature, &widths);
-                            target.scalar = scalar::Leaf::link(library, image, name);
-                            interpreted.push(target);
-                            stubs.insert(name.clone(), entry);
-                            entry
+                            let bridge = scalar::Bridge::link(library, image, program, name, &calls, &entries);
+                            let stub = scalar::Stub::new(interpreted.len(), bridge);
+                            let slot = stub.slot();
+                            interpreted.push(Interpreted::link(stub, interpret(name)?, signature, &widths));
+                            stubs.insert(name.clone(), slot);
+                            slot
                         }
                     };
-                    return Ok(super::hosted::EntrySlot { code: interpreted_entry, entry });
+                    return Ok(super::hosted::EntrySlot { code, entry });
                 }
                 let callee = native.ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
                 Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
@@ -1586,12 +1582,8 @@ impl HostedSession {
                 let entry = match guarded.get(name) {
                     Some(&entry) => entry,
                     None => {
-                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                            components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
-                            buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
-                        let mut target = Interpreted::link(data, interpret(name)?, &program.regions[name].header.signature, &widths);
-                        target.scalar = scalar::Leaf::link(library, image, name);
-                        interpreted.push(target);
+                        let stub = scalar::Stub::new(interpreted.len(), None);
+                        interpreted.push(Interpreted::link(stub, interpret(name)?, &program.regions[name].header.signature, &widths));
                         guarded.insert(name.clone(), interpreted.len() as u64);
                         interpreted.len() as u64
                     }
@@ -1807,18 +1799,13 @@ impl HostedFrame<'_> {
         let mut locations = access::Locations::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
-            let args = unsafe { &*data.cast::<Operands>() };
-            if operation == INTERPRET && let Some(leaf) = &session.interpreted[args.index].scalar {
-                // 与解释回调使用相同的实时预算，参数与返回字已经按本版签名链接。
-                return match unsafe { leaf.call(args, live_budget, _live_fuel) } {
-                    Ok(()) => 0,
-                    Err(fault) => {
-                        session.foreign_fault.set(Some(fault));
-                        fault_out.kind = FOREIGN_FAULT;
-                        rt::REGION_V2_FAULT
-                    }
-                };
+            if operation == scalar::FAULT {
+                // 原生字窗口仅在故障时回到宿主，保留 JIT 的原始位点。
+                session.foreign_fault.set(unsafe { data.cast::<Option<(Fault, Site)>>().as_mut().unwrap().take() });
+                fault_out.kind = FOREIGN_FAULT;
+                return rt::REGION_V2_FAULT;
             }
+            let args = unsafe { &*data.cast::<Operands>() };
             let HostedScratch { storage, borrowed, dynamic_texts, .. } =
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));

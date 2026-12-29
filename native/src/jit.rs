@@ -132,7 +132,7 @@ pub(crate) struct Machine {
     api: Api,
     jit: Handle,
     pub(crate) sites: Rc<[Site]>,
-    pub(crate) leaves: std::collections::BTreeSet<usize>,
+    pub(crate) scalar_entries: std::collections::BTreeSet<usize>,
     addresses: BTreeMap<String, Handle>,
 }
 
@@ -157,7 +157,7 @@ impl Machine {
             api,
             jit,
             sites: image.sites.into(),
-            leaves: image.leaves,
+            scalar_entries: image.scalar_entries,
             addresses: BTreeMap::new(),
         };
         let a = &machine.api;

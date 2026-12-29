@@ -344,9 +344,9 @@ fn adjacent_projection<'a>(
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     pub ll: String,
-    /// 只在生成 JIT 代码时记录。允许区域调用者使用无宿主回调的字窗口。
+    /// 只在生成 JIT 代码时记录。候选只需要标量调用窗口，实际目标须在会话链接时核实。
     #[serde(skip)]
-    pub(crate) leaves: BTreeSet<usize>,
+    pub(crate) scalar_entries: BTreeSet<usize>,
     pub symbols: BTreeMap<String, usize>,
     pub sites: Vec<Site>,
     direct_ids: Option<faux_runtime::RuntimeIds>,
@@ -1197,7 +1197,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     }
     let mut faults = vec![];
     let mut sealed_pairs = false;
-    let mut leaves = BTreeSet::new();
+    let mut scalar_entries = BTreeSet::new();
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
     // 已发布的普通函数可作为显式入口，也可由后续版本第一次引用。
@@ -2172,12 +2172,12 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             }
             body.fun.jump(blocks[&next[0]]);
         }
-        if scope == Scope::Delta && !body.needs_host
+        if scope == Scope::Delta && !body.needs_host && !sleepers.contains(&name)
             && region.header.signature.params.iter().all(|(_, ty)|
                 matches!(ty, Ty::Value(layout) if scalar(&program.config.layouts[layout])))
             && scalar(&program.config.layouts[&region.header.signature.result])
         {
-            leaves.insert(body.region_index);
+            scalar_entries.insert(body.region_index);
         }
         module.add(body.fun);
     }
@@ -2207,7 +2207,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     }
     Ok(Image {
         ll: module.finish(),
-        leaves,
+        scalar_entries,
         symbols: symbols
             .into_iter()
             .filter(|(name, _)| emitted.contains(name))
@@ -2628,7 +2628,7 @@ impl Body<'_> {
         out: Option<&Cell>,
         extra: &Val,
     ) -> Val {
-        self.needs_host |= pc != LEAVE;
+        self.needs_host |= !matches!(pc, LEAVE | TABLE_CALL);
         let out = out.map_or(&self.scratch, Cell::address);
         let context = self.fun.arg(0);
         let region = word(self.region_index);

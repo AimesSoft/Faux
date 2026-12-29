@@ -2444,6 +2444,7 @@ fn assign(out: &mut String, dst: &str, words: Vec<u64>) {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) struct Entry {
     pub id: usize,
     pub fields: *const RegionFieldV2,
