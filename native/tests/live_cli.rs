@@ -558,7 +558,7 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
         ]})
     };
     let call =
-        |name, n| json!({"op":"trialCall","name":name,"entry":"readings::sample","args":[n]});
+        |name, n| json!({"op":"trialCall","name":name,"entry":"readings::sample","args":[n],"sample":true});
     for profile in ["interpreter", "jit"] {
         let rows = app.run(
             profile,
@@ -575,7 +575,7 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
                 json!({"op":"promote","name":"wrong"}),
                 json!({"op":"discardTrial","name":"wrong"}),
                 json!({"op":"trialCall","name":"good","entry":"readings::delayed","args":[2]}),
-                json!({"op":"trialDrain","name":"good"}),
+                json!({"op":"trialDrain","name":"good","sample":true}),
                 json!({"op":"trialSnapshot","name":"good"}),
                 json!({"op":"snapshot"}),
                 record(3),
@@ -597,7 +597,11 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
         );
         assert_eq!(rows[2]["trial"]["remaining"], 2);
         assert_eq!(rows[5]["result"], 25);
+        assert_eq!(rows[5]["sample"]["trial"], json!({"name":"good","remaining":2}));
         assert_eq!(rows[5]["trial"]["remaining"], 1);
+        assert_eq!(rows[6]["sample"]["trial"], json!({"name":"wrong","remaining":2}));
+        assert_eq!(rows[6]["trial"]["remaining"], 2);
+        assert_eq!(rows[11]["sample"]["trial"], json!({"name":"good","remaining":1}));
         for row in &rows[6..9] {
             assert_eq!(row["status"], "Unavailable", "{row}");
         }
@@ -865,5 +869,95 @@ fn renamed_fields_survive_cross_profile_restart_and_full_republication() {
         }
         assert_eq!(rebuilt[2]["result"]["compiled"], json!([]));
         assert_eq!(rebuilt[2]["result"]["bytecode"], json!({}));
+    }
+}
+
+#[test]
+fn trial_sampling_and_inspection_follow_the_branch_across_its_own_update() {
+    let app = App::from_source(
+        "branch-sample",
+        include_str!("../../examples/evolving/self_edit.fx"),
+    );
+    for profile in ["interpreter", "jit"] {
+        let rows=app.run(profile,"base",&[
+            json!({"op":"prepare","change":[{"revise":"notebook::score","body":"{ n+2 }"}]}),
+            json!({"op":"trial","name":"lab"}),
+            json!({"op":"trialReport","name":"lab"}),
+            json!({"op":"trialCall","name":"lab","entry":"notebook::change_after_wait","args":[5],"sample":true}),
+            json!({"op":"trialDrain","name":"lab","sample":true}),
+            json!({"op":"trialReport","name":"lab"}),
+            json!({"op":"trialCall","name":"lab","entry":"notebook::score","args":[1],"sample":true}),
+            json!({"op":"trialCall","name":"lab","entry":"notebook::score","args":[i32::MAX],"sample":true}),
+            json!({"op":"trialFrames","name":"lab","region":"notebook::score"}),
+            json!({"op":"trialInspect","name":"lab","id":"notebook::score"}),
+            json!({"op":"trialCall","name":"lab","entry":"notebook::describe","args":["notebook::score"]}),
+            json!({"op":"call","entry":"notebook::score","args":[1],"sample":true}),
+            json!({"op":"promote","name":"lab"}),
+            json!({"op":"discardTrial","name":"lab"}),
+            json!({"op":"trialDrain","name":"lab","sample":true}),
+            json!({"op":"trialFrames","name":"lab","region":"notebook::score"}),
+            json!({"op":"trialInspect","name":"lab"}),
+            json!({"op":"trialReport","name":"lab"}),
+        ],false);
+        assert_eq!(rows[1]["result"], rows[2]["result"]);
+        assert_eq!(rows[3]["status"], "Suspended");
+        assert_eq!(rows[4]["status"], "Drained");
+        assert_eq!(rows[4]["trial"]["generation"], 1);
+        assert_ne!(rows[2]["result"]["version"], rows[5]["result"]["version"]);
+        assert_eq!(rows[6]["result"], 8);
+        assert_eq!(rows[7]["status"], "Fault");
+        let mut end = 0;
+        for (idx, report_idx, generation) in [(3, 2, 0), (4, 2, 0), (6, 5, 1), (7, 5, 1)] {
+            let row = &rows[idx];
+            let entry = &row["sample"];
+            let report = &rows[report_idx]["result"];
+            assert_eq!(entry["version"], report["version"]);
+            assert_ne!(entry["version"], row["version"]);
+            assert_eq!(entry["generation"], generation);
+            assert_eq!(entry["executionId"], report["execution_id"]);
+            assert_eq!(entry["profile"], report["profile"]);
+            assert_eq!(entry["trial"], json!({"name":"lab","remaining":0}));
+            let begin = entry["intervalNs"][0].as_u64().unwrap();
+            assert!(begin >= end);
+            end = entry["intervalNs"][1].as_u64().unwrap();
+            assert!(end >= begin);
+            assert_eq!(entry["counts"].is_object(), faux_vm::count::ENABLED);
+        }
+        assert_eq!(rows[4]["sample"]["input"], json!({"drain":true}));
+        assert_eq!(
+            rows[6]["sample"]["input"],
+            json!({"entry":"notebook::score","args":[1]})
+        );
+        if faux_vm::count::ENABLED {
+            let counts = &rows[6]["sample"]["counts"];
+            if profile == "jit" {
+                assert_eq!(counts["ops"], 0);
+                assert_eq!(counts["jit_regions"]["notebook::score"]["calls"], 1);
+            } else {
+                assert!(counts["ops"].as_u64().unwrap() > 0);
+            }
+        }
+        let frames = &rows[8]["result"];
+        assert_eq!(frames["version"], rows[5]["result"]["version"]);
+        assert_eq!(frames["executionId"], rows[6]["sample"]["executionId"]);
+        assert_eq!(frames["backend"], profile);
+        assert_eq!(
+            rows[9]["result"],
+            serde_json::from_str::<Value>(rows[10]["result"].as_str().unwrap()).unwrap()
+        );
+        assert_eq!(rows[9]["result"]["layers"][0]["id"], "extra::bonus");
+        assert!(rows[10].get("sample").is_none());
+        assert_eq!(rows[11]["result"], 2);
+        assert!(rows[11]["sample"].get("trial").is_none());
+        assert_eq!(rows[12]["status"], "Stale");
+        assert_eq!(rows[13]["status"], "Discarded");
+        for row in &rows[14..] {
+            assert_eq!(row["status"], "Invalid");
+            assert!(row.get("sample").is_none());
+        }
+        for row in &rows {
+            assert_eq!(row["generation"], 0);
+            assert_eq!(row["version"], rows[0]["start"]["version"]);
+        }
     }
 }

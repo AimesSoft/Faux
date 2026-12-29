@@ -72,9 +72,25 @@ enum Action {
         entry: String,
         #[serde(default)]
         args: Vec<Value>,
+        #[serde(default)]
+        sample: bool,
     },
     TrialDrain {
         name: String,
+        #[serde(default)]
+        sample: bool,
+    },
+    TrialReport {
+        name: String,
+    },
+    TrialFrames {
+        name: String,
+        region: String,
+    },
+    TrialInspect {
+        name: String,
+        #[serde(default)]
+        id: String,
     },
     TrialSnapshot {
         name: String,
@@ -118,7 +134,10 @@ impl Action {
         match self {
             Self::Trial { name, .. }
             | Self::TrialCall { name, .. }
-            | Self::TrialDrain { name }
+            | Self::TrialDrain { name, .. }
+            | Self::TrialReport { name }
+            | Self::TrialFrames { name, .. }
+            | Self::TrialInspect { name, .. }
             | Self::TrialSnapshot { name }
             | Self::TrialRoots { name }
             | Self::TrialRelease { name, .. }
@@ -262,14 +281,28 @@ impl Live {
                 self.trials.insert(name, Branch { trial, replay });
                 ("Started", json!(plan.report()))
             }
-            Action::TrialCall { name, entry, args } => {
+            Action::TrialReport { name } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                ("Report", json!(trial.report()))
+            }
+            Action::TrialFrames { name, region } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                ("Frames", trial.frames(&region).map_err(Error::Failed)?)
+            }
+            Action::TrialInspect { name, id } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                ("Inspected", trial.inspect(&id).map_err(Error::Failed)?)
+            }
+            Action::TrialCall {
+                name, entry, args, ..
+            } => {
                 let branch = self.trials.get_mut(&name).ok_or(Error::Invalid)?;
                 match branch.trial.work(&entry, &args)? {
                     Some(value) => ("Returned", value),
                     None => ("Suspended", Value::Null),
                 }
             }
-            Action::TrialDrain { name } => {
+            Action::TrialDrain { name, .. } => {
                 let branch = self.trials.get_mut(&name).ok_or(Error::Invalid)?;
                 ("Drained", json!(branch.trial.drain_once()?))
             }
@@ -357,16 +390,27 @@ impl Live {
                             entry,
                             args,
                             sample: true,
-                        } => json!({"entry":entry,"args":args}),
-                        Action::Drain { sample: true } => json!({"drain":true}),
+                        }
+                        | Action::TrialCall { entry, args, sample: true, .. } => json!({"entry":entry,"args":args}),
+                        Action::Drain { sample: true }
+                        | Action::TrialDrain { sample: true, .. } => json!({"drain":true}),
                         _ => return self.execute(action),
                     };
                     // 自更新可能在本次工作结束时生效。采样绑定接纳时的版本。
-                    let report = self.instance.executable().report();
+                    let sampled = branch.as_ref()
+                        .map(|name| self.trials.get(name).ok_or(Error::Invalid))
+                        .transpose()?;
+                    let (report, accepted) = match sampled {
+                        Some(b) => (b.trial.report(), b.trial.generation()),
+                        None => (self.instance.executable().report(), generation),
+                    };
                     let mut data = json!({
-                        "version":before,"generation":generation,"executionId":report.execution_id,
+                        "version":report.version,"generation":accepted,"executionId":report.execution_id,
                         "profile":report.profile,"input":input,
                     });
+                    if let Some(b) = sampled {
+                        data["trial"] = json!({"name":branch, "remaining":b.replay.remaining()});
+                    }
                     if faux_vm::count::ENABLED {
                         faux_vm::count::start();
                     }

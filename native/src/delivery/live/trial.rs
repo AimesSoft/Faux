@@ -52,6 +52,16 @@ pub struct Trial {
 }
 
 impl Trial {
+    /// 分支可以自行换版。调试查询按分支当前工作版本解析，不再使用发起时的计划。
+    pub fn report(&self) -> &super::Report {
+        self.instance.executable().report()
+    }
+    pub fn frames(&self, region: &str) -> Result<Value, String> {
+        self.instance.executable().frames(region)
+    }
+    pub fn inspect(&self, id: &str) -> Result<Value, String> {
+        self.instance.inspect(id)
+    }
     pub fn current_release(&self) -> &Release {
         self.instance.current_release()
     }

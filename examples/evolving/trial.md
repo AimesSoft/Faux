@@ -13,9 +13,12 @@ cat >"$work/steps.jsonl" <<'JSON'
 {"op":"call","entry":"readings::record","args":[5]}
 {"op":"prepare","change":[{"revise":"readings::adjust","body":"{ n*2 }"}]}
 {"op":"trial","name":"double","replay":[{"entry":"readings::measure","args":[2],"result":{"Ok":10}},{"entry":"readings::measure","args":[2],"result":{"Ok":11}}]}
-{"op":"trialCall","name":"double","entry":"readings::sample","args":[2]}
+{"op":"trialReport","name":"double"}
+{"op":"trialInspect","name":"double","id":"readings::adjust"}
+{"op":"trialFrames","name":"double","region":"readings::adjust"}
+{"op":"trialCall","name":"double","entry":"readings::sample","args":[2],"sample":true}
 {"op":"trialCall","name":"double","entry":"readings::delayed","args":[2]}
-{"op":"trialDrain","name":"double"}
+{"op":"trialDrain","name":"double","sample":true}
 {"op":"trialSnapshot","name":"double"}
 {"op":"snapshot"}
 {"op":"call","entry":"readings::record","args":[3]}
@@ -32,3 +35,7 @@ done
 每个分支独立消耗自己的记录。外调的顺序、入口、实参和结果布局必须匹配，缺失或不符时报告 `Unavailable`。该分支不能再试算或采用。分支命令的顶层版本属于线上实例，`trial` 中另有分支版本、代次、打印输出与剩余记录数 `remaining`。可同时运行多条命名分支。线上代次改变或分支自行采用了新的变更，原试验的 `promote` 返回 `Stale`。
 
 `{"op":"trialRoots","name":"double"}` 可在分支中枚举根和组件的布局名，不取得闭包引用。`trialSnapshot` 复制值，列出分支内的阻塞者和宿主持有的闭包编号。用 `{"op":"trialRelease","name":"double","id":1}` 释放对应编号。成功采用时移除分支。其余情况可用 `{"op":"discardTrial","name":"double"}` 单独结束试验。
+
+`trialReport`、`trialInspect` 和 `trialFrames` 分别查询分支当前的执行计划、定义和选版帧。即使分支自行修改了程序，也可继续查看它的新版本。查询不会消费重放记录。
+
+给 `trialCall` 或 `trialDrain` 加上 `"sample":true` 可以[按工作采样](self_edit.md#按一次工作采样)。`sample` 中的版本、执行身份、代次和 `sample.trial.remaining` 取自该分支接单时，外层的 `trial` 列出结算后的值。本例两次采样前的剩余记录数依次为 2 和 1，工作结束后分别为 1 和 0。
