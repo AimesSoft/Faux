@@ -1,22 +1,18 @@
 //! 编制变更时解析新增包所需的内嵌库。采用同一变更时只读已经固定的模块，
 //! 不再根据接收方工具链补入另一版库。显式提供的包和版本内已有的包优先。
 use super::*;
-use faux::library::MODULES;
+use faux::library::{MODULES, standard_module};
 
-fn uses(file: &ast::File, pending: &mut Vec<String>) {
-    for import in &file.uses {
-        if let [prefix, name, ..] = import.path.as_slice()
-            && prefix == "std"
-        {
-            pending.push(name.clone());
-        }
-    }
+fn uses(imports: &[ast::Use], provided: &BTreeSet<String>, pending: &mut Vec<String>) {
+    pending.extend(imports.iter().filter_map(|import| {
+        standard_module(import, |path| provided.contains(&path.join("."))).map(str::to_owned)
+    }));
 }
 
 impl Release {
     pub(super) fn pinned_edits(&self, edits: &Value) -> Check<Value> {
         let mut provided: BTreeSet<_> = self.modules().iter().map(|m| m.pkg.clone()).collect();
-        let mut pending = vec![];
+        let mut imports = vec![];
         let mut body = vec![];
         for raw in edits.as_array().ok_or("变更需要操作数组")? {
             let item: Edit =
@@ -31,13 +27,13 @@ impl Release {
                         is_mod: true,
                     }])? {
                         provided.insert(file.module.join("."));
-                        uses(&file, &mut pending);
+                        imports.extend_from_slice(&file.uses);
                         body.push(json!({"module":file,"path":path}));
                     }
                 }
                 Edit::Module { module, .. } => {
                     provided.insert(module.module.join("."));
-                    uses(&module, &mut pending);
+                    imports.extend(module.uses);
                     body.push(raw.clone());
                 }
                 Edit::Patch { patch, .. } => {
@@ -47,6 +43,8 @@ impl Release {
                 _ => body.push(raw.clone()),
             }
         }
+        let mut pending = vec![];
+        uses(&imports, &provided, &mut pending);
         let mut dependencies = BTreeMap::new();
         while let Some(name) = pending.pop() {
             let Some(&(_, source)) = MODULES.iter().find(|(library, _)| *library == name) else {
@@ -62,7 +60,7 @@ impl Release {
                 is_mod: true,
             }])?;
             for (path, file) in files {
-                uses(&file, &mut pending);
+                uses(&file.uses, &provided, &mut pending);
                 if name != "core" {
                     pending.push("core".into());
                 }

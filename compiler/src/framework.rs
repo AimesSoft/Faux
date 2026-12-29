@@ -46,8 +46,9 @@ pub fn arguments(call: &Expr) -> &[Arg] {
 }
 
 pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
+    let supplied = |path: &[String]| files.iter().any(|(_, f)| f.module == path);
     if !files.iter().any(|(_, f)| f.module == ["std", "game"] ||
-        f.uses.iter().any(|u| u.path.starts_with(&["std".into(), "game".into()]))) { return Ok(()); }
+        f.uses.iter().any(|u| crate::library::standard_module(u, supplied) == Some("game"))) { return Ok(()); }
     for name in ["core", "game"] {
         let module = format!("std.{name}");
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }

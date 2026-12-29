@@ -198,3 +198,58 @@ fn schedule_can_be_a_function_or_a_module_without_changing_legacy_timers() {
         assert!(faux::emit_artifacts(&[file("bad", source)]).is_err());
     }
 }
+
+#[test]
+fn only_real_imports_of_a_parent_module_request_its_embedded_library() {
+    let plain = file(
+        "plain",
+        r#"// uses; use std.game.*
+        fn note()->Text { "a; use std.math.*" }"#,
+    );
+    let complete = library::complete(vec![plain]);
+    assert_eq!(complete.len(), 2);
+    build(&complete).unwrap();
+
+    let tools = file("std.game.tools", "fn price()->i32 { 42 }");
+    for import in [
+        "use std.game.tools",
+        "use std.game.tools.*",
+        "use std.game.tools.price",
+        "use std.game.tools.{price}",
+    ] {
+        let call = if import.ends_with(".tools") {
+            "tools.price()"
+        } else {
+            "price()"
+        };
+        let files = [
+            file("shop", &format!("{import}\nfn read()->i32 {{ {call} }}")),
+            tools.clone(),
+        ];
+        let built = build(&files).unwrap();
+        assert_eq!(built.program.files.len(), 2);
+        let mut session = Session::new(built.code, &[]).unwrap();
+        assert_eq!(
+            session.call("shop.read", vec![]).unwrap(),
+            faux::code::Value::Int(42)
+        );
+        let complete = library::complete(files.to_vec());
+        assert_eq!(complete.len(), 3);
+        build(&complete).unwrap();
+    }
+
+    let mut supplied = file("std.math", "fn value()->i32 { 7 }");
+    supplied.text = supplied
+        .text
+        .replace("module std.math", "  module  std . math");
+    let consumer = file("user", "use std.math.value\nfn result()->i32 { value() }");
+    let files = library::complete(vec![consumer, supplied]);
+    assert_eq!(files.len(), 3);
+    build(&files).unwrap();
+
+    let consumer = file(
+        "user",
+        "use   std . math . {\n unit,\n}\nfn result()->fix { unit(1.25) }",
+    );
+    build(&library::complete(vec![consumer])).unwrap();
+}

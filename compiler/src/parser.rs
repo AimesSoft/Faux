@@ -15,7 +15,12 @@ pub struct Error {
 type Parse<T> = Result<T, Error>;
 
 pub fn parse(tokens: Vec<Token>) -> Parse<File> {
-    Parser { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }.file()
+    Parser::new(tokens).file()
+}
+
+pub(crate) fn imports(tokens: Vec<Token>) -> Parse<(Path, Vec<Use>)> {
+    let (module, _, uses) = Parser::new(tokens).header()?;
+    Ok((module, uses))
 }
 
 /// 在原文件剩余的节点号空间中解析一个新块。调用者负责插回原声明并复查整个程序。
@@ -69,6 +74,10 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
 
 impl Parser {
     // ---- 记号 ----
+
+    fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }
+    }
 
     fn tok(&self) -> &Tok {
         &self.tokens[self.at].tok
@@ -207,7 +216,7 @@ impl Parser {
 
     // ---- 文件与声明 ----
 
-    fn file(mut self) -> Parse<File> {
+    fn header(&mut self) -> Parse<(Path, Name, Vec<Use>)> {
         self.skip_newlines();
         self.expect("module")?;
         let module = self.path()?;
@@ -223,7 +232,11 @@ impl Parser {
             uses.push(self.use_()?);
             self.end_of_statement()?;
         }
+        Ok((module, domain, uses))
+    }
 
+    fn file(mut self) -> Parse<File> {
+        let (module, domain, uses) = self.header()?;
         let mut decls = vec![];
         let mut forms = vec![];
         let mut applications = vec![];

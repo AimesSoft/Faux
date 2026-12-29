@@ -76,3 +76,19 @@ fn explicit_modules_take_precedence_and_a_removed_library_is_not_reintroduced() 
             .is_err()
     );
 }
+
+#[test]
+fn a_supplied_submodule_keeps_its_identity_across_publication_and_new_imports() {
+    let base = Release::compile(&[src("module app : sim\nfn launch() {}", false)]).unwrap();
+    let tools = "module std.game.tools : sim\nfn price()->i32 { 42 }";
+    let user = "module user : sim\nuse std.game.tools\nfn read()->i32 { tools.price() }";
+    let target = base.edit(&json!([{"add":user},{"add":tools}])).unwrap();
+    assert_eq!(target.modules().len(), 3);
+    let opened = Release::decode(&target.encode().unwrap()).unwrap();
+    let next = "module second : sim\nuse std.game.tools.*\nfn read()->i32 { price()+1 }";
+    let edited = opened.edit(&json!([{"add":next}])).unwrap();
+    assert_eq!(edited.modules().len(), 4);
+    let mut instance = edited.instantiate().unwrap();
+    assert_eq!(instance.invoke("user::read", &[]).unwrap(), 42);
+    assert_eq!(instance.invoke("second::read", &[]).unwrap(), 43);
+}

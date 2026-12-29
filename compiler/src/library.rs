@@ -1,6 +1,6 @@
 //! 标准库的源文件随编译器一起发布。程序 `use` 到哪个 `std` 模块，就补上哪个；没用到的不读也不编译。
 
-use crate::SourceFile;
+use crate::{SourceFile, ast::{Imported, Path, Use}, lexer, parser};
 use std::collections::BTreeSet;
 
 macro_rules! modules {
@@ -19,13 +19,26 @@ modules! {
 /// 补上源文件里用到而没有给出的标准库模块，连同它们自己用到的。补上的模块排在最前面，算作本体；
 /// 已经给出的模块（哪怕内容不同）不再补，所以宿主可以带上自己改过的版本。
 pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
-    let given = sources.iter().filter_map(|source| declared(&source.text)).collect::<BTreeSet<_>>();
+    let mut given = BTreeSet::new();
+    let mut imports = vec![];
+    for source in &sources {
+        if let Some((module, uses)) = header(&source.text) {
+            given.insert(module.join("."));
+            imports.extend(uses);
+        }
+    }
+    let dependency = |import: &Use| {
+        let name = standard_module(import, |path| given.contains(&path.join(".")))?;
+        MODULES.iter().find(|(module, _)| *module == name).map(|(module, _)| *module)
+    };
     let mut wanted = BTreeSet::new();
-    let mut queue = sources.iter().flat_map(|source| used(&source.text)).collect::<Vec<_>>();
+    let mut queue = imports.iter().filter_map(dependency).collect::<Vec<_>>();
     queue.push("core");
     while let Some(name) = queue.pop() {
-        if !given.contains(name) && wanted.insert(name) {
-            queue.extend(used(source(name).expect("队列只含内嵌模块")));
+        if !given.contains(&format!("std.{name}")) && wanted.insert(name)
+            && let Some((_, uses)) = header(source(name).expect("队列只含内嵌模块"))
+        {
+            queue.extend(uses.iter().filter_map(dependency));
         }
     }
     let mut complete = MODULES.iter().filter(|(name, _)| wanted.contains(name)).map(|(name, text)| SourceFile {
@@ -33,7 +46,6 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
         text: (*text).into(),
         is_mod: false,
     }).collect::<Vec<_>>();
-    drop(given);
     complete.extend(sources);
     complete
 }
@@ -47,19 +59,18 @@ pub fn scheduler_registry(module: &str, name: &str) -> bool {
     module == "std.game" && matches!(name, "Phases" | "Systems")
 }
 
-/// 这个文件自己是哪个标准库模块。
-fn declared(text: &str) -> Option<&'static str> {
-    text.lines().find_map(|line| line.strip_prefix("module std.")).and_then(known)
+/// 与解析器的引入表一致：`use std.x.y` 优先取同名模块，找不到时才是 std.x 的成员。
+/// 已给出的下级包不会隐式取得父包的运行器或其他依赖。
+pub fn standard_module(import: &Use, supplied: impl FnOnce(&[String]) -> bool) -> Option<&str> {
+    match import.path.as_slice() {
+        [std, name] if std == "std" => Some(name),
+        [std, name, _] if std == "std" && matches!(import.names, Imported::Itself)
+            && !supplied(&import.path) => Some(name),
+        _ => None,
+    }
 }
 
-fn used(text: &str) -> impl Iterator<Item = &'static str> + '_ {
-    // 同一行可以用分号隔开几条声明。
-    text.split(['\n', ';']).filter_map(|line| {
-        line.trim_start().strip_prefix("use")?.trim_start().strip_prefix("std.")
-    }).filter_map(known)
-}
-
-fn known(rest: &str) -> Option<&'static str> {
-    let name = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next()?;
-    MODULES.iter().map(|(module, _)| *module).find(|module| *module == name)
+fn header(text: &str) -> Option<(Path, Vec<Use>)> {
+    // 补库不吞掉语法错误，后续全文件解析仍负责报告其位置。
+    parser::imports(lexer::lex(text).ok()?).ok()
 }
