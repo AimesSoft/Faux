@@ -2160,14 +2160,20 @@ impl<'a> Checker<'a> {
     }
 
     fn const_argument(&mut self, arg: &Expr, ty: &Ty) -> Ty {
-        if let ExprKind::Name(name) = &arg.kind {
-            let owner = self.routine_owner.unwrap();
-            if &self.sigs.routines[&owner].const_generics[name] != ty {
+        // 解析时还不知道 has/remove 的接收者。普通方法在选定签名后仍须检查常量实参。
+        if let ExprKind::Name(name) = &arg.kind
+            && self.target(arg) == Some(&Target::ConstGeneric)
+            && let Some(actual) = self.routine_owner.and_then(|owner| self.sigs.routines[&owner].const_generics.get(name))
+        {
+            if actual != ty {
                 return self.bad(arg.pos, format!("常量实参 `{name}` 的类型不相同，需要 `{ty}`")).0;
             }
             return Ty::Param(name.clone());
         }
-        let text = crate::number::literal_text(arg).unwrap().replace('_', "");
+        let Some(text) = crate::number::literal_text(arg) else {
+            return self.bad(arg.pos, "常量实参必须是数值字面值或常量形参").0;
+        };
+        let text = text.replace('_', "");
         let value = match ty {
             Ty::Int { bits, signed } => integer(&text, *bits, *signed).map(|value| serde_json::json!(value)),
             Ty::Fix => fixed(&text).map(crate::number::fixed_json),

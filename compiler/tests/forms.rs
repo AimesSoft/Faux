@@ -63,3 +63,31 @@ fn system(phase: i32, event: i32) { world.component = phase + event + events::<1
         assert!(build(&[input(&format!("module app : sim\n{word} X {{}}"))]).is_err());
     }
 }
+
+#[test]
+fn ordinary_methods_with_column_names_require_constant_arguments() {
+    let app = "module app : sim
+struct Lens { n:i32 }
+fn Lens.has<const N:i32>(self:Lens, x:i32) -> i32 { self.n + x + N }
+fn Lens.remove<const N:i32>(self:Lens, x:i32) -> i32 { self.n - x - N }
+fn query1<const N:i32>(x:i32) -> [i32] { [x+N] }
+fn read<const K:i32>(x:i32)->i32 {
+    let lens = Lens { n:x }
+    var total = 0
+    for n in query1::<K>(x) { total += n }
+    total + lens.has::<K>(2) + lens.remove::<-1>(1)
+}
+fn run() -> i32 { read::<3>(6) }";
+    for mut files in [vec![input(app)], vec![support::runner(), input(app)]] {
+        let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+        assert_eq!(session.call("app.run", vec![]).unwrap(), faux::code::Value::Int(26));
+        faux::emit_artifacts(&files).unwrap();
+        for method in ["has", "remove"] {
+            for arg in ["x", "Lens", "true", "lens.n"] {
+                files.last_mut().unwrap().text = app.replace("has::<K>", &format!("{method}::<{arg}>"));
+                let errors = faux::emit_artifacts(&files).unwrap_err();
+                assert!(errors.join(" ").contains("常量实参必须"), "{method}::<{arg}> {errors:?}");
+            }
+        }
+    }
+}
