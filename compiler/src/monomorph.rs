@@ -25,24 +25,34 @@ fn name(id: &Id) -> String { format!("{}.{}", id.pkg, id.name) }
 // 旧制品的使用记录只含发射时已知的名字。按组合后的成员反向追踪
 // 嵌套类型，含有 unique 的不能复制，含临时快照的不能逃出当前执行段。
 #[derive(Default)]
-struct ValueTypes<'a>(BTreeSet<&'a Id>);
+struct ValueTypes<'a> {
+    named: BTreeSet<&'a Id>,
+    closures: Vec<(&'a Decl, Interface)>,
+}
 
 impl<'a> ValueTypes<'a> {
     fn read(artifacts: &'a [Artifact], seed: impl Fn(&Decl) -> bool) -> Self {
         let mut types = Self::default();
+        let roots = artifacts.iter().flat_map(|a| &a.decls).filter(|d| seed(d)).map(|d| &d.id).collect();
+        types.propagate(artifacts, roots);
+        types
+    }
+
+    fn propagate(&mut self, artifacts: &'a [Artifact], mut work: Vec<&'a Id>) {
         let mut dependents = BTreeMap::<&Id, Vec<&Id>>::new();
-        let mut work = vec![];
         let mut add = |owner, members: &'a [Member]| {
             for member in members {
-                Self::names(&member.ty, &mut |id| {
+                // 记下对具名类型的依赖，闭包则按已确定的捕获环境直接判断。
+                if self.references(&member.ty, &mut |id| {
                     dependents.entry(id).or_default().push(owner);
                     false
-                });
+                }) {
+                    work.push(owner);
+                }
             }
         };
         for module in artifacts {
             for decl in &module.decls {
-                if seed(decl) { work.push(&decl.id); }
                 if matches!(decl.kind, Kind::Variant | Kind::Record | Kind::Component | Kind::UniqueRecord) {
                     add(&decl.id, &decl.members);
                 }
@@ -52,24 +62,23 @@ impl<'a> ValueTypes<'a> {
             }
         }
         while let Some(id) = work.pop() {
-            if types.0.insert(id) && let Some(users) = dependents.get(id) {
+            if self.named.insert(id) && let Some(users) = dependents.get(id) {
                 work.extend(users);
             }
         }
-        types
     }
 
-    fn names<'t>(ty: &'t Ty, visit: &mut impl FnMut(&'t Id) -> bool) -> bool {
+    fn references<'t>(&self, ty: &'t Ty, visit: &mut impl FnMut(&'t Id) -> bool) -> bool {
         match ty {
             Ty::Named { id } => visit(id),
-            Ty::App { head, arg } => Self::names(head, visit) || Self::names(arg, visit),
-            // 函数签名使用这个类型并不表示函数值捕获了它。
+            Ty::App { head, arg } => self.references(head, visit) || self.references(arg, visit),
+            Ty::Fn(signature) => self.closures.iter().any(|(decl, api)| signature.accepts_target(decl, api)),
             _ => false,
         }
     }
 
     fn contains(&self, ty: &Ty) -> bool {
-        Self::names(ty, &mut |id| self.0.contains(id))
+        self.references(ty, &mut |id| self.named.contains(id))
     }
 }
 
@@ -140,33 +149,14 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         } else { ValueTypes::default() },
         patches, calls, reaches: BTreeMap::new(),
         roots: BTreeMap::new(), dispatch: BTreeMap::new(), actions: BTreeMap::new(),
-        declarations: declarations.clone(), rules, identities,
+        declarations, rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
-    let mut snapshot_functions = HashSet::new();
-    for (identity, decl) in declarations {
-        if !loader.snapshots.0.is_empty() && decl.id.derivation().is_none()
-            && matches!(decl.kind, Kind::Function | Kind::Action | Kind::Task | Kind::System)
-            && (loader.snapshots.contains(&decl.api.result)
-                || decl.api.params.iter().any(|s| loader.snapshots.contains(&s.ty)))
-        {
-            snapshot_functions.insert(identity.clone());
-        }
-        if matches!(decl.kind, Kind::Resource | Kind::Constant | Kind::Registry | Kind::Component)
-            && loader.snapshots.contains(&decl.api.result)
-        {
-            return Err(failure(None, format!("不能在 `{}` 中存储临时 WorldSnapshot", name(&decl.id))));
-        }
-        if decl.generics.is_empty() && decl.body.is_some() && !methods.contains(&identity) {
-            loader.visit(decl, vec![], vec![], None, None)?;
-        }
-    }
-    for tree in artifacts.iter().flat_map(|artifact| {
-        artifact.decls.iter().flat_map(|decl| &decl.members)
-            .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
-    })
-        .filter_map(|member| member.fallback_tree.as_ref()) {
-        loader.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl), Some(&tree.body.root))?;
+    let mut snapshot_functions = loader.check_roots(artifacts, &methods)?;
+    if loader.include_snapshot_closures(artifacts)? {
+        // 只有发现包含快照的闭包环境才需重查，类型实参及可达目标已经确定。
+        loader.seen.clear();
+        snapshot_functions = loader.check_roots(artifacts, &methods)?;
     }
     Ok(Instances {
         snapshot_functions,
@@ -205,6 +195,35 @@ fn bounds(param: &Generic) -> &[Id] {
 }
 
 impl<'a> Loader<'a> {
+    fn check_roots(&mut self, artifacts: &'a [Artifact], methods: &HashSet<Key>) -> Result<HashSet<Key>, String> {
+        let mut snapshot_functions = HashSet::new();
+        for (identity, decl) in self.declarations.clone() {
+            if !self.snapshots.named.is_empty() && decl.id.derivation().is_none()
+                && matches!(decl.kind, Kind::Function | Kind::Action | Kind::Task | Kind::System)
+                && (self.snapshots.contains(&decl.api.result)
+                    || decl.api.params.iter().any(|s| self.snapshots.contains(&s.ty)))
+            {
+                snapshot_functions.insert(identity.clone());
+            }
+            if matches!(decl.kind, Kind::Resource | Kind::Constant | Kind::Registry | Kind::Component)
+                && self.snapshots.contains(&decl.api.result)
+            {
+                return Err(failure(None, format!("不能在 `{}` 中存储临时 WorldSnapshot", name(&decl.id))));
+            }
+            if decl.generics.is_empty() && decl.body.is_some() && !methods.contains(&identity) {
+                self.visit(decl, vec![], vec![], None, None)?;
+            }
+        }
+        for tree in artifacts.iter().flat_map(|artifact| {
+            artifact.decls.iter().flat_map(|decl| &decl.members)
+                .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
+        })
+            .filter_map(|member| member.fallback_tree.as_ref()) {
+            self.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl), Some(&tree.body.root))?;
+        }
+        Ok(snapshot_functions)
+    }
+
     fn select(&mut self, iface: &Id, ty: &Ty, site: Option<&Source>) -> Result<(usize, Bindings), String> {
         let candidates = self.rules.iter().enumerate().filter(|(_, rule)| &rule.1.iface == iface).collect::<Vec<_>>();
         let matched = candidates.iter().filter_map(|&(index, rule)| {
@@ -327,7 +346,7 @@ impl<'a> Loader<'a> {
                 return Err(failure(site, "`unique struct` 值不能复制；请借位置或移交所有权".into()));
             }
             collections.record(node, &ty);
-            if !self.snapshots.0.is_empty() {
+            if !self.snapshots.named.is_empty() {
                 scope.record(self, node, &ty, owner, bindings)?;
             }
             if let Op::Resource { id, argument: Some(arg) } = &node.op {
@@ -389,7 +408,7 @@ impl<'a> Loader<'a> {
                         self.actions.entry((key(&id), serde_json::to_string(&actuals).unwrap()))
                             .or_insert_with(|| (id.clone(), actuals.clone()));
                     }
-                    if !self.snapshots.0.is_empty() && matches!(node.op, Op::Start { .. } | Op::Schedule { .. }) {
+                    if !self.snapshots.named.is_empty() && matches!(node.op, Op::Start { .. } | Op::Schedule { .. }) {
                         let args = callee.generics.iter().map(|p| p.name().to_owned()).zip(actuals.iter().cloned()).collect();
                         let output = self.project(substitute(&callee.api.result, &args), site, &mut vec![])?;
                         if self.snapshots.contains(&output) {

@@ -400,15 +400,6 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
     Ok(id)
 }
 
-fn closure_matches(decl: &c::Decl, api: &c::Interface, signature: &c::FunctionType) -> bool {
-    decl.kind == c::Kind::Function && decl.body.is_some()
-        && api.result == *signature.result && !decl.effects.suspend
-        && (!decl.effects.read || signature.effects.read) && (!decl.effects.write || signature.effects.write)
-        && (!decl.external_effect() || signature.permits_external())
-        && api.params.iter().map(|slot| (&slot.ty, &slot.mode))
-            .eq(signature.params.iter().map(|param| (&param.ty, &param.mode)))
-}
-
 // 函数值是目标和捕获记录构成的和型。捕获另一个函数时，两份环境可能
 // 直接或间接属于同一个和型。用一个长度为一的动态数组保存这份只读记录，
 // 字布局只含句柄，数据仍跟随闭包值。普通标量捕获保持原来的平铺布局。
@@ -719,7 +710,7 @@ pub fn transform(
         let (id, actuals) = linked.closures.get(&target).ok_or("函数值目标不存在")?;
         let decl = &linked.decls[&key(id)];
         let api = closure_api(linked, decl, actuals)?;
-        if !closure_matches(decl, &api, signature) { return Err("函数值签名不符".into()); }
+        if !signature.accepts_target(decl, &api) { return Err("函数值签名不符".into()); }
         let boxed = indirect_environment(linked, &api);
         let captures = if boxed && dump.is_some() {
             let Some([record]) = captures.as_array().map(Vec::as_slice) else {
@@ -1034,7 +1025,7 @@ impl Builder<'_> {
         for (target, (id, actuals)) in &self.linked.closures {
             let decl = &self.linked.decls[&key(id)];
             let api = closure_api(self.linked, decl, actuals)?;
-            if closure_matches(decl, &api, signature) {
+            if signature.accepts_target(decl, &api) {
                 cases.insert(target.clone(), capture_layout(self.linked, target, &api, &mut self.pool.layouts)?);
             }
         }

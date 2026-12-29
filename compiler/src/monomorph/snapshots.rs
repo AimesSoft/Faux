@@ -23,6 +23,57 @@ pub(super) fn handle(decl: &Decl) -> bool {
     Handle::from_decl(decl) == Some(Handle::Snapshot)
 }
 
+impl<'a> Loader<'a> {
+    // 函数值是各可达环境的和型。参数或结果中出现 WorldSnapshot 不表示捕获；
+    // 反过来，一个无参且无结果的函数也可能间接捕获旧快照。
+    pub(super) fn include_snapshot_closures(
+        &mut self,
+        artifacts: &'a [Artifact],
+    ) -> Result<bool, String> {
+        if self.snapshots.named.is_empty() {
+            return Ok(false);
+        }
+        let mut pending = Vec::new();
+        for (target, types) in self.closures.values().cloned().collect::<Vec<_>>() {
+            let decl = self.declarations[&key(&target)];
+            if decl.api.captures.is_empty() {
+                continue;
+            }
+            let bindings: Bindings = decl
+                .generics
+                .iter()
+                .map(|p| p.name().to_owned())
+                .zip(types)
+                .collect();
+            let mut api = decl.api.clone();
+            for ty in std::iter::once(&mut api.result).chain(
+                api.params
+                    .iter_mut()
+                    .chain(&mut api.captures)
+                    .map(|slot| &mut slot.ty),
+            ) {
+                *ty = self.project(substitute(ty, &bindings), None, &mut vec![])?;
+            }
+            pending.push((decl, api));
+        }
+        // 记录和闭包可以递归地互相包含。只在新增会携带快照的布局后继续。
+        loop {
+            let found: Vec<_> = pending
+                .extract_if(.., |(_, api)| {
+                    api.captures
+                        .iter()
+                        .any(|slot| self.snapshots.contains(&slot.ty))
+                })
+                .collect();
+            if found.is_empty() {
+                return Ok(!self.snapshots.closures.is_empty());
+            }
+            self.snapshots.closures.extend(found);
+            self.snapshots.propagate(artifacts, vec![]);
+        }
+    }
+}
+
 fn call_suspends(loader: &Loader, plan: &Plan) -> bool {
     let suspends = |target: &Id| {
         loader
@@ -152,7 +203,7 @@ impl<'a> Scope<'a> {
         if let Op::OpenCursor {
             source: CursorSource::Inputs { id },
         } = &node.op
-            && loader.snapshots.0.contains(id)
+            && loader.snapshots.named.contains(id)
         {
             return Err(failure(
                 Some(&node.site),

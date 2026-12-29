@@ -267,3 +267,61 @@ fn source_session_keeps_snapshot_calls_inside_the_running_segment() {
         Value::Int(11)
     );
 }
+
+#[test]
+fn a_stored_closure_cannot_hide_a_snapshot_in_a_generic_or_nested_environment() {
+    for source in [
+        "var retained:[fn()->WorldSnapshot]=[]
+         fn entry(){ let old=snapshot(); retained=[fn(){old}] }",
+        "var retained:[sim fn()]=[]
+         fn capture<T>(context:[T],x:T)->[T] { [x] }
+         fn entry(){ let old=snapshot(); retained=capture(retained,fn(){write(old)}) }",
+        "var retained:[fn()->WorldSnapshot]=[]
+         fn remember<T>(old:T)->[fn()->T] { [fn(){old}] }
+         fn entry(){ retained=remember(snapshot()) }",
+        "struct Holder { items:[fn()->WorldSnapshot] }
+         var retained:[sim fn()]=[]
+         fn entry(){ let old=snapshot(); let h=Holder{items:[fn(){old}]}; retained=[fn(){write(h.items[0]())}] }",
+    ] {
+        check(&[module(source)], Some("存储"));
+    }
+}
+
+#[test]
+fn snapshot_callbacks_can_use_a_local_slot_but_cannot_outlive_the_segment() {
+    for source in [
+        "task entry(){ let old=snapshot(); let cb:fn()->WorldSnapshot=fn(){old}; yield; write(cb()) }",
+        "task entry(){ let old=snapshot(); let arr:[fn()->WorldSnapshot]=[fn(){old}]; yield; write(arr[0]()) }",
+    ] {
+        check(&[module(source)], Some("挂起"));
+    }
+    check(
+        &[module(
+            "task later(arr:[fn()->WorldSnapshot]){ write(arr[0]()) }
+             fn entry(){ let old=snapshot(); start later([fn(){old}]) }",
+        )],
+        Some("排队"),
+    );
+    for source in [
+        "fn entry(){ let old=snapshot(); let cb:fn()->WorldSnapshot=fn(){old}; write(cb()) }",
+        "var retained:[sim fn()->WorldSnapshot]=[]
+         fn entry(){ retained=[fn(){snapshot()}] }
+         fn later(){ write(retained[0]()) }",
+        "var retained:[fn(WorldSnapshot)->WorldSnapshot]=[]
+         fn entry(){ retained=[fn(old:WorldSnapshot){old}] }",
+    ] {
+        check(&[module(source)], None);
+    }
+}
+
+#[test]
+fn a_closure_containing_a_snapshot_cannot_leave_through_a_host_result() {
+    let files = [module(
+        "fn read()->[fn()->WorldSnapshot] { let old=snapshot(); [fn(){old}] }
+         fn sync(){ write(read()[0]()) }",
+    )];
+    let mut session = faux::run::Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let error = session.call("std.shell.read", vec![]).unwrap_err();
+    assert_eq!(error.kind, "UnknownFunction");
+    session.call("std.shell.sync", vec![]).unwrap();
+}

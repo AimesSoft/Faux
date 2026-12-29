@@ -140,3 +140,57 @@ fn run()->i32 { use_item(pack()); n }"#
         Some(11.into())
     );
 }
+
+#[test]
+fn linking_an_older_snapshot_declaration_rechecks_closure_environments() {
+    let files = [SourceFile {
+        path: "saved.fx".into(),
+        is_mod: false,
+        text: "module std.shell : sim
+            struct WorldSnapshot {}
+            var retained:[fn()->WorldSnapshot]=[]
+            fn hold<T>(old:T)->[fn()->T] { [fn(){old}] }
+            fn store(old:WorldSnapshot){ retained=hold(old) }"
+            .into(),
+    }];
+    let mut modules = faux::emit_artifacts(&files).unwrap();
+    faux_pipeline::link::link(modules.clone(), None).unwrap();
+    // 现代制品可显式标记普通空记录。同名的旧制品按标准快照协议解释。
+    let record = modules[0]
+        .decls
+        .iter_mut()
+        .find(|d| d.id.name == "WorldSnapshot")
+        .unwrap();
+    assert_eq!(record.extern_record, Some(false));
+    record.extern_record = None;
+    let message = faux_pipeline::link::link(modules, None).err().unwrap();
+    assert!(
+        message.contains("WorldSnapshot") && message.contains("存储"),
+        "{message}"
+    );
+}
+
+#[test]
+fn closure_results_keep_local_snapshots_within_the_synchronous_call() {
+    let files = [SourceFile {
+        path: "capture.fx".into(),
+        is_mod: false,
+        text: "module std.shell : sim
+            extern struct WorldSnapshot
+            extern fn snapshot()->WorldSnapshot
+            fn read()->[fn()->WorldSnapshot] { let old=snapshot(); [fn(){old}] }
+            fn consume(old:WorldSnapshot)->i32 { 7 }
+            fn sync()->i32 { consume(read()[0]()) }"
+            .into(),
+    }];
+    let release = Release::compile(&files).unwrap();
+    let mut live = Release::decode(&release.encode().unwrap())
+        .unwrap()
+        .instantiate()
+        .unwrap();
+    assert!(matches!(
+        live.invoke("std.shell::read", &[]),
+        Err(Error::Failed(_))
+    ));
+    assert_eq!(live.invoke("std.shell::sync", &[]).unwrap(), 7);
+}

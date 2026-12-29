@@ -157,6 +157,16 @@ impl FunctionType {
         self.effects.external.unwrap_or(self.effects.read && self.effects.write)
     }
 
+    /// 具体签名能否进入此函数类型的分派表。快照检查和执行布局共享同一组候选环境。
+    pub fn accepts_target(&self, decl: &Decl, api: &Interface) -> bool {
+        decl.kind == Kind::Function && decl.body.is_some()
+            && api.result == *self.result && !decl.effects.suspend
+            && (!decl.effects.read || self.effects.read) && (!decl.effects.write || self.effects.write)
+            && (!decl.external_effect() || self.permits_external())
+            && api.params.iter().map(|slot| (&slot.ty, &slot.mode))
+                .eq(self.params.iter().map(|param| (&param.ty, &param.mode)))
+    }
+
     pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
         Self {
             params: self.params.iter().map(|param| FunctionParam { ty: map(&param.ty), mode: param.mode.clone() }).collect(),
