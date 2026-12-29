@@ -380,6 +380,55 @@ task wait() { record(4); yield; record(5) }",
 }
 
 #[test]
+fn previews_describe_candidate_closures_without_exposing_or_retaining_the_environment() {
+    let app = App::from_source(
+        "preview-closure",
+        r#"module old : sim
+var total:i32 = 7
+var labels:OrderedMap<Text,i32> = OrderedMap()
+fn seed() { labels["$closure"]=4; labels["capture0"]=3 }
+"#,
+    );
+    let addon = r#"module derived : sim
+struct Rule { fun:escaping fn(i32)->i32, n:i32 }
+var rules:[Rule]=[]
+fn upgrade(n:i32)->[Rule] { [Rule{fun:fn(x:i32) { x+n },n:2}] }
+fn compute(x:i32)->i32 { rules[0].fun(x) }
+"#;
+    let actions = [
+        json!({"op":"call","entry":"old::seed"}),
+        json!({"op":"prepare","change":[{"add":addon}],"migration":[
+            {"convert":["old::total","derived::rules","derived::upgrade"]},
+            {"initialize":"old::total"}
+        ]}),
+        json!({"op":"preview"}),
+        json!({"op":"closures"}),
+        json!({"op":"adopt"}),
+        json!({"op":"call","entry":"derived::compute","args":[5]}),
+        json!({"op":"snapshot"}),
+    ];
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(profile, "base", &actions, true);
+        let preview = &rows[2]["result"]["resources"];
+        assert_eq!(rows[2]["status"], "Previewed");
+        assert_eq!(rows[2]["generation"], 0);
+        assert_eq!(
+            preview["derived::rules"],
+            json!([{"fun":{"$closure":null},"n":2}])
+        );
+        assert_eq!(preview["old::labels"], json!({"$closure":4,"capture0":3}));
+        assert_eq!(rows[3]["result"], json!([]));
+        assert_eq!(rows[4]["status"], "Adopted");
+        assert_eq!(rows[5]["result"], 12);
+        let state = &rows[6]["result"];
+        let id = state["resources"]["derived::rules"][0]["fun"]["$closure"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(state["closures"], json!([id]));
+    }
+}
+
+#[test]
 fn the_host_can_use_and_release_returned_closures_before_adoption() {
     use std::io::{BufRead, BufReader};
     let app = App::from_source(

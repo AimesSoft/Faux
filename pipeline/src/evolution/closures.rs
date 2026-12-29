@@ -308,16 +308,42 @@ impl Closures {
     pub fn export_snapshot(
         &self,
         loaded: &Loaded,
+        resources: Names<Value>,
+        entities: BTreeMap<u64, Names<Value>>,
+    ) -> Result<Value, Error> {
+        Self::snapshot(loaded, resources, entities, |name, ty, value| {
+            self.encode(name, ty, value)
+        })
+    }
+
+    /// 预演结束就丢弃隔离状态，既不交付捕获环境也不登记宿主租约。
+    pub fn preview_snapshot(
+        loaded: &Loaded,
+        resources: Names<Value>,
+        entities: BTreeMap<u64, Names<Value>>,
+    ) -> Result<Value, Error> {
+        let codec = Self::new(loaded, Arc::default());
+        Self::snapshot(loaded, resources, entities, |name, ty, value| {
+            codec.walk(ty, value, &name, &mut |_, v, _| {
+                *v = json!({"$closure":null});
+                Ok(())
+            })
+        })
+    }
+
+    fn snapshot(
+        loaded: &Loaded,
         mut resources: Names<Value>,
         mut entities: BTreeMap<u64, Names<Value>>,
+        mut encode: impl FnMut(&str, &str, &mut Value) -> Result<(), Error>,
     ) -> Result<Value, Error> {
         let config = &loaded.program.config;
         for (name, value) in &mut resources {
-            self.encode(name, &config.resources[name].0, value)?;
+            encode(name, &config.resources[name].0, value)?;
         }
         for (id, installed) in &mut entities {
             for (name, value) in installed {
-                self.encode(&format!("{id}.{name}"), &config.components[name], value)?;
+                encode(&format!("{id}.{name}"), &config.components[name], value)?;
             }
         }
         Ok(json!({"resources":resources,"entities":entities}))

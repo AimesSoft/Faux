@@ -418,6 +418,12 @@ impl Instance {
         Ok(result)
     }
 
+    /// 只读预演没有可供宿主调用的闭包，函数位置由候选布局标识。
+    pub fn json_preview(&self, plan: &mut Plan) -> Result<Value, Error> {
+        let state = self.preview(plan)?;
+        Closures::preview_snapshot(plan.candidate.loaded(), state.resources, state.entities)
+    }
+
     pub fn adopt(&mut self, plan: impl std::borrow::Borrow<Plan>) -> Result<(), Error> {
         self.adopt_cancellable(plan.borrow(), || false)
     }

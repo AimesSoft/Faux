@@ -252,13 +252,7 @@ impl Live {
                 self.plan = HeldPlan::Ready(plan);
                 ("Prepared", result)
             }
-            Action::Preview => {
-                let state = instance.preview(self.plan.get()?)?;
-                (
-                    "Previewed",
-                    json!({"resources":state.resources, "entities":state.entities}),
-                )
-            }
+            Action::Preview => ("Previewed", instance.json_preview(self.plan.get()?)?),
             Action::Trial { name, replay } => {
                 if name.is_empty() || self.trials.contains_key(&name) {
                     return Err(Error::Failed("试验名称为空或已经使用".into()));
