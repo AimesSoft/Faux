@@ -318,7 +318,7 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
         .or_else(|| {
             file.applications
                 .iter_mut()
-                .find(|(_, app)| app.routine.name.join(".") == id.name)
+                .find(|(_, app)| app.routine.body.is_some() && app.routine.name.join(".") == id.name)
                 .and_then(|(_, app)| app.routine.body.as_mut())
         })
         .ok_or_else(|| format!("没有可修订的函数或子句体：{}", edit.revise))?;

@@ -102,6 +102,16 @@ impl Release {
         items
     }
 
+    // 只有实际生成了该声明的应用才是它的来源。调度器接管的阶段
+    // 没有独立登记或函数体，其余无体登记不占用同名函数。
+    pub(super) fn declaration_form(&self, index: usize, id: &Id) -> Option<&str> {
+        if id.derivation().is_some() { return None; }
+        self.forms.applications.iter()
+            .find(|app| app.file == index && app.name == id.name && (app.callback ||
+                !self.entries.iter().any(|(owner, e)| owner.pkg == id.pkg && e.target == app.target)))
+            .map(|app| app.form.name.as_str())
+    }
+
     pub(super) fn registry_checks(&self, target: &Id) -> Vec<Value> {
         let name = key(target);
         let mut checks = vec![];

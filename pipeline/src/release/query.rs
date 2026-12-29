@@ -569,7 +569,7 @@ impl Release {
         let mut info = json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
-            "declarationForm":syntax::application(file,id).map(|app|&app.form),
+            "declarationForm":self.declaration_form(at, id),
             "condition":self.inspect_condition(file,id)?,"order":order,"active":active,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,

@@ -222,9 +222,10 @@ pub(super) fn parsed_body(text: &str, target: &str) -> Check<EditableBody> {
 }
 
 pub(super) fn application<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Application> {
-    file.applications
-        .iter()
-        .find_map(|(_, app)| (app.routine.name.join(".") == id.name).then_some(app))
+    // 无体登记的名字只是表内键，可以与另一张表的回调或普通函数同名。
+    file.applications.iter().find_map(|(_, app)| {
+        (app.routine.body.is_some() && app.routine.name.join(".") == id.name).then_some(app)
+    })
 }
 
 pub(super) fn routine<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Routine> {

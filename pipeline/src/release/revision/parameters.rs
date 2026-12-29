@@ -24,6 +24,7 @@ pub(super) fn replace(file: &mut File, id: &Id, parameter: &str, edit: &BodyEdit
         .chain(
             file.applications
                 .iter_mut()
+                .filter(|(_, app)| app.routine.body.is_some())
                 .map(|(_, app)| &mut app.routine),
         )
         .find(|r| r.name.join(".") == id.name)

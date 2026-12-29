@@ -474,6 +474,8 @@ fn lowered_callbacks_keep_their_optional_order_checks() {
         let check = &query["registryChecks"][0];
         let name = format!("std.game::{owner}");
         assert_eq!(check["owner"], name);
+        assert_eq!(program.inspect(&name).unwrap()["declarationForm"],
+                   if registry == "Phases" { "phase" } else { "system" });
         assert_eq!(check["entry"], target);
         assert_eq!(check["present"], present);
         assert_eq!(&program.inspect(&name).unwrap()["registryChecks"][0], check);
@@ -557,4 +559,42 @@ fn an_unused_form_still_binds_its_registry_and_cannot_move_to_another_import() {
     ]);
     assert!(selected.edit(&moved).err().unwrap().contains("client 的声明形式绑定已变化"));
     assert_eq!(run(&selected, "catalog::read", &[]), 70);
+}
+
+#[test]
+fn a_registry_key_does_not_hide_a_callback_body_or_its_defaults() {
+    let input = SourceFile {
+        path: "bookings.fx".into(),
+        text: "module bookings : sim
+            struct Slot { n:i32 }
+            registry Slots:Slot
+            form slot for Slots { count:n }
+            struct Action { apply:sim fn(i32)->i32 }
+            registry Actions:Action
+            form actionrow for Actions { body:apply }
+            slot record count 7
+            actionrow record(n:i32=2)->i32 { n + 1 }
+            slot read count 11
+            fn read()->i32 { Actions[Actions.record].apply(Slots[Slots.record].n) }
+            fn sample()->i32 { record() }".into(),
+        is_mod: false,
+    };
+    let original = restore(Release::compile(&[input]).unwrap());
+    let first = original.inspect("bookings::record").unwrap();
+    assert!(first["editableBody"]["block"].is_object());
+    assert_eq!(first["declarationForm"], "actionrow");
+    assert!(original.inspect("bookings::read").unwrap()["declarationForm"].is_null());
+    assert_eq!(run(&original, "bookings::read", &[]), 8);
+    assert_eq!(run(&original, "bookings::sample", &[]), 3);
+    let updated = restore(original.edit(&json!([
+        {"revise":"bookings::record","body":"{ n + 9 }"},
+        {"revise":"bookings::record","parameter":"n","body":"{ 4 }"}
+    ])).unwrap());
+    let latest = updated.inspect("bookings::record").unwrap();
+    assert_eq!(latest["origin"], first["origin"]);
+    assert_eq!(latest["introducedBody"], first["editableBody"]);
+    assert_eq!(latest["defaultArguments"]["n"]["introducedBody"],
+               first["defaultArguments"]["n"]["editableBody"]);
+    assert_eq!(run(&updated, "bookings::read", &[]), 16);
+    assert_eq!(run(&updated, "bookings::sample", &[]), 13);
 }
