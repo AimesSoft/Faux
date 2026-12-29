@@ -233,6 +233,9 @@ static void drain_plan(FauxBuffer prepare) {
     expect(step, FAUX_OK, "3", NULL);
     position("adopt_plan", preview, FAUX_STALE, NULL);
     uint64_t operation = begin();
+    const char *acquire = "{\"hold_resource\":{\"generation\":0,\"origin\":\"serializer\"}}";
+    uint64_t resource = request_id(acquire);
+    contains("\"status\"", "Resource → serializer", 1);
     position("adopt_plan", chosen, FAUX_BLOCKED, NULL);
     char command[128];
     snprintf(command, sizeof(command), "{\"drain_plan\":{\"id\":%" PRIu64 ",\"timeout_ms\":30000}}", chosen);
@@ -243,6 +246,11 @@ static void drain_plan(FauxBuffer prepare) {
     assert(pthread_join(thread, NULL) == 0);
     contains("\"status\"", "\"generation\":0", 1);
     position("drain_plan", chosen, FAUX_OK, NULL);
+    contains("\"status\"", "\"generation\":0", 1);
+    expect(step, FAUX_BLOCKED, NULL, NULL);
+    position("release", resource, FAUX_OK, "null");
+    position("drain_plan", chosen, FAUX_OK, NULL);
+    expect(acquire, FAUX_STALE, NULL, NULL);
     contains("\"status\"", "\"generation\":1", 1);
     contains("\"status\"", "\"plans\":[]", 1);
     expect(step, FAUX_OK, "18", NULL);
