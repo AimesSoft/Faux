@@ -1,0 +1,78 @@
+"""用完整构建工具制备变更，移到不带源码解析器的运行器检查和采用。"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def check(full, pipeline, receiver, root):
+    examples = Path(__file__).resolve().parents[1] / "examples" / "evolving"
+
+    def run(exe, *args, commands=(), reject=False, deployed=False):
+        result = subprocess.run(
+            [exe, *args], cwd=root, text=True, capture_output=True,
+            env={"PATH": "/absent"} if deployed else None,
+            input="".join(json.dumps(command) + "\n" for command in commands),
+        )
+        assert (result.returncode == 0) != reject, (args, result.stdout, result.stderr)
+        return result.stdout
+
+    run(full, "--cache", "cache", "build", "base", examples / "quote.fx",
+        "--mods", examples / "reprice.fx")
+    run(full, "run", "base", commands=[{"op": "archive", "path": "base.json"}])
+    edits = [
+        {"revise": "quote::adjust", "body": "{ n+4*unit }"},
+        {"add": "module tax : sim\nuse std.math.*\n"
+                "fn ratio()->fix { unit(1.25) }\n"
+                "patch raise on quote.adjust { map(x) { x + #fee 1 } }"},
+    ]
+    (root / "edits.json").write_text(json.dumps(edits))
+    run(pipeline, "release", "change", "base.json", "delta", "edits.json")
+    run(pipeline, "release", "derive", "base.json", "after.json", "delta")
+    delta = json.loads((root / "delta").read_text())
+    assert all("module" in edit or "block" in edit["body"] for edit in delta["edits"])
+    assert any(edit.get("module", {}).get("module") == ["std", "math"] for edit in delta["edits"])
+
+    def call(name, *args):
+        return {"op": "call", "entry": name, "args": args}
+
+    for profile in ["interpreter", "jit"]:
+        def live(app, commands, reject=False):
+            text = run(receiver, "--profile", profile, "run", app,
+                       commands=commands, reject=reject, deployed=True)
+            return [json.loads(line) for line in text.splitlines()]
+
+        # 接收端不能重新解析源码。失败后初版仍可用。
+        refused = live("base", [{"op": "prepare", "change": [e]} for e in edits]
+                       + [call("quote::total", 1)], reject=True)
+        for failure in refused[:2]:
+            assert failure["status"] == "Conflict" and "文本前端" in failure["error"], failure
+        assert refused[-1]["generation"] == 0 and refused[-1]["result"] == 2
+        replies = live("base", [
+            {"op": "report"}, {"op": "prepare", "change": delta}, {"op": "adopt"},
+            {"op": "archive", "path": "observed.json"}, call("quote::total", 1),
+            call("reprice::update"), call("reprice::status"), call("reprice::bonus"),
+            call("reprice::status"), call("reprice::indirect", 1),
+            {"op": "export", "dir": profile},
+        ])
+        first = replies[0]["result"]
+        assert not first["compiled"] and not first["bytecode"]
+        assert (root / "after.json").read_bytes() == (root / "observed.json").read_bytes()
+        assert [v["result"] for v in replies[4:10]] == [6, 6, "Adopted", 4, "Adopted", 8]
+        assert replies[-1]["generation"] == 3
+        # 第三方在重启后修改后来引入的子句，通过标签选中它内部的加数。
+        more = [{"patch": "again::raise", "target": "tax::raise", "key": "fee", "op": "add", "value": 5}]
+        reopened = live(profile, [call("quote::total", 1),
+                         {"op": "prepare", "change": more}, {"op": "adopt"},
+                         call("reprice::indirect", 1)])
+        assert reopened[0]["version"] == replies[-1]["version"]
+        assert [reopened[0]["result"], reopened[-1]["result"]] == [8, 13]
+        print(profile, "2 -> 6 -> 4 -> 8 -> 13")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit("test_structured.py faux-live faux-pipeline structured-faux-live")
+    with tempfile.TemporaryDirectory() as tmp:
+        check(*(Path(arg).resolve() for arg in sys.argv[1:]), Path(tmp))

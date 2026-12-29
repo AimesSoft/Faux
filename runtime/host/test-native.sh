@@ -34,12 +34,16 @@ linked_only=
 if [ "${1:-}" = static ]; then
     # 构建机先生成原生对象，受限目标只接收已链接的符号。
     static_target=${CARGO_TARGET_DIR:-runtime/host/target}/static
-    FAUX_STATIC_RUNTIME=1 CARGO_TARGET_DIR="$static_target" cargo build --locked --offline \
+    FAUX_STATIC_RUNTIME=1 FAUX_STRUCTURED_ONLY=1 CARGO_TARGET_DIR="$static_target" cargo build --locked --offline \
         --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib
     target=$static_target/debug
     linked_only=-DFAUX_LINKED_ONLY
     if grep -a -q 'LLVMOrcCreateLLJIT' "$target/libfaux_host.a"; then
         echo "静态宿主仍包含 LLVM ORC 装载器" >&2
+        exit 1
+    fi
+    if nm -C "$target/libfaux_host.a" 2>"$tmp/symbol-errors" | grep -Eq 'faux::(lexer::Lexer|parser::Parser)'; then
+        echo "结构化运行器仍包含源码解析器" >&2
         exit 1
     fi
     nm -Au "$target/libfaux_host.a" >"$tmp/imports" 2>"$tmp/nm-errors"

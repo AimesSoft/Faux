@@ -42,6 +42,21 @@ python3 -B native/verify_hybrid.py report
 - `--reference` 另核对编译器参考会话。`--static` 比较封闭镜像与带替代区域的镜像，检查优化后的 IR 和消除装载地址差异的区域指令。`demo_trace.py` 用这个静态镜像对照参考会话。旧的 `emit-static` 镜像仍可解释任务，这组诊断不能证明原生覆盖。
 - iOS 交叉检查生成 arm64 目标文件。在 Apple SDK 与 Rust 目标均可用的机器上可加 `--link-ios`。生成目标文件或链接可执行文件均未验证真机运行。
 
+### 不带文本前端的运行器
+
+在仓库根目录运行以下命令。构建端把依赖和修订体写入变更。接收端省去词法分析器、解析器和内嵌的标准库源码，保留类型、引用、布局和执行计划检查。环境变量只在构建时读取。它与是否允许 JIT 分开选择。
+
+```sh
+work=$(mktemp -d)
+export CARGO_TARGET_DIR="$work/tools"
+cargo build --offline --locked --manifest-path pipeline/Cargo.toml --bin faux-pipeline
+cargo build --offline --locked --manifest-path native/Cargo.toml --bin faux-live
+FAUX_STRUCTURED_ONLY=1 CARGO_TARGET_DIR="$work/app" cargo build --offline --locked --manifest-path native/Cargo.toml --bin faux-live
+python3 -B native/test_structured.py "$work/tools/debug/faux-live" "$work/tools/debug/faux-pipeline" "$work/app/debug/faux-live"
+```
+
+上例需要本机支持 JIT。两个策略都检查未改动时的 AOT、拒绝裸文本、应用变更与构建端派生的完整归档一致、运行中自修改、重新发布和再次编辑。静态受限宿主可运行 `sh runtime/host/test-native.sh static`，其中还检查静态库符号并链接独立 C 客户端。
+
 ### 交付物逐帧差分
 
 在支持 LLVM JIT 的平台运行完整语料。部分燃料用例会用尽 500 万步，建议用优化构建。
