@@ -281,20 +281,10 @@ impl Release {
     fn reconcile(&self, next: Release, files: &[Input], extra: &Value, draft: bool) -> Check<Self> {
         let previous = self.snapshot()?;
         let mut inputs = BTreeMap::new();
-        let mut selected = BTreeMap::new();
         let mut reconstructed = BTreeSet::new();
         for (i, file) in files.iter().enumerate() {
             let pkg = if draft {
-                let parsed = &file.parsed.0;
-                let pkg = parsed.module.join(".");
-                for decl in &parsed.decls {
-                    if let ast::DeclKind::Patch(p) = &decl.kind
-                        && matches!(p.site, ast::Site::Node { .. } | ast::Site::Position(_))
-                    {
-                        selected.insert((pkg.clone(), p.name.clone()), json!([p.target, p.site]));
-                    }
-                }
-                pkg
+                file.parsed.0.module.join(".")
             } else {
                 self.modules()[i].pkg.clone()
             };
@@ -381,10 +371,8 @@ impl Release {
             result.push(file);
         }
         positions::write_sites(&next, &mut result, &mut ids, &mut positions)?;
-        if !selected.is_empty() {
-            for file in &result {
-                self.check_site_edits(&file.parsed.0, &selected, extra)?;
-            }
+        if draft && !next.position_sites.is_empty() {
+            next.check_site_edits(&result, &ids)?;
         }
         if next.version() == self.version()
             && result
@@ -403,45 +391,28 @@ impl Release {
         )
     }
 
-    // 只有仍写着旧位置的选择器才可随宿主一起移动。作者直接编辑过的
-    // 节点号必须精确命中候选原文，不能把新选择重新解释为旧归档的逻辑号。
+    // 草稿中的新位置已经由 Draft::bind 确认。结构化编辑写回后可能
+    // 移动了整份文件的行列或节点号，重新编译实际原文并核对选中的同一节点。
     fn check_site_edits(
         &self,
-        projected: &ast::File,
-        selected: &BTreeMap<(String, String), Value>,
-        extra: &Value,
+        projected: &[Input],
+        ids: &BTreeMap<String, positions::Ids>,
     ) -> Check<()> {
-        let pkg = projected.module.join(".");
-        for decl in &projected.decls {
-            let ast::DeclKind::Patch(p) = &decl.kind else {
-                continue;
-            };
-            let Some(request) = selected.get(&(pkg.clone(), p.name.clone())) else {
-                continue;
-            };
-            let name = format!("{pkg}::{}", p.name);
-            if *request == json!([p.target, p.site])
-                || extra
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|op| op["retarget"] == name)
-            {
-                continue;
+        let files = projected
+            .iter()
+            .map(|f| (f.path.clone(), f.parsed.0.clone()))
+            .collect();
+        let (_, raw) = faux::emit_release_bindings(files).map_err(|errors| errors.join("\n"))?;
+        for (id, &(host, node)) in self.position_sites.iter() {
+            let mapped = ids[&self.modules()[host].pkg]
+                .get(&node)
+                .map(|&n| (host, n));
+            if mapped.is_none() || raw.position_sites.get(id) != mapped.as_ref() {
+                return Err(format!(
+                    "补丁 {} 的目标节点与候选源码不符，需要明确重绑",
+                    key(id)
+                ));
             }
-            if let Some(at) = self.modules().iter().position(|m| m.pkg == pkg) {
-                let old = &self.snapshot()?.documents()?[at];
-                let file = old.input()?;
-                if file.parsed.0.decls.iter().any(|decl| {
-                    matches!(&decl.kind,ast::DeclKind::Patch(q)
-                    if q.name==p.name && *request==json!([q.target,q.site]))
-                }) {
-                    continue;
-                }
-            }
-            return Err(format!(
-                "补丁 {name} 的目标节点与候选源码不符，需要明确重绑"
-            ));
         }
         Ok(())
     }

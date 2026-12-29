@@ -66,7 +66,27 @@ pub(super) fn correspondence(old: &ast::File, new: &ast::File) -> Check<Ids> {
     if old.state_args.len() != new.state_args.len() {
         return Err("状态实参数量与原文不符".into());
     }
-    // 一个实参的类型中还可能有带实参的名字。
+    let nodes = state_arguments(pair, old, new)?;
+    if old.state_args.keys().any(|id| !nodes.contains_key(id)) {
+        return Err("状态实参缺少对应的名字".into());
+    }
+    Ok(nodes)
+}
+
+// 只比较已绑定的目标声明。草稿中的其他声明可以在同批结构化编辑里
+// 追加或修订。声明内的类型实参仍须完整对应，包括只在实参中出现的名字。
+pub(super) fn declaration_nodes(
+    old: &ast::File,
+    old_at: usize,
+    new: &ast::File,
+    new_at: usize,
+) -> Check<Ids> {
+    let mut pair = Pair::default();
+    pair.visit(&json!(old.decls[old_at]), &json!(new.decls[new_at]))?;
+    state_arguments(pair, old, new)
+}
+
+fn state_arguments(mut pair: Pair, old: &ast::File, new: &ast::File) -> Check<Ids> {
     let mut pending = old.state_args.iter().collect::<BTreeMap<_, _>>();
     while !pending.is_empty() {
         let count = pending.len();
@@ -77,7 +97,14 @@ pub(super) fn correspondence(old: &ast::File, new: &ast::File) -> Check<Ids> {
             }
         }
         if count == pending.len() {
-            return Err("状态实参缺少对应的名字".into());
+            break;
+        }
+    }
+    for id in new.state_args.keys() {
+        if let Some(previous) = pair.inverse.get(id)
+            && !old.state_args.contains_key(previous)
+        {
+            return Err("状态实参绑定不符".into());
         }
     }
     Ok(pair.ids)

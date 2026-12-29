@@ -566,3 +566,132 @@ fn a_new_site_and_an_unchanged_site_in_the_same_batch_use_their_own_coordinates(
         reintroduced.inspect("fee::change").unwrap()["origin"]
     );
 }
+
+#[test]
+fn a_new_site_can_share_a_batch_with_another_body_in_the_same_file() {
+    let base = project(&[("quote.fx", HOST)]);
+    let mut draft = base.project_files().unwrap();
+    let key = call_key(&base);
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: format!(
+            "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
+            &key[1..]
+        ),
+        is_mod: true,
+    });
+    let apply = |edits: &Value| base.with_project_files(&draft, &Default::default(), edits);
+    let next = reopen(
+        apply(&json!([{"revise":"quote::tick","body":"{ seen+=1; 6 }"}])).unwrap(),
+        109,
+    );
+    assert_eq!(
+        next.inspect("fee::change").unwrap()["editableTarget"]["key"],
+        key
+    );
+    assert_eq!(
+        text(&next.project_files().unwrap(), "quote.fx"),
+        HOST.replace("1; 4", "1; 6")
+    );
+    for body in ["{ 8 }", "{ inc(1)+inc(2) }", "{ inc(2) }"] {
+        assert!(
+            apply(&json!([{"revise":"quote::read", "body":body}])).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_new_site_is_relocated_if_a_structured_edit_shifts_the_host() {
+    let base = project(&[("quote.fx", HOST)]);
+    let key = call_key(&base);
+    let replacement = "{ seen+=2; 3+4 }";
+    for selector in [format!("node {}", &key[1..]), "@5:24".to_owned()] {
+        let mut draft = base.project_files().unwrap();
+        draft.push(SourceFile {
+            path: "fee.fx".into(),
+            text: format!(
+                "module fee : sim\npatch change on quote.read at {selector} {{ replace(n){{9}} }}"
+            ),
+            is_mod: true,
+        });
+        let edits = json!([{"revise":"quote::tick","body":replacement}]);
+        let next = reopen(
+            base.with_project_files(&draft, &Default::default(), &edits)
+                .unwrap(),
+            209,
+        );
+        assert_eq!(
+            next.inspect("fee::change").unwrap()["editableTarget"]["key"],
+            key
+        );
+        let revised = next.project_files().unwrap();
+        if selector.starts_with("node") {
+            let parsed = call_key(&Release::compile(&revised[..1]).unwrap());
+            assert_ne!(key, parsed);
+            assert!(revised[1].text.contains(&format!("node {}", &parsed[1..])));
+        }
+    }
+}
+
+#[test]
+fn a_new_site_can_target_a_file_receiving_an_unrelated_appended_clause() {
+    let base = project(&[
+        ("table.fx", "module table : sim\nfn value()->i32 { 7 }"),
+        ("quote.fx", HOST),
+    ]);
+    let mut draft = base.project_files().unwrap();
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: "module fee : sim\npatch change on quote.read at @5:24 { replace(n){9} }".into(),
+        is_mod: true,
+    });
+    let next = reopen(
+        base.with_project_files(
+            &draft,
+            &Default::default(),
+            &json!([{"patch":"quote::extra","target":"table::value","op":"add","value":3}]),
+        )
+        .unwrap(),
+        109,
+    );
+    assert_eq!(
+        next.instantiate()
+            .unwrap()
+            .invoke("table::value", &[])
+            .unwrap(),
+        10
+    );
+    assert_eq!(next.project_files().unwrap()[2], draft[2]);
+}
+
+#[test]
+fn a_target_declaration_keeps_its_state_arguments_when_other_arguments_change() {
+    let host = "module quote : sim
+var seen<T>:i32=1
+fn tick()->i32 { seen<i32> }
+fn inc(n:i32)->i32 { n+1 }
+fn read()->i32 { inc(seen<i32>) }";
+    let base = project(&[("quote.fx", host)]);
+    let mut draft = base.project_files().unwrap();
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: format!(
+            "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
+            &call_key(&base)[1..]
+        ),
+        is_mod: true,
+    });
+    let apply = |name, body| {
+        base.with_project_files(
+            &draft,
+            &Default::default(),
+            &json!([{"revise":name, "body":body}]),
+        )
+    };
+    reopen(apply("quote::tick", "{ seen<bool> }").unwrap(), 9);
+    reopen(apply("quote::tick", "{ 3 }").unwrap(), 9);
+    // 目标声明里的调用形状和参数类型看似未变，引用的持久根已经不同。
+    let error = apply("quote::read", "{ inc(seen<bool>) }").err().unwrap();
+    assert!(error.contains("草稿位置与候选语法不对应"), "{error}");
+}
