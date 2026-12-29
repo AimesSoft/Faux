@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-bc5d5ed4.js",
+  searchIndex: "searchindex-1045581c.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-64ca4adf.js"></script>
+<script src="toc-68f96e0f.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,45 +97,61 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="术语表"><a class="header" href="#术语表">术语表</a></h1>
-<p>本页列出 Faux 文档中常用的核心术语。</p>
+<h2 id="程序与执行"><a class="header" href="#程序与执行">程序与执行</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">术语</th><th style="text-align: left">含义</th></tr>
+<tr><th>术语</th><th>定义</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left">提前编译（AOT）</td><td style="text-align: left">在程序发布或安装前将源码直接编译为目标平台原生机器码的方式。</td></tr>
-<tr><td style="text-align: left">即时编译（JIT）</td><td style="text-align: left">在程序运行期间动态生成并执行机器码的方式；iOS 与多数游戏主机在系统层禁止此类操作。</td></tr>
-<tr><td style="text-align: left">模拟域（<code>sim</code>）</td><td style="text-align: left">承载核心规则与状态的计算域，要求严格确定性，全部状态是值。</td></tr>
-<tr><td style="text-align: left">表现域（<code>view</code>）</td><td style="text-align: left">承载渲染、界面与音效的计算域，只读上一帧已提交的模拟快照，允许平台差异，不能直接回写模拟状态。</td></tr>
-<tr><td style="text-align: left">GPU 域（<code>gpu</code>）</td><td style="text-align: left">在加载期转译为平台着色器执行的计算域。</td></tr>
-<tr><td style="text-align: left">模块状态（状态根）</td><td style="text-align: left">模块顶层用 <code>var</code> 声明的会话状态（含按类型参数分别保存的泛型状态），随步提交与回滚、进入存档，其类型可被 <code>extend</code> 扩展、初值可被 <code>patch</code> 修改。</td></tr>
-<tr><td style="text-align: left">类型下标（<code>TypeIndex</code>）</td><td style="text-align: left"><code>std.core</code> 定义的接口，把按类型取下标的写法 <code>x[T]</code> 映射到某个静态状态容器的普通下标，继承该容器的读写、借用与失效规则。</td></tr>
-<tr><td style="text-align: left">声明形式（<code>form</code>）</td><td style="text-align: left">模块用 <code>form … for 注册表</code> 导出的声明写法，固定展开为一条注册表条目（及可选的一个同名函数），不生成任意代码。</td></tr>
-<tr><td style="text-align: left">位置（逻辑位置）</td><td style="text-align: left">用 <code>alias</code> 绑定或用 <code>&amp;</code> 传递的有作用域读写入口，记录从根出发的投影路径与存在见证，不是物理内存地址，也不能存入结构或闭包。</td></tr>
-<tr><td style="text-align: left">存在见证</td><td style="text-align: left">标识某次字段、枚举分支或容器成员“这一次存在”的内部记号；任一步见证断开后，对应位置永久失效、不再复活。</td></tr>
-<tr><td style="text-align: left">二等值（有作用域的值）</td><td style="text-align: left">只能在当前词法作用域内使用或向下传递、不能存入结构体/容器/组件也不能被逃逸闭包捕获的值，包括位置、<code>next</code> 与权限票据。</td></tr>
-<tr><td style="text-align: left">补丁（<code>patch</code>）</td><td style="text-align: left">模组对本体或其他模组声明施加的改写单元，具有稳定路径名，按先后约束与稳定平局序组合。</td></tr>
-<tr><td style="text-align: left">选择器</td><td style="text-align: left">补丁中用于定位函数体内部目标节点的写法（如 <code>at call</code>、<code>at expr #名</code>、<code>at #名</code>、<code>at match</code>、<code>at init</code>），在编译模组时解析为持久节点编号。</td></tr>
-<tr><td style="text-align: left">具名锚点</td><td style="text-align: left">本体作者用 <code>#名</code> 标记表达式、用 <code>#名:</code> 标记语句所给出的稳定寻址点，承诺跨版本保持。</td></tr>
-<tr><td style="text-align: left">织入</td><td style="text-align: left">加载期把开放类型扩展（<code>extend</code>）与全部补丁合并进程序表示、生成一份封闭普通程序的静态变换过程。</td></tr>
-<tr><td style="text-align: left">下游（<code>next</code>）</td><td style="text-align: left">在 <code>around</code> 补丁体中执行被包住的剩余补丁链与原逻辑的词法入口，可调用零次、一次或多次，不是控制栈续体。</td></tr>
-<tr><td style="text-align: left">可交换修改</td><td style="text-align: left">专用于数值平衡的 <code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code> 补丁形式，按固定合成公式计算，结果与模组顺序无关。</td></tr>
-<tr><td style="text-align: left">顺序敏感组合</td><td style="text-align: left">两个补丁各自合法且无硬冲突，但先后次序不同会导致不同结果的组合（例如“无敌免伤”与“伤害分摊”同时挂在扣血函数上）。</td></tr>
-<tr><td style="text-align: left">数据阶段与注册表（<code>registry</code>）</td><td style="text-align: left">加载期在程序运行前按依赖 DAG 执行的构造流程，用 <code>define</code> 和 <code>generate</code> 收集静态内容表，冻结后按确定键序分配内容编号 <code>Id&lt;T&gt;</code>。</td></tr>
-<tr><td style="text-align: left">阶段（<code>phase</code>）与系统（<code>system</code>）</td><td style="text-align: left">标准库 <code>std.game</code> 导出的两种声明形式，分别向 <code>Phases</code> 和 <code>Systems</code> 注册表登记帧阶段与每帧运行的执行单元。</td></tr>
-<tr><td style="text-align: left">执行段与出箱</td><td style="text-align: left">一个到期动作、系统或任务从启动或恢复到返回或 <code>yield</code> 的一段执行；段内状态修改立即可见，内部事件与新任务暂存段私有出箱，段结束或挂起时公开；公开的事件对本帧后续段与下一帧发布者位置及之前的段可见。</td></tr>
-<tr><td style="text-align: left">任务（<code>task</code>）与挂起（<code>yield</code>）</td><td style="text-align: left">可跨多帧执行的协程单元；<code>yield</code> 将挂起点到任务根的续体连同活跃资源和位置见证一次移交给调度器，至多恢复一次。</td></tr>
-<tr><td style="text-align: left">持久动作（<code>action</code>）</td><td style="text-align: left">带有稳定行为标识和显式载荷、可安全写入存档的延时或异步回调，用 <code>schedule</code> 预约执行。</td></tr>
-<tr><td style="text-align: left">运行时故障（<code>trap</code>）</td><td style="text-align: left">违背基本前提的运行错误（如整数溢出、整数除零、访问失效位置、实参重叠、燃料耗尽、调用无实现的有返回值外部函数）；模拟域中不可捕获，首个故障触发整帧回滚与停机。</td></tr>
-<tr><td style="text-align: left">燃料</td><td style="text-align: left">按固定事件表（调用（含 <code>next</code>）、启动任务、循环回头、生成实体）计量的确定性预算，配合外壳的整帧上限约束死循环。</td></tr>
-<tr><td style="text-align: left">外壳</td><td style="text-align: left">位于语言之外的宿主运行时与平台层，负责会话管理、加载织入、登记有返回值外部函数、供给输入、签发与核验票据、提交后履行外部请求、故障恢复与脱困。</td></tr>
-<tr><td style="text-align: left">票据（权限票据）</td><td style="text-align: left">外壳签发、绑定主体与授权范围的不可复制二等值，通过 <code>with</code> 块取得并经 <code>own</code>/<code>move</code> 向下传递。</td></tr>
-<tr><td style="text-align: left">程序身份</td><td style="text-align: left">唯一决定一次会话确定性行为的标识，涵盖语义版本、本体与包内容、有序模组清单、影响模拟的配置、冻结数据、织入结果与运行政策。</td></tr>
+<tr><td>模块</td><td>一个 <code>.fx</code> 文件声明的命名空间和计算域。</td></tr>
+<tr><td>计算域</td><td>模块声明的 <code>any</code>、<code>sim</code>、<code>view</code> 或 <code>gpu</code>，约束可访问的状态和数值语义。</td></tr>
+<tr><td>核心形制品</td><td>编译器按模块导出的带类型表示，包含声明、语义节点、导入和补丁信息。</td></tr>
+<tr><td>执行形</td><td>模块组合后用于执行与后端编译的中间表示。</td></tr>
+<tr><td>会话</td><td>一次加载后建立的执行环境，持有模块状态和待处理任务。</td></tr>
+<tr><td>状态根</td><td>模块顶层的 <code>var</code>。从根出发可以定位字段、数组元素或表项。</td></tr>
+<tr><td>位置</td><td>可以通过 <code>alias</code> 或参数传递借用的存储位置。访问时要检查位置是否仍然有效。</td></tr>
+<tr><td>任务</td><td>可由 <code>start</code> 启动、由 <code>yield</code> 挂起的计算。</td></tr>
+<tr><td>续体</td><td>从挂起点继续计算所需的执行状态，包括调用栈和活跃局部变量。</td></tr>
+<tr><td>故障</td><td>整数溢出、访问失效位置等导致执行中止的运行时错误。</td></tr>
+<tr><td>宿主</td><td>启动会话、提供外部函数并处理已提交请求的程序。</td></tr>
 </tbody>
 </table>
 </div>
-<p>接下来读什么：<a href="faq.html">常见问题</a>。</p>
+<h2 id="扩展与组合"><a class="header" href="#扩展与组合">扩展与组合</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>术语</th><th>定义</th></tr>
+</thead>
+<tbody>
+<tr><td>扩展</td><td>参与程序组合的附加模块，可以增加声明、登记条目或定义补丁。</td></tr>
+<tr><td>类型扩展</td><td>用 <code>extend</code> 为结构增加字段或为枚举增加变体。</td></tr>
+<tr><td>补丁</td><td>用 <code>patch</code> 修改函数、调用或表达式等目标的声明。</td></tr>
+<tr><td>选择器</td><td>定位目标声明内部某个语义节点的表达式，如 <code>at call</code>。</td></tr>
+<tr><td>锚点</td><td>可以被选择器或版本记录引用的目标位置。<code>#name</code> 为位置指定名称。</td></tr>
+<tr><td>宿主变量</td><td>补丁目标位置可见的参数或局部变量，在补丁内通过 <code>host.x</code> 引用。</td></tr>
+<tr><td>织入</td><td>将补丁与目标按确定次序合并，生成可执行程序的过程。</td></tr>
+<tr><td>下游</td><td>当前补丁之后的补丁链与原逻辑。在 <code>around</code> 中通过 <code>next</code> 调用。</td></tr>
+<tr><td>注册表</td><td>用 <code>registry</code> 声明的静态表。加载阶段收集条目，完成后只读。</td></tr>
+<tr><td>版本记录</td><td>不同版本中声明、参数和锚点等目标的对应关系。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="执行后端"><a class="header" href="#执行后端">执行后端</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>术语</th><th>定义</th></tr>
+</thead>
+<tbody>
+<tr><td>原生代码</td><td>目标处理器可直接执行的机器指令。</td></tr>
+<tr><td>AOT</td><td>提前编译，在程序运行前生成机器码。</td></tr>
+<tr><td>JIT</td><td>即时编译，在运行期间生成机器码。Faux 的使用方式见<a href="design-background.html">架构提案</a>。</td></tr>
+<tr><td>VM</td><td>虚拟机。Faux 的字节码虚拟机可单独执行程序，也可与原生代码共享状态。</td></tr>
+</tbody>
+</table>
+</div>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

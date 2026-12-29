@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-bc5d5ed4.js",
+  searchIndex: "searchindex-1045581c.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-64ca4adf.js"></script>
+<script src="toc-68f96e0f.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,9 +97,9 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="版本兼容性"><a class="header" href="#版本兼容性">版本兼容性</a></h1>
-<p><code>fauxc compat</code> 检查按旧版本编译的模组能否用于新版本。检查的对象是编译制品，检查过程不执行应用程序。</p>
+<p><code>fauxc compat</code> 检查按旧版本编译的扩展能否用于新版本。检查的对象是编译制品，检查过程不执行应用程序。</p>
 <h2 id="版本记录"><a class="header" href="#版本记录">版本记录</a></h2>
-<p><code>fauxc emit</code> 为本体的声明和补丁目标记录标识符。<code>--base</code> 指定版本号，<code>--prior</code> 指定上一版的制品目录。生成新版制品时，编译器根据上一版的记录匹配声明、参数和锚点。</p>
+<p><code>fauxc emit</code> 为主程序的声明和补丁目标记录标识符。<code>--base</code> 指定版本号，<code>--prior</code> 指定上一版的制品目录。生成新版制品时，编译器根据上一版的记录匹配声明、参数和锚点。</p>
 <pre><code class="language-sh">fauxc emit v1/app.fx --mod ext.fx --base 1 -o build/v1
 fauxc emit v2/app.fx --base 2 --prior build/v1 -o build/v2
 fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
@@ -107,21 +107,21 @@ fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
 <p>以上命令假定两版主程序的模块名均为 <code>app</code>，扩展模块名为 <code>ext</code>。最后一个参数使用按第一版编译的扩展制品。</p>
 <p><code>fauxc api</code> 可以单独为一个模块制品生成版本记录。命令参数见<a href="reference/compiler.html">编译器参考</a>。</p>
 <h2 id="报告格式"><a class="header" href="#报告格式">报告格式</a></h2>
-<p><code>compat</code> 输出 JSON 数组，每个模组对应一项。</p>
+<p><code>compat</code> 输出 JSON 数组，每个扩展对应一项。</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>字段</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>module</code></td><td>模组名。</td></tr>
+<tr><td><code>module</code></td><td>扩展模块名。</td></tr>
 <tr><td><code>shape</code></td><td>目标、签名和捕获变量等不兼容项。删除补丁所依赖的调用节点会在此处报告。</td></tr>
-<tr><td><code>composition</code></td><td>模组与新本体的加载和检查结果。<code>shape</code> 非空时跳过此项，值为 <code>null</code>。</td></tr>
+<tr><td><code>composition</code></td><td>扩展与新版主程序的加载和检查结果。<code>shape</code> 非空时跳过此项，值为 <code>null</code>。</td></tr>
 <tr><td><code>behavior</code></td><td>可能改变行为的接口变更，例如被 <code>around</code> 包围的函数增加了参数。</td></tr>
 </tbody>
 </table>
 </div>
-<p>命令成功退出表示报告已生成。判断单个模组能否加载，需要检查 <code>shape</code> 为空且 <code>composition</code> 为 <code>Ok</code>。多个模组分别通过检查，仍可能在同时加载时冲突。参见<a href="mods/ordering-and-conflicts.html">顺序与冲突</a>。</p>
+<p>命令成功退出表示报告已生成。判断单个扩展能否加载，需要检查 <code>shape</code> 为空且 <code>composition</code> 为 <code>Ok</code>。多个扩展分别通过检查，仍可能在同时加载时冲突。参见<a href="mods/ordering-and-conflicts.html">顺序与冲突</a>。</p>
 <p>兼容性检查不验证两版程序的行为等价性，也不迁移运行中的状态或任务。</p>
 
         </div>

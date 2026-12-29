@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,9 +97,9 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="模块状态"><a class="header" href="#模块状态">模块状态</a></h1>
-<p>本页介绍模块顶层的 <code>var</code> 状态声明、跨模块访问、与事务步和模组的关系、按类型参数分立保存的泛型状态，以及装载期初值和 <code>default</code> 的求值规则。</p>
+<p>本页介绍模块顶层的 <code>var</code> 状态声明、跨模块访问、提交与回滚、按类型参数分立保存的泛型状态，以及装载期初值和 <code>default</code> 的求值规则。</p>
 <h2 id="声明与读写模块状态"><a class="header" href="#声明与读写模块状态">声明与读写模块状态</a></h2>
-<p>写在函数体内的 <code>var</code> 是局部变量，写在模块顶层的 <code>var</code> 声明的是会话状态根。这是语言本身的能力，与游戏框架无关：任何需要保留跨步状态的程序都可以用它。</p>
+<p>函数体内的 <code>var</code> 声明局部变量，模块顶层的 <code>var</code> 声明会话状态根。同一会话中的多次调用可以读写这个状态。</p>
 <p>模块级 <code>var</code> 必须写出类型和初值，可以保存结构体、基础数值、定长数组或集合。结构体初值既可以显式构造，也可以写 <code>= default</code>（有默认值的字段取声明的默认值，其余字段取零值）：</p>
 <pre><code class="language-fx">module demo.state : sim
 
@@ -135,14 +135,14 @@ fn run() -&gt; i32 {
     current.value
 }
 </code></pre>
-<h2 id="事务步存档与模组"><a class="header" href="#事务步存档与模组">事务步、存档与模组</a></h2>
+<h2 id="提交回滚与扩展"><a class="header" href="#提交回滚与扩展">提交、回滚与扩展</a></h2>
 <p>所有模块的顶层 <code>var</code> 一起构成当前会话的状态：</p>
 <ul>
-<li><strong>随步提交与回滚</strong>：宿主调用的入口在一步内执行（游戏框架中一帧是一步）。这一步里如果发生运行时故障，所有模块的状态写入会一并回滚到步首检查点。</li>
-<li>调用 <code>std.shell.snapshot()</code> 或宿主的快速存档时，普通 <code>var</code> 写入存档，<code>transient var</code> 只保存在当前会话。</li>
-<li><strong>支持扩展与补丁</strong>：模组可以用 <code>extend</code> 给承载状态的结构体类型增加字段（扩展目标是结构体类型名，而不是 <code>var</code> 的名字），也可以用 <code>patch</code> 调整状态根的初值，或者在函数补丁里直接读写状态。</li>
+<li>一次执行步发生运行时故障时，本步对所有模块状态的写入一并回滚。</li>
+<li>保存会话状态时，普通 <code>var</code> 会写入存档，<code>transient var</code> 只保存在当前会话。</li>
+<li><code>extend</code> 可以给状态的结构体类型增加字段，目标写类型名。<code>patch</code> 可以调整状态根的初值，也可在函数补丁里读写状态。</li>
 </ul>
-<p>下面的模组为 <code>Counter</code> 扩展了一个字段，并把 <code>step</code> 的初值乘以 2：</p>
+<p>下面的扩展给 <code>Counter</code> 增加字段 <code>tag</code>，并把 <code>step</code> 的初值乘以 2。</p>
 <pre><code class="language-fx">module double_step : sim
 use demo.state.{Counter, step}
 
@@ -154,7 +154,7 @@ patch faster on step {
     scale 2
 }
 </code></pre>
-<p>挂入 <code>double_step</code> 后运行 <code>demo.state.advance</code>：<code>step</code> 的初值变为 <code>2</code>，<code>primary.value</code> 变为 <code>2</code>，<code>backup.value</code> 变为 <code>12</code>，<code>advance()</code> 返回 <code>14</code>（不装模组时返回 <code>12</code>），且 <code>primary.tag</code> 与 <code>backup.tag</code> 均自动补齐为 <code>8</code>。</p>
+<p>装载 <code>double_step</code> 后首次调用 <code>demo.state.advance</code>，<code>step</code> 的初值变为 <code>2</code>，<code>primary.value</code> 变为 <code>2</code>，<code>backup.value</code> 变为 <code>12</code>，<code>advance()</code> 返回 <code>14</code>（不加载扩展时返回 <code>12</code>），且 <code>primary.tag</code> 与 <code>backup.tag</code> 均自动补齐为 <code>8</code>。</p>
 <h2 id="临时状态"><a class="header" href="#临时状态">临时状态</a></h2>
 <pre><code class="language-fx">transient var held: bool = false
 var steps: i32 = 0
@@ -166,9 +166,9 @@ var steps: i32 = 0
 <pre><code class="language-fx">module demo.generic_state : sim
 
 interface Item {}
-struct Score { n: i32 }
+struct Sample { n: i32 }
 struct Flag { ok: bool }
-impl Item for Score {}
+impl Item for Sample {}
 impl Item for Flag {}
 
 var uses&lt;T: Item&gt;: i32 = 0
@@ -180,21 +180,21 @@ fn record&lt;T: Item&gt;(key: i32, item: T) {
 }
 
 fn demo() -&gt; i32 {
-    record(1, Score { n: 10 })
-    record(2, Score { n: 20 })
+    record(1, Sample { n: 10 })
+    record(2, Sample { n: 20 })
     record(1, Flag { ok: true })
-    let second = if let s = values&lt;Score&gt;[2]? { s.n } else { 0 }
-    uses&lt;Score&gt; * 100 + uses&lt;Flag&gt; * 10 + second
+    let second = if let s = values&lt;Sample&gt;[2]? { s.n } else { 0 }
+    uses&lt;Sample&gt; * 100 + uses&lt;Flag&gt; * 10 + second
 }
 </code></pre>
-<p>单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：<code>uses&lt;Score&gt;</code> 与 <code>uses&lt;Flag&gt;</code>、<code>values&lt;Score&gt;</code> 与 <code>values&lt;Flag&gt;</code> 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 <code>fauxc run generic_state.fx --call demo.generic_state.demo --frames 0</code> 返回 <code>230</code>（<code>2 * 100 + 1 * 10 + 20</code>）。</p>
-<p>库常用泛型状态为不同类型分别建表（例如按类型保存缓存或组件存储），再结合下一页的类型下标提供统一的访问写法。</p>
+<p>单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：<code>uses&lt;Sample&gt;</code> 与 <code>uses&lt;Flag&gt;</code>、<code>values&lt;Sample&gt;</code> 与 <code>values&lt;Flag&gt;</code> 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 <code>fauxc run generic_state.fx --call demo.generic_state.demo --frames 0</code> 返回 <code>230</code>（<code>2 * 100 + 1 * 10 + 20</code>）。</p>
+<p>库常用泛型状态为不同类型分别建表（例如按类型保存缓存或索引），再结合下一页的类型下标提供统一的访问写法。</p>
 <h2 id="初值与默认值"><a class="header" href="#初值与默认值">初值与默认值</a></h2>
 <p>模块级 <code>var</code>、<code>const</code> 以及结构体字段的默认值，都可以写任意不读取会话状态的表达式，包括别的常量、函数调用（包含泛型函数和匿名函数）、集合字面量，以及 <code>rng(7)</code>、<code>sqrt(2.0)</code> 等标准库函数。如果初值直接或间接读取了任何模块级 <code>var</code> 状态，编译时会报错。</p>
-<p>这些初值都在装载期、合入所有模组之后求值。因此，一旦某个模组修改了一个常量或函数，所有用到它的常量、字段默认值和模块级 <code>var</code> 初值都会随之变化。</p>
+<p>这些初值都在装载期、合入所有扩展之后求值。因此，一旦某个扩展修改了一个常量或函数，所有用到它的常量、字段默认值和模块级 <code>var</code> 初值都会随之变化。</p>
 <p><code>default</code> 只能写在模块级 <code>var</code> 的初值处（结构体中有默认值的字段取声明的默认值，其余字段取零值）；在其他位置（例如函数体内构造局部变量）必须写出具体的值，不能写 <code>default</code>，结构体中有默认值的字段可以直接省略。</p>
 <p>下面的例子在常量、字段默认值和模块级 <code>var</code> 中组合使用了集合字面量、泛型函数、匿名函数、<code>sqrt(2.0)</code> 和 <code>rng(7)</code>：</p>
-<pre><code class="language-fx">// init_expr.fx（本体）
+<pre><code class="language-fx">// init_expr.fx（主程序）
 module demo.init_expr : sim
 use std.list.*
 use std.math.sqrt
@@ -223,8 +223,8 @@ fn demo() -&gt; (i32, i32, i32) {
     (cfg.head, fresh.head, sum)
 }
 </code></pre>
-<p>再写一个模组，把常量 <code>base</code> 乘以 2：</p>
-<pre><code class="language-fx">// double_base.fx（模组）
+<p>下列扩展把常量 <code>base</code> 乘以 2。</p>
+<pre><code class="language-fx">// double_base.fx（扩展）
 module double_base : sim
 use demo.init_expr.base
 
@@ -232,8 +232,8 @@ patch bigger on base {
     scale 2
 }
 </code></pre>
-<p>不装模组运行 <code>fauxc run init_expr.fx --call demo.init_expr.demo --frames 0</code>，<code>base</code> 为 <code>3</code>、<code>weights</code> 为 <code>[3, 4, 5]</code>、<code>scaled</code> 为 <code>[30, 40, 50]</code>，返回 <code>[3,3,120]</code>。加上 <code>--mod double_base.fx</code> 后，<code>base</code> 在装载期变为 <code>6</code>，依赖它的 <code>weights</code>、<code>scaled</code>、<code>cfg.head</code> 以及函数里新构造的 <code>fresh.head</code> 一并更新，返回 <code>[6,6,210]</code>。</p>
-<p>接下来读什么：<a href="type-index-and-forms.html">类型下标与声明形式</a>。</p>
+<p>直接运行 <code>fauxc run init_expr.fx --call demo.init_expr.demo --frames 0</code>，<code>base</code> 为 <code>3</code>、<code>weights</code> 为 <code>[3, 4, 5]</code>、<code>scaled</code> 为 <code>[30, 40, 50]</code>，返回 <code>[3,3,120]</code>。加上 <code>--mod double_base.fx</code> 后，<code>base</code> 在装载期变为 <code>6</code>，依赖它的 <code>weights</code>、<code>scaled</code>、<code>cfg.head</code> 以及函数里新构造的 <code>fresh.head</code> 一并更新，返回 <code>[6,6,210]</code>。</p>
+<p>下一节为<a href="type-index-and-forms.html">类型下标与声明形式</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

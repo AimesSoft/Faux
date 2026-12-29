@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-bc5d5ed4.js",
+  searchIndex: "searchindex-1045581c.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-64ca4adf.js"></script>
+<script src="toc-68f96e0f.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,36 +97,18 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="正确性验证"><a class="header" href="#正确性验证">正确性验证</a></h1>
-<p>本页说明 Faux 截至 2026-11-29 的形式化证明、对照实现与差分测试情况：哪些性质已经机械检查，哪些部分仍在推进或尚未覆盖。</p>
-<h2 id="为什么做机器验证与多实现对照"><a class="header" href="#为什么做机器验证与多实现对照">为什么做机器验证与多实现对照</a></h2>
-<p>Faux 同时允许模组改写任意代码位置、借出指向世界的可写位置、向同步函数注入挂起，以及在故障时整帧回滚。这几项机制交织在一起时，靠肉眼排查容易遗漏微妙漏洞——例如旧位置是否会在值改回原样后意外复活、持有不可复制资源时挂起再回滚会不会把资源复制出两份。</p>
-<p>项目因此采用两条路线并行核验：用 Lean 4 证明核心性质并写一份独立的核心形参考实现和对照前端，同时在 Rust 侧用一致性测试集与逐帧差分校验各执行引擎。</p>
-<h2 id="核心语义证明formal"><a class="header" href="#核心语义证明formal">核心语义证明（<code>formal/</code>）</a></h2>
-<p><code>formal/</code> 中的 Lean 4 证明不依赖自定义公理或跳过证明的占位项，覆盖以下性质：</p>
+<p>Faux 用 Lean 4 描述部分核心语义并证明其性质。Rust 参考实现、虚拟机和原生后端还通过一致性测试与差分测试进行比较。</p>
+<h2 id="核心模型"><a class="header" href="#核心模型">核心模型</a></h2>
+<p><a href="https://github.com/AimesSoft/Faux/tree/main/formal"><code>formal/</code></a> 包含核心模型、证明及核心形参考执行器。已研究的性质包括位置在编辑后的有效性、任务挂起与恢复、故障回滚，以及补丁的组合与类型检查。</p>
+<p>以表项的别名为例。删除表项后再插入相同的键，即使值也相同，原来的别名仍然失效。运行时需要记录这次删除，单凭当前的键和值无法判断位置是否连续存在。相关语言规则见<a href="tour/places.html">位置与别名</a>。</p>
+<p><a href="https://github.com/AimesSoft/Faux/blob/main/formal/Faux/Core/WeaveCheck.lean">织入检查</a>中的定理各有适用前提。形式模型尚未完整覆盖表层语法、开放类型的组合和全部优化。</p>
+<h2 id="对照实现"><a class="header" href="#对照实现">对照实现</a></h2>
 <ul>
-<li><strong>位置不复活与安全性</strong>：借用路径上任意一步断开后永远不会复活（即使后续值变回原样）；路径解析成功当且仅当每一步沿编辑历史连续延续；不保留完整编辑日志的局部令牌实现与保留完整历史的模型给出相同结果。</li>
-<li><strong>隔离性与重叠判定</strong>：写入一个位置不会影响不重叠位置读出的值；重叠判定对称且满足前缀蕴含重叠；等值数组整体赋回、枚举换分支再换回、结构体整体赋值、数组插删与尾追加、Map 删键再插等场景均已核验。</li>
-<li><strong>小步机器的保型、所有权与挂起</strong>：单步确定性、带不变量 <code>Inv</code> 的良型配置保持与进展（同时以反例证明缺少 <code>Inv</code> 时原陈述不成立）、可执行不可复制资源总数至多一、任务至多恢复一次与跨帧挂起恢复、来源追踪，以及故障回滚。</li>
-<li><strong>静态织入与阶段交换</strong>：绑定分组独立、打乱补丁列表不改结果、织入擦除与保型、直接调用层边界、<code>linear</code> 次数界、可交换数值修改的排列无关性、枚举回退重试、静态调用图上的挂起传播闭合，以及命名数据阶段内无因果依赖生成器的交换性。</li>
+<li><a href="https://github.com/AimesSoft/Faux/tree/main/formal-front"><code>formal-front/</code></a> 提供 Lean 对照前端，可以比较两个前端是否接受同一个输入，以及拒绝时报告的规则和位置。</li>
+<li><a href="https://github.com/AimesSoft/Faux/tree/main/formal-cost"><code>formal-cost/</code></a> 研究预编译版本的选择及其代价。模型中的结论依赖给定的代价假设。</li>
+<li><a href="https://github.com/AimesSoft/Faux/tree/main/conformance"><code>conformance/</code></a> 包含跨实现的一致性用例。差分测试检查给定程序和输入下的返回值、状态变化、输出与故障。</li>
 </ul>
-<p>验证过程中得到了一条直接影响语言设计的结论：位置有效性检查只在“同一条历史”内部可靠；若把一条执行分支上形成的借用拿到另一条分支上解析，可能错误地解析成功。因为整帧回滚会制造分支，这直接证明了“位置不能逃逸作用域”和“回滚必须连同见证历史一起恢复”两条规则的必要性。</p>
-<h2 id="可执行核心形参考实现与前端对照"><a class="header" href="#可执行核心形参考实现与前端对照">可执行核心形参考实现与前端对照</a></h2>
-<ul>
-<li><strong>核心形参考实现（<code>formal/</code>）</strong>：<code>fauxcore</code> 用 Lean 4 直接装载并执行 <code>fauxc emit</code> 产出的核心形制品，与 Rust 参考解释器逐帧对照未发现 Rust 实现侧差异。核心形“织入不破坏类型检查”已证一部分，形式化工作目前暂停。</li>
-<li><strong>区域代价模型（<code>formal-cost/</code>）</strong>：用 Lean 4 证明区域版本选择的代价模型，包括“任何多项式个版本的方案都必有达不到理想代价的补丁组合”。</li>
-<li><strong>Lean 4 对照前端（<code>formal-front/</code>）</strong>：用 Lean 4 另写的一个前端，用来和 Rust 前端对照。在随机生成的程序上，两边对每个程序的接受或拒绝都一致，拒绝时报的是同一条规则、同一行；制品与运行行为的对照尚未开始。</li>
-<li><strong>一致性测试与后端对照（<code>conformance/</code>、<code>native/</code>、<code>vm/</code>、<code>asmlab/portable/</code>）</strong>：一致性测试在参考解释器上全部通过。完整示范游戏《潮庭》（含可挂起任务）以 <code>exec/</code> 安全解释器为裁判做逐帧对照：原生后端（<code>native/</code>）不装模组时在 arm64 与 x86-64 上均逐帧一致；快速解释器（<code>vm/</code>）单独运行示范游戏加模组时逐帧一致；原生代码与快速解释器共用一个世界混合执行时，只改数据的 <code>deepcurrent</code>、改代码的 <code>symbiosis</code> 与 <code>ebbtide</code>，以及全部模组一起装，这几组也都逐帧一致。<code>asmlab/portable/</code> 生成的解释器核心在 arm64 和 x86-64 上也均通过同一安全解释器裁判的对照。</li>
-</ul>
-<h2 id="尚未覆盖的部分"><a class="header" href="#尚未覆盖的部分">尚未覆盖的部分</a></h2>
-<p>以下内容尚未完成验证，不能视作已证明：</p>
-<ul>
-<li>核心形“织入不破坏类型检查”的完整定理（目前只证了一部分）。</li>
-<li>形式化中的小步补丁语言比表层语言更窄，尚未把常量折叠、模式编译、覆盖诊断和开放类型织入（W-1）全部接到小步机器。</li>
-<li>静态挂起闭合已证，但动态执行不穿过 <code>nosuspend</code> 同步边界所需的影子栈证明尚未完成。</li>
-<li><code>formal-front/</code> 与 Rust 前端的制品及运行行为对照尚未开始。</li>
-<li>现有证明面向抽象语义模型或核心形解释器，不自动证明 LLVM 原生代码后端（<code>native/</code>）、快速解释器（<code>vm/</code>）、共享运行时（<code>runtime/</code>）或生成解释器核心（<code>asmlab/portable/</code>）的底层实现无误；这些后端目前靠逐帧差分与契约测试核验。</li>
-</ul>
-<p>接下来读什么：<a href="status.html">当前状态</a> 或返回 <a href="introduction.html">首页</a>。</p>
+<p>现有证明不覆盖整个 Rust 实现、LLVM 生成的原生代码或全部后端之间的交互。<a href="design-background.html">架构提案</a>中的运行时换版协议也需要独立验证。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
@@ -134,7 +116,7 @@ window.FAUX_PAGE = {
         <nav class="pager" aria-label="上一篇与下一篇">
           <a class="pager-link pager-prev" rel="prev" href="design-background.html" data-path="design-background.html">
             <span class="pager-dir">上一篇</span>
-            <span class="pager-title">设计背景</span>
+            <span class="pager-title">架构设计（提案）</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

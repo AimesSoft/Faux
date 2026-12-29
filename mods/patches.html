@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>补丁基础 - Faux 文档</title>
+<title>函数补丁 - Faux 文档</title>
 
 
 <meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -96,111 +96,62 @@ window.FAUX_PAGE = {
       <div class="doc">
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
-<h1 id="补丁基础"><a class="header" href="#补丁基础">补丁基础</a></h1>
-<p>本页介绍如何用 <code>patch</code> 包裹已有函数，理解 <code>around</code> 与 <code>next</code> 的行为，使用 <code>before</code>、<code>after</code>、<code>map</code>、<code>replace</code> 四种简写与条件补丁 <code>when</code>，以及给已登记的条目打补丁。</p>
-<h2 id="本体一个极小的战斗模块"><a class="header" href="#本体一个极小的战斗模块">本体：一个极小的战斗模块</a></h2>
-<p>下面的本体模块定义了血量组件、记录状态、扣血函数以及两个基础数值函数：</p>
-<pre><code class="language-fx">module game.combat : sim
-use std.game.*
+<h1 id="函数补丁"><a class="header" href="#函数补丁">函数补丁</a></h1>
+<p><code>patch 名称 on 函数</code> 修改指定函数的行为。省略选择器时，所有进入该函数的调用都经过补丁。</p>
+<h2 id="包装函数"><a class="header" href="#包装函数">包装函数</a></h2>
+<p><code>buffer.fx</code> 定义了一个按字节计算缓冲区大小的函数。</p>
+<pre><code class="language-fx">module buffer : sim
 
-struct Health { hp: i32 }
-impl Component for Health {}
-struct LogState { hits: i32, last_speed: i32 }
-var log: LogState = default
-
-fn base_speed() -&gt; i32 { 10 }
-fn armor_cap() -&gt; i32 { 5 }
-
-fn damage(target: Entity, amount: i32) {
-    guard alias health = target[Health]? else { return }
-    health.hp = max(0, health.hp - amount)
-}
+fn size(rows: i32) -&gt; i32 { rows * 8 }
+fn main() -&gt; i32 { size(3) }
 </code></pre>
-<h2 id="包裹一个函数around-与-next"><a class="header" href="#包裹一个函数around-与-next">包裹一个函数：<code>around</code> 与 <code>next</code></a></h2>
-<p>当模组需要改写本体（或其他模组）某个函数的行为时，用 <code>patch 名字 on 目标</code> 声明一个补丁。不带 <code>at</code> 子句时，补丁落在目标函数的边界上。</p>
-<p>下面的 <code>armor_mod</code> 包裹了 <code>damage</code>，把大于 1 的伤害减半：</p>
-<pre><code class="language-fx">module armor_mod : sim
-use game.combat.{Health, log, base_speed, armor_cap, damage}
+<p>扩展 <code>header.fx</code> 为非空缓冲区预留 16 字节的头部。</p>
+<pre><code class="language-fx">module header : sim
+use buffer.size
 
-patch halve_damage on damage {
-    around(target, amount) {
-        if amount &lt;= 1 { return next(target, amount) }
-        next(target, amount / 2)
+patch reserve on size {
+    around(rows) -&gt; i32 {
+        if rows == 0 { return 0 }
+        next(rows) + 16
     }
 }
 </code></pre>
-<p><code>around</code> 是唯一的基础代码通知形式，其余简写都等价于它的特例：</p>
-<ul>
-<li>参数列表 <code>(target, amount)</code> 接收传给目标函数的实参；若有返回值可写出 <code>-&gt; 返回类型</code>，其类型必须与被包节点一致。</li>
-<li><code>next(...)</code> 代表执行被包住的下游（同一节点上排在后面的其他补丁及本体实现）。在 <code>around</code> 里可以调用 <code>next</code> 零次（跳过原逻辑）、一次或多次，也可以改传参数（如 <code>next(target, amount / 2)</code>）。传给 <code>next(...)</code> 的每个实参按被包节点的参数规则逐个检查：按值传递时 <code>T</code> 可以自动抬升为 <code>T?</code>，而位置（<code>&amp;x</code>）与所有权（<code>move x</code>）要求类型完全一致。</li>
-<li><code>next</code> 不是普通值，不能存进结构体或返回；它是可重复执行的词法下游，不是控制栈续体。如果某个参数是 <code>own</code> 不可复制资源，所有权检查会自动阻止用同一份实参调两次 <code>next</code>。</li>
-<li>直接按名字调用 <code>damage(...)</code> 与调用 <code>next(...)</code> 不同：按名字调用会从 <code>damage</code> 完整补丁链的最外层重新进入（包括当前补丁自己），而 <code>next</code> 只往下走剩余的链。</li>
-<li>补丁交回的是值。选中的节点如果是赋值语句的左侧，或者位于被取位置（<code>alias</code>、<code>&amp;</code>）的那一侧，不能对其打补丁。</li>
-</ul>
-<h2 id="简写形式beforeaftermapreplace"><a class="header" href="#简写形式beforeaftermapreplace">简写形式：<code>before</code>、<code>after</code>、<code>map</code>、<code>replace</code></a></h2>
-<p>不需要手动支配 <code>next</code> 时，可以使用更直接的简写：</p>
+<pre><code class="language-sh">fauxc run buffer.fx --mod header.fx --call buffer.main --frames 0
+</code></pre>
+<p><code>main</code> 返回 <code>40</code>。<code>next(3)</code> 得到 <code>24</code>，补丁再加上 <code>16</code>。</p>
+<p><code>next</code> 调用同一位置的下一层补丁。没有下一层时执行原函数。直接调用 <code>size</code> 会从最外层重新进入，包括当前补丁，可能造成递归。</p>
+<p><code>around</code> 可以跳过下游、改传实参或多次调用 <code>next</code>。每次调用都要满足原有参数类型与传递方式。以 <code>own</code> 传出的值不能再次使用。<code>next</code> 只能在当前补丁内调用，不能保存或返回。</p>
+<h2 id="其他写法"><a class="header" href="#其他写法">其他写法</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">简写</th><th style="text-align: left">含义</th></tr>
+<tr><th>形式</th><th>行为</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left"><code>before { ... }</code></td><td style="text-align: left">在下游执行前运行一段代码，随后按原参数进入下游</td></tr>
-<tr><td style="text-align: left"><code>after { ... }</code> 或 <code>after(r) { ... }</code></td><td style="text-align: left">在下游正常返回后执行（包括提前 <code>return</code> 产生的正常返回；发生故障或挂起时不执行）</td></tr>
-<tr><td style="text-align: left"><code>map(r) { ... }</code></td><td style="text-align: left">接收下游的返回值 <code>r</code>，返回变换后的新值</td></tr>
-<tr><td style="text-align: left"><code>replace(params...) { ... }</code></td><td style="text-align: left">直接替代下游，不进入原实现</td></tr>
+<tr><td><code>before { ... }</code></td><td>先执行补丁，再按原参数调用下游</td></tr>
+<tr><td><code>after { ... }</code> 或 <code>after(r) { ... }</code></td><td>下游正常返回时执行，保留原结果</td></tr>
+<tr><td><code>map(r) { ... }</code></td><td>接收下游返回值，产生同类型的新结果</td></tr>
+<tr><td><code>replace(params...) { ... }</code></td><td>直接给出结果，跳过下游</td></tr>
 </tbody>
 </table>
 </div>
-<p>接着在同一个 <code>armor_mod</code> 模块中写四个简写补丁：</p>
-<pre><code class="language-fx">const double_speed: bool = true
+<p><code>before</code> 和 <code>after</code> 不能写 <code>return</code>。在 <code>around</code>、<code>replace</code>、<code>map</code> 和 <code>case</code> 中，<code>return</code> 交回当前补丁的结果。补丁中的 <code>break</code>、<code>continue</code> 只能作用于补丁内的循环。</p>
+<h2 id="条件"><a class="header" href="#条件">条件</a></h2>
+<p>在 <code>on</code> 前加 <code>when 条件</code>，可以只在条件为真时应用补丁。条件必须是 <code>bool</code> 表达式，不能修改状态。条件为假时直接进入下一层。</p>
+<p>例如在 <code>align.fx</code> 中把非空缓冲区的长度向上取整到 16 字节的倍数。</p>
+<pre><code class="language-fx">module align : sim
+use buffer.size
 
-patch count_hit on damage {
-    before {
-        log.hits += 1
-    }
-}
-
-patch fast_move when double_speed on base_speed {
-    map(speed) { speed * 2 }
-}
-
-patch record_speed on base_speed {
-    after(r) {
-        log.last_speed = r
-    }
-}
-
-patch higher_cap on armor_cap {
-    replace() { 20 }
+patch align_size when true on size {
+    map(n) { ((n + 15) / 16) * 16 }
 }
 </code></pre>
-<p>在 <code>map</code> 或 <code>before</code> 等没有列出原函数参数的简写里，若需要读取目标函数的参数或宿主局部变量，可通过 <code>host.</code> 前缀访问（见 <a href="selectors.html">选择器与宿主变量</a>）。</p>
-<h2 id="补丁体内的-returnbreak-与-continue"><a class="header" href="#补丁体内的-returnbreak-与-continue">补丁体内的 <code>return</code>、<code>break</code> 与 <code>continue</code></a></h2>
-<ul>
-<li>在 <code>around</code>、<code>replace</code>、<code>map</code> 与 <code>case</code> 中，<code>return v</code> 交出的是被包节点的返回值，类型必须与被包节点一致，不会直接从宿主外层函数返回。</li>
-<li><code>before</code> 与 <code>after</code> 不交出结果，不能在里面写 <code>return</code>。</li>
-<li>补丁体里的 <code>break</code> 和 <code>continue</code> 只对补丁体自己内部的循环有效，不能直接跳出宿主函数的循环。</li>
-</ul>
-<h2 id="条件补丁when"><a class="header" href="#条件补丁when">条件补丁：<code>when</code></a></h2>
-<p>如果某个补丁只希望在特定条件成立时生效，可以在 <code>on</code> 之前加 <code>when</code> 子句（如上面的 <code>patch fast_move when double_speed on base_speed</code>）。<code>when</code> 后的条件表达式必须是 <code>bool</code> 类型且不能修改状态；条件为 <code>false</code> 时，该补丁跳过自身逻辑直接进入下游。</p>
-<h2 id="给已登记的条目打补丁"><a class="header" href="#给已登记的条目打补丁">给已登记的条目打补丁</a></h2>
-<p>除了函数，模组也可以给本体已登记的条目打补丁，目标写成 <code>注册表.名字</code>，写法与给函数打补丁相同。承接 <a href="../game/data-stages.html">数据阶段</a> 中的 <code>game.items</code>，给面包加价可以写成：</p>
-<pre><code class="language-fx">module sturdy_bread : sim
-use game.items.*
-
-patch pricier on Items.bread {
-    map(item) { item with { price: item.price + 2 } }
-}
+<pre><code class="language-sh">fauxc run buffer.fx --mod align.fx --mod header.fx --call buffer.main --frames 0
 </code></pre>
-<p><code>map</code> 拿到的是条目现在的内容，交回新的内容；<code>item with { 字段: 新值 }</code> 会复制一份并替换写出的字段，没写的字段保持不变。</p>
-<p>条目补丁遵循以下规则：</p>
-<ul>
-<li>条目相当于一个没有参数的函数，内容就是它的返回值，因此 <code>around() { ... next() ... }</code>、<code>replace() { ... }</code>、<code>when</code> 与 <code>order</code>（见 <a href="ordering-and-conflicts.html">顺序与冲突</a>）都照常适用。</li>
-<li>多个模组修改同一个条目时会一层层套上去，后一层看到的是前一层改过的内容；修改的是不同字段时，两边的改动都会留下。可交换的 <code>add</code>、<code>scale</code> 等（见 <a href="adjustments.html">可交换的数值修改</a>）只能用在数值上，不能直接用在整个条目上。</li>
-<li>目标不存在时，加载前就会报错。在生成器里用 <code>define 注册表[文本]</code> 算出名字的条目没有固定名字，不能直接作为目标；要改这类条目，需要给那个生成器或它调用的函数打补丁。</li>
-</ul>
-<p>接下来读什么：<a href="selectors.html">选择器与宿主变量</a>。</p>
+<p><code>align_size</code> 接收 <code>reserve</code> 的结果 <code>40</code>，返回 <code>48</code>。多个补丁的次序见<a href="ordering-and-conflicts.html">顺序与冲突</a>。</p>
+<h2 id="修改注册表条目"><a class="header" href="#修改注册表条目">修改注册表条目</a></h2>
+<p>补丁也可以选中静态登记的条目。例如，对<a href="first-mod.html">扩展注册表</a>中的 <code>Formats.txt</code> 使用 <code>map(entry)</code>，可以返回 <code>entry with { suffix: ".text" }</code>。补丁在数据阶段生效，条目标识保持不变。由生成器动态计算名称的条目无法按静态名称选中。</p>
+<p>下一节 <a href="selectors.html">选择器与宿主变量</a></p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
@@ -208,7 +159,7 @@ patch pricier on Items.bread {
         <nav class="pager" aria-label="上一篇与下一篇">
           <a class="pager-link pager-prev" rel="prev" href="../mods/first-mod.html" data-path="mods/first-mod.html">
             <span class="pager-dir">上一篇</span>
-            <span class="pager-title">第一个模组：纯内容包</span>
+            <span class="pager-title">扩展注册表</span>
           </a>
           <a class="pager-link pager-next" rel="next" href="../mods/selectors.html" data-path="mods/selectors.html">
             <span class="pager-dir">下一篇</span>

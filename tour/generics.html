@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,7 +97,7 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="泛型与接口"><a class="header" href="#泛型与接口">泛型与接口</a></h1>
-<p>本页介绍 Faux 的泛型函数、接口与实现、常量泛型参数以及派生功能的基本思路。</p>
+<p>本页介绍 Faux 的泛型函数、接口与实现，以及常量泛型参数。</p>
 <h2 id="泛型函数与类型参数"><a class="header" href="#泛型函数与类型参数">泛型函数与类型参数</a></h2>
 <p>函数和类型上的函数可以在名字后面用尖括号 <code>&lt;T&gt;</code> 声明类型参数。例如标准库 <code>std.core</code> 中的比较、格式化与数组操作：</p>
 <pre><code class="language-fx">extern fn abs&lt;T&gt;(x: T) -&gt; T
@@ -118,12 +118,12 @@ fn first_or&lt;T&gt;(items: ref [T], fallback: T) -&gt; T {
 }
 
 fn demo() -&gt; i32 {
-    let scores: [i32] = [10, 20, 30]
-    let top = first_or(&amp;scores, 0)
+    let samples: [i32] = [10, 20, 30]
+    let top = first_or(&amp;samples, 0)
     clamp(top + 5, 0, 100)
 }
 </code></pre>
-<p>内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 <code>Map&lt;Id&lt;Items&gt;, i32&gt;</code>、<code>OrderedMap&lt;Text, i32&gt;</code>、<code>Set&lt;Text&gt;</code>、<code>Wrap&lt;u64&gt;</code>、<code>Sat&lt;i32&gt;</code>。嵌套类型参数末尾的 <code>&gt;&gt;</code> 会正确拆分为两个右尖括号，不需要在中间加空格。</p>
+<p>内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 <code>Map&lt;Id&lt;Commands&gt;, i32&gt;</code>、<code>OrderedMap&lt;Text, i32&gt;</code>、<code>Set&lt;Text&gt;</code>、<code>Wrap&lt;u64&gt;</code>、<code>Sat&lt;i32&gt;</code>。嵌套类型参数末尾的 <code>&gt;&gt;</code> 会正确拆分为两个右尖括号，不需要在中间加空格。</p>
 <h2 id="接口约束与常量泛型"><a class="header" href="#接口约束与常量泛型">接口、约束与常量泛型</a></h2>
 <p>接口用 <code>interface</code> 声明，可包含方法签名、单层关联类型（<code>type</code>）以及关联位置（<code>alias</code>，见 <a href="type-index-and-forms.html">类型下标与声明形式</a>）；实现写作 <code>impl 接口 for 类型</code>：</p>
 <pre><code class="language-fx">module demo.interfaces : sim
@@ -132,11 +132,11 @@ interface Ordered {
     fn less(self, other: Self) -&gt; bool
 }
 
-struct Score { points: i32 }
+struct Sample { value: i32 }
 
-impl Ordered for Score {
-    fn less(self, other: Score) -&gt; bool {
-        self.points &lt; other.points
+impl Ordered for Sample {
+    fn less(self, other: Sample) -&gt; bool {
+        self.value &lt; other.value
     }
 }
 
@@ -152,8 +152,8 @@ fn smallest&lt;T: Ordered&gt;(xs: ref [T]) -&gt; T? {
 }
 
 fn demo() -&gt; i32 {
-    let scores: [Score] = [Score { points: 30 }, Score { points: 10 }, Score { points: 20 }]
-    if let s = smallest(&amp;scores) { s.points } else { 0 }
+    let samples: [Sample] = [Sample { value: 30 }, Sample { value: 10 }, Sample { value: 20 }]
+    if let s = smallest(&amp;samples) { s.value } else { 0 }
 }
 </code></pre>
 <p>运行 <code>fauxc run interfaces.fx --call demo.interfaces.demo --frames 0</code> 返回 <code>10</code>。</p>
@@ -179,9 +179,8 @@ fn demo() -&gt; i32 {
     first::&lt;3&gt;(&amp;win.samples)
 }
 </code></pre>
-<h2 id="边界与派生方式"><a class="header" href="#边界与派生方式">边界与派生方式</a></h2>
-<p>Faux 的泛型体系保持轻量，不包含高阶类型、重叠特化或宏。序列化、相等比较、哈希与检查器等派生能力通过读取只读类型结构描述的普通泛型函数实现，并在织入完成后特化，因此无论模组为结构体扩展了多少字段，这些派生逻辑都能覆盖新增字段且保持稳定的函数节点身份。</p>
-<p>接下来读什么：<a href="module-state.html">模块状态</a>。</p>
+<p>Faux 暂不支持高阶类型和重叠特化。</p>
+<p>下一节为<a href="module-state.html">模块状态</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

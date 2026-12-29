@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-bc5d5ed4.js",
+  searchIndex: "searchindex-1045581c.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-64ca4adf.js"></script>
+<script src="toc-68f96e0f.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -111,7 +111,7 @@ fn main() {
 </code></pre>
 <pre><code class="language-sh">./compiler/target/release/fauxc run hello.fx --call hello.main --frames 0
 </code></pre>
-<p><code>fauxc run</code> 检查源码并用参考解释器执行。<code>--call hello.main</code> 指定入口函数，<code>--frames 0</code> 表示入口返回后不再推进模拟帧。</p>
+<p><code>fauxc run</code> 检查源码并用参考解释器执行。<code>--call hello.main</code> 指定入口函数，<code>--frames 0</code> 表示在入口返回后结束运行。</p>
 <p>输出的最后三行如下。</p>
 <pre><code class="language-text">Hello, world!
 null

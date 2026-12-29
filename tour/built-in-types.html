@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -105,7 +105,7 @@ window.FAUX_PAGE = {
 <li>无符号整数：<code>u8</code>、<code>u16</code>、<code>u32</code>、<code>u64</code></li>
 </ul>
 <p>普通整数的算术运算默认带溢出检查：溢出和整数除零都会直接触发运行时故障，不会静默回绕出负数。这样能避免“类型合法但数值已经错乱”的数据继续污染程序状态。</p>
-<p>需要回绕或饱和语义时（例如伪随机数生成器或计分上限），使用包装类型 <code>Wrap&lt;T&gt;</code> 与 <code>Sat&lt;T&gt;</code>；它们不与普通整数静默混算，需要取回普通整数时访问 <code>.value</code>：</p>
+<p>需要回绕或饱和语义时（例如伪随机数生成器或计数器上限），使用包装类型 <code>Wrap&lt;T&gt;</code> 与 <code>Sat&lt;T&gt;</code>；它们不与普通整数静默混算，需要取回普通整数时访问 <code>.value</code>：</p>
 <pre><code class="language-fx">module demo.types : sim
 
 struct RngState { state: Wrap&lt;u64&gt; }
@@ -120,10 +120,10 @@ fn next_rand(limit: u32) -&gt; u32 {
 <p>字面量的具体类型优先取自周围表达式的上下文，例如上面的 <code>6364136223846793005</code> 推导为 <code>Wrap&lt;u64&gt;</code>，<code>0.25</code> 在需要时推导为 <code>fix</code>。当上下文没有依据时，整数字面量默认为 <code>i32</code>；小数字面量在 <code>sim</code> 域默认为 <code>fix</code>，在 <code>view</code> 域默认为 <code>f32</code>，在 <code>any</code> 和 <code>gpu</code> 域则必须显式写出类型。</p>
 <h2 id="定点数与浮点数"><a class="header" href="#定点数与浮点数">定点数与浮点数</a></h2>
 <ul>
-<li><code>fix</code>：32.32 定点数，适合坐标步进、物理速率这类既要小数又要跨平台逐位一致的计算。</li>
+<li><code>fix</code>：32.32 定点数，适合采样间隔、换算比例这类既要小数又要跨平台逐位一致的计算。</li>
 <li><code>f32</code>、<code>f64</code>：IEEE 浮点数。在模拟域（<code>sim</code>）中，浮点运算和三角函数按严格数值与软件数学库求值，NaN 统一化，浮点除零遵循 IEEE 规则而不触发整数式故障；在表现域（<code>view</code>）中允许宽松数值。</li>
 </ul>
-<pre><code class="language-fx">const walk_speed: fix = 0.25
+<pre><code class="language-fx">const sample_period: fix = 0.25
 
 fn wave(turns: fix) -&gt; fix {
     1.0 + 0.5 * sin_turns(turns)
@@ -133,20 +133,20 @@ fn wave(turns: fix) -&gt; fix {
 <h2 id="布尔文本与元组"><a class="header" href="#布尔文本与元组">布尔、文本与元组</a></h2>
 <ul>
 <li>布尔类型 <code>bool</code>，字面量 <code>true</code>、<code>false</code>，逻辑运算写作 <code>and</code>、<code>or</code>、<code>not</code>。比较运算符不能链式连写（不能写 <code>0 &lt;= x &lt; 32</code>）。</li>
-<li>文本类型 <code>Text</code>，字面量用双引号包裹，支持 <code>\n</code>、<code>\t</code>、<code>\\</code>、<code>\"</code> 转义，可用 <code>+</code> 拼接，如 <code>"物品：" + name</code>。引入 <code>std.text.*</code> 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 <code>codes()</code>、<code>len()</code>、<code>slice</code>、<code>find</code>、<code>split</code>、<code>replace</code>、<code>trim</code>、<code>upper</code>、<code>lower</code>、<code>width</code>、<code>pad_left</code>、<code>pad_right</code>、<code>to_int</code> 与 <code>to_fix</code>（以及数组上的 <code>join</code> 和 <code>text_from_codes</code>）。</li>
-<li>元组写作 <code>(A, B)</code>，适合打包少量相关值（如坐标对、物品名与数量 <code>(Text, i32)</code> 或一次返回多个结果的函数）。</li>
+<li>文本类型 <code>Text</code>，字面量用双引号包裹，支持 <code>\n</code>、<code>\t</code>、<code>\\</code>、<code>\"</code> 转义，可用 <code>+</code> 拼接，如 <code>"文件名 " + name</code>。引入 <code>std.text.*</code> 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 <code>codes()</code>、<code>len()</code>、<code>slice</code>、<code>find</code>、<code>split</code>、<code>replace</code>、<code>trim</code>、<code>upper</code>、<code>lower</code>、<code>width</code>、<code>pad_left</code>、<code>pad_right</code>、<code>to_int</code> 与 <code>to_fix</code>（以及数组上的 <code>join</code> 和 <code>text_from_codes</code>）。</li>
+<li>元组写作 <code>(A, B)</code>，适合打包少量相关值（如坐标对、文件名与长度 <code>(Text, i32)</code> 或一次返回多个结果的函数）。</li>
 </ul>
 <h2 id="可选类型"><a class="header" href="#可选类型">可选类型</a></h2>
 <p>Faux 没有 <code>null</code>。可能缺失的值写作 <code>T?</code>，空值写作 <code>none</code>。需要 <code>T?</code> 的地方可以直接给出 <code>T</code> 值（自动包装成有值的可选值），但这条规则只对值成立；传递位置（<code>&amp;x</code> 给 <code>ref</code> / <code>inout</code> 参数）或移交所有权（<code>move x</code> 给 <code>own</code> 参数）时，类型必须完全一致。</p>
 <p>在映射查找、类型下标等可能缺失的操作后加 <code>?</code> 会得到可选值，用 <code>??</code> 提供默认值，用 <code>!</code> 表示断言目标必然存在（缺失则触发故障）：</p>
-<pre><code class="language-fx">struct Bag { items: Map&lt;Text, i32&gt;, equipped: Text? }
+<pre><code class="language-fx">struct FileIndex { counts: Map&lt;Text, i32&gt;, latest: Text? }
 
-fn add_item(items: inout Map&lt;Text, i32&gt;, name: Text, count: i32) {
-    items[name] = (items[name]? ?? 0) + count
+fn add_count(counts: inout Map&lt;Text, i32&gt;, name: Text, count: i32) {
+    counts[name] = (counts[name]? ?? 0) + count
 }
 </code></pre>
 <p>如何用 <code>if let</code> 和 <code>guard let</code> 拆开可选值见 <a href="control-flow.html">控制流</a>；可选值与故障的边界见 <a href="faults.html">故障与可选值</a>。</p>
-<p>接下来读什么：<a href="functions.html">函数与传递方式</a>。</p>
+<p>下一节为<a href="functions.html">函数与传递方式</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

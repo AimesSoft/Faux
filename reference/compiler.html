@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,185 +97,117 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="编译器-fauxc"><a class="header" href="#编译器-fauxc">编译器 <code>fauxc</code></a></h1>
-<p>本页介绍命令行工具 <code>fauxc</code> 的检查模式、核心形导出模式（<code>emit</code>）与运行模式（<code>run</code>），以及各选项含义、输出格式、输入与状态导出 JSON 格式和错误报告方式。</p>
+<p><code>fauxc</code> 可以检查源文件、导出模块制品、比较版本，或用参考解释器运行程序。</p>
 <h2 id="命令用法"><a class="header" href="#命令用法">命令用法</a></h2>
-<p><code>fauxc</code> 提供检查、导出核心形分发制品（<code>emit</code>）、本体版本接口对齐（<code>api</code>）、模组兼容检查（<code>compat</code>）以及检查并用参考解释器运行（<code>run</code>）等模式：</p>
-<pre><code class="language-text">fauxc &lt;源文件&gt;…                                          检查
-fauxc emit &lt;源文件&gt;… [--mod 文件] [--base 版本] [--prior 旧本体目录] -o 目录  写出核心形
+<pre><code class="language-text">fauxc &lt;源文件&gt;… [--mod 文件]
+fauxc emit &lt;源文件&gt;… [--mod 文件] [--base 版本] [--prior 旧制品目录] -o 目录
 fauxc api 制品.json --base 版本 [--prior 上一版.json] [--anchors 手工映射.json]
-fauxc compat 旧本体.json 新本体.json [模组.json…]
-fauxc run [选项] &lt;源文件&gt;…                               检查并运行
-    --mod &lt;文件&gt;                   这个文件属于模组（可以写多次）
-    --call &lt;函数&gt;                  开局先调用这个函数，如 game.setup
-    --frames &lt;帧数&gt;                推进多少帧（默认 60）
-    --input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;     在某一帧送入一条输入（可以写多次）
-    --save-dir &lt;目录&gt;              磁盘存档沙盒目录
-    --load-save &lt;槽名或文件路径&gt;   开局从槽名或存档文件恢复状态
-    --dump                         结束时以 JSON 打印整个状态
-fauxc --version                                          查看版本
+fauxc compat 旧版本.json 新版本.json [扩展.json…]
+fauxc run [选项] &lt;源文件&gt;…
+fauxc --version
+fauxc --help
 </code></pre>
-<p><code>compat</code> 依赖与 <code>fauxc</code> 位于同一目录的 <code>faux-pipeline</code>。在仓库根目录运行以下命令可将两个工具编译到 <code>compiler/target/release/</code>。报告格式见<a href="../evolution.html">版本兼容性</a>。</p>
+<p>检查、导出和运行时，将程序及其依赖的源码一并传入。用 <code>--mod</code> 标记扩展文件，每个文件写一次。<code>fauxc</code> 按 <code>use</code> 声明自动加载标准库模块及其依赖。显式传入同名的标准库模块时，以传入的文件为准。</p>
+<p><code>compat</code> 依赖与 <code>fauxc</code> 位于同一目录的 <code>faux-pipeline</code>。在仓库根目录执行以下命令，将两个工具编译到 <code>compiler/target/release/</code>。</p>
 <pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pipeline --target-dir compiler/target
 </code></pre>
-<p>因为名字解析、类型检查和补丁绑定需要同时看到被引用的模块，调用时应把本体和参与运行或检查的模组源文件一并传入。标准库模块会按 <code>use</code> 自动补上，不用写；写了也可以，以写出来的文件为准。不传参数时，<code>fauxc</code> 会向标准错误输出用法提示并返回非零退出码。</p>
-<h2 id="示例程序"><a class="header" href="#示例程序">示例程序</a></h2>
-<p>本页下面的命令行输出都来自以下极小的示例程序 <code>game.fx</code> 和独立模组 <code>double_score.fx</code>：</p>
-<pre><code class="language-fx">// game.fx
-module game : sim
-use std.game.*
-use std.shell
-use std.shell.{SaveSlot, SaveTicket, snapshot}
+<p>下文假定该目录已加入 <code>PATH</code>。</p>
+<h2 id="检查与运行"><a class="header" href="#检查与运行">检查与运行</a></h2>
+<p>将以下两个模块分别保存为 <code>report.fx</code> 和 <code>wide.fx</code>。</p>
+<pre><code class="language-fx">// report.fx
+module report : sim
 
-struct ScoreState { points: i32 }
-var score: ScoreState = default
-enum Command { Add(i32), Save(SaveSlot) }
+fn width() -&gt; i32 { 80 }
+fn main() -&gt; i32 { width() }
+</code></pre>
+<pre><code class="language-fx">// wide.fx
+module wide : sim
 
-phase input
-phase logic after input
-
-fn add_points(n: i32) -&gt; i32 {
-    let gain = #gain (n + 1)
-    gain
-}
-
-fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
-    shell.write_save(move ticket, slot, snapshot())
-}
-
-fn request_save(slot: SaveSlot) {
-    with ticket = shell.save_ticket(slot) {
-        write_save(move ticket, slot)
-    }
-}
-
-system run_commands in input {
-    for cmd in inputs::&lt;Command&gt;() {
-        match cmd {
-            Command.Add(n) =&gt; { score.points += add_points(n) }
-            Command.Save(slot) =&gt; request_save(slot)
-        }
-    }
-}
-
-system tick in logic {
-    score.points += add_points(1)
+patch wider on report.width {
+    replace() { 120 }
 }
 </code></pre>
-<pre><code class="language-fx">// double_score.fx（模组：把加分翻倍）
-module double_score : sim
-use game.add_points
-
-patch double_gain on add_points at expr #gain {
-    map(v) { v * 2 }
-}
+<p>检查程序及扩展。</p>
+<pre><code class="language-sh">fauxc report.fx --mod wide.fx
 </code></pre>
-<h2 id="检查模式输出"><a class="header" href="#检查模式输出">检查模式输出</a></h2>
-<p>直接传入源文件时，<code>fauxc</code> 依次执行词法分析、语法分析、名字解析、类型检查、补丁绑定、织入与字节码生成。全部通过后打印统计摘要，并以退出码 <code>0</code> 结束：</p>
-<pre><code class="language-text">fauxc game.fx double_score.fx
+<p>检查通过后，<code>fauxc</code> 输出声明、表达式和指令统计，以及每条补丁的绑定位置。上例的补丁 <code>wide.wider</code> 绑定到 <code>report.width</code> 的函数入口。</p>
+<p>分别运行原程序和加载扩展后的程序。</p>
+<pre><code class="language-sh">fauxc run report.fx --call report.main --frames 0
+fauxc run report.fx --mod wide.fx --call report.main --frames 0
 </code></pre>
-<pre><code class="language-text">5 个模块，63 个声明，148 处名字已解析
-类型：43 个表达式
-补丁：
-    double_score.double_gain → game.add_points（节点 13）
-签名：7 个结构，1 个枚举，44 个函数，0 个常量，2 个注册表
-指令：7 个函数，83 条；每帧 2 个系统
-</code></pre>
-<p>其中 <code>补丁：</code> 下列出每条补丁绑定的 <code>补丁模块.补丁名 → 目标模块.目标名</code>，括号内标明补丁落在整个声明边界还是函数体内的具体节点编号上。</p>
-<h2 id="导出核心形fauxc-emit"><a class="header" href="#导出核心形fauxc-emit">导出核心形：<code>fauxc emit</code></a></h2>
-<p><code>fauxc emit</code> 在通过前端检查后，为每个模块在 <code>-o</code> 指定的目录中写出 <code>&lt;模块名&gt;.json</code> 核心形制品（例如 <code>game.json</code>、<code>double_score.json</code>），供装载管线（<code>pipeline/</code>）和 Lean 4 核心形参考实现（<code>formal/</code>）消费：</p>
-<pre><code class="language-text">fauxc emit game.fx --mod double_score.fx -o out/core
-</code></pre>
-<p>未提供 <code>-o</code> 目录或编译检查未通过时，向标准错误输出原因并返回非零退出码。</p>
-<h2 id="运行模式fauxc-run"><a class="header" href="#运行模式fauxc-run">运行模式：<code>fauxc run</code></a></h2>
-<p><code>fauxc run</code> 在通过检查并生成字节码后，执行数据阶段装载、运行可选的开局函数，随后逐帧步进模拟与表现域系统。一帧内部的执行次序、出箱发布、回滚与燃料规则见 <a href="../game/running.html">一帧怎样运行</a>。</p>
-<h3 id="选项说明"><a class="header" href="#选项说明">选项说明</a></h3>
-<ul>
-<li><code>--mod &lt;文件&gt;</code>：将该源文件标记为模组并加入本次编译。可以重复出现多次；当两个补丁之间没有显式先后约束时，命令行中排在前面的模组在外层。被标记为模组的模块会在运行期计燃料，出错时故障记录也会标出它属于模组。</li>
-<li><code>--call &lt;函数&gt;</code>：在推进第 0 帧之前先调用一次指定的无参函数（使用全限定名，如 <code>game.setup</code>），作为一次单独提交的开局布置；调用成功后会打印该期间提交的 <code>print</code> 输出以及该函数的返回值（JSON 格式）。</li>
-<li><code>--frames &lt;帧数&gt;</code>：推进的帧数，省略时默认为 <code>60</code>。</li>
-<li><code>--input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;</code>：在指定帧送入一条输入，可重复写多次。<code>&lt;帧&gt;</code> 从 <code>0</code> 开始，在推进该帧之前与当前帧号比对；<code>&lt;类型&gt;</code> 写类型名或 <code>模块.类型名</code>（如 <code>Command</code> 或 <code>game.Command</code>）；<code>&lt;JSON&gt;</code> 格式见下文。</li>
-<li><code>--save-dir &lt;目录&gt;</code>：指定磁盘存档沙盒目录，帧提交后履行存档请求时写入该目录下的 <code>.fauxsave.json</code> 文件。</li>
-<li><code>--load-save &lt;槽名或文件路径&gt;</code>：开局前从指定槽名（配合 <code>--save-dir</code>）或存档文件恢复会话状态。</li>
-<li><code>--dump</code>：运行结束后把当前完整会话状态以单行 JSON 打印到标准输出。</li>
-</ul>
-<h3 id="正常输出与故障输出"><a class="header" href="#正常输出与故障输出">正常输出与故障输出</a></h3>
-<p><code>fauxc run</code> 先打印与检查模式相同的编译摘要，随后按提交顺序打印 <code>std.core.print</code> 产生的已提交输出（装载期、<code>--call</code> 期间以及各已提交帧）与 <code>--call</code> 返回值，接着输出最终帧号，并逐行列出外壳处理记录（如存档结果）与表现域错误（如有）。例如运行 <code>game.fx</code> 并在第 2 帧送入存档指令：</p>
-<pre><code class="language-text">fauxc run game.fx \
-    --frames 5 --input '2:Command:{"Save":["slot1"]}'
-</code></pre>
-<p>末尾的运行输出为：</p>
-<pre><code class="language-text">运行到第 5 帧
-    第 2 帧：已存档到「slot1」
-</code></pre>
-<p>会话初始位于第 <code>0</code> 帧，<code>--input</code> 的帧号、外壳记录里的帧号和故障记录里的帧号都是那一帧开始时的帧号。如果挂入一个篡改存档槽位的模组（见 <a href="../mods/permissions.html">权限边界</a>），外壳会记录拒绝原因：</p>
-<pre><code class="language-text">运行到第 5 帧
-    第 2 帧：拒绝存档。票是发给「slot1」的，请求写的是「../../elsewhere」
-</code></pre>
-<p>模拟域中发生运行时故障时，整帧回滚并停止继续推进，随后打印故障位置与最终停住的帧号。例如某模组 <code>broken.fx</code> 在第 3 帧触发整数除零：</p>
-<pre><code class="language-text">第 3 帧出了故障：整数除以零
-    在 broken.fx:7:49（函数 broken.bad_avg，模块 broken，模组）
-    这一帧没有提交，状态停在帧首。
-运行到第 3 帧
-</code></pre>
-<p>编译失败、数据阶段装载失败或 <code>--call</code> 阶段出故障时，错误信息输出到标准错误并返回非零退出码；模拟推进期间触发的运行时故障会如上完整报告状态并以正常退出码结束。</p>
-<h2 id="--input-的-json-写法"><a class="header" href="#--input-的-json-写法"><code>--input</code> 的 JSON 写法</a></h2>
-<p><code>--input</code> 的第三段按目标 Faux 类型的结构解析 JSON：</p>
+<p>第一次调用 <code>report.main</code> 返回 <code>80</code>，第二次返回 <code>120</code>。两条命令都在入口返回后结束。</p>
+<h3 id="运行选项"><a class="header" href="#运行选项">运行选项</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">Faux 类型</th><th style="text-align: left">JSON 写法</th><th style="text-align: left">示例</th></tr>
+<tr><th>选项</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left">整数、<code>Wrap&lt;T&gt;</code>、<code>Sat&lt;T&gt;</code>、<code>fix</code>、<code>f32</code>、<code>f64</code></td><td style="text-align: left">数字</td><td style="text-align: left"><code>10</code>、<code>0.5</code></td></tr>
-<tr><td style="text-align: left"><code>bool</code>、<code>Text</code></td><td style="text-align: left">布尔或字符串</td><td style="text-align: left"><code>true</code>、<code>"slot1"</code></td></tr>
-<tr><td style="text-align: left"><code>Entity</code></td><td style="text-align: left">整数实体编号</td><td style="text-align: left"><code>12</code></td></tr>
-<tr><td style="text-align: left"><code>Id&lt;R&gt;</code>（注册表条目）</td><td style="text-align: left">条目名字符串</td><td style="text-align: left"><code>"apple"</code>、<code>"potion"</code></td></tr>
-<tr><td style="text-align: left"><code>T?</code>（可选值）</td><td style="text-align: left"><code>null</code> 或内部值</td><td style="text-align: left"><code>null</code>、<code>"apple"</code></td></tr>
-<tr><td style="text-align: left">数组 <code>[T]</code>、<code>[T; N]</code>、元组 <code>(A, B)</code></td><td style="text-align: left">JSON 数组</td><td style="text-align: left"><code>["apple", 2]</code></td></tr>
-<tr><td style="text-align: left">结构体</td><td style="text-align: left">JSON 对象（含全部字段）</td><td style="text-align: left"><code>{"x":10,"y":12}</code></td></tr>
-<tr><td style="text-align: left">无字段外部结构（如 <code>SaveSlot</code>）</td><td style="text-align: left">字符串</td><td style="text-align: left"><code>"slot1"</code></td></tr>
-<tr><td style="text-align: left">无负载枚举变体</td><td style="text-align: left">变体名字符串或空数组对象</td><td style="text-align: left"><code>"Idle"</code> 或 <code>{"Idle":[]}</code></td></tr>
-<tr><td style="text-align: left">带负载枚举变体</td><td style="text-align: left">单键对象 <code>{"变体名":[数据…]}</code></td><td style="text-align: left"><code>{"Save":["slot1"]}</code>、<code>{"Add":[10]}</code></td></tr>
+<tr><td><code>--mod &lt;文件&gt;</code></td><td>加载一个扩展。没有显式顺序约束时，先列出的扩展在外层。参见<a href="../mods/ordering-and-conflicts.html">顺序与冲突</a>。</td></tr>
+<tr><td><code>--call &lt;函数&gt;</code></td><td>用全限定名指定一个无参函数，例如 <code>report.main</code>。在开始推进帧之前调用一次。</td></tr>
+<tr><td><code>--frames &lt;帧数&gt;</code></td><td>参考执行器推进的帧数，默认 <code>60</code>。只需调用入口时指定 <code>0</code>。</td></tr>
+<tr><td><code>--input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;</code></td><td>在指定帧之前送入一条输入，可重复。帧号从 <code>0</code> 开始，类型可以写成 <code>Command</code> 或 <code>app.Command</code>。</td></tr>
+<tr><td><code>--save-dir &lt;目录&gt;</code></td><td>指定持久化目录。宿主将已提交的保存请求写入该目录中的 <code>.fauxsave.json</code> 文件。</td></tr>
+<tr><td><code>--load-save &lt;槽名或路径&gt;</code></td><td>从文件恢复会话状态。设置了 <code>--save-dir</code> 时也可以指定槽名。与 <code>--call</code> 同用时，先调用入口，再恢复状态。</td></tr>
+<tr><td><code>--dump</code></td><td>在输出的最后一行打印 JSON 状态快照。</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="--dump-的状态-json"><a class="header" href="#--dump-的状态-json"><code>--dump</code> 的状态 JSON</a></h2>
-<p>加上 <code>--dump</code> 后，结尾输出的 JSON 对象包含以下顶层字段：</p>
+<p><code>fauxc run</code> 先打印检查摘要，随后按提交顺序打印 <code>print</code> 的输出。指定了 <code>--call</code> 时还会输出入口返回值的 JSON 表示。运行结束时，工具输出最终帧号、宿主日志和表现域错误。</p>
+<h2 id="导出与版本检查"><a class="header" href="#导出与版本检查">导出与版本检查</a></h2>
+<p><code>emit</code> 为每个模块写出一份 <code>&lt;模块名&gt;.json</code> 核心形制品。必须通过 <code>-o</code> 指定输出目录。</p>
+<pre><code class="language-sh">fauxc emit report.fx --mod wide.fx --base 1 -o out/v1
+</code></pre>
+<p>发布下一版时用 <code>--prior</code> 指向上一版的制品目录。<code>api</code> 可为单个制品生成版本记录，并将结果输出为 JSON。可选的 <code>--anchors</code> 指定手工提供的锚点映射。</p>
+<pre><code class="language-sh">fauxc emit report.fx --base 2 --prior out/v1 -o out/v2
+fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
+</code></pre>
+<p><code>compat</code> 检查旧扩展能否用于新版程序。命令成功只表示生成了报告，兼容性取决于报告中的检查结果。参见<a href="../evolution.html">版本兼容性</a>。</p>
+<h2 id="输入格式"><a class="header" href="#输入格式">输入格式</a></h2>
+<p><code>--input</code> 的第三段按目标类型解析 JSON。例如 <code>--input '0:Command:{"Add":[10]}'</code> 对应第 0 帧输入的 <code>Command.Add(10)</code>。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">字段</th><th style="text-align: left">含义</th></tr>
+<tr><th>Faux 类型</th><th>JSON 表示</th><th>示例</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left"><code>frame</code></td><td style="text-align: left">当前已提交帧号</td></tr>
-<tr><td style="text-align: left"><code>fault</code></td><td style="text-align: left">若因故障停机则为故障记录对象（含 <code>kind</code>、<code>segment</code>、<code>semanticSite</code>、<code>message</code>、<code>module</code>、<code>file</code>、<code>line</code>、<code>col</code>、<code>function</code>、<code>frame</code>、<code>isMod</code>），否则为 <code>null</code></td></tr>
-<tr><td style="text-align: left"><code>resources</code></td><td style="text-align: left">各模块级 <code>var</code> 状态根的当前值，按状态根名索引</td></tr>
-<tr><td style="text-align: left"><code>entities</code></td><td style="text-align: left">全部存活实体数组，每项含 <code>id</code> 及各已安装组件的键值</td></tr>
-<tr><td style="text-align: left"><code>registries</code></td><td style="text-align: left">冻结后的各注册表内容，按注册表名与条目名嵌套</td></tr>
-<tr><td style="text-align: left"><code>events</code></td><td style="text-align: left">上一个已提交帧中公开的事件列表，每项含 <code>type</code> 与 <code>data</code></td></tr>
-<tr><td style="text-align: left"><code>overlay</code></td><td style="text-align: left">表现域系统在上一帧发出的绘制与面板请求列表，每项含 <code>call</code> 与 <code>args</code></td></tr>
-<tr><td style="text-align: left"><code>viewErrors</code></td><td style="text-align: left">表现域系统在上一帧触发的错误记录数组</td></tr>
-<tr><td style="text-align: left"><code>output</code></td><td style="text-align: left">已提交的 <code>std.core.print</code> 输出行数组</td></tr>
-<tr><td style="text-align: left"><code>log</code></td><td style="text-align: left">外壳处理外部请求（如存档）产生的日志数组</td></tr>
-<tr><td style="text-align: left"><code>tasks</code></td><td style="text-align: left">当前尚未结束、等待后续帧继续的任务数量</td></tr>
-<tr><td style="text-align: left"><code>mods</code></td><td style="text-align: left">本次运行的模组模块名列表</td></tr>
+<tr><td>整数、<code>Wrap&lt;T&gt;</code>、<code>Sat&lt;T&gt;</code>、<code>fix</code>、<code>f32</code>、<code>f64</code></td><td>数字</td><td><code>10</code>、<code>0.5</code></td></tr>
+<tr><td><code>bool</code>、<code>Text</code></td><td>布尔或字符串</td><td><code>true</code>、<code>"draft"</code></td></tr>
+<tr><td><code>Id&lt;R&gt;</code></td><td>注册表条目名</td><td><code>"csv"</code></td></tr>
+<tr><td><code>T?</code></td><td><code>null</code> 或内部值</td><td><code>null</code>、<code>"draft"</code></td></tr>
+<tr><td>数组 <code>[T]</code>、<code>[T; N]</code>、元组 <code>(A, B)</code></td><td>JSON 数组</td><td><code>[1, 2]</code>、<code>["draft", 2]</code></td></tr>
+<tr><td>结构体</td><td>含全部字段的对象</td><td><code>{"x":10,"y":12}</code></td></tr>
+<tr><td>无字段外部结构，如 <code>SaveSlot</code></td><td>字符串</td><td><code>"slot1"</code></td></tr>
+<tr><td>无负载枚举变体</td><td>变体名或以变体名为键、空数组为值的对象</td><td><code>"Idle"</code>、<code>{"Idle":[]}</code></td></tr>
+<tr><td>带负载枚举变体</td><td>以变体名为键、负载数组为值的对象</td><td><code>{"Add":[10]}</code></td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="错误报告"><a class="header" href="#错误报告">错误报告</a></h2>
-<p>编译期任一阶段出错时，错误信息统一按 <code>路径:行:列: 原因</code> 输出到标准错误，程序返回非零退出码。可能报告的错误包括：</p>
-<ul>
-<li>词法错误：字符串未结束、不认识的转义字符、非法字符。</li>
-<li>语法错误：缺少预期符号或名字、语句未正常结束、不认识的声明关键字、不认识的选择器或补丁形式、<code>extern</code> 后未接 <code>fn</code> 或 <code>struct</code>、<code>at expr</code> 后未接 <code>#名</code>、<code>guard</code> 条件后缺少 <code>else</code>、同一声明内锚点名重复等。</li>
-<li>名字与绑定错误：模块或声明重复定义、导入的模块或符号不存在、找不到类型/名字/数据阶段/系统阶段、声明形式不认识或子句不符、枚举无此变体、模式中枚举变体未带枚举名、注册表无此条目或重复定义、对非枚举类型扩展变体、目标节点处不存在 <code>host.</code> 引用的局部变量、找不到可打补丁的目标、选择器里的名字在目标模块中找不到，以及选择器未恰好命中一处。</li>
-<li>类型、位置与所有权错误：变量声明缺少初值、模块级 <code>var</code> 初值读取会话状态、普通 <code>let</code>/<code>var</code> 使用了可能对不上的模式、类型不匹配（含按位置或所有权传参时 <code>T</code> 与 <code>T?</code> 不一致）、类型下标中的名字同时解析为类型和值、关联位置不是静态状态路径、写入不可写位置、<code>&amp;</code> 或 <code>move</code> 未直接写在实参前、不带条件的 <code>alias</code> 右侧以 <code>?</code> 结尾、同一次调用传入两个编译期可见的重叠 <code>inout</code> 实参、使用已 <code>move</code> 的变量、在循环内 <code>move</code> 循环外变量、复制 <code>unique struct</code> 值、对 <code>Map</code> 直接遍历，以及 <code>move host.x</code>。</li>
-<li>分支、出口与覆盖错误：循环外使用 <code>break</code> / <code>continue</code>、<code>guard</code> 的 <code>else</code> 块可能走到末尾、在 <code>defer</code> 块里写 <code>return</code> / <code>break</code> / <code>continue</code> / <code>yield</code>、在 <code>before</code> / <code>after</code> 补丁里使用 <code>return</code>、包住 <code>let</code> 语句的 <code>around</code> / <code>replace</code> 未能证明每条正常路径恰好执行一次 <code>next()</code>、<code>match</code> 未覆盖全部情况或存在无新情况的冗余分支、模组 <code>case</code> 分支未覆盖原分支未接住的情况。</li>
-<li>域与字面量错误：在 <code>view</code> 域修改模块状态或执行实体增删、组件增删、<code>emit</code>、<code>start</code>、<code>schedule</code>；在 <code>any</code> / <code>gpu</code> 域访问会话状态；在 <code>any</code> / <code>gpu</code> 域写未标注类型的小数字面量。</li>
-<li>补丁接口错误：补丁参数个数/类型/传递方式与目标节点不符、<code>next</code> 实参与目标节点不符、对赋值左侧或取位置一侧打补丁、可交换修改（<code>add</code> / <code>scale</code> / <code>at_least</code> / <code>at_most</code>）的量不是常量表达式、<code>when</code> 条件不是 <code>bool</code> 或改写世界、先后约束成环。</li>
-</ul>
-<p>名字解析与类型检查阶段若发现多处错误，会按文件和行列排序后全部列出，并在末尾汇总错误总数。</p>
-<p>接下来读什么：<a href="../glossary.html">术语表</a> 或 <a href="../game/playing-tidegarden.html">运行《潮庭》</a>。</p>
+<h2 id="状态快照"><a class="header" href="#状态快照">状态快照</a></h2>
+<p><code>--dump</code> 输出的 JSON 对象中，常用字段如下。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>frame</code></td><td>当前已提交帧号</td></tr>
+<tr><td><code>fault</code></td><td>故障记录，无故障时为 <code>null</code></td></tr>
+<tr><td><code>resources</code></td><td>模块级 <code>var</code> 的当前值，按变量名索引</td></tr>
+<tr><td><code>registries</code></td><td>冻结后的注册表，按注册表名与条目名索引</td></tr>
+<tr><td><code>output</code></td><td>已提交的 <code>print</code> 输出行</td></tr>
+<tr><td><code>log</code></td><td>宿主处理外部请求时产生的日志</td></tr>
+<tr><td><code>tasks</code></td><td>等待继续执行的任务数量</td></tr>
+<tr><td><code>mods</code></td><td>本次运行的扩展模块名列表</td></tr>
+</tbody>
+</table>
+</div>
+<p>故障记录包含类别与消息（<code>kind</code>、<code>message</code>）、执行位置（<code>frame</code>、<code>segment</code>、<code>semanticSite</code>）及源码位置（<code>module</code>、<code>file</code>、<code>line</code>、<code>col</code>、<code>function</code>、<code>isMod</code>）。</p>
+<h2 id="错误与退出状态"><a class="header" href="#错误与退出状态">错误与退出状态</a></h2>
+<p>读取源码、编译、装载、恢复状态或执行 <code>--call</code> 失败时，<code>fauxc</code> 向标准错误输出诊断，并以非零退出码结束。编译诊断通常包含文件路径、行号和列号。</p>
+<p>检查补丁时，编译器会核对选择器命中数、可见的局部变量、参数传递方式、结果类型、控制流出口和补丁顺序。相关规则见<a href="../mods/patches.html">补丁基础</a>和<a href="../mods/selectors.html">选择器与宿主变量</a>。</p>
+<p>帧执行期间发生模拟域故障时，参考执行器撤销当前帧的写入，停止推进并打印故障记录。此时进程仍以正常退出码结束。脚本可用 <code>--dump</code> 并检查 <code>fault</code> 判断运行是否成功。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

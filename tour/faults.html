@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,9 +97,9 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="故障与可选值"><a class="header" href="#故障与可选值">故障与可选值</a></h1>
-<p>本页说明 Faux 如何区分“可预期的业务缺失”与“运行时故障（<code>trap</code>）”，以及两类情况各自的处理方式。</p>
+<p>查表时，<code>m[k]?</code> 在键不存在时返回 <code>none</code>，直接读取 <code>m[k]</code> 则触发运行时故障。</p>
 <h2 id="两类不同的失败"><a class="header" href="#两类不同的失败">两类不同的失败</a></h2>
-<p>在模拟逻辑里，很多“找不到”是正常状态的一部分：要找的键尚未写入、可选字段为空、目标记录刚被删除。这类可预期的缺失用可选类型 <code>T?</code> 通过普通返回值表达：</p>
+<p>若程序允许缺少记录，用 <code>T?</code> 表达该情况。下面的转账函数在扣款前检查两个账户与可用余额。</p>
 <pre><code class="language-fx">module demo.faults : sim
 
 struct Account { balance: i32 }
@@ -107,6 +107,7 @@ var accounts: Map&lt;Text, Account&gt; = Map()
 
 // 账户可能尚未创建或余额不足，缺失时直接返回
 fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
+    guard amount &gt; 0, from != to else { return false }
     guard alias src = accounts[from]?, src.balance &gt;= amount else { return false }
     guard alias dst = accounts[to]? else { return false }
     src.balance -= amount
@@ -114,7 +115,7 @@ fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
     true
 }
 </code></pre>
-<p>另一类错误说明程序已经违背了基本前提，继续执行只会留下损坏的状态，称为运行时故障（<code>trap</code>）。会触发故障的常见情况包括：</p>
+<p>以下操作会触发运行时故障（<code>trap</code>）。</p>
 <ul>
 <li>普通整数算术溢出或整数除零</li>
 <li>强制访问已经失效的逻辑位置（见 <a href="places.html">位置与别名</a>）</li>
@@ -124,18 +125,13 @@ fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
 <li>调用声明了返回值、但运行时和外壳都未提供实现的外部函数</li>
 <li>确定性燃料耗尽</li>
 </ul>
-<p>注意：浮点除零按 IEEE 规则产生无穷大或统一 NaN，不触发整数式的故障。</p>
-<h2 id="没有异常普通模拟代码不能捕获故障"><a class="header" href="#没有异常普通模拟代码不能捕获故障">没有异常，普通模拟代码不能捕获故障</a></h2>
-<p>Faux 没有 <code>try / catch</code> 异常机制。在模拟域（<code>sim</code>）中，普通代码不能捕获故障，也不能原地跳过出错语句继续执行。</p>
-<p>在多段逻辑、多模组交错运行的执行步里，故障发生前可能已经有一半状态被改写；吞掉故障或跳过一步会让后续代码在半成品状态上继续推进并破坏存档。</p>
-<h2 id="故障发生后会怎样"><a class="header" href="#故障发生后会怎样">故障发生后会怎样</a></h2>
-<ul>
-<li>模拟域（<code>sim</code>）故障：立即中止当前步（在游戏框架中即当前帧），将本步内此前全部执行段产生的状态写入、位置见证历史、出箱事件、新投递任务与待提交请求整体回滚到步首检查点，且不执行已登记的 <code>defer</code>。会话进入停机状态并保存完整故障记录（包含帧号、出错文件与行列、函数名、模块名、是否属于模组及故障原因），交由外壳让用户决定原样重试、调整模组列表重开或按恢复流程处理。</li>
-<li>表现域（<code>view</code>）故障：只终止出错的表现单元、丢弃它当帧尚未发布的绘制与界面输出并报告外壳，不会回滚也不会中断模拟。</li>
-<li>加载期故障：数据阶段或织入过程中发生任何错误，均直接拒绝本次加载，不发布半成品，也不替换当前会话。</li>
-</ul>
-<p>模组出错时的完整案例见 <a href="../mods/failure-and-uninstall.html">故障与卸载迁移</a>。</p>
-<p>接下来读什么：<a href="using-std.html">用标准库写小程序</a>，或进入“写游戏”一章，从 <a href="../game/world-and-entities.html">游戏框架、实体与组件</a> 开始。</p>
+<p>浮点除零按 IEEE 规则产生无穷大或 NaN。</p>
+<h2 id="故障与回滚"><a class="header" href="#故障与回滚">故障与回滚</a></h2>
+<p>Faux 没有 <code>try / catch</code>。在 <code>sim</code> 域中，故障会中止当前执行步。运行时回滚本步的状态写入、位置见证历史、新投递的任务、事件和待提交请求。已经登记的 <code>defer</code> 不会执行。</p>
+<p>例如，若转账时目标账户的余额加法溢出，本步对来源账户的扣款也会回滚。宿主可以读取故障记录，决定是否重试。回滚不撤销外部系统已经完成的操作。</p>
+<p>在 <code>view</code> 域中，运行时终止出错的单元，丢弃它尚未发布的输出。此前已提交的 <code>sim</code> 状态保持不变。</p>
+<p>数据阶段或补丁组合期间发生错误，装载失败，当前会话保持不变。</p>
+<p>下一节为<a href="using-std.html">用标准库写小程序</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
@@ -145,9 +141,9 @@ fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
             <span class="pager-dir">上一篇</span>
             <span class="pager-title">类型下标与声明形式</span>
           </a>
-          <a class="pager-link pager-next" rel="next" href="../tour/using-std.html" data-path="tour/using-std.html">
+          <a class="pager-link pager-next" rel="next" href="../tour/tasks.html" data-path="tour/tasks.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">用标准库写小程序</span>
+            <span class="pager-title">任务与挂起</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

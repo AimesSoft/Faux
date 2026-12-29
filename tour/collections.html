@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -110,16 +110,16 @@ fn collect_even(limit: i32) -&gt; [i32] {
     move result
 }
 </code></pre>
-<p>长度固定的数组写作 <code>[T; N]</code>，适合棋盘、固定槽位这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：</p>
-<pre><code class="language-fx">struct Board {
+<p>长度固定的数组写作 <code>[T; N]</code>，适合矩阵、固定大小的缓冲区这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：</p>
+<pre><code class="language-fx">struct Buffer {
     cells: [i32; 16]
     rows: [[i32; 2]; 2] = [[1, 2], [3, 4]]
 }
-var board: Board = default
+var buffer: Buffer = default
 
-fn clear_board() {
+fn clear_buffer() {
     for i in 0..16 {
-        board.cells[i] = 0
+        buffer.cells[i] = 0
     }
 }
 
@@ -128,7 +128,7 @@ fn pair_sum() -&gt; fix {
     b[0] + b[1]
 }
 </code></pre>
-<p>数组使用方括号下标访问，例如 <code>board.cells[i]</code>。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。</p>
+<p>数组使用方括号下标访问，例如 <code>buffer.cells[i]</code>。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。</p>
 <p>动态数组在 <code>std.core</code> 中提供以下基础操作（引入 <code>std.list.*</code> 还可获得 <code>map</code>、<code>filter</code>、<code>fold</code>、<code>sort</code>、<code>slice</code>、<code>find</code>、<code>unique</code>、<code>lower_bound</code> 等常用方法，优先队列、环形缓冲与并查集见 <code>std.collections</code>，完整说明见 <a href="../reference/std.html">标准库</a>）：</p>
 <ul>
 <li><code>len()</code>：返回元素个数（<code>i32</code>）。</li>
@@ -180,16 +180,16 @@ fn demo() -&gt; i32 {
     let had = stock.has("apple")
     let took = stock.remove("apple") ?? 0
 
-    var scores: OrderedMap&lt;Text, i32&gt; = OrderedMap()
-    scores["beta"] = 20
-    scores["alpha"] = 10
+    var totals: OrderedMap&lt;Text, i32&gt; = OrderedMap()
+    totals["beta"] = 20
+    totals["alpha"] = 10
     var sum = 0
-    for (name, score) in scores {
-        print(name + "=" + format(score))
-        sum += score
+    for (name, amount) in totals {
+        print(name + "=" + format(amount))
+        sum += amount
     }
-    let removed = scores.remove("beta") ?? 0
-    if added and not dup and had { took + stock.len() + sum + removed + scores.len() } else { -1 }
+    let removed = totals.remove("beta") ?? 0
+    if added and not dup and had { took + stock.len() + sum + removed + totals.len() } else { -1 }
 }
 </code></pre>
 <p>运行 <code>fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0</code> 会按确定键序先打印 <code>alpha=10</code>，再打印 <code>beta=20</code>，返回 <code>55</code>（<code>3 + 1 + 30 + 20 + 1</code>）。</p>
@@ -206,24 +206,24 @@ fn demo() -&gt; i32 {
 
 fn demo() -&gt; i32 {
     var tags: Set&lt;Text&gt; = Set()
-    let a = tags.insert("ice")
-    let b = tags.insert("fire")
-    let dup = tags.insert("fire")
+    let a = tags.insert("json")
+    let b = tags.insert("csv")
+    let dup = tags.insert("csv")
     for tag in tags {
         print(tag)
     }
-    let removed = tags.remove("fire")
-    if a and b and not dup and removed and tags.has("ice") {
+    let removed = tags.remove("csv")
+    if a and b and not dup and removed and tags.has("json") {
         tags.len()
     } else {
         -1
     }
 }
 </code></pre>
-<p>运行 <code>fauxc run set_ex.fx --call demo.set_ex.demo --frames 0</code> 按元素顺序先打印 <code>fire</code>、再打印 <code>ice</code>，返回 <code>1</code>。</p>
+<p>运行 <code>fauxc run set_ex.fx --call demo.set_ex.demo --frames 0</code> 按元素顺序先打印 <code>csv</code>、再打印 <code>json</code>，返回 <code>1</code>。</p>
 <h2 id="什么可以作键"><a class="header" href="#什么可以作键">什么可以作键</a></h2>
-<p><code>Map</code>、<code>OrderedMap</code> 的键和 <code>Set</code> 的元素不限于文本或整数。可以使用文本（<code>Text</code>）、<code>bool</code>、各种整数、定点数（<code>fix</code>）、浮点数（<code>f32</code>、<code>f64</code>）、枚举、结构、元组、可选值、数组、实体（<code>Entity</code>）和注册表编号（<code>Id&lt;R&gt;</code>），也可以互相嵌套组合，例如用 <code>Set&lt;(i32, i32)&gt;</code> 记录格子坐标。</p>
-<p>函数值、存档票据（<code>SaveTicket</code>）和世界快照（<code>WorldSnapshot</code>）不能作键，包含它们的类型也不行，编译器会直接报错。</p>
+<p><code>Map</code>、<code>OrderedMap</code> 的键和 <code>Set</code> 的元素不限于文本或整数。可以使用文本（<code>Text</code>）、<code>bool</code>、各种整数、定点数（<code>fix</code>）、浮点数（<code>f32</code>、<code>f64</code>）、枚举、结构、元组、可选值、数组和注册表编号（<code>Id&lt;R&gt;</code>），也可以互相嵌套组合，例如用 <code>Set&lt;(i32, i32)&gt;</code> 记录矩阵下标。</p>
+<p>函数值和包含函数值的类型不能作键。</p>
 <p><code>OrderedMap</code> 和 <code>Set</code> 的遍历次序完全由键值决定，与插入先后无关：</p>
 <ul>
 <li>各类数值按大小排序。</li>
@@ -233,34 +233,34 @@ fn demo() -&gt; i32 {
 <li>枚举先按分支声明的先后排，同一分支再比较载荷。</li>
 <li>可选值中 <code>none</code> 在有值之前，都有值时再比较里面的值。</li>
 <li>数组逐项比较，前面各项都相同时较短的在前。</li>
-<li>实体按创建先后排序；注册表编号按条目在注册表里的先后排序。</li>
+<li>注册表编号按条目的登记顺序排序。</li>
 </ul>
-<p>下面用 <code>(i32, i32)</code> 元组作网格坐标，分别放进 <code>OrderedMap</code> 和 <code>Set</code>：</p>
+<p>下面用 <code>(i32, i32)</code> 元组作坐标，分别放进 <code>OrderedMap</code> 和 <code>Set</code>：</p>
 <pre><code class="language-fx">module demo.grid_keys : sim
 
 fn demo() -&gt; i32 {
-    var tiles: OrderedMap&lt;(i32, i32), Text&gt; = OrderedMap()
-    tiles[(1, 0)] = "wall"
-    tiles[(0, 2)] = "water"
-    tiles[(0, -1)] = "grass"
+    var labels: OrderedMap&lt;(i32, i32), Text&gt; = OrderedMap()
+    labels[(1, 0)] = "A"
+    labels[(0, 2)] = "C"
+    labels[(0, -1)] = "B"
 
-    var visited: Set&lt;(i32, i32)&gt; = Set()
-    visited.insert((1, 0))
-    visited.insert((0, -1))
+    var marked: Set&lt;(i32, i32)&gt; = Set()
+    marked.insert((1, 0))
+    marked.insert((0, -1))
 
-    for ((x, y), kind) in tiles {
-        let mark = if visited.has((x, y)) { "*" } else { "" }
+    for ((x, y), kind) in labels {
+        let mark = if marked.has((x, y)) { "*" } else { "" }
         print(format(x) + "," + format(y) + ":" + kind + mark)
     }
-    visited.len()
+    marked.len()
 }
 </code></pre>
-<p>运行 <code>fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0</code> 会按坐标次序依次打印 <code>0,-1:grass*</code>、<code>0,2:water</code>、<code>1,0:wall*</code>，返回 <code>2</code>。</p>
+<p>运行 <code>fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0</code> 会按坐标次序依次打印 <code>0,-1:B*</code>、<code>0,2:C</code>、<code>1,0:A*</code>，返回 <code>2</code>。</p>
 <h2 id="值语义与传递方式"><a class="header" href="#值语义与传递方式">值语义与传递方式</a></h2>
 <p>集合遵循值语义，同时避免大的集合被悄悄复制：动态数组 <code>[T]</code>、<code>Map</code>、<code>OrderedMap</code>、<code>Set</code> 从已有位置读出时只做共享，可以读、遍历、比较、传给按值参数或绑定给 <code>let</code>；要把已有集合保存到可独立修改或返回的地方（绑定给 <code>var</code>、写进字段或容器、作为函数返回值），需要显式写 <code>.clone()</code> 复制一份，或者用 <code>move</code> 把来源移交出去（如上面 <code>collect_even</code> 末尾的 <code>move result</code>）。定长数组 <code>[T; N]</code> 照常按值复制。</p>
 <p>只想读取或就地修改原容器时，应通过 <code>ref</code> / <code>inout</code> 传递位置，或用 <code>alias</code> 绑定位置。</p>
 <p>关于对数组和 Map 执行插删、覆盖、重排与整体替换时已有位置如何变化，见 <a href="places.html">位置与别名</a>。</p>
-<p>接下来读什么：<a href="modules.html">模块与域</a>。</p>
+<p>下一节为<a href="modules.html">模块与域</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

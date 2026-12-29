@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -131,7 +131,7 @@ fn add_grams(w: inout Weight, delta: i32) {
 fn demo() -&gt; i32 {
     let k = 7
     k[Weight] = Weight { grams: 40 }
-    k[Label] = Label { text: "矿石" }
+    k[Label] = Label { text: "信封" }
     guard alias w = k[Weight]? else { return 0 }
     add_grams(&amp;w, 15)
     // k[Weight] 与 table&lt;Weight&gt;[k] 指向同一个表项槽位
@@ -143,18 +143,18 @@ fn demo() -&gt; i32 {
 <pre><code class="language-fx">module demo.field_index : sim
 
 struct Grid { cells: Map&lt;Text, i32&gt; }
-struct Score {}
+struct Amount {}
 var grid: Grid = default
 
-impl TypeIndex&lt;Score&gt; for Text {
+impl TypeIndex&lt;Amount&gt; for Text {
     type Store = Map&lt;Text, i32&gt;
     alias store = grid.cells
 }
 
 fn demo() -&gt; i32 {
     let cell = "A1"
-    cell[Score] = 9
-    cell[Score]? ?? 0
+    cell[Amount] = 9
+    cell[Amount]? ?? 0
 }
 </code></pre>
 <h2 id="声明形式form"><a class="header" href="#声明形式form">声明形式：<code>form</code></a></h2>
@@ -164,7 +164,7 @@ fn demo() -&gt; i32 {
 <li>不写 <code>body</code> 时，声明不带参数表和块，只展开成一条注册表登记 <code>define 注册表.名字 = 记录 { ... }</code>。</li>
 <li>写 <code>body: 字段名</code>（对应字段必须为函数类型）时，声明带函数体块（可按字段的函数类型带参数与返回类型），展开为一个同名函数 <code>fn 名字(...) { ... }</code> 加上一条 <code>define</code> 登记，函数的名字、节点身份和补丁寻址方式与直接写 <code>fn</code> 完全相同。</li>
 <li>子句的值是数据阶段表达式，类型与对应字段一致。当字段类型是 <code>Id&lt;R&gt;</code> 或 <code>[Id&lt;R&gt;]</code> 时，裸名字 <code>x</code> 自动指代 <code>R.x</code>。</li>
-<li>当字段类型是列表 <code>[Id&lt;R&gt;]</code> 时，子句里可以写 <code>optional x</code>：若条目 <code>x</code> 未登记（例如所属模组未安装），该项被忽略，不放进列表；不写 <code>optional</code> 时条目缺失会报装载错误。</li>
+<li>当字段类型是列表 <code>[Id&lt;R&gt;]</code> 时，子句里可以写 <code>optional x</code>：若条目 <code>x</code> 未登记（例如所属扩展未加载），该项被忽略，不放进列表；不写 <code>optional</code> 时条目缺失会报装载错误。</li>
 </ul>
 <p>下面的例子包含两个模块：接口模块 <code>ops.api</code> 声明分组与命令两个注册表和对应的声明形式，应用模块 <code>ops.app</code> 引入并使用它们：</p>
 <pre><code class="language-fx">// ops_api.fx
@@ -213,18 +213,18 @@ fn demo() -&gt; i32 {
 }
 </code></pre>
 <p>其中 <code>group edit rank 10</code> 等价于 <code>define ops.api.Groups.edit = ops.api.Group { priority: 10 }</code>；<code>command double_after(...) ...</code> 等价于声明函数 <code>fn double_after(x: i32) -&gt; i32 { x * 2 }</code> 并登记 <code>ops.api.Commands.double_after</code>，由于 <code>missing</code> 未登记，其 <code>deps</code> 字段只保留 <code>[Commands.inc]</code>。运行 <code>fauxc run ops_api.fx ops_app.fx --call ops.app.demo --frames 0</code> 返回 <code>12</code>。</p>
-<p>其他模块（包括模组）引入 <code>ops.api.command</code> 后，可以直接用 <code>command</code> 登记新条目，也可以用普通的 <code>patch ... on double_after</code> 改写既有命令的函数体。</p>
+<p>其他模块引入 <code>ops.api.command</code> 后，可以直接用 <code>command</code> 登记新条目，也可以用普通的 <code>patch ... on double_after</code> 改写既有命令的函数体。</p>
 <h2 id="可缺席的注册表引用rx"><a class="header" href="#可缺席的注册表引用rx">可缺席的注册表引用：<code>R.x?</code></a></h2>
 <p>在任意表达式里都可以写 <code>R.x?</code>（如上面 <code>ops.app</code> 中的 <code>Commands.double_after?</code> 和 <code>Commands.missing?</code>）：</p>
 <ul>
 <li>条目 <code>x</code> 在注册表 <code>R</code> 中存在时，得到它的编号（<code>Id&lt;R&gt;</code>）；</li>
-<li>条目不存在（例如所属模组未装载）时，得到 <code>none</code>；</li>
+<li>条目不存在（例如所属扩展未装载）时，得到 <code>none</code>；</li>
 <li>整体类型为 <code>Id&lt;R&gt;?</code>。</li>
 </ul>
-<p>不加 <code>?</code> 直接写 <code>R.x</code> 时，条目必须存在，否则是装载错误。需要留意的是，知道某个键存在并不允许数据阶段生成器绕过因果可见性提前读取该项的内容（见 <a href="../game/data-stages.html">数据阶段</a>）。</p>
+<p>不加 <code>?</code> 直接写 <code>R.x</code> 时，条目必须存在，否则是装载错误。在数据阶段，检查到某个键存在，并不代表生成器可以提前读取该条目的内容。</p>
 <h2 id="与宏的区别"><a class="header" href="#与宏的区别">与宏的区别</a></h2>
 <p>声明形式只能按语言固定的规则展开为“一条注册表条目”或“一个同名函数加一条注册表条目”，导出模块只负责给出子句与字段的映射。它不能生成任意代码，因此不会破坏语法节点身份、词法卫生性或补丁的选择器定位。</p>
-<p>接下来读什么：<a href="faults.html">故障与可选值</a>。</p>
+<p>下一节为<a href="faults.html">故障与可选值</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

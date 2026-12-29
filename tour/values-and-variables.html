@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -102,15 +102,15 @@ window.FAUX_PAGE = {
 <p>Faux 用三种关键字引入名字：<code>const</code> 定义模块级常量，<code>let</code> 绑定不可变的局部值，<code>var</code> 声明可变的槽（写在函数体内是局部变量，写在模块顶层则声明会话状态，见 <a href="module-state.html">模块状态</a>）。</p>
 <pre><code class="language-fx">module demo.values : sim
 
-const max_hp: i32 = 100
-const step_cost: i32 = 5
+const quota: i32 = 100
+const unit_cost: i32 = 5
 
-fn remaining_hp(hits: i32) -&gt; i32 {
-    var hp = max_hp
-    for _ in 0..hits {
-        hp = max(0, hp - step_cost)
+fn remaining_quota(requests: i32) -&gt; i32 {
+    var left = quota
+    for _ in 0..requests {
+        left = max(0, left - unit_cost)
     }
-    hp
+    left
 }
 </code></pre>
 <p>模块级 <code>const</code> 必须显式写出类型。函数体内的 <code>let</code> 和 <code>var</code> 可以从初值推导类型，必要时也可以手动标注（例如 <code>var nearest: i32? = none</code>）。</p>
@@ -139,7 +139,7 @@ fn shift(p: Point, dx: i32, dy: i32) -&gt; Point {
 <p>代码块（<code>{ ... }</code>）最后一个表达式的值就是这个块的值；如果函数有返回值，最后一行的表达式不需要写 <code>return</code>。</p>
 <h2 id="命名约定"><a class="header" href="#命名约定">命名约定</a></h2>
 <p>词法上标识符允许任何字母字符；本文档中的示例约定标识符用英文，注释与示例文本用中文。<code>next</code> 和 <code>host</code> 只在补丁体内部有特殊含义，在普通代码里是一般标识符。</p>
-<p>接下来读什么：<a href="built-in-types.html">内建类型</a>。</p>
+<p>下一节为<a href="built-in-types.html">内建类型</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

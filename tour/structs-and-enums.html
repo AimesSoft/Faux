@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -114,9 +114,9 @@ struct Config {
 </code></pre>
 <p>构造结构体时写出字段名；带默认值的字段可以省略：</p>
 <pre><code class="language-fx">fn make_examples() -&gt; (Item, Config) {
-    let potion = Item { name: "生命药水", price: 20 }
+    let paper = Item { name: "纸张", price: 20 }
     let cfg = Config { width: 1024 }
-    (potion, cfg)
+    (paper, cfg)
 }
 </code></pre>
 <p>如果只需要修改已有结构体里的几个字段并得到新副本，可以用 <code>with { ... }</code> 表达式（不改变原值）：</p>
@@ -124,28 +124,28 @@ struct Config {
     item with { price: item.price / 2 }
 }
 </code></pre>
-<p>需要声明不可复制的记录类型时，写作 <code>unique struct</code>。它的值不能按值复制、作为函数返回值返回，也不能存入结构体字段、数组、元组或可选值，只能通过 <code>move</code> 移交给 <code>own</code> 参数，或者用 <code>&amp;</code> 按位置借给 <code>ref</code> / <code>inout</code> 参数（外壳的存档票据 <code>SaveTicket</code> 就是这种类型，见 <a href="functions.html">函数与传递方式</a>）：</p>
-<pre><code class="language-fx">unique struct Key { door_id: i32 }
+<p>需要声明不可复制的记录类型时，写作 <code>unique struct</code>。它的值不能按值复制、作为函数返回值返回，也不能存入结构体字段、数组、元组或可选值，只能通过 <code>move</code> 移交给 <code>own</code> 参数，或者用 <code>&amp;</code> 按位置借给 <code>ref</code> / <code>inout</code> 参数（宿主的写入票据 <code>SaveTicket</code> 就是这种类型，见 <a href="functions.html">函数与传递方式</a>）：</p>
+<pre><code class="language-fx">unique struct Ticket { job_id: i32 }
 
-fn consume_key(key: own Key) -&gt; i32 {
-    key.door_id
+fn consume_ticket(ticket: own Ticket) -&gt; i32 {
+    ticket.job_id
 }
 
-fn use_key() -&gt; i32 {
-    let k = Key { door_id: 7 }
-    consume_key(move k)
+fn use_ticket() -&gt; i32 {
+    let k = Ticket { job_id: 7 }
+    consume_ticket(move k)
 }
 </code></pre>
 <h2 id="枚举与带负载变体"><a class="header" href="#枚举与带负载变体">枚举与带负载变体</a></h2>
 <p>枚举用 <code>enum</code> 声明，每个变体可以不带数据，也可以带一个或多个负载类型：</p>
-<pre><code class="language-fx">enum DoorState { Closed, Locked(i32), Open }
+<pre><code class="language-fx">enum FileState { Closed, Locked(i32), Open }
 </code></pre>
-<p>无论在表达式里构造，还是在 <code>match</code> 模式里匹配，枚举变体都必须带着枚举的名字写，即写作 <code>DoorState.Closed</code>、<code>DoorState.Locked(code)</code>，不能省去 <code>DoorState.</code>：</p>
-<pre><code class="language-fx">fn describe(state: DoorState) -&gt; Text {
+<p>无论在表达式里构造，还是在 <code>match</code> 模式里匹配，枚举变体都必须带着枚举的名字写，即写作 <code>FileState.Closed</code>、<code>FileState.Locked(code)</code>，不能省去 <code>FileState.</code>：</p>
+<pre><code class="language-fx">fn describe(state: FileState) -&gt; Text {
     match state {
-        DoorState.Closed =&gt; "关着"
-        DoorState.Locked(code) =&gt; "已上锁 #" + format(code)
-        DoorState.Open =&gt; "开着"
+        FileState.Closed =&gt; "已关闭"
+        FileState.Locked(code) =&gt; "锁定进程 #" + format(code)
+        FileState.Open =&gt; "已打开"
     }
 }
 </code></pre>
@@ -153,14 +153,14 @@ fn use_key() -&gt; i32 {
 <h2 id="match-模式匹配"><a class="header" href="#match-模式匹配"><code>match</code> 模式匹配</a></h2>
 <p><code>match</code> 是表达式，每个分支写作 <code>模式 =&gt; 表达式</code>（多条语句时用 <code>{ ... }</code> 块）。常见模式包括：</p>
 <ul>
-<li>枚举变体模式：<code>DoorState.Locked(code)</code></li>
+<li>枚举变体模式：<code>FileState.Locked(code)</code></li>
 <li>元组模式：<code>(a, b)</code></li>
 <li>字面量模式：<code>0</code>、<code>true</code>、<code>none</code></li>
 <li>绑定与通配：单个名字（捕获值）或 <code>_</code>（忽略该项）</li>
 </ul>
 <p><code>match</code> 必须覆盖被匹配类型的所有情况。编译器按模式的结构逐层计算覆盖面，涵盖枚举的各个变体及其负载、<code>bool</code> 的 <code>true</code> / <code>false</code>、可选值的 <code>none</code> 与有值情况以及元组的各个分量。缺少情况时会报覆盖不全；如果某一条分支相对于前面已有分支已经不再覆盖任何新情况（例如通配分支之后的分支或重复的模式），编译器会直接报错。</p>
-<p>模组可以用 <code>extend</code> 给已有的结构体加字段、给已有的枚举加变体；详见 <a href="../mods/extending-types.html">扩展结构与枚举</a>。</p>
-<p>接下来读什么：<a href="places.html">位置与别名</a>。</p>
+<p><code>extend</code> 可以给已有的结构体加字段、给已有的枚举加变体。详见 <a href="../mods/extending-types.html">扩展结构与枚举</a>。</p>
+<p>下一节为<a href="places.html">位置与别名</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

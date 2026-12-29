@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>查询 - Faux 文档</title>
+<title>外部函数 - Faux 文档</title>
 
 
 <meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
@@ -31,16 +31,16 @@
 <link rel="stylesheet" href="../css/chrome-f804f1ef.css">
 <script>
 window.FAUX_PAGE = {
-  path: "game/queries.md",
+  path: "tour/extern.md",
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -96,96 +96,56 @@ window.FAUX_PAGE = {
       <div class="doc">
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
-<h1 id="查询"><a class="header" href="#查询">查询</a></h1>
-<p>本页介绍如何用 <code>std.game</code> 提供的 <code>query1</code>～<code>query4</code> 与 <code>pairs</code> 批量遍历实体组件，以及遍历期间发生实体增删或组件修改时的精确行为。</p>
-<h2 id="基础写法query1-至-query4"><a class="header" href="#基础写法query1-至-query4">基础写法：<code>query1</code> 至 <code>query4</code></a></h2>
-<p><code>std.game</code> 按列数提供 <code>query1::&lt;...&gt;()</code>、<code>query2::&lt;...&gt;()</code>、<code>query3::&lt;...&gt;()</code> 和 <code>query4::&lt;...&gt;()</code> 四个查询入口，按组件组合筛选实体，可在 <code>for</code> 循环中迭代。结果的每一项是一个元组：第一项是实体句柄 <code>Entity</code>，后面依次对应各非排除列。</p>
-<p>类型参数列表中可以混合四种写法：</p>
+<h1 id="外部函数"><a class="header" href="#外部函数">外部函数</a></h1>
+<p><code>extern fn</code> 声明由运行时或宿主实现的函数。声明写出参数和返回类型，省略函数体。宿主提供的类型可以用 <code>extern struct</code> 声明，无需列出内部字段。</p>
+<p>将下面的程序保存为 <code>metrics.fx</code>。</p>
+<pre><code class="language-fx">module metrics : sim
+
+extern fn record_sample(name: Text, value: i32)
+extern fn read_sample(name: Text) -&gt; i32
+
+fn record() {
+    record_sample("rows", 42)
+}
+
+fn read() -&gt; i32 {
+    read_sample("rows")
+}
+</code></pre>
+<h2 id="调用规则"><a class="header" href="#调用规则">调用规则</a></h2>
+<p>运行时直接处理内建函数。对其他外部函数，宿主可以在创建会话时按名称登记实现。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th style="text-align: left">写法</th><th style="text-align: left">含义</th></tr>
+<tr><th>条件</th><th>调用结果</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align: left"><code>C</code></td><td style="text-align: left">实体必须拥有组件 <code>C</code>，循环体得到只读值</td></tr>
-<tr><td style="text-align: left"><code>&amp;C</code></td><td style="text-align: left">实体必须拥有组件 <code>C</code>，循环体得到可写位置</td></tr>
-<tr><td style="text-align: left"><code>C?</code></td><td style="text-align: left">可选列，实体有无 <code>C</code> 均可匹配；绑定为 <code>C?</code>（取迭代到达该行时的组件值，未安装时为 <code>none</code>）</td></tr>
-<tr><td style="text-align: left"><code>not C</code></td><td style="text-align: left">实体必须没有组件 <code>C</code>（计入 <code>queryN</code> 的列数，只做筛选，不产生元组项）</td></tr>
+<tr><td>宿主已登记实现</td><td>立即调用宿主函数，使用它返回的结果</td></tr>
+<tr><td>无实现，声明省略返回值</td><td>记录一条包含函数名与实参值的待提交请求</td></tr>
+<tr><td>无实现，声明要求返回值</td><td>调用时触发运行时故障</td></tr>
 </tbody>
 </table>
 </div>
-<p>下面的系统筛选出所有未中毒的实体，为它们恢复 1 点血量，并示范了带可选列的查询：</p>
-<pre><code class="language-fx">module game.queries_ex : sim
-use std.game.*
-
-struct Position { x: i32, y: i32 }
-impl Component for Position {}
-struct Health { hp: i32, max_hp: i32 }
-impl Component for Health {}
-struct Shield { bonus: i32 }
-impl Component for Shield {}
-struct Poisoned { damage: i32 }
-impl Component for Poisoned {}
-
-phase logic
-
-system heal_unpoisoned in logic {
-    for (_, health) in query2::&lt;&amp;Health, not Poisoned&gt;() {
-        health.hp = min(health.max_hp, health.hp + 1)
-    }
-}
-
-system bonus_regen in logic after heal_unpoisoned {
-    for (_, health, shield) in query2::&lt;&amp;Health, Shield?&gt;() {
-        if let s = shield {
-            health.hp = min(health.max_hp, health.hp + s.bonus)
-        }
-    }
-}
+<p>普通的 <code>fauxc run</code> 没有登记上例的两个函数。下列命令可分别检查两种情况。</p>
+<pre><code class="language-sh">fauxc run metrics.fx --call metrics.record --frames 0
+fauxc run metrics.fx --call metrics.read --frames 0
 </code></pre>
-<p>只需要实体句柄而不需要读组件字段时，可以把组件项写成 <code>_</code>，例如 <code>for (id, _) in query1::&lt;Health&gt;()</code>。</p>
-<h2 id="成对查询pairs"><a class="header" href="#成对查询pairs">成对查询：<code>pairs(...)</code></a></h2>
-<p>需要处理两个不同实体之间的交互（例如相邻角色平摊血量或两两碰撞）时，用 <code>pairs(queryN::&lt;...&gt;())</code> 遍历所有互异的实体对。因为每对的两个实体必然互异，同时把它们各自的可写组件传给 <code>inout</code> 参数不会触发重叠故障：</p>
-<pre><code class="language-fx">fn distance(a: Position, b: Position) -&gt; i32 pure {
-    abs(a.x - b.x) + abs(a.y - b.y)
-}
-
-fn balance_hp(a: inout Health, b: inout Health) {
-    let diff = a.hp - b.hp
-    if diff &gt; 1 {
-        a.hp -= diff / 2
-        b.hp += diff / 2
-    }
-}
-
-system share_health in logic after bonus_regen {
-    for ((_, pos_a, hp_a), (_, pos_b, hp_b)) in pairs(query2::&lt;Position, &amp;Health&gt;()) {
-        if distance(pos_a, pos_b) == 1 {
-            balance_hp(&amp;hp_a, &amp;hp_b)
-        }
-    }
-}
-</code></pre>
-<h2 id="冻结名单但不冻结值"><a class="header" href="#冻结名单但不冻结值">冻结名单，但不冻结值</a></h2>
-<p>遍历实体期间，循环体或模组补丁可能会销毁别的实体或增删组件。查询遵循两条规则：</p>
-<ol>
-<li>打开查询时，按实体的出生顺序冻结候选名单，同时记录每个候选上必需组件的当前安装见证。遍历期间新生成或新满足条件的实体不会追加到本次查询中（但循环体内新开的嵌套查询可以看见它们）。</li>
-<li>迭代到达某一个候选项时再做一次门禁检查：仅当该实体依然存活、所有必需组件仍保持打开时的那次安装（没有被移除再重装）、且所有 <code>not C</code> 排除条件当下依然成立时，才进入循环体，读到的是该组件此刻的最新值，可选列 <code>C?</code> 也在此刻取值；否则跳过这一项。</li>
-</ol>
-<p>入项之后，循环体里拿到的 <code>&amp;C</code> 就是组件本身的位置，不是循环末尾写回的副本：如果循环体中途被补丁移除了组件，下一次强制读写同样触发位置失效故障。</p>
-<p>接下来读什么：<a href="systems-and-phases.html">系统与阶段</a>。</p>
+<p>第一条命令正常返回。<code>record_sample</code> 只产生请求，命令行工具不会自动保存该数据。第二条命令需要一个 <code>i32</code> 结果，因缺少 <code>metrics.read_sample</code> 的实现而报错。</p>
+<h2 id="请求与提交"><a class="header" href="#请求与提交">请求与提交</a></h2>
+<p><code>sim</code> 域中的请求在执行步提交后交给宿主。本步发生<a href="faults.html">故障</a>时，运行器丢弃尚未提交的请求。<code>view</code> 域中的请求在对应的执行单元正常结束后交付。</p>
+<p>宿主已同步执行的外部操作不会随 Faux 的状态回滚。需要与状态一起提交的操作，可以先记录请求，由宿主在提交后处理。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
 
         <nav class="pager" aria-label="上一篇与下一篇">
-          <a class="pager-link pager-prev" rel="prev" href="../game/world-and-entities.html" data-path="game/world-and-entities.html">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/tasks.html" data-path="tour/tasks.html">
             <span class="pager-dir">上一篇</span>
-            <span class="pager-title">游戏框架、实体与组件</span>
+            <span class="pager-title">任务与挂起</span>
           </a>
-          <a class="pager-link pager-next" rel="next" href="../game/systems-and-phases.html" data-path="game/systems-and-phases.html">
+          <a class="pager-link pager-next" rel="next" href="../tour/using-std.html" data-path="tour/using-std.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">系统与阶段</span>
+            <span class="pager-title">用标准库写小程序</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

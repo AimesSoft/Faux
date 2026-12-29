@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>第一个模组：纯内容包 - Faux 文档</title>
+<title>扩展注册表 - Faux 文档</title>
 
 
 <meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -96,77 +96,70 @@ window.FAUX_PAGE = {
       <div class="doc">
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
-<h1 id="第一个模组纯内容包"><a class="header" href="#第一个模组纯内容包">第一个模组：纯内容包</a></h1>
-<p>本页通过两个纯内容模组介绍如何不改写任何运行期代码就扩展游戏内容，以及模组之间如何在数据阶段协作。</p>
-<h2 id="本体声明注册表与基础内容"><a class="header" href="#本体声明注册表与基础内容">本体：声明注册表与基础内容</a></h2>
-<p>假设游戏本体在 <code>game.items</code> 中定义了物品与批量打包两个注册表，并登记了三种基础物品：</p>
-<pre><code class="language-fx">module game.items : sim
+<h1 id="扩展注册表"><a class="header" href="#扩展注册表">扩展注册表</a></h1>
+<p><code>registry</code> 声明一张有名字的表。<code>define</code> 在加载时登记条目。程序和扩展可以向同一张表写入条目。加载完成后，表只读。</p>
+<h2 id="声明与登记"><a class="header" href="#声明与登记">声明与登记</a></h2>
+<p>将以下代码保存为 <code>formats.fx</code>。</p>
+<pre><code class="language-fx">module formats : sim
 
-struct ItemDef {
-    name: Text
-    price: i32
+struct FileType { suffix: Text }
+registry Formats: FileType
+
+define Formats.txt = FileType { suffix: ".txt" }
+define Formats.csv = FileType { suffix: ".csv" }
+
+stage compress
+
+fn main() -&gt; i32 {
+    var count = 0
+    for (_, entry) in Formats {
+        count += 1
+    }
+    count
 }
-
-struct BundleDef {
-    item: Id&lt;Items&gt;
-    count: i32
-    price: i32
-}
-
-registry Items: ItemDef
-registry Bundles: BundleDef
-
-stage content
-
-define Items.apple = ItemDef { name: "苹果", price: 4 }
-define Items.bread = ItemDef { name: "面包", price: 6 }
-define Items.elixir = ItemDef { name: "灵药", price: 50 }
 </code></pre>
-<h2 id="只加内容的模组"><a class="header" href="#只加内容的模组">只加内容的模组</a></h2>
-<p>如果只需要往游戏里加入新物品，不需要写函数或补丁，直接在模块顶层用 <code>define</code> 往本体声明好的注册表里登记即可：</p>
-<pre><code class="language-fx">module extra_food : sim
-use game.items.*
+<p><code>Formats.txt</code> 的类型是 <code>Id&lt;Formats&gt;</code>。用 <code>Formats[Formats.txt]</code> 读取对应的 <code>FileType</code>。遍历时，每一行包含条目标识和值。</p>
+<p>扩展文件 <code>markup.fx</code> 增加一种文件格式。</p>
+<pre><code class="language-fx">module markup : sim
+use formats.{Formats, FileType}
 
-define Items.cheese = ItemDef { name: "奶酪", price: 8 }
-define Items.honey = ItemDef { name: "蜂蜜", price: 10 }
+define Formats.md = FileType { suffix: ".md" }
 </code></pre>
-<p>模块顶层的 <code>define</code> 自动归入游戏声明的第一个数据阶段（这里是 <code>content</code>）。加载期数据阶段结束后，这些条目与本体内容合并冻结成只读表，本体遍历 <code>Items</code> 的代码都会自动识别它们，运行期不会引入额外的解释代码。</p>
-<h2 id="基于别的模组产出再生成"><a class="header" href="#基于别的模组产出再生成">基于别的模组产出再生成</a></h2>
-<p>模组常常需要批量加工场上已有的内容，例如“给每一种平价物品（价格不超过 10）生成 5 个一捆的批发条目”，并且装了其他内容包时自动覆盖它们新增的物品：</p>
-<pre><code class="language-fx">module bulk_pack : sim
-use game.items.*
+<pre><code class="language-sh">fauxc run formats.fx --call formats.main --frames 0
+fauxc run formats.fx --mod markup.fx --call formats.main --frames 0
+</code></pre>
+<p>两次调用分别返回 <code>2</code> 和 <code>3</code>。重复登记同名条目会导致加载失败。</p>
+<h2 id="批量生成"><a class="header" href="#批量生成">批量生成</a></h2>
+<p><code>stage</code> 声明数据阶段。<code>generate</code> 在指定阶段执行。以下扩展 <code>gzip.fx</code> 为每一种已登记的格式生成对应的压缩格式。</p>
+<pre><code class="language-fx">module gzip : sim
+use formats.*
 
-generate packs in content after optional extra_food.content {
-    for (id, def) in Items {
-        guard def.price &lt;= 10 else { continue }
-        define Bundles[id.name + "_pack"] = BundleDef {
-            item: id
-            count: 5
-            price: def.price * 4
+generate compressed in compress {
+    for (id, entry) in Formats {
+        define Formats[id.name + "_gz"] = FileType {
+            suffix: entry.suffix + ".gz"
         }
     }
 }
 </code></pre>
-<p>这里用到了三条数据阶段规则（详见 <a href="../game/data-stages.html">数据阶段</a>）：</p>
-<ul>
-<li><code>after optional extra_food.content</code> 里的 <code>extra_food.content</code> 指 <code>extra_food</code> 模块在 <code>content</code> 阶段的全部贡献。写了 <code>optional</code> 后，没装 <code>extra_food</code> 时忽略这条边，只处理本体的苹果和面包；同时装上 <code>extra_food</code> 时排在它后面，一并为奶酪和蜂蜜生成打包条目。</li>
-<li>如果写成 <code>after extra_food.content</code>（不加 <code>optional</code>），则表示硬依赖：<code>extra_food</code> 缺席时加载直接报错。</li>
-<li>生成器在同一阶段内只看见上一阶段快照加上显式前驱闭包的产出，看不见无关兄弟模组碰巧先跑完的结果。</li>
-</ul>
-<p><code>bulk_pack</code> 没有引用 <code>extra_food</code> 里任何具体条目的名字或源码，只通过共享的注册表结构完成了联动。</p>
-<p>接下来读什么：<a href="patches.html">补丁基础</a>。</p>
+<pre><code class="language-sh">fauxc run formats.fx --mod markup.fx --mod gzip.fx --call formats.main --frames 0
+</code></pre>
+<p>顶层的 <code>define</code> 在具名数据阶段之前执行。<code>compressed</code> 因此能读到三个条目，生成另外三个，<code>main</code> 返回 <code>6</code>。</p>
+<p>同一阶段的生成器默认看不到彼此写入的内容。用 <code>after</code> 指定依赖后，可以读取前驱及其前驱生成的条目。<code>after optional</code> 允许目标模块缺席。循环依赖会导致加载失败。</p>
+<p>生成器不能读写运行期的模块状态。当前实现也不支持在数据阶段调用泛型函数。</p>
+<p>下一节 <a href="patches.html">函数补丁</a></p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
 
         <nav class="pager" aria-label="上一篇与下一篇">
-          <a class="pager-link pager-prev" rel="prev" href="../game/testing.html" data-path="game/testing.html">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/using-std.html" data-path="tour/using-std.html">
             <span class="pager-dir">上一篇</span>
-            <span class="pager-title">不开窗口测试游戏</span>
+            <span class="pager-title">用标准库写小程序</span>
           </a>
           <a class="pager-link pager-next" rel="next" href="../mods/patches.html" data-path="mods/patches.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">补丁基础</span>
+            <span class="pager-title">函数补丁</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

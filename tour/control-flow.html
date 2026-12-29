@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -102,23 +102,22 @@ window.FAUX_PAGE = {
 <p><code>if</code> 是一个表达式，可以产生值，也可以用来做分支控制。它的条件是一个逗号分隔的条件列表，按从左到右的顺序依次求值；前一项不成立时，后面的项不会求值。</p>
 <p>条件列表里可以混写三种子句：</p>
 <ul>
-<li>普通布尔表达式，例如 <code>door.locked</code></li>
+<li>普通布尔表达式，例如 <code>job.ready</code></li>
 <li><code>let 模式 = 值</code>：当右侧可选值缺失或模式不匹配时为假；成立时绑定的变量在后续条件与分支体内可见</li>
 <li><code>alias 名 = 位置</code>：当右侧可选位置缺失时为假；成立时绑定那个位置（见 <a href="places.html">位置与别名</a>）</li>
 </ul>
 <pre><code class="language-fx">module demo.control : sim
 
-struct Door { locked: bool, key_id: i32? }
-var doors: Map&lt;i32, Door&gt; = Map()
+struct Job { ready: bool, size: i32? }
+var jobs: Map&lt;i32, Job&gt; = Map()
 
-fn try_unlock(door_id: i32, key: i32) -&gt; bool {
-    guard alias door = doors[door_id]? else { return false }
-    // 先判断门是否上锁，成立再拆开可选的钥匙编号
-    if door.locked, let need = door.key_id {
-        if need != key { return false }
-        door.locked = false
+fn take_size(id: i32) -&gt; i32? {
+    guard alias job = jobs[id]? else { return none }
+    if job.ready, let size = job.size {
+        job.ready = false
+        return size
     }
-    true
+    none
 }
 </code></pre>
 <h2 id="guard--else"><a class="header" href="#guard--else"><code>guard ... else</code></a></h2>
@@ -133,7 +132,7 @@ fn spend(accounts: inout Map&lt;Text, Account&gt;, owner: Text, cost: i32) -&gt;
 </code></pre>
 <h2 id="循环forwhileloop"><a class="header" href="#循环forwhileloop">循环：<code>for</code>、<code>while</code>、<code>loop</code></a></h2>
 <ul>
-<li><code>for 模式 in 序列</code> 用于遍历整数区间（<code>0..n</code>，左闭右开）、数组、<code>OrderedMap</code>、<code>Set</code> 与注册表（引入 <code>std.game</code> 后也用于遍历查询、输入与事件队列）：</li>
+<li><code>for 模式 in 序列</code> 用于遍历整数区间（<code>0..n</code>，左闭右开）、数组、<code>OrderedMap</code>、<code>Set</code> 与注册表。</li>
 </ul>
 <pre><code class="language-fx">fn sum_to(n: i32) -&gt; i32 {
     var total = 0
@@ -199,12 +198,12 @@ fn demo() -&gt; i32 {
 <ul>
 <li><strong>按执行顺序登记、逆序执行</strong>：<code>run_step(true)</code> 在 <code>defer { ... "清理 C" }</code> 之前返回，所以只执行已登记的 <code>清理 B</code> 和 <code>清理 A</code>。</li>
 <li><strong>离开块的触发条件</strong>：正常走出块、<code>return</code>、<code>break</code> 和 <code>continue</code> 都算离开所在块，都会触发已登记的 <code>defer</code>。</li>
-<li><strong><code>yield</code> 不算离开</strong>：任务在块内执行 <code>yield</code> 挂起时不会运行 <code>defer</code>，待后续帧恢复并真正离开该块时才执行。</li>
+<li><strong><code>yield</code> 不算离开</strong>：任务在块内执行 <code>yield</code> 挂起时不会运行 <code>defer</code>，待任务恢复并真正离开该块时才执行。</li>
 <li><strong>故障时不执行</strong>：触发运行时故障时，当前步直接回滚到检查点，不执行已登记的 <code>defer</code>。</li>
 <li><strong>禁止非局部跳转</strong>：<code>defer</code> 块里不能写 <code>return</code>、<code>break</code>、<code>continue</code> 或 <code>yield</code>，编译器会直接拒绝。</li>
 </ul>
 <h2 id="with-块"><a class="header" href="#with-块"><code>with</code> 块</a></h2>
-<p><code>with 名 = 来源 { ... }</code> 用于在块内取得一个不可逃逸的有作用域值（如外壳签发的存档权限票据），该值只能在这个块内使用或向下传递：</p>
+<p><code>with 名 = 来源 { ... }</code> 用于在块内取得一个不可逃逸的有作用域值（如宿主提供的写入票据），该值只能在这个块内使用或向下传递：</p>
 <pre><code class="language-fx">use std.shell
 use std.shell.{SaveSlot, SaveTicket, snapshot}
 
@@ -214,8 +213,7 @@ fn save_to(slot: SaveSlot) {
     }
 }
 </code></pre>
-<p>关于模式匹配 <code>match</code>，见下一页 <a href="structs-and-enums.html">结构与枚举</a>。</p>
-<p>接下来读什么：<a href="structs-and-enums.html">结构与枚举</a>。</p>
+<p>模式匹配 <code>match</code> 见<a href="structs-and-enums.html">结构与枚举</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

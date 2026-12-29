@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-bc5d5ed4.js",
+  searchIndex: "../searchindex-1045581c.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-64ca4adf.js"></script>
+<script src="../toc-68f96e0f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,76 +97,66 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="扩展结构与枚举"><a class="header" href="#扩展结构与枚举">扩展结构与枚举</a></h1>
-<p>本页介绍如何用 <code>extend</code> 给已有结构体或组件加字段，以及给已有枚举加变体和回退映射。</p>
-<h2 id="本体组件与状态枚举"><a class="header" href="#本体组件与状态枚举">本体：组件与状态枚举</a></h2>
-<p>先看一个极小的本体模块 <code>game.actor</code>：角色只有一个血量字段，状态只有 <code>Idle</code> 和 <code>Rest</code> 两种：</p>
-<pre><code class="language-fx">module game.actor : sim
-use std.game.*
+<p><code>extend</code> 可以为已有结构增加字段，也可以为枚举增加变体。加载器先合并类型定义，再织入代码补丁。</p>
+<h2 id="原有定义"><a class="header" href="#原有定义">原有定义</a></h2>
+<p><code>printer.fx</code> 定义了页面宽度和两种边距设置。</p>
+<pre><code class="language-fx">module printer : sim
 
-struct Hero { hp: i32 }
-impl Component for Hero {}
-enum State { Idle, Rest }
+struct Page { width: i32 }
+enum Margin { None, Pixels(i32) }
 
-fn act(hero: inout Hero, state: State) {
-    match state {
-        State.Idle =&gt; {}
-        State.Rest =&gt; { hero.hp += 5 }
+fn setting() -&gt; Margin { Margin.None }
+
+fn pixels(m: Margin) -&gt; i32 {
+    match m {
+        Margin.None =&gt; 0
+        Margin.Pixels(n) =&gt; n
     }
 }
-</code></pre>
-<h2 id="给结构体或组件加字段"><a class="header" href="#给结构体或组件加字段">给结构体或组件加字段</a></h2>
-<p>用 <code>extend 类型名 { 字段: 类型 = 默认值 }</code> 可以向任意既有结构体（包括用作组件、事件或模块状态承载类型的结构体）添加新字段；扩展模块状态时，目标是承载该状态的结构体类型名，而不是 <code>var</code> 状态根的名字。扩展字段必须带默认值：</p>
-<pre><code class="language-fx">module guard_mod : sim
-use game.actor.{Hero, State, act}
 
-extend Hero { shield: i32 = 0 }
-</code></pre>
-<p>类型扩展在代码织入之前闭合：</p>
-<ul>
-<li>本体或其他模组里原本构造 <code>Hero { hp: 10 }</code> 的每一处代码，都会自动补齐 <code>shield: 0</code>，不需要修改原构造点。</li>
-<li>新增的 <code>shield</code> 此后就是 <code>Hero</code> 值本身的一部分，随它一同复制、离开原容器、比较相等和写入存档。</li>
-<li>模组随后可以像访问原生字段一样读写 <code>hero.shield</code>。</li>
-</ul>
-<h2 id="给枚举加变体与回退映射"><a class="header" href="#给枚举加变体与回退映射">给枚举加变体与回退映射</a></h2>
-<p>给已有枚举添加新变体同样使用 <code>extend</code>，并用 <code>else</code> 附带一个纯转换回退；接着可以用 <code>at match 枚举名</code> 加 <code>case</code> 分支给特定的 <code>match</code> 写出专门逻辑：</p>
-<pre><code class="language-fx">extend State { Guard(i32) else State.Idle }
+fn usable(page: Page) -&gt; i32 {
+    page.width - 2 * pixels(setting())
+}
 
-patch handle_guard on act at match State {
-    case State.Guard(amount) {
-        host.hero.shield += amount
-    }
+fn main() -&gt; i32 {
+    usable(Page { width: 100 })
 }
 </code></pre>
-<p>需要把新变体的负载转换给旧分支时，可以给负载起名字并在 <code>else</code> 中使用它。下面的例子把新增的 <code>Dash(speed)</code> 回退为双倍速度的 <code>Move</code>：</p>
-<pre><code class="language-fx">// 本体
-module game.move : sim
+<h2 id="增加字段和变体"><a class="header" href="#增加字段和变体">增加字段和变体</a></h2>
+<p>扩展 <code>layout.fx</code> 为页面增加装订宽度，并允许用毫米指定边距。例中约定每毫米按 4 像素换算。</p>
+<pre><code class="language-fx">module layout : sim
+use printer.{Page, Margin, setting, usable}
 
-enum MoveState { Idle, Move(i32) }
+extend Page { binding: i32 = 6 }
+extend Margin { Millimeters(n: i32) else Margin.Pixels(n * 4) }
 
-fn speed_of(s: MoveState) -&gt; i32 {
-    match s {
-        MoveState.Idle =&gt; 0
-        MoveState.Move(n) =&gt; n
-    }
+patch margin on setting {
+    replace() { Margin.Millimeters(2) }
+}
+
+patch binding_width on usable {
+    around(page) -&gt; i32 { next(page) - page.binding }
 }
 </code></pre>
-<pre><code class="language-fx">// 模组
-module dash_mod : sim
-use game.move.{MoveState, speed_of}
-
-extend MoveState { Dash(speed: i32) else MoveState.Move(speed * 2) }
+<pre><code class="language-sh">fauxc run printer.fx --mod layout.fx --call printer.main --frames 0
 </code></pre>
-<p>调用 <code>speed_of(MoveState.Dash(4))</code> 时会借用 <code>MoveState.Move(8)</code> 的分支返回 <code>8</code>，但 <code>MoveState.Dash(4) == MoveState.Move(8)</code> 依然为 <code>false</code>。<code>else</code> 回退表达了两层含义：</p>
-<ol>
-<li>游戏中遇到没有专门处理新变体的穷尽 <code>match</code> 时，借用回退变体对应的分支去执行。</li>
-<li>回退只用来选分支和构造该分支所需的输入，不会改变值本身：它的真实 tag 依然是新变体，与回退变体比较不相等，存档里保存的也是新变体。</li>
-</ol>
-<p>执行 <code>match</code> 时遵循固定的求值顺序：被匹配的值只求值一次，依次尝试原有的各个分支，再尝试模组用 <code>case</code> 补充的分支；全都未命中时，才求值新变体声明的 <code>else</code> 回退，并用回退结果再比对一遍。</p>
-<p>因为模组用 <code>case</code> 加上的分支排在原有分支之后，它只能接住原有分支没有接住的情况；如果某个 <code>case</code> 的模式已经被原有分支全部覆盖，编译器会报错。</p>
-<p>因为 <code>else</code> 回退在模组卸载时还会用来把存档里残留的新变体改写为旧变体（见 <a href="failure-and-uninstall.html">故障与卸载迁移</a>），所以回退表达式必须是不依赖会话状态的纯转换。</p>
-<h2 id="内容种类优先用注册表"><a class="header" href="#内容种类优先用注册表">内容种类优先用注册表</a></h2>
-<p>要新增物品、方块、道具、配方这类内容条目时，应使用开放注册表（<code>registry</code> + <code>define</code>，见 <a href="first-mod.html">第一个模组：纯内容包</a>），而不是把大量内容塞进一个控制流枚举。<code>extend enum</code> 更适合数量有限、参与状态机分支的枚举（例如上面的 <code>State</code>）。</p>
-<p>接下来读什么：<a href="adjustments.html">可交换的数值修改</a>。</p>
+<p><code>Page { width: 100 }</code> 按新增字段的默认值补齐 <code>binding: 6</code>。原函数 <code>pixels</code> 没有处理 <code>Millimeters</code> 的分支，因此使用 <code>else</code> 指定的 <code>Pixels(8)</code>。可用宽度为 <code>100 - 2 * 8 - 6 = 78</code>。</p>
+<p>新增字段必须有默认值。它和原字段一样，参与复制和相等性比较。要扩展模块状态中的记录，<code>extend</code> 的目标是记录类型名。</p>
+<h2 id="为指定的-match-增加分支"><a class="header" href="#为指定的-match-增加分支">为指定的 match 增加分支</a></h2>
+<p><code>else</code> 的回退表达式必须是纯转换，不能依赖运行期状态。转换结果只用于继续匹配。原值仍然是 <code>Margin.Millimeters(2)</code>。</p>
+<p>如果某处 <code>match</code> 需要单独处理新变体，可以加入 <code>case</code>。以下扩展 <code>wide.fx</code> 在 <code>pixels</code> 中改用每毫米 5 像素的换算规则。</p>
+<pre><code class="language-fx">module wide : sim
+use printer.{Margin, pixels}
+
+patch precise on pixels at match Margin {
+    case Margin.Millimeters(n) { n * 5 }
+}
+</code></pre>
+<pre><code class="language-sh">fauxc run printer.fx --mod layout.fx --mod wide.fx --call printer.main --frames 0
+</code></pre>
+<p>这次结果为 <code>100 - 2 * 10 - 6 = 74</code>。</p>
+<p>匹配时，输入只求值一次。先尝试原有分支，再尝试补丁增加的分支。都未匹配时才计算回退表达式，并用它的结果继续匹配。原分支已完全覆盖新增模式时，编译器会拒绝该补丁。</p>
+<p>下一节 <a href="adjustments.html">可交换的数值修改</a></p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
