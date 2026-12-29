@@ -320,7 +320,7 @@ impl<'a> Lower<'a> {
                 // 整个调用表达式和实参求好后的调用是两个独立位置。
                 if matches!(advice, Advice::Replace { .. })
                     && patch.when.as_ref().and_then(|expr| crate::effects::known(self.program, res, file, expr)) != Some(false)
-                    && !replacements.insert((binding.target, binding.node, binding.whole)) {
+                    && !replacements.insert((binding.target, binding.node, binding.whole, matches!(patch.site, Site::Boundary | Site::Clause(_)))) {
                     self.diagnostics.push(Diagnostic { file, pos: decl.pos,
                         message: format!("互斥替换：{} @ {:?}", self.qualified(binding.target), patch.site) });
                 }
@@ -695,6 +695,8 @@ impl<'a> Lower<'a> {
         for binding in chain.into_iter().filter(|b| whole.is_none_or(|whole| b.whole == whole)) {
             let symbol = &self.res.symbols[binding.patch.0];
             let DeclKind::Patch(patch) = &program.files[symbol.file].1.decls[symbol.decl].kind else { continue };
+            // 通知入口和通知体的块共用一个语法编号。入口在外层，还要接收本体的早退。
+            if node.is_some() && boundary != matches!(patch.site, Site::Boundary | Site::Clause(_)) { continue; }
             for (notice, advice) in patch.advice.iter().enumerate() {
                 let layer = Layer { notice, file: symbol.file, when: patch.when.as_ref(), advice, binding };
                 match advice {
@@ -919,10 +921,14 @@ impl<'a> Lower<'a> {
     fn block_node(&mut self, block: &'a Block, want: Option<&Ty>) -> Slot {
         if let Some(target) = self.anchor_host(block.id) {
             let previous = std::mem::replace(&mut self.f.key, format!("b{}", block.id.0));
-            let symbol = &self.res.symbols[target.0];
-            let boundary = matches!(&self.program.files[symbol.file].1.decls[symbol.decl].kind,
-                DeclKind::Patch(patch) if patch.advice.iter().filter_map(Advice::body).any(|body| body.id == block.id));
-            let value = self.node(target, Some(block.id), boundary, vec![], None, &mut |lower, _| lower.plain_block(block, want));
+            let mut body = |lower: &mut Self, _: &[Slot]| {
+                lower.node(target, Some(block.id), false, vec![], None, &mut |l, _| l.plain_block(block, want))
+            };
+            let value = if self.kind(target) == SymKind::Patch {
+                self.node(target, Some(block.id), true, vec![], None, &mut body)
+            } else {
+                body(self, &[])
+            };
             self.f.key = previous;
             value
         } else {

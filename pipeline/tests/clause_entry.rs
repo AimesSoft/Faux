@@ -220,3 +220,55 @@ patch wrap on tax.raise { around { next()+host.x } }";
     let mapped = Ledger(&new[1]).translate(module, "2").unwrap();
     assert_eq!(mapped.patches[0].target.key, "$entry");
 }
+
+#[test]
+fn a_clause_entry_surrounds_the_block_and_receives_early_returns() {
+    let host = "module quote : sim
+fn step(n:i32)->i32 { n+1 }
+fn read(n:i32)->i32 { step(n) }
+const positive:i32=step(1)
+const negative:i32=step(-1)
+fn frozen()->i32 { 100*positive+negative }";
+    let layer = "module sale : sim
+patch change on quote.step { around(n){ if n<0 { return 3 }; next(n)+1 } }";
+    let block = "module bodyedit : sim
+patch inside on sale.change at body { map(v){v*2} }";
+    let entry = "module endpoint : sim
+patch outside on sale.change { map(v){v+4} }";
+    for (first, second) in [(block, entry), (entry, block)] {
+        let input = [host, layer, first, second];
+        check(&input, "quote::read", 1, 10);
+        check(&input, "quote::read", -1, 7);
+        let release = roundtrip(Release::compile(&files(&input)).unwrap());
+        assert_eq!(
+            release
+                .instantiate()
+                .unwrap()
+                .invoke("quote::frozen", &[])
+                .unwrap(),
+            1007
+        );
+        let definition = &release.inspect("bodyedit::inside").unwrap()["definition"];
+        assert!(
+            definition["target"]["key"]
+                .as_str()
+                .unwrap()
+                .starts_with('b')
+        );
+        let definition = &release.inspect("endpoint::outside").unwrap()["definition"];
+        assert_eq!(definition["target"]["key"], "$entry");
+    }
+    let block = block.replace("map(v){v*2}", "replace {11}");
+    let entry = entry.replace("map(v){v+4}", "replace {17}");
+    check(&[host, layer, &block, &entry], "quote::read", 1, 17);
+    check(&[host, layer, &block], "quote::read", 1, 11);
+    let conflict = entry
+        .replace("outside", "another")
+        .replace("module endpoint", "module another");
+    assert!(
+        Release::compile(&files(&[host, layer, &entry, &conflict]))
+            .err()
+            .unwrap()
+            .contains("互斥替换")
+    );
+}
