@@ -351,7 +351,9 @@ impl<'p> Instance<'p> {
             owner: Arc::new(()),
             generation: 0,
             revision: revision.clone(),
-            session: Session::new_shared(revision.loaded.clone()).map_err(Error::Failed)?,
+            session: Session::new_shared(revision.loaded.clone())
+                .map_err(Error::Failed)?
+                .with_root_timer_snapshots(),
             closures: Closures::new(revision.loaded(), activity.clone()),
             activity,
             draining: false,

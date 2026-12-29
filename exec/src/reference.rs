@@ -235,6 +235,7 @@ pub struct Session<'a> {
     // 结构化任务由父任务按编号驱动。普通 step 不能唤醒它们或消费它们的返回值。
     children: Arc<BTreeMap<i64, Arc<Task>>>,
     timers: Vec<(u64, Launch)>,
+    snapshot_root_timers: bool,
     snapshots: Snapshots,
     published: Vec<(u64, Event)>,
     serial: u64,
@@ -249,6 +250,12 @@ impl<'a> Session<'a> {
 
     pub fn new_shared(program: Arc<dyn AsRef<Program> + Send + Sync>) -> Result<Self, String> {
         Self::create(ProgramRef::Shared(program))
+    }
+
+    /// 持续接单的根工作能拍到此前已提交的定时动作。只有 step 才结算到期项。
+    pub fn with_root_timer_snapshots(mut self) -> Self {
+        self.snapshot_root_timers = true;
+        self
     }
 
     fn create(program: ProgramRef<'a>) -> Result<Self, String> {
@@ -268,6 +275,7 @@ impl<'a> Session<'a> {
             queue: vec![],
             children: Arc::default(),
             timers: vec![],
+            snapshot_root_timers: false,
             snapshots: Snapshots::default(),
             published: vec![],
             serial: initial_serial(&program.config),
@@ -671,8 +679,8 @@ impl<'a> Session<'a> {
         };
         let visible = if view { pending.events.clone() } else { vec![] };
         let inputs = if view { self.view_inputs.as_deref().unwrap_or_default() } else { &[] };
-        // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
-        let waiting = std::mem::take(&mut pending.timers);
+        // 帧驱动的 Simulation::root 没有 active_timers。持续接单的工作沿用实例队列。
+        let waiting = (!self.snapshot_root_timers).then(|| std::mem::take(&mut pending.timers));
         match pending.run_segment(program, task, position, &mut meter, &visible, inputs, cancelled, observed) {
             Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
@@ -682,7 +690,9 @@ impl<'a> Session<'a> {
                 }
                 pending.host_requests.extend(outbox.host_requests);
                 pending.commit_saves(outbox.saves);
-                pending.timers = waiting;
+                if let Some(waiting) = waiting {
+                    pending.timers = waiting;
+                }
                 pending.timers.extend(outbox.timers);
                 for launch in outbox.started {
                     let task = pending.launch(program, launch);
