@@ -42,6 +42,25 @@ fi
 "${CC:-clang}" -std=c11 -I runtime/include -fsyntax-only -include "$tmp/hosted.c" "$tmp/symbols.c"
 "${CC:-clang}" -O3 -Wno-override-module -c "$tmp/program.ll" -o "$tmp/program.o"
 "${CC:-clang}" -O3 -c "$tmp/hosted.c" -o "$tmp/hosted.o"
+# 同样的入口名和布局，只有函数里的常量不同。替换任一对象都要在链接时发现。
+mkdir "$tmp/other"
+sed 's|12/n|13/n|' runtime/host/tests/service.fx > "$tmp/other/service.fx"
+faux_release pack "$tmp/other/program.json" "$tmp/other/service.fx" runtime/host/tests/storage.fx
+"$target/examples/link" "$tmp/other/program.json" "$tmp/other" --static-only
+printf 'int main(void) {return 0;}\n' > "$tmp/main.c"
+for object in program hosted; do
+    if [ "$object" = program ]; then
+        other="$tmp/other/program.ll" kept="$tmp/hosted.o"
+    else
+        other="$tmp/other/hosted.c" kept="$tmp/program.o"
+    fi
+    if "${CC:-clang}" -Wno-override-module "$tmp/main.c" "$tmp/symbols.c" "$other" "$kept" \
+        -lm -o "$tmp/mixed" 2>"$tmp/link.err"; then
+        echo "混配 $object 对象仍能链接" >&2
+        exit 1
+    fi
+    grep -Eq "faux_linked_.*_${object}" "$tmp/link.err"
+done
 # 交叉验证只使用 Clang 的目标后端与内建头文件，不读取构建机的 libc 头文件。
 for triple in ${FAUX_CROSS_TARGETS:-}; do
     for source in program.ll hosted.c symbols.c; do
@@ -94,7 +113,8 @@ fi
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
 faux_prepare "$tmp/change.json" > "$tmp/prepare"
 sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
-"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" "$tmp/prepare" "$tmp/trial"
+"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" \
+    "$tmp/other/program.json" "$tmp/other/catalog.json" "$tmp/prepare" "$tmp/trial"
 if [ "${1:-}" = static ]; then
     sh runtime/host/tests/self_reopen.sh "$tmp/notebook" "$target"
 fi

@@ -22,6 +22,9 @@ enum FauxStatus {
 typedef uint32_t (*FauxWrite)(void *destination, FauxSpan value);
 typedef uint32_t (*FauxCallback)(void *context, FauxSpan request, FauxWrite write, void *destination);
 
+/* Return NULL for unknown symbols. New generated tables also advertise the
+   identity check on first open. Older tables work with the original release. */
+#define FAUX_LINKED_IDENTITY "faux_linked_identity_v1"
 typedef void *(*FauxResolve)(FauxSpan symbol);
 
 enum FauxProfile { FAUX_PLATFORM = 0, FAUX_JIT = 1, FAUX_INTERPRETER = 2 };

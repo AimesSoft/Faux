@@ -317,6 +317,14 @@ static uint64_t branch(FauxBuffer request) {
 }
 
 #ifdef FAUX_NATIVE
+static void *legacy_resolve(FauxSpan name) {
+    const char prefix[] = "faux_linked_";
+    if (name.len >= sizeof(prefix) - 1 && !memcmp(name.data, prefix, sizeof(prefix) - 1)) {
+        return NULL;
+    }
+    return resolve(name);
+}
+
 static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan undo) {
     const char *call = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}";
     const char *inspect = "{\"inspect\":{\"name\":\"service::step\"}}";
@@ -328,6 +336,11 @@ static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan un
     FauxBuffer reference = command(span("\"export\""));
     api->close(host);
 
+    assert(api->open_linked(base, catalog, legacy_resolve, &host, &result) == FAUX_OK);
+    api->release(result);
+    initial_report();
+    expect(call, FAUX_OK, "2", NULL);
+    api->close(host);
     assert(api->open_linked(base, catalog, resolve, &host, &result) == FAUX_OK);
     api->release(result);
     same_output("\"export\"", original);
@@ -346,6 +359,9 @@ static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan un
     assert(different);
     memcpy(different, catalog.data, catalog.len);
     different[catalog.len] = '\n';
+    assert(api->open_linked(base, (FauxSpan){different, catalog.len + 1}, resolve, &host, &result) == FAUX_UNAVAILABLE);
+    assert(!host);
+    api->release(result);
     open_revision(base, view(edited), (FauxSpan){different, catalog.len + 1}, FAUX_UNAVAILABLE);
     free(different);
     open_revision(base, span("{}"), catalog, FAUX_CONFLICT);
@@ -513,7 +529,7 @@ int main(int argc, char **argv) {
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 11 && api->open_linked);
+    assert(argc == 13 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
     assert(!api->open_package && !api->resume_package);
 #else
@@ -523,6 +539,20 @@ int main(int argc, char **argv) {
     FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
     FauxBuffer rollback = read_file(argv[7]);
     FauxBuffer undo = read_file(argv[8]);
+    /* The builds have the same entry names and different constants. */
+    FauxBuffer other = read_file(argv[9]), other_catalog = read_file(argv[10]);
+    assert(api->open(view(other), &host, &result) == FAUX_OK);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"\",1]}}", FAUX_OK, "13", NULL);
+    api->close(host);
+    assert(api->open_linked(view(other),view(catalog),resolve,&host,&result)==FAUX_UNAVAILABLE);
+    assert(!host);
+    api->release(result);
+    assert(api->open_linked(view(other),view(other_catalog),resolve,&host,&result)==FAUX_UNAVAILABLE);
+    assert(!host);
+    api->release(result);
+    free(other.data);
+    free(other_catalog.data);
     reopen(view(program), view(catalog), view(change), view(undo));
     free(undo.data);
     assert(api->open(view(program),&host,&result)==FAUX_OK);

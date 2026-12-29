@@ -317,14 +317,18 @@ unsafe extern "C" fn open_linked(
             let bytes = input(catalog)?.to_vec();
             let mut current = None;
             let mut state = None;
-            let with_revision = |record: &serde_json::value::RawValue| {
-                let base = Release::decode(record.get()).map_err(Error::Conflict)?;
-                let id = linked_identity(&base, &bytes);
-                if resolver(Span {
-                    data: id.as_ptr(),
-                    len: id.len(),
+            let resolves = |name: &str| {
+                !resolver(Span {
+                    data: name.as_ptr(),
+                    len: name.len(),
                 })
                 .is_null()
+            };
+            let decode_base = |text: &str, reopening: bool| {
+                let base = Release::decode(text).map_err(Error::Conflict)?;
+                // v1 的早期符号表未声明首次打开时的检查，只允许它们按原约定直开。
+                if (reopening || resolves("faux_linked_identity_v1"))
+                    && !resolves(&linked_identity(&base, &bytes))
                 {
                     return Err(Error::Unavailable(
                         "基础发布物与静态目录或符号表不同源".into(),
@@ -333,17 +337,17 @@ unsafe extern "C" fn open_linked(
                 Ok(base)
             };
             let release = if let Ok(records) = serde_json::from_str::<LinkedRevision>(text) {
-                let base = with_revision(records.base)?;
+                let base = decode_base(records.base.get(), true)?;
                 current = Some(Release::decode(records.current.get()).map_err(Error::Conflict)?);
                 base
             } else if let Ok(records) = serde_json::from_str::<LinkedCheckpoint>(text) {
-                let base = with_revision(records.base)?;
+                let base = decode_base(records.base.get(), true)?;
                 let (next, checkpoint) = records.resume.decode()?;
                 current = Some(next);
                 state = Some(checkpoint);
                 base
             } else {
-                Release::decode(text).map_err(Error::Conflict)?
+                decode_base(text, false)?
             };
             let current = current.filter(|program| program.version() != release.version());
             let catalog: StaticBundle = serde_json::from_slice(&bytes)
