@@ -1711,8 +1711,8 @@ unsafe extern "C" fn bridge(
                     let value = if *kind == FillCell {
                         let color = decode(2, unsafe { extra.read() });
                         let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                        json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
-                    } else { json!({"call":"tidegarden.render.panel_text","args":[first,second]}) };
+                        json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[first,second,fields]})
+                    } else { json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[first,second]}) };
                     call.context.effect(MixedEffect::Overlay(faux_vm::Overlay::Call(value)));
                     json!({})
                 }

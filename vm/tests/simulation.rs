@@ -36,6 +36,7 @@ fn root_events_and_view_effects() {
     assert!(actual.present::<true>(&["present".into()], segments, meter()).unwrap().is_empty());
     assert_eq!(actual.overlay, view.overlay);
     assert_eq!(actual.overlay.len(), 1);
+    assert_eq!(actual.overlay[0].value()["call"], "overlay.panel_text");
     assert_eq!(actual.events(), before);
     assert_eq!(actual.frame(), reference.frame);
 }

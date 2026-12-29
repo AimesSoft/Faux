@@ -213,6 +213,10 @@ pub enum IntArithmetic {
     Rem,
 }
 
+/// 旧执行形的两种表现输出。新宿主可直接声明自己的外部函数。
+pub const OVERLAY_FILL_CELL: &str = "overlay.fill_cell";
+pub const OVERLAY_PANEL_TEXT: &str = "overlay.panel_text";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Builtin {
     ArrayPush,

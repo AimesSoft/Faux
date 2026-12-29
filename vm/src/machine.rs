@@ -54,7 +54,7 @@ impl Overlay {
         match self {
             Self::FillCell { layer, index, color } => {
                 let color = color.map(|value| Value::from(if value.is_finite() { value } else { 0.0 }));
-                json!({"call": "tidegarden.render.fill_cell", "args": [layer, index, color]})
+                json!({"call": faux_exec::ir::OVERLAY_FILL_CELL, "args": [layer, index, color]})
             }
             Self::Call(value) => value.clone(),
         }
@@ -1960,11 +1960,11 @@ impl Driver<'_> {
                                 let color = val!(color);
                                 let fields =
                                     ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]}))));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[val!(layer),val!(index),json!(fields)]}))));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]}))));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[val!(panel),val!(text)]}))));
                                 json!({})
                             }
                             (ArrayLength, [array]) => {

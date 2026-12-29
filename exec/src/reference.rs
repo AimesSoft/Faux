@@ -1059,11 +1059,11 @@ impl Driver<'_, '_> {
                                 let color = val(color);
                                 let fields = ["0", "1", "2"]
                                     .map(|field| crate::number::Number::F64.to_dump(&color[field]));
-                                self.outbox.overlay.push(json!({"call":"tidegarden.render.fill_cell","args":[val(layer),val(index),json!(fields)]}));
+                                self.outbox.overlay.push(json!({"call":crate::ir::OVERLAY_FILL_CELL,"args":[val(layer),val(index),json!(fields)]}));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.outbox.overlay.push(json!({"call":"tidegarden.render.panel_text","args":[val(panel),val(text)]}));
+                                self.outbox.overlay.push(json!({"call":crate::ir::OVERLAY_PANEL_TEXT,"args":[val(panel),val(text)]}));
                                 json!({})
                             }
                             (Abs, [src]) => crate::number::Number::of(&cfg.layouts[data(ty(src))])
