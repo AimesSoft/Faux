@@ -7,7 +7,7 @@ pub(super) fn body(file: &File, id: &Id, parameter: &str) -> Check<syntax::Edita
         .and_then(|r| r.params.iter().find(|p| p.binder.name == parameter))
         .and_then(|p| p.default.as_ref())
         .ok_or_else(|| format!("{} 没有形参 {parameter} 的默认值", key(id)))?;
-    let block = syntax::expression_block(default)?;
+    let block = syntax::expression_block(file, default)?;
     Ok(syntax::extract(file, &block))
 }
 

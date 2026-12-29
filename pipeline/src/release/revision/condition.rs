@@ -8,7 +8,7 @@ pub(super) fn owner(id: &Id) -> Id {
 pub(super) fn body(file: &File, id: &Id) -> Check<syntax::EditableBody> {
     let expr =
         syntax::condition(file, id).ok_or_else(|| format!("{} 没有可修订的条件", key(id)))?;
-    let block = syntax::expression_block(expr)?;
+    let block = syntax::expression_block(file, expr)?;
     Ok(syntax::extract(file, &block))
 }
 

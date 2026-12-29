@@ -71,7 +71,7 @@ impl Field<'_> {
         let Some(expr) = self.expression(file) else {
             return Ok(None);
         };
-        syntax::expression_block(expr).map(Some)
+        syntax::expression_block(file, expr).map(Some)
     }
 
     pub(in crate::release) fn editable_body(

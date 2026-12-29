@@ -308,7 +308,7 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     let (name, number) = clause(&id.name);
     if let Some(index) = syntax::state(file, id) {
         let previous = syntax::expression(file, id)
-            .map(syntax::expression_block)
+            .map(|expr| syntax::expression_block(file, expr))
             .transpose()?;
         let next = match &edit.body {
             syntax::Input::Implicit { default: true } => {
@@ -331,7 +331,7 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
         return Ok(());
     }
     if let Some(expr) = syntax::expression(file, id) {
-        let previous = syntax::expression_block(expr)?;
+        let previous = syntax::expression_block(file, expr)?;
         let expr = members::replacement(file, edit, &previous)?;
         let destination = file
             .decls
@@ -562,7 +562,7 @@ impl Release {
                 let DeclKind::Define(entry) = &file.decls[at].kind else {
                     unreachable!()
                 };
-                let original = syntax::expression_block(&entry.value)?;
+                let original = syntax::expression_block(file, &entry.value)?;
                 let value = members::replacement(file, edit, &original)?;
                 let DeclKind::Define(entry) = &mut file.decls[at].kind else {
                     unreachable!()

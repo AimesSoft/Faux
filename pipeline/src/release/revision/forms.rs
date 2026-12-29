@@ -50,7 +50,7 @@ impl Release {
             .and_then(|i| file.applications.get(i))
             .ok_or_else(missing)?;
         let (_, _, expr) = arguments(&app.1).nth(index).ok_or_else(missing)?;
-        Ok(syntax::extract(file, &syntax::expression_block(expr)?))
+        Ok(syntax::extract(file, &syntax::expression_block(file, expr)?))
     }
 
     // 原实参既可能写成一条列表，也可能重复同一子句。按实际构造的
@@ -132,8 +132,8 @@ impl Release {
             .zip(arguments(&initial.applications[i].1))
             .enumerate()
             .map(|(index, ((clause, optional, expr), (_, _, original)))| {
-                let current = syntax::expression_block(expr)?;
-                let first = syntax::expression_block(original)?;
+                let current = syntax::expression_block(file, expr)?;
+                let first = syntax::expression_block(initial, original)?;
                 Ok(json!({
                     "index":index,"clause":clause,"optional":optional,"argument":expr.id.0,
                     "editableBody":syntax::extract(file, &current),

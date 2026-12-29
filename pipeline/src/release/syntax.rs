@@ -405,7 +405,7 @@ pub(super) fn single_expression(body: &Block) -> bool {
     )
 }
 
-pub(super) fn expression_block(expr: &Expr) -> Check<Block> {
+pub(super) fn expression_block(file: &File, expr: &Expr) -> Check<Block> {
     // 写回表达式时会剥掉单表达式块。若原表达式本身就是这样的块，
     // 仍须再包一层，才能区分 x 和 { x } 并保留内部的块节点。
     if let ExprKind::Block(body) = &expr.kind
@@ -416,8 +416,17 @@ pub(super) fn expression_block(expr: &Expr) -> Check<Block> {
     let pos = expr.pos;
     // 对外单独传递的块以其自身为编号范围。其他体新增节点，不能改变这里的
     // 包装块或其中匿名函数的来源。
+    // 状态实参的类型节点不在表达式树中，却随这个块一起导出。
+    let mut types = vec![];
+    if !file.state_args.is_empty() {
+        faux::walk::expr(expr, &mut |_| {}, &mut |e| {
+            if let Some(ty) = file.state_args.get(&e.id) {
+                types.push(ty);
+            }
+        });
+    }
     let mut used = BTreeSet::new();
-    let mut tree = serde_json::to_value(expr).map_err(|e| e.to_string())?;
+    let mut tree = serde_json::to_value((expr, types)).map_err(|e| e.to_string())?;
     nodes(&mut tree, &mut |id, _| {
         used.insert(id);
         Ok(id)
@@ -487,7 +496,7 @@ impl Release {
             return Ok(Some(extract(file, body)));
         }
         self.value_expression(file, id)
-            .map(|expr| expression_block(expr).map(|b| extract(file, &b)))
+            .map(|expr| expression_block(file, expr).map(|b| extract(file, &b)))
             .transpose()
     }
 
