@@ -1,5 +1,5 @@
 use crate::{Script, link::{Check, IdentityLedger, key}};
-use faux::{core::*, lineage::{self, Publication}};
+use faux::{core::*, lineage::{self, Publication, Scope}};
 use serde::Serialize;
 use faux_exec::abi::Names;
 
@@ -16,7 +16,7 @@ fn import_identity(import: &Import, steps: &[&lineage::Revision]) -> Vec<Issue> 
     };
     if let Some(anchor) = &import.anchor {
         let from = Anchor { decl: import.target.clone(), key: anchor.clone() };
-        if let Err(message) = lineage::follow(from, steps, |step| &step.anchors) {
+        if let Err(message) = lineage::follow_anchor(from, steps) {
             issues.push(issue(&format!("{label} @ {anchor}"), message));
         }
     }
@@ -40,7 +40,7 @@ impl IdentityLedger for Ledgers<'_> {
         }
         relocation.artifact(&mut artifact)?;
         for import in &artifact.imports {
-            if let Some(decl) = find_decl(self.0, &import.target)
+            if let Some(decl) = find_scope(self.0, &import.target)
                 && let Some(api) = anchored_api(self.0, decl, import.anchor.as_deref())
                 && let Some(message) = own_issues(import, &api).into_iter().next() {
                 return Err(format!("{}：{message}", import_label(import)));
@@ -91,7 +91,7 @@ impl Ledger<'_> {
         }
         if let Some(anchor) = &mut import.anchor {
             let from = Anchor { decl: import.target.clone(), key: anchor.clone() };
-            let dest = lineage::follow(from, steps, |step| &step.anchors)
+            let dest = lineage::follow_anchor(from, steps)
                 .map_err(|error| format!("{} @ {anchor}：{error}", key(&import.target)))?;
             if dest.decl != target { return Err("锚点与其声明迁移不一致".into()); }
             self.relocate_captures(&import.target, &target, &mut import.api.captures, steps)
@@ -106,7 +106,7 @@ impl Ledger<'_> {
         let steps = lineage::path(&self.0.revisions, &artifact.base, base)?;
         let relocate = |anchor: Anchor| {
             let label = format!("{} @ {}", key(&anchor.decl), anchor.key);
-            lineage::follow(anchor, &steps, |step| &step.anchors).map_err(|error| format!("{label}：{error}"))
+            lineage::follow_anchor(anchor, &steps).map_err(|error| format!("{label}：{error}"))
         };
         for import in &mut artifact.imports {
             if import.target.pkg != self.0.artifact.pkg { continue; }
@@ -133,7 +133,7 @@ impl Ledger<'_> {
     fn complete_package(&self, hosts: &[Publication], artifact: &mut Artifact) -> Check<()> {
         for patch in &mut artifact.patches {
             if patch.target.decl.pkg != self.0.artifact.pkg { continue; }
-            let target = self.decl(&patch.target.decl)?;
+            let target = find_scope(hosts, &patch.target.decl).ok_or_else(|| format!("引入的目标不存在：{}", key(&patch.target.decl)))?;
             let anchor = &patch.target.key;
             let api = anchored_api(hosts, target, Some(anchor)).ok_or_else(|| format!("{}：锚点 `{anchor}` 不存在", key(&patch.id)))?;
             let mut expected = patch.api.clone();
@@ -233,7 +233,7 @@ fn api_issues(old: &Interface, new: &Interface) -> Vec<String> {
     issues
 }
 
-fn capture_issues(hosts: &[Publication], decl: &Decl, anchor: &str, required: &[Slot]) -> Vec<String> {
+fn capture_issues(hosts: &[Publication], decl: Scope<'_>, anchor: &str, required: &[Slot]) -> Vec<String> {
     if required.is_empty() { return vec![]; }
     let visible = lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id));
     required.iter().filter_map(|slot| match visible.iter().find(|current| current.key == slot.key) {
@@ -276,18 +276,21 @@ fn find_decl<'a>(hosts: &'a [Publication], id: &Id) -> Option<&'a Decl> {
     hosts.iter().flat_map(|host| &host.artifact.decls).find(|decl| decl.id == *id)
 }
 
-fn anchored_api(hosts: &[Publication], decl: &Decl, anchor: Option<&str>) -> Option<Interface> {
+fn find_scope<'a>(hosts: &'a [Publication], id: &Id) -> Option<Scope<'a>> {
+    hosts.iter().flat_map(|host| lineage::scopes(&host.artifact)).find(|scope| scope.id == id)
+}
+
+fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) -> Option<Interface> {
     let Some(anchor) = anchor.filter(|anchor| *anchor != "$entry") else {
-        return Some(decl.api.clone());
+        return find_decl(hosts, decl.id).map(|decl| decl.api.clone());
     };
-    let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes));
-    let node = nodes.clone().find(|node| node.key == anchor)?;
+    let node = decl.nodes().find(|node| node.key == anchor)?;
     let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. }) {
         Ty::Prim { name: "unit".into() }
     } else { node.ty.clone() };
     let mut params = vec![];
     if let Op::Apply { plan } = &node.op
-        && let Some(arguments) = nodes.clone().find(|child| child.key == node.edges[0].child)
+        && let Some(arguments) = decl.nodes().find(|child| child.key == node.edges[0].child)
         && let Ty::Args { slots } = &arguments.ty {
         let target = match &plan.target {
             PlanTarget::Decl(id) => find_decl(hosts, id),
@@ -397,29 +400,16 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
     } else { originals.extend(&module.imports); }
     for (original, import) in originals.into_iter().zip(&migrated.imports) {
         let label = import_label(import);
-        let Some(decl) = find_decl(new, &import.target) else {
+        let Some(scope) = find_scope(new, &import.target) else {
             report.shape.push(issue(&label, "引入的声明不存在"));
             continue;
         };
         let mut error = |message| report.shape.push(issue(&label, message));
-        if decl.kind != import.kind { error(format!("种类从 {:?} 改成 {:?}", import.kind, decl.kind)); }
-        if import.uses.contains(&Usage::Copy) && decl.kind == Kind::UniqueRecord {
-            error("当前类型不可复制，模组需要复制整个值".into());
-        }
-        if (decl.effects.read && !import.allowed.read) || (decl.effects.write && !import.allowed.write)
-            || (decl.effects.suspend && !import.allowed.suspend) { error("效果超出引入上限".into()); }
-        for member in &import.members {
-            match decl.members.iter().find(|current| current.name == member.name) {
-                None => error(format!("成员 `{}` 不存在", member.name)),
-                Some(current) if current.ty != member.ty => error(format!("成员 `{}` 的类型改变", member.name)),
-                _ => (),
-            }
-        }
         if import.anchor.is_some() || import.uses.contains(&Usage::Call) {
-            if let Some(api) = anchored_api(new, decl, import.anchor.as_deref()) {
+            if let Some(api) = anchored_api(new, scope, import.anchor.as_deref()) {
                 let mut expected = import.api.clone();
                 if let Some(anchor) = &import.anchor {
-                    for message in capture_issues(new, decl, anchor, &std::mem::take(&mut expected.captures)) { error(message); }
+                    for message in capture_issues(new, scope, anchor, &std::mem::take(&mut expected.captures)) { error(message); }
                 }
                 for message in api_issues(&expected, &api).into_iter().chain(own_issues(import, &api)) { error(message); }
                 if let Some(old_anchor) = &original.anchor
@@ -432,6 +422,25 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
                 }
             } else {
                 error("锚点不存在".into());
+            }
+        }
+        let Some(decl) = find_decl(new, &import.target) else {
+            if import.kind != Kind::Function || import.anchor.is_none() || !import.members.is_empty() {
+                error("子句只能通过语义位置引入".into());
+            }
+            continue;
+        };
+        if decl.kind != import.kind { error(format!("种类从 {:?} 改成 {:?}", import.kind, decl.kind)); }
+        if import.uses.contains(&Usage::Copy) && decl.kind == Kind::UniqueRecord {
+            error("当前类型不可复制，模组需要复制整个值".into());
+        }
+        if (decl.effects.read && !import.allowed.read) || (decl.effects.write && !import.allowed.write)
+            || (decl.effects.suspend && !import.allowed.suspend) { error("效果超出引入上限".into()); }
+        for member in &import.members {
+            match decl.members.iter().find(|current| current.name == member.name) {
+                None => error(format!("成员 `{}` 不存在", member.name)),
+                Some(current) if current.ty != member.ty => error(format!("成员 `{}` 的类型改变", member.name)),
+                _ => (),
             }
         }
         if let Some(before) = old.iter().flat_map(|host| &host.artifact.decls).find(|before| before.id == original.target) {

@@ -139,3 +139,119 @@ fn nested_patch_changes_host_premise_and_cannot_outlive_target() {
     graph.remove(1);
     assert!(load(graph, &script).is_err());
 }
+
+use faux::core::Anchor;
+use faux::lineage::{Move, Publication, publish};
+use faux_pipeline::compat::{Ledger, report_modules};
+use faux_pipeline::link::IdentityLedger;
+
+fn published(
+    graph: &[Artifact],
+    base: &str,
+    old: &[Publication],
+    mapping: Vec<Move<Anchor>>,
+) -> Vec<Publication> {
+    graph[..2]
+        .iter()
+        .enumerate()
+        .map(|(index, artifact)| {
+            let edits = if index == 1 { mapping.clone() } else { vec![] };
+            publish(
+                artifact.clone(),
+                base.into(),
+                old.get(index).cloned(),
+                edits,
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn publication_keeps_clause_sites_and_local_captures_across_new_numbering() {
+    let a = A.replace("scale(next(n))", "let z = n + 2\n scale(next(n))");
+    let b = B.replace("next(x) + 3", "next(x) + host.z");
+    let mut graph = compiled(&[BASE, &a, &b]);
+    let module = graph.pop().unwrap();
+    let old = published(&graph, "1", &[], vec![]);
+    let later = compiled(&[
+        BASE,
+        &a.replace("fn scale", "fn extra() -> i32 { 100 }\nfn scale"),
+    ]);
+    let new = published(&later, "2", &old, vec![]);
+    let report = report_modules(&old, &new, module.clone());
+    assert!(
+        report.shape.is_empty(),
+        "{}",
+        serde_json::to_string(&report).unwrap()
+    );
+    report.composition.unwrap().unwrap();
+    let mapped = Ledger(&new[1]).translate(module, "2").unwrap();
+    assert_eq!(mapped.patches[0].target.decl, new[1].artifact.patches[0].id);
+    let mut all: Vec<_> = new.into_iter().map(|p| p.artifact).collect();
+    all.push(mapped);
+    assert_eq!(run(all, "counter::step", 1), 7);
+}
+
+#[test]
+fn same_named_clause_and_split_require_an_explicit_unique_target() {
+    let mut graph = compiled(&[BASE, A, B]);
+    let module = graph.pop().unwrap();
+    let old = published(&graph, "1", &[], vec![]);
+    let later = compiled(&[
+        BASE,
+        &A.replace("scale(next(n))", "scale(next(n)) + scale(n)"),
+    ]);
+    let new = published(&later, "2", &old, vec![]);
+    assert!(
+        Ledger(&new[1])
+            .translate(module.clone(), "2")
+            .unwrap_err()
+            .contains("删除")
+    );
+    let patch = &later[1].patches[0];
+    let from = module.patches[0].target.clone();
+    let mut to = patch
+        .body
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.op, Op::Apply { .. }))
+        .map(|node| Anchor {
+            decl: patch.id.clone(),
+            key: node.key.clone(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(to.len(), 2);
+    let ambiguous = published(
+        &later,
+        "2",
+        &old,
+        vec![Move {
+            from: from.clone(),
+            to: to.clone(),
+        }],
+    );
+    let report = report_modules(&old, &ambiguous, module.clone());
+    assert!(report.composition.is_none());
+    assert!(
+        report
+            .shape
+            .iter()
+            .any(|issue| issue.message.contains("分叉")
+                && issue.message.matches("growth::wrap @ ").count() == 2)
+    );
+    assert!(
+        Ledger(&ambiguous[1])
+            .translate(module.clone(), "2")
+            .unwrap_err()
+            .contains("分叉")
+    );
+    to.remove(0);
+    let selected = published(&later, "2", &old, vec![Move { from, to }]);
+    let mapped = Ledger(&selected[1]).translate(module, "2").unwrap();
+    let mut all: Vec<_> = selected.into_iter().map(|p| p.artifact).collect();
+    all.push(mapped);
+    assert_eq!(run(all, "counter::step", 1), 9);
+}

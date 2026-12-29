@@ -106,7 +106,8 @@ fn find<'a>(nodes: &[Node], root: &str, target: &str, mut scope: Vec<Slot>, decl
     walk(&nodes, root, target, &mut scope, decl)
 }
 
-pub fn visible_slots<'a>(decl: &Decl, anchor: &str, resolve: impl Fn(&Id) -> Option<&'a Decl>) -> Vec<Slot> {
+pub fn visible_slots<'a, 'b>(decl: impl Into<super::Scope<'b>>, anchor: &str, resolve: impl Fn(&Id) -> Option<&'a Decl>) -> Vec<Slot> {
+    let decl = decl.into();
     if anchor == "$entry" {
         return decl.api.params.iter().chain(&decl.api.captures).cloned().collect();
     }
