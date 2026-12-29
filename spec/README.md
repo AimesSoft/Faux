@@ -10,7 +10,7 @@
 
 带编号的独立段落为约束条文；符号表、理由、对照模型和伪代码均为说明文字。`N1–N5` 是设计与验收纲领，不计入上述五类条文。
 
-[持续演化架构提案](proposals/evolution/README.md) 单列讨论程序版本、变更与运行实例。提案中的换版协议仅在参考执行实验中部分实现。
+[持续演化架构提案](proposals/evolution/README.md) 讨论程序版本、变更、运行实例及[可选源码工程](proposals/evolution/06-随应用分发源码工程.md)。当前实现范围见[验收记录](proposals/evolution/验收.md)。
 
 ## 阅读顺序
 
