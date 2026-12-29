@@ -44,11 +44,11 @@ impl Preparation {
 }
 
 impl Instance {
-    /// 固定提交者和基础版本。仅把本次事件窗口复制到后台检查目标布局。
-    /// 计划不保留这份窗口，采用时按最新值迁移并重查阻塞者。
+    /// 固定提交者和基础版本，后台检查事件窗口。只有既有闭包存储又在移动类型时
+    /// 丢弃字段才携带存储快照。计划不保留快照，采用时按最新值重查阻塞者。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
         let migration = migration.bind_origins(self.current_release(), &next)?;
-        let (mut blockers, events) = self.preparation_blockers(&migration);
+        let (mut blockers, state) = self.preparation_blockers(&migration);
         let current = self.executable();
         let old = current.loaded.clone();
         let before = self.current_release().clone();
@@ -58,13 +58,18 @@ impl Instance {
             .name("faux-prepare".into())
             .spawn(move || {
                 let loaded = next.load_program(selection.limits)?;
+                if !state.resources.is_empty() || !state.entities.is_empty() {
+                    blockers.extend(check.stored_blockers_for(
+                        &old, Some(&loaded), &state.resources, &state.entities,
+                    ));
+                }
                 blockers.extend(check.event_blockers(
                     &old,
                     &loaded,
                     Some((&before, &next)),
-                    &events,
+                    &state.events,
                 ));
-                drop(events);
+                drop(state);
                 let selected = selection
                     .compute(&next, loaded)?
                     .map_code(Code::into_prepared)?;

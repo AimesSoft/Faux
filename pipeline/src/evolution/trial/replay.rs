@@ -81,7 +81,7 @@ fn contains_function(
     ty: &str,
     value: &Value,
 ) -> bool {
-    crate::evolution::closures::visit(layouts, ty, value, &"", true, &|_, _, _| true, &mut |_, _| {
+    crate::evolution::closures::visit(layouts, ty, value, &"", (), &|_, _, _| Some(()), &mut |_, _| {
         std::ops::ControlFlow::Break(())
     })
     .is_break()

@@ -379,8 +379,21 @@ fn install()->Entity {
 }
 fn clear() { data.marker.notify.clear() }
 "#;
-    let source = "module source : sim\nfn version()->i32 { 1 }";
-    let target = "module target : sim\nuse storage.*\nextend Label { price:i32=3 }";
+    let source = r#"
+module source : sim
+use storage.*
+var archived:Marker=Marker{rank:29}
+fn bind() {
+    let f:escaping fn(i32)->i32=fn(x:i32){x+2}
+    archived.notify.push(f)
+}
+"#;
+    let target = r#"
+module target : sim
+use storage.*
+extend Label { price:i32=3 }
+var archived:Label=Label{weight:99}
+"#;
     let (base, change, next) = versions(vec![support::runner()], host, source, target);
     let revision = Revision::from_release(&next).unwrap();
     let cache = std::env::temp_dir().join(format!("faux-mixed-owners-{}", std::process::id()));
@@ -388,6 +401,7 @@ fn clear() { data.marker.notify.clear() }
     let new = "storage::Label";
     let migration = Migration::default()
         .discard(new)
+        .relocate("source::archived", "target::archived")
         .relocate(old, new)
         .relocate_field(old, "rank", "weight")
         .discard_field(old, "notify");
@@ -399,6 +413,12 @@ fn clear() { data.marker.notify.clear() }
         let id = live.invoke("storage::install", &[]).unwrap();
         assert_eq!(reference.invoke("storage::install", &[]).unwrap(), id);
         let id = id.as_u64().unwrap();
+        live.invoke("source::bind", &[]).unwrap();
+        reference.call("source::bind").unwrap();
+        let archived = live.handle("source::archived", &[field("rank")]).unwrap();
+        let old_archived = reference
+            .handle("source::archived", &[field("rank")])
+            .unwrap();
         let installation = live.component_handle(id, old, &[field("rank")]).unwrap();
         let prior = reference
             .component_handle(id, old, &[field("rank")])
@@ -419,6 +439,12 @@ fn clear() { data.marker.notify.clear() }
             .unwrap();
         // 同名的安装字段已丢弃，另一份还留在模块根中，仍须报告其路径。
         assert_eq!(plan.blockers(), other.blockers());
+        let asynchronous = live
+            .prepare_async(next.clone(), migration.clone())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(plan.blockers(), asynchronous.blockers());
         assert_eq!(plan.blockers().len(), 1);
         assert!(plan.blockers()[0].starts_with("storage::data.marker.notify.0 → "));
         assert!(matches!(live.adopt(&plan), Err(Error::Blocked(_))));
@@ -427,6 +453,8 @@ fn clear() { data.marker.notify.clear() }
         reference.call("storage::clear").unwrap();
         live.adopt(plan).unwrap();
         reference.adopt(&other).unwrap();
+        assert_eq!(live.resolve(&archived).unwrap(), 29);
+        assert_eq!(reference.resolve(&old_archived).unwrap(), 29);
         assert_eq!(live.resolve(&installation).unwrap(), 5);
         assert_eq!(reference.resolve(&prior).unwrap(), 5);
         for ((a, b), n) in embedded.iter().zip([11, 17]) {

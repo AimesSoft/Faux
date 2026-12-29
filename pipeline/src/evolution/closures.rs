@@ -18,53 +18,54 @@ use std::{
 
 /// 只沿实际值的分支寻找函数。路径留在调用栈上，找到闭包时才格式化。
 /// 重放只关心是否存在，迁移预检则报告同一个根中的所有旧环境。
-pub(super) fn visit(
+pub(super) fn visit<State: Copy>(
     layouts: &Names<Layout>,
     ty: &str,
     value: &Value,
     path: &dyn Display,
-    at_root: bool,
-    retain: &impl Fn(&str, &str, bool) -> bool,
+    state: State,
+    descend: &impl Fn(State, &str, Option<&str>) -> Option<State>,
     found: &mut impl FnMut(&dyn Display, &Value) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     if ty.starts_with("$fn:") {
         return found(path, value);
     }
-    let mut child = |key: &dyn Display, t: &str, item: &Value| {
+    let mut child = |key: &dyn Display, member: Option<&str>, t: &str, item: &Value| {
+        let Some(next) = descend(state, ty, member) else {
+            return ControlFlow::Continue(());
+        };
         visit(
             layouts,
             t,
             item,
             &format_args!("{path}.{key}"),
-            false,
-            retain,
+            next,
+            descend,
             found,
         )
     };
     match (&layouts[ty], value) {
         (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(items)) => {
             for (i, item) in items.iter().enumerate() {
-                child(&i, t, item)?;
+                child(&i, None, t, item)?;
             }
         }
         (Layout::Map(_, t), Value::Object(items)) => {
             for (key, item) in items {
-                child(key, t, item)?;
+                child(key, None, t, item)?;
             }
         }
         (Layout::Record(fields), Value::Object(items)) => {
             for (key, t) in fields {
-                if retain(ty, key, at_root)
-                    && let Some(item) = items.get(key)
-                {
-                    child(key, t, item)?;
+                if let Some(item) = items.get(key) {
+                    child(key, Some(key), t, item)?;
                 }
             }
         }
         (Layout::Sum(tags), Value::Object(items)) => {
             for (key, item) in items {
                 if let Some(t) = tags.get(key) {
-                    child(key, t, item)?;
+                    child(key, Some(key), t, item)?;
                 }
             }
         }
@@ -170,7 +171,7 @@ impl Closures {
         name: &str,
         path: impl IntoIterator<Item = &'p Projection>,
     ) -> Result<&'a str, Error> {
-        let mut ty = Self::root_layout(loaded, entity, name)
+        let mut ty = Self::root_layout(loaded, entity.is_some(), name)
             .ok_or_else(|| Error::Failed(format!("位置不存在 {name}")))?;
         for step in path {
             if ty.starts_with("$fn:") {
@@ -184,11 +185,11 @@ impl Closures {
 
     pub(super) fn root_layout<'a>(
         loaded: &'a Loaded,
-        entity: Option<u64>,
+        installed: bool,
         name: &str,
     ) -> Option<&'a str> {
         let config = &loaded.program.config;
-        if entity.is_some() {
+        if installed {
             config.components.get(name).map(String::as_str)
         } else {
             config.resources.get(name).map(|(ty, _)| ty.as_str())

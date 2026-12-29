@@ -292,21 +292,26 @@ impl Instance {
     pub(super) fn preparation_blockers(
         &self,
         migration: &Migration,
-    ) -> (Vec<String>, Vec<faux_exec::reference::Event>) {
+    ) -> (Vec<String>, MixedSnapshot) {
         let mut blockers = self.blockers();
         if !self.closures.storage_can_hold_closures(self.loaded()) {
-            return (
-                blockers,
-                self.bound.session.scheduler.session().committed_events(),
-            );
+            return (blockers, MixedSnapshot {
+                resources: Default::default(),
+                entities: Default::default(),
+                events: self.bound.session.scheduler.session().committed_events(),
+            });
         }
-        let state = self.snapshot();
-        blockers.extend(migration.stored_blockers(
-            self.loaded(),
-            &state.resources,
-            &state.entities,
-        ));
-        (blockers, state.events)
+        let mut state = self.snapshot();
+        if !migration.requires_storage_layouts() {
+            blockers.extend(migration.stored_blockers(
+                self.loaded(),
+                &state.resources,
+                &state.entities,
+            ));
+            state.resources.clear();
+            state.entities.clear();
+        }
+        (blockers, state)
     }
 
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
@@ -315,12 +320,17 @@ impl Instance {
             .executable()
             .prepare(next)
             .map_err(Error::Unavailable)?;
-        let (mut blockers, events) = self.preparation_blockers(&migration);
+        let (mut blockers, state) = self.preparation_blockers(&migration);
+        if !state.resources.is_empty() || !state.entities.is_empty() {
+            blockers.extend(migration.stored_blockers_for(
+                self.loaded(), Some(candidate.loaded()), &state.resources, &state.entities,
+            ));
+        }
         blockers.extend(migration.event_blockers(
             self.loaded(),
             candidate.loaded(),
             Some((self.current_release(), candidate.release())),
-            &events,
+            &state.events,
         ));
         Ok(Plan {
             owner: self.owner.clone(),
@@ -369,7 +379,7 @@ impl Instance {
             &state.events,
         );
         if self.closures.storage_can_hold_closures(old) {
-            blockers.extend(migration.stored_blockers(old, &state.resources, &state.entities));
+            blockers.extend(migration.stored_blockers_for(old, Some(next), &state.resources, &state.entities));
         }
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));

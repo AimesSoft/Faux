@@ -141,8 +141,8 @@ impl Migration {
     ) -> Option<std::borrow::Cow<'a, [Projection]>> {
         let mut result = std::borrow::Cow::Borrowed(path);
         if !self.field_moves.is_empty() {
-            let mut from = Closures::root_layout(old, entity, name)?;
-            let mut to = Closures::root_layout(next, entity, self.retained_target(name)?)?;
+            let mut from = Closures::root_layout(old, entity.is_some(), name)?;
+            let mut to = Closures::root_layout(next, entity.is_some(), self.retained_target(name)?)?;
             for (index, step) in path.iter().enumerate() {
                 if let Projection::Field(field) = step
                     && self.retained_target(from) == Some(to)
@@ -516,6 +516,36 @@ impl Migration {
     }
 
     pub fn closure_blockers(&self, old: &Loaded, resources: &Names<Value>) -> Vec<String> {
+        self.stored_blockers(old, resources, &BTreeMap::new())
+    }
+
+    pub fn stored_blockers(
+        &self,
+        old: &Loaded,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+    ) -> Vec<String> {
+        self.stored_blockers_for(old, None, resources, entities)
+    }
+
+    /// 只有跨类型迁移的丢弃操作才可能因同一类型同时用于安装和值而需要候选布局。
+    pub fn requires_storage_layouts(&self) -> bool {
+        self.drop_fields.keys().any(|name| self.retained_target(name) != Some(name))
+    }
+
+    /// 按迁移目标核对每一处实际存储，避免转换故障掩盖未处理的闭包。
+    /// 尚未选择候选时，保守列出可能继续沿用的普通值中的闭包。
+    pub fn stored_blockers_for(
+        &self,
+        old: &Loaded,
+        next: Option<&Loaded>,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+    ) -> Vec<String> {
+        let config = &old.program.config;
+        if !config.layouts.keys().any(|ty| ty.starts_with("$fn:")) {
+            return vec![];
+        }
         let mut blockers = Vec::new();
         for (name, value) in resources {
             if self.discard.contains(name)
@@ -528,27 +558,12 @@ impl Migration {
                 blockers.push(format!("未知根 {name}"));
                 continue;
             };
-            match self.check_stored_value(old, name, ty, value, name) {
+            match self.check_stored_value(old, next, name, ty, value, name) {
                 Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                 Err(other) => blockers.push(other.to_string()),
                 Ok(()) => {}
             }
         }
-        blockers
-    }
-
-    /// 先枚举当前可达的旧闭包，避免迁移函数故障掩盖仍在使用旧代码的位置。
-    pub fn stored_blockers(
-        &self,
-        old: &Loaded,
-        resources: &Names<Value>,
-        entities: &BTreeMap<u64, Names<Value>>,
-    ) -> Vec<String> {
-        let config = &old.program.config;
-        if !config.layouts.keys().any(|ty| ty.starts_with("$fn:")) {
-            return vec![];
-        }
-        let mut blockers = self.closure_blockers(old, resources);
         for (birth, components) in entities {
             for (name, value) in components {
                 if self.discard.contains(name) {
@@ -559,7 +574,7 @@ impl Migration {
                     blockers.push(format!("未知组件 {path}"));
                     continue;
                 };
-                match self.check_stored_value(old, name, ty, value, &path) {
+                match self.check_stored_value(old, next, name, ty, value, &path) {
                     Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                     Err(other) => blockers.push(other.to_string()),
                     Ok(()) => {}
@@ -573,19 +588,45 @@ impl Migration {
     fn check_stored_value(
         &self,
         old: &Loaded,
+        next: Option<&Loaded>,
         root: &str,
         ty: &str,
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        if self.drop_fields.is_empty() || self.retained_target(root).is_none() {
+        let Some(target) = self.retained_target(root).filter(|_| !self.drop_fields.is_empty()) else {
             return self.ensure_no_closure(old, ty, value, path);
-        }
-        Self::check_closures(old, ty, value, path, |record, field, at_root| {
-            // 迁移安装时声明丢弃的字段可能仍存放在同类型的普通值中。
-            let mapped = (at_root && old.program.config.components.contains_key(root))
-                || self.retained_target(record) == Some(record);
-            !mapped || !self.drops_field(record, field)
+        };
+        let installed = old.program.config.components.contains_key(root);
+        let to = next.and_then(|loaded| {
+            Closures::root_layout(loaded, installed, target)
+        });
+        // 同一个组件类型的值也能出现在资源、映射值或另一安装中。
+        // 只有实际迁向指定布局时，才适用该布局对上的 discardField。
+        Self::check_closures(old, ty, value, path, (installed, to), |(installation, to), from, key| {
+            let mapped = if next.is_some() {
+                to.is_some() && self.retained_target(from) == to
+            } else {
+                installation || self.retained_target(from) == Some(from)
+            };
+            if mapped && key.is_some_and(|k| self.drops_field(from, k)) {
+                return None;
+            }
+            let child = next.and_then(|loaded| {
+                match loaded.program.config.layouts.get(to?)? {
+                    Layout::Array(t) | Layout::FixedArray(t, _) | Layout::Map(_, t) => Some(t.as_str()),
+                    Layout::Sum(arms) => arms.get(key?).map(String::as_str),
+                    Layout::Record(fields) => {
+                        let mut name = key?;
+                        if mapped && let Some(moved) = self.field_target(from, name) {
+                            name = moved;
+                        }
+                        fields.get(name).map(String::as_str)
+                    }
+                    _ => None,
+                }
+            });
+            Some((false, child))
         })
     }
 
@@ -596,22 +637,23 @@ impl Migration {
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        Self::check_closures(old, ty, value, path, |_, _, _| true)
+        Self::check_closures(old, ty, value, path, (), |_, _, _| Some(()))
     }
 
-    fn check_closures(
+    fn check_closures<State: Copy>(
         old: &Loaded,
         ty: &str,
         value: &Value,
         path: &str,
-        retain: impl Fn(&str, &str, bool) -> bool,
+        state: State,
+        descend: impl Fn(State, &str, Option<&str>) -> Option<State>,
     ) -> Result<(), Error> {
         let layouts = &old.program.config.layouts;
         if !layouts.contains_key(ty) || !fits(value, ty, layouts) {
             return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {ty}")));
         }
         let mut blockers = vec![];
-        let _ = super::closures::visit(layouts, ty, value, &path, true, &retain, &mut |site, closure| {
+        let _ = super::closures::visit(layouts, ty, value, &path, state, &descend, &mut |site, closure| {
             blockers.push(closure_reason(site, closure));
             std::ops::ControlFlow::Continue(())
         });
