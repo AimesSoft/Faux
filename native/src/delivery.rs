@@ -293,15 +293,13 @@ impl Executable {
         loaded: Loaded,
         profile: Profile,
     ) -> Result<Self, String> {
-        let (selection, retained) = Selection::new(&base, profile);
-        let selected = selection.compute(&release, loaded)?;
-        Self::link(base, release, retained, selected)
+        let selected = Selection::new(&base, profile).compute(&release, loaded)?;
+        Self::link(base, release, selected)
     }
 
     fn link(
         base: Rc<Baseline>,
         release: Release,
-        retained: Retained,
         selected: Selected<Code>,
     ) -> Result<Self, String> {
         let start = Instant::now();
@@ -310,6 +308,7 @@ impl Executable {
             image,
             batch,
             generated: entries,
+            retained,
             mut report,
             code,
         } = selected;
@@ -390,14 +389,14 @@ impl Executable {
     }
 }
 
-/// 工作线程只取得定义、候选清单与前提。机器码所有权和实例相关对象留在发布线程。
+/// 工作线程只读候选批次。选版后只交还实际复用的代码，不延长其他实例的批次寿命。
 struct Selection {
     catalog: StaticBundle,
     original: Release,
     limits: ExecutionLimits,
     depth: u64,
     profile: Profile,
-    prior: Names<Vec<(usize, Version)>>,
+    prior: Vec<Arc<Machine>>,
     next: Arc<AtomicUsize>,
 }
 
@@ -406,6 +405,7 @@ struct Selected<C> {
     image: Image,
     batch: Option<crate::jit::Batch>,
     generated: Names<(usize, Version)>,
+    retained: Retained,
     report: Report,
     code: C,
 }
@@ -422,6 +422,7 @@ impl<C> Selected<C> {
             image: self.image,
             batch: self.batch,
             generated: self.generated,
+            retained: self.retained,
             report,
             code,
         })
@@ -429,33 +430,27 @@ impl<C> Selected<C> {
 }
 
 impl Selection {
-    fn new(base: &Baseline, profile: Profile) -> (Self, Retained) {
-        let mut retained = Retained::new();
-        let mut prior = Names::<Vec<_>>::new();
+    fn new(base: &Baseline, profile: Profile) -> Self {
+        let mut prior = Vec::new();
         if profile == Profile::Jit {
+            // 锁内只捕获活动批次。遍历入口和校验前提不阻塞其他实例的准备。
             base.pool.live.lock().unwrap().retain(|weak| {
                 let Some(machine) = weak.upgrade() else {
                     return false;
                 };
-                for (name, entry) in &machine.entries {
-                    retained.insert(entry.0, machine.clone());
-                    prior.entry(name.clone()).or_default().push(entry.clone());
-                }
+                prior.push(machine);
                 true
             });
         }
-        (
-            Self {
-                catalog: base.catalog.clone().declared_domains(base.release.modules()),
-                original: base.release.clone(),
-                limits: base.limits,
-                depth: base.depth,
-                profile,
-                prior,
-                next: base.pool.next.clone(),
-            },
-            retained,
-        )
+        Self {
+            catalog: base.catalog.clone().declared_domains(base.release.modules()),
+            original: base.release.clone(),
+            limits: base.limits,
+            depth: base.depth,
+            profile,
+            prior,
+            next: base.pool.next.clone(),
+        }
     }
 
     // 不同候选可能在并行准备时分别编译，随后同一计划会选用两个批次的入口。
@@ -473,7 +468,7 @@ impl Selection {
             .map_err(|_| "JIT 符号编号溢出".into())
     }
 
-    fn compute(self, release: &Release, mut loaded: Loaded) -> Result<Selected<Code>, String> {
+    fn compute(mut self, release: &Release, mut loaded: Loaded) -> Result<Selected<Code>, String> {
         let start = Instant::now();
         let profile = self.profile;
         let domains = infer_domains(&loaded);
@@ -525,6 +520,7 @@ impl Selection {
             return Err(format!("基础发布物缺少 AOT 入口：{details}"));
         }
         let mut generated = Names::new();
+        let mut retained = Retained::new();
         let mut batch = None;
         if profile == Profile::Jit && !todo.is_empty() {
             let failures = bridge_failures(&loaded.program, todo.iter());
@@ -532,6 +528,12 @@ impl Selection {
                 return Err(format!("JIT 调用边界不匹配：{failures:?}"));
             }
             let premises = loaded.version_premises(Flavor::Open)?;
+            let mut prior = BTreeMap::<&str, Vec<_>>::new();
+            for machine in &self.prior {
+                for (name, entry) in &machine.entries {
+                    prior.entry(name).or_default().push((machine, entry));
+                }
+            }
             let mut required = Vec::new();
             for name in &todo {
                 let entry = call_entry(name, &domains);
@@ -544,12 +546,12 @@ impl Selection {
                     Fact::Region(name.clone()),
                     faux_exec::resume::region_schema(&loaded.program.regions[name]),
                 ));
-                if let Some(old) =
-                    self.prior
-                        .get(name)
+                if let Some(&(machine, old)) =
+                    prior
+                        .get(name.as_str())
                         .into_iter()
                         .flatten()
-                        .find(|(_, version)| {
+                        .find(|(_, (_, version))| {
                             version.entry == entry
                                 && version
                                     .requires
@@ -559,11 +561,14 @@ impl Selection {
                         })
                 {
                     report.reused_jit.insert(name.clone());
+                    retained.insert(old.0, machine.clone());
                     generated.insert(name.clone(), old.clone());
                 } else {
                     required.push((name.clone(), entry, requires));
                 }
             }
+            drop(prior);
+            self.prior.clear();
             if !required.is_empty() {
                 let offset = self.reserve(loaded.program.regions.len())?;
                 let roots: Vec<_> = required.iter().map(|(name, ..)| name.clone()).collect();
@@ -617,6 +622,7 @@ impl Selection {
             image,
             batch,
             generated,
+            retained,
             report,
             code,
         })

@@ -10,7 +10,6 @@ pub struct Preparation {
     generation: u64,
     base: String,
     baseline: Rc<Baseline>,
-    retained: crate::delivery::Retained,
     migration: Migration,
     worker: thread::JoinHandle<Result<(Release, Selected<PreparedCode>, Vec<String>), String>>,
 }
@@ -29,7 +28,7 @@ impl Preparation {
         let selected = selected
             .map_code(PreparedCode::finish)
             .map_err(Error::Unavailable)?;
-        let candidate = Executable::link(self.baseline, release, self.retained, selected)
+        let candidate = Executable::link(self.baseline, release, selected)
             .map_err(Error::Unavailable)?;
         Ok(Plan {
             owner: self.owner,
@@ -53,7 +52,7 @@ impl Instance {
         let old = current.loaded.clone();
         let before = self.current_release().clone();
         let check = migration.clone();
-        let (selection, retained) = Selection::new(&current.base, current.report().profile);
+        let selection = Selection::new(&current.base, current.report().profile);
         let worker = thread::Builder::new()
             .name("faux-prepare".into())
             .spawn(move || {
@@ -79,10 +78,9 @@ impl Instance {
         Ok(Preparation {
             owner: self.owner.clone(),
             generation: self.generation,
-            // 后台持有用于检查的定义。原线程只保留联接所需的基础库、批次与版本号。
+            // 后台持有用于检查的定义。原线程只保留联接所需的基础库和版本号。
             base: current.release().version().into(),
             baseline: current.base.clone(),
-            retained,
             migration,
             worker,
         })

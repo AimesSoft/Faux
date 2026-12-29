@@ -77,3 +77,44 @@ fn another_owner_rechecks_the_batch_and_outlives_its_first_session() {
     drop(reopened);
     fs::remove_dir_all(dir).unwrap();
 }
+
+// 未领取的准备票据只能保留自己选中的批次。其他实例用过的代码应能独立回收。
+#[test]
+fn ready_background_plan_keeps_only_the_batches_it_actually_selected() {
+    let dir = std::env::temp_dir().join(format!("faux-selected-reload-{}", std::process::id()));
+    let src = Release::compile(&[SourceFile {
+        path: "stamp.fx".into(),
+        is_mod: false,
+        text: "module stamp : sim\nfn value()->i32 { 4 }".into(),
+    }])
+    .unwrap();
+    let base = Executable::build_program(src.clone(), Default::default(), &dir, Profile::Jit)
+        .unwrap();
+    let insert = |name: &str, n: i32| {
+        src.edit(&json!([{"add":format!("module {name} : sim\nfn score()->i32 {{ stamp.value()+{n} }}")}]))
+            .unwrap()
+    };
+    let selected = insert("kept", 1);
+    let a = Instance::new(base.prepare(selected.clone()).unwrap()).unwrap();
+    let b = Instance::new(base.prepare(insert("unused", 2)).unwrap()).unwrap();
+    let mut online = Instance::new(base).unwrap();
+    let watchers = (a.watch(), b.watch());
+    let ready = online.prepare_async(selected, Default::default()).unwrap();
+    drop((a, b));
+    let start = std::time::Instant::now();
+    while !ready.is_finished() {
+        assert!(start.elapsed().as_secs() < 60);
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!watchers.0.alive() && !watchers.1.alive());
+    assert_eq!(watchers.0.live_batches(), 1);
+    assert_eq!(watchers.1.live_batches(), 0);
+    let plan = ready.finish().unwrap();
+    assert!(plan.report().compiled.is_empty());
+    assert!(plan.report().reused_jit.contains("kept::score"));
+    online.adopt(plan).unwrap();
+    assert_eq!(online.invoke("kept::score", &[]).unwrap(), 5);
+    drop(online);
+    assert_eq!(watchers.0.live_batches(), 0);
+    fs::remove_dir_all(dir).unwrap();
+}
