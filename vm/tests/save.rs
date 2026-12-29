@@ -1355,3 +1355,99 @@ fn nested_storage_roundtrips_through_both_readers_and_rejects_incomplete_writes(
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn saving_specialized_names_keeps_qualifiers_inside_their_arguments() {
+    let mut program = rich_program();
+    let resources = &mut program.config.resources;
+    let first = "one.cache::total<units.market.Sample>";
+    let second = "two.cache::total<units.market.Sample>";
+    let nested = "one.cache::total<array<units.market.Sample>>";
+    for (name, value) in [(first, 1), (second, 2), (nested, 3)] {
+        resources.insert(name.into(), ("i32".into(), json!(value)));
+    }
+    let timer = r#"app.ops::on_timer#[{"named":{"pkg":"units.market","name":"Sample"}}]"#;
+    let original = program.regions.remove("game::on_timer").unwrap();
+    program.regions.insert(timer.into(), original);
+    for step in &mut program.regions.get_mut("game::setup").unwrap().steps {
+        if let Op::Schedule(target, ..) = &mut step.op {
+            *target = timer.into();
+        }
+    }
+    let code = compile(&program).unwrap();
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    sim.step::<true>(&["game::setup".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut save = sim.export_save().unwrap();
+    let mut restored = code.simulation();
+    restored.set_save_meta(rich_meta());
+    let report = restored.import_save(&save).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(restored.resources(), sim.resources());
+    for _ in 0..2 {
+        restored
+            .step::<true>(&["game::noop".into()], vec![], meter())
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(restored.resources()["game::state"]["score"], 142);
+
+    let short = |name: &str| name.split_once("::").unwrap().1.to_owned();
+    let rename = |save: &mut SaveData, name: &str| {
+        let dot = faux_vm::save::to_dot_name(name);
+        save.resources
+            .iter_mut()
+            .find(|r| r.name == dot)
+            .unwrap()
+            .name = short(name);
+    };
+    rename(&mut save, nested);
+    assert!(restored.import_save(&save).unwrap().warnings.is_empty());
+    assert_eq!(restored.resources()[nested], 3);
+    let before = restored.export_save().unwrap();
+    rename(&mut save, first);
+    assert!(restored.import_save(&save).unwrap_err().contains("歧义"));
+    assert_eq!(restored.export_save().unwrap(), before);
+}
+
+#[test]
+fn generic_resources_roundtrip_between_source_and_execution_layouts() {
+    let sources = [faux::SourceFile {
+        path: "usage.fx".into(),
+        text: r#"module org.usage : sim
+struct Job {}
+var calls<T>:i32=0
+fn record() { calls<Job>+=3; calls<bool>+=5 }
+"#
+        .into(),
+        is_mod: false,
+    }];
+    let mut source = faux::run::Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
+    source.call("org.usage.record", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+
+    let loaded = faux_pipeline::load_program(
+        faux::emit_artifacts(&sources).unwrap(),
+        1,
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    let code = compile(&loaded.program).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    assert_eq!(session.resources()["org.usage::calls<org.usage.Job>"], 3);
+    session
+        .step::<true>(&["org.usage::record".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+
+    let saved = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+    assert!(source.import_save(&saved).unwrap().warnings.is_empty());
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    assert_eq!(state["resources"]["calls<org.usage.Job>"], 6);
+    assert_eq!(state["resources"]["calls<bool>"], 10);
+}

@@ -318,3 +318,65 @@ fn a_reintroduced_template_blocks_concrete_roots_but_has_no_state_itself() {
         .validate_origins(&unused(source_a), &unused(source_b))
         .unwrap();
 }
+
+#[test]
+fn specialized_roots_reopen_with_their_fully_qualified_type_arguments() {
+    let base = reopen(Release::compile(&[source(STORAGE), source(ENTRY), source(STABLE)]).unwrap());
+    let next = reopen(base.edit(&json!([
+        {"revise":"unit::read","body":"{ if let reading=table<Reading>[1]? { reading.n+1 } else { 0 } }"}
+    ])).unwrap());
+    let dir = std::env::temp_dir().join(format!("faux-generic-restore-{}", std::process::id()));
+    for (profile, reload) in [
+        (Profile::Interpreter, Profile::Jit),
+        (Profile::Jit, Profile::Interpreter),
+    ] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        live.invoke("unit::seed", &[]).unwrap();
+        assert_eq!(live.invoke("unit::charge", &[json!(6)]).unwrap(), 7);
+        assert_eq!(live.invoke("fixed::add", &[json!(12)]).unwrap(), 13);
+        live.adopt(live.prepare(next.clone(), Migration::default()).unwrap())
+            .unwrap();
+        let saved = live.checkpoint().unwrap().encode().unwrap();
+        let state: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let names: Vec<_> = state["world"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| root["name"].as_str().unwrap())
+            .collect();
+        for name in [
+            "bucket.table<unit.Reading>",
+            "bucket.total<unit.Reading>",
+            "bucket.total<fixed.Entry>",
+        ] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        let app = dir.join(format!("{profile:?}"));
+        let resources = live.snapshot().resources;
+        live.executable().export(&app).unwrap();
+        drop(live);
+        let exe = Executable::load(&app, reload).unwrap();
+        assert_eq!(exe.release().version(), next.version());
+        let mut restored = Instance::restore(
+            std::rc::Rc::new(exe),
+            faux_native::delivery::Checkpoint::decode(saved.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored.snapshot().resources, resources);
+        assert_eq!(restored.generation(), 1);
+        assert_eq!(restored.invoke("unit::read", &[]).unwrap(), 8);
+        assert_eq!(restored.invoke("unit::charge", &[json!(1)]).unwrap(), 8);
+        assert_eq!(restored.invoke("fixed::add", &[json!(2)]).unwrap(), 15);
+        restored
+            .adopt(
+                restored
+                    .prepare(base.clone(), Migration::default())
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(restored.invoke("unit::read", &[]).unwrap(), 7);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

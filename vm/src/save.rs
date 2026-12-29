@@ -259,44 +259,44 @@ pub struct DecodedRestore {
 
 // ---- 限定名转换与双向匹配 ----
 
+/// 泛型根的 `<类型>` 和专化入口的 `#实参` 可能包含其他限定名。
+/// 分隔或还原模块名时须逐字保留这些后缀。
+fn qualified(name: &str) -> Option<(&str, &str)> {
+    let head = &name[..name.find(['<', '#', '{']).unwrap_or(name.len())];
+    let (at, width) = match head.rfind("::") {
+        Some(at) => (at, 2),
+        None => (head.rfind('.')?, 1),
+    };
+    Some((&name[..at], &name[at + width..]))
+}
+
 /// 将二档限定名（`pkg.sub::Item`）转为一档点号格式（`pkg.sub.Item`）。
 pub fn to_dot_name(name: &str) -> String {
-    if let Some((prefix, tail)) = name.rsplit_once("::") {
-        format!("{prefix}.{tail}")
-    } else {
-        name.to_owned()
+    match qualified(name) {
+        Some((pkg, item)) => format!("{pkg}.{item}"),
+        _ => name.to_owned(),
     }
 }
 
-/// 将点号限定名（`pkg.sub.Item`）的最后一个 `.` 转为 `::`（`pkg.sub::Item`）。
+/// 将点号限定名（`pkg.sub.Item`）转为二档格式（`pkg.sub::Item`）。
 pub fn to_colon_name(name: &str) -> String {
-    if name.contains("::") {
-        return name.to_owned();
-    }
-    if let Some((prefix, tail)) = name.rsplit_once('.') {
-        format!("{prefix}::{tail}")
-    } else {
-        name.to_owned()
+    match qualified(name) {
+        Some((pkg, item)) => format!("{pkg}::{item}"),
+        _ => name.to_owned(),
     }
 }
 
 fn short_name(name: &str) -> &str {
-    name.rsplit_once("::")
-        .or_else(|| name.rsplit_once('.'))
-        .map_or(name, |(_, tail)| tail)
+    qualified(name).map_or(name, |(_, item)| item)
 }
 
 fn names_compatible(expected: &str, actual: &str) -> bool {
-    if expected == actual || to_dot_name(expected) == to_dot_name(actual) {
-        return true;
+    match (qualified(expected), qualified(actual)) {
+        (Some(left), Some(right)) => left == right,
+        (Some((_, item)), None) => item == actual,
+        (None, Some((_, item))) => item == expected,
+        (None, None) => expected == actual,
     }
-    if !actual.contains('.') && !actual.contains("::") {
-        return short_name(expected) == actual;
-    }
-    if !expected.contains('.') && !expected.contains("::") {
-        return short_name(actual) == expected;
-    }
-    false
 }
 
 fn resolve_named<'a, I>(
@@ -313,38 +313,17 @@ where
             return Ok(Some(cand));
         }
     }
-    // 2. 点号转双冒号匹配（一档 -> 二档）
-    if saved_name.contains('.') && !saved_name.contains("::") {
-        let colon = to_colon_name(saved_name);
-        for cand in candidates.clone() {
-            if cand == colon {
-                return Ok(Some(cand));
-            }
-        }
+    // 2. 跨后端限定名互通。带限定符的名字不能退回同名的另一模块。
+    if let Some(qualified_name) = qualified(saved_name) {
+        return Ok(candidates.into_iter().find(|cand| qualified(cand) == Some(qualified_name)));
     }
-    // 3. 双冒号转点号匹配（兼容使用点号命名的自定义执行形）
-    if saved_name.contains("::") {
-        let dot = to_dot_name(saved_name);
-        for cand in candidates.clone() {
-            if cand == dot {
-                return Ok(Some(cand));
-            }
-        }
+    // 3. 旧存档中的短名仍需唯一，实参也是短名的一部分。
+    let mut matches = candidates.into_iter().filter(|cand| short_name(cand) == saved_name);
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("{kind_label}短名 `{saved_name}` 存在歧义"));
     }
-    // 4. 短名兜底（仅当存档名不含 `.` 和 `::`）
-    if !saved_name.contains('.') && !saved_name.contains("::") {
-        let mut matched: Option<&'a str> = None;
-        for cand in candidates {
-            if short_name(cand) == saved_name {
-                if matched.is_some() {
-                    return Err(format!("{kind_label}短名 `{saved_name}` 存在歧义"));
-                }
-                matched = Some(cand);
-            }
-        }
-        return Ok(matched);
-    }
-    Ok(None)
+    Ok(first)
 }
 
 fn find_unit_enum<'a>(meta: &'a SaveMeta, layout_name: &str) -> Option<&'a [String]> {
