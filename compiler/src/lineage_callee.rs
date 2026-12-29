@@ -11,6 +11,7 @@ pub struct Calls<'a> {
     bindings: BTreeMap<&'a str, (&'a Node, &'a Slot)>,
     patterns: BTreeMap<&'a str, PatternInput<'a>>,
     captures: BTreeMap<&'a str, &'a Edge>,
+    parent: Option<&'a Id>,
     outer: Option<Box<Calls<'a>>>,
     shadowed: BTreeSet<&'a str>,
     writable_uses: BTreeSet<&'a str>,
@@ -34,6 +35,7 @@ impl<'a> Calls<'a> {
             bindings: BTreeMap::new(),
             patterns: BTreeMap::new(),
             captures: BTreeMap::new(),
+            parent: None,
             outer: None,
             shadowed: BTreeSet::new(),
             writable_uses: BTreeSet::new(),
@@ -117,9 +119,11 @@ impl<'a> Calls<'a> {
             if decl.api.captures.is_empty() {
                 break;
             }
-            let enclosing =
-                super::all_nodes(module).filter_map(|(id, n)| (*id == *parent.owner).then_some(n));
-            let outer = Self::new(enclosing);
+            let mut enclosing = super::all_nodes(module)
+                .filter(|(id, _)| **id == *parent.owner)
+                .peekable();
+            inner.parent = Some(enclosing.peek()?.0);
+            let outer = Self::new(enclosing.map(|(_, n)| n));
             let maker = outer
                 .nodes
                 .values()
@@ -333,7 +337,20 @@ impl<'a> Calls<'a> {
         if call.op != Op::CallFn {
             return None;
         }
-        let mut node = *self.nodes.get(call.edges.first()?.child.as_str())?;
+        self.follow(call.edges.first()?)
+    }
+
+    pub fn captured(&self, local: &Node) -> Option<(&'a Id, &Self, &'a Node, Vec<&'a Node>)> {
+        let (Op::Local { slot } | Op::LocalPos { slot }) = &local.op else {
+            return None;
+        };
+        let outer = self.outer.as_deref()?;
+        let (source, path) = outer.follow(self.captures.get(slot.as_str())?)?;
+        Some((self.parent?, outer, source, path))
+    }
+
+    fn follow(&self, input: &Edge) -> Option<(&'a Node, Vec<&'a Node>)> {
+        let mut node = *self.nodes.get(input.child.as_str())?;
         let mut path = vec![];
         let mut seen = BTreeSet::new();
         while let Op::Local { slot } | Op::LocalPos { slot } = &node.op {

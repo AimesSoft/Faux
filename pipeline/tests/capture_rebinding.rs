@@ -248,6 +248,21 @@ fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
             }
             // 直接修订最内层的闭包，保留其自身身份。
             let owner = release.inspect("sale::apply").unwrap()["editableTarget"]["owner"].clone();
+            let info = release.inspect(owner.as_str().unwrap()).unwrap();
+            let site = info["sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["key"] == "spot")
+                .unwrap();
+            let captures = site["callee"]["captures"].as_array().unwrap();
+            assert_eq!(
+                captures.len(),
+                if outer.starts_with("let y=") { 1 } else { 2 }
+            );
+            let origin = captures.last().unwrap();
+            assert_eq!(origin["owner"], "calls::run");
+            assert_eq!(origin["source"]["op"]["local"]["slot"], "f");
             for (edit, same, result) in [
                 ("#spot cb(y+1)", true, 9),
                 ("let offset=n; #spot cb(y+offset)", true, 13),
@@ -268,6 +283,12 @@ fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
                         .iter()
                         .find(|c| c["valid"] == true)
                         .unwrap_or_else(|| panic!("{report}"));
+                    let before = &report["selectors"][0]["callee"];
+                    assert_eq!(&before["captures"], &site["callee"]["captures"]);
+                    let after = &candidate["callee"]["captures"];
+                    let changed = after.as_array().unwrap().last().unwrap();
+                    assert_eq!(changed["owner"], "calls::run");
+                    assert_eq!(changed["source"]["op"]["local"]["slot"], "g");
                     edits[0]["targets"] = candidate["targets"].clone();
                 }
                 let next = release.edit(&edits).unwrap();

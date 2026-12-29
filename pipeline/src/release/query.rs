@@ -109,8 +109,8 @@ pub(super) fn site_references(node: &Node, nodes: &[&Node]) -> (Vec<String>, Opt
 
 // 函数值沿着不可写的局部追到最初的计算，真正调用的实现仍属 indirect。
 // 这里列的是计算函数值所需的引用，不把它们添加到调用本身的直接依赖。
-pub(super) fn describe_callee(node: &Node, nodes: &[&Node], item: &mut Value) {
-    describe_indexed_callee(node, nodes, &Default::default(), item)
+pub(super) fn describe_callee(release: &Release, owner:&Id, node: &Node, item: &mut Value) {
+    describe_indexed_callee(node, &release.nodes(owner), &release.callee_index(owner), item)
 }
 
 pub(super) fn describe_indexed_callee<'a>(
@@ -131,7 +131,7 @@ pub(super) fn describe_indexed_callee<'a>(
     let mut refs = site_references(source, nodes).0;
     refs.extend(fields::mentioned(source, nodes));
     source_info["references"] = json!(refs);
-    let bindings = path.into_iter().filter_map(|binding| {
+    let bindings = |path:Vec<&Node>| path.into_iter().filter_map(|binding| {
         let (slot, alias) = match &binding.op {
             Op::Bind { slot } => (slot, false),
             Op::Alias { slot } => (slot, true),
@@ -140,7 +140,16 @@ pub(super) fn describe_indexed_callee<'a>(
         Some(json!({"key":binding.key,"slot":slot.key,"mode":slot.mode,
             "alias":alias,"initial":binding.edges.first()?.child}))
     }).collect::<Vec<_>>();
-    item["callee"] = json!({"kind":"indirect","source":source_info,"bindings":bindings});
+    item["callee"] = json!({"kind":"indirect","source":source_info,"bindings":bindings(path)});
+    let mut captures=Vec::new();
+    let (mut scope,mut local)=(index,source);
+    while let Some((owner,outer,origin,path))=scope.captured(local) {
+        captures.push(json!({"owner":key(owner),"source":origin,"bindings":bindings(path)}));
+        (scope,local)=(outer,origin);
+    }
+    if !captures.is_empty() {
+        item["callee"]["captures"]=Value::Array(captures);
+    }
     if let Some((binding, subject)) = index.pattern(source) {
         item["callee"]["pattern"] = json!(binding);
         item["callee"]["subject"] = json!(subject);
@@ -151,6 +160,13 @@ pub(super) fn describe_indexed_callee<'a>(
 }
 
 impl Release {
+    fn callee_index(&self, owner:&Id) -> std::cell::OnceCell<faux::lineage::CallBindings<'_>> {
+        let calls=std::cell::OnceCell::new();
+        if owner.derivation().is_some() && let Some(index)=self.call_bindings(owner) {
+            let _=calls.set(index);
+        }
+        calls
+    }
     /// 对同一版本只读预检。检查候选的执行形，但不创建实例或准备执行后端。
     /// 失败报告与 build_change 一致，保留可供作者显式重绑的位置。
     pub fn preview_report(&self, edits: &Value, name: &str) -> Result<Value, Value> {
@@ -505,7 +521,7 @@ impl Release {
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
             let guard = guards.get(target);
-            let calls = std::cell::OnceCell::new();
+            let calls = if owner == name { self.callee_index(target) } else { Default::default() };
             let (name_of_patch, ordinal) = revision::clause(&target.name);
             for node in &nodes {
                 let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));

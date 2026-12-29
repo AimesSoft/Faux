@@ -130,7 +130,7 @@ fn describe(next: &Release, id: &Id, item: &mut Value) {
             let mut refs = query::references(node).0;
             let nodes = next.nodes(&patch.target.decl);
             refs.extend(fields::projected(node, &nodes));
-            query::describe_callee(node, &nodes, item);
+            query::describe_callee(next, &patch.target.decl, node, item);
             item["references"] = json!(refs);
         }
     }
@@ -361,7 +361,7 @@ impl Release {
                 "target":target,"targetOrigin":self.origins[&target],
                 "key":anchor.key,"node":old,"captures":captures,"candidates":candidates});
             if form_argument.is_some() { item["formArgument"] = json!(form_argument); }
-            query::describe_callee(old, &self.nodes(&anchor.decl), &mut item);
+            query::describe_callee(self, &anchor.decl, old, &mut item);
             selectors.push(item);
         }
         if solved {

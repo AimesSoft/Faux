@@ -87,6 +87,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 对 `match (f,g) { (cb,_) => #spot cb(n) }`，`callee.pattern` 给出模式所属节点、分支号和取值路径，编号从 0 开始。`path` 中的每一步是分量序号和变体名，元组的变体名为 `null`。`callee.subject` 是被匹配的输入节点。此处 `path` 为 `[[0,null]]`，`callee.selected.op.local.slot` 为 `f`。改用 `(_,cb)` 或改为匹配 `(g,f)` 都须明确对应，预检可见候选改取 `g`。只改成 `cb(n+1)` 可保留已有对应。自动对应保守核对整份模式输入。遍历时无法静态确定本次取出的函数，不提供 `selected`。
 
+匿名函数从外层取得被调者时，`callee.source` 可能只显示 `capture0`。沿 `callee.captures` 从内到外查看每层的 `owner`、`bindings` 和 `source`。交换捕获顺序、只改调用实参时，只要仍取同一绑定，就可以保留原对应。捕获槽号没变、来源从 `f` 换成 `g` 时，需要明确对应。直接修订匿名函数请使用查询到的完整 `editableTarget.owner`。整体重交外层体会引入新的匿名函数。
+
 `b17` 选取源程序中的块，`s17$stmt` 选取整句，编号来自被编辑版本。`s17` 这样的内部操作不能替代整句。作者给出的标签优先。跳过 `return` 时会复查正常退出路径能否给出所需结果。整句绑定只能用前后通知或恰好执行一次 `next()` 的包围通知。见[结构化位置和重绑](tests/structured_sites.rs)。
 
 `start #spot submit(n)` 和 `schedule(#spot send(n), frames: delay())` 在实参、默认值和延迟求好后进入 `spot`。这里的 `next` 每执行一次就排一份工作。排队交出 `unit`，后续工作按自己的入口执行。替换 `spot$expr` 也会略过延迟的求值。`next` 自身、内建运算和变体构造器只有整式位置。见[排队与延迟](tests/queued_sites.rs)。

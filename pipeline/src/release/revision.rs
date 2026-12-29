@@ -630,7 +630,7 @@ impl Release {
         Ok(())
     }
 
-    fn call_bindings(&self, owner: &Id) -> Option<faux::lineage::CallBindings<'_>> {
+    pub(super) fn call_bindings(&self, owner: &Id) -> Option<faux::lineage::CallBindings<'_>> {
         let module = self.definitions_by_module().find(|m| m.pkg == owner.pkg)?;
         faux::lineage::CallBindings::new(self.nodes(owner)).with_captures(module, owner)
     }
