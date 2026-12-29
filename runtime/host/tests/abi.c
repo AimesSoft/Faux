@@ -105,6 +105,10 @@ static void closures(void) {
     api->release(result);
     uint64_t id;
     assert(sscanf(token, "{\"$closure\":%" SCNu64 "}", &id) == 1);
+    uint64_t operation = begin();
+    position("cancel", id, FAUX_STALE, NULL);
+    position("release", operation, FAUX_STALE, NULL);
+    position("cancel", operation, FAUX_OK, NULL);
     snprintf(query, sizeof(query), "{\"invoke\":{\"entry\":\"service::apply\",\"args\":[%s,3]}}", token);
     expect(query, FAUX_OK, "7", NULL);
     expect("\"export\"", FAUX_BLOCKED, NULL, NULL);

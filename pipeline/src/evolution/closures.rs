@@ -13,10 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
     ops::ControlFlow,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 /// 只沿实际值的分支寻找函数。路径留在调用栈上，找到闭包时才格式化。
@@ -63,9 +60,7 @@ pub(super) fn visit(
 
 /// 各类宿主引用共享同一编号空间，避免异类引用或其他实例误用。
 pub fn reference_id() -> Result<u64, Error> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| Error::Failed("宿主引用号耗尽".into()))
+    faux_exec::operation::reference_id().map_err(Error::Failed)
 }
 
 struct Bound {

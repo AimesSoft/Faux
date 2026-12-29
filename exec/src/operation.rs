@@ -4,7 +4,12 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
+/// 外部操作和宿主可释放的引用共享编号，防止拿闭包号错结算某个在途回调。
+pub fn reference_id() -> Result<u64, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| "宿主引用号耗尽".into())
+}
 
 pub struct Operation<T> {
     id: u64,
@@ -22,11 +27,8 @@ impl<T> Clone for Operation<T> {
 
 impl<T> Operation<T> {
     pub fn new(continuation: T) -> Result<Self, String> {
-        let id = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |i| i.checked_add(1))
-            .map_err(|_| "操作标识耗尽")?;
         Ok(Self {
-            id,
+            id: reference_id()?,
             pending: Arc::new(Mutex::new(Some(continuation))),
         })
     }
