@@ -70,6 +70,106 @@ const ROOT: &str = "storage::data";
 const RECORD: &str = "storage::Point";
 
 #[test]
+fn moving_record_declarations_keeps_aliases_in_relocated_containers() {
+    let (base, change, next) = versions(
+        vec![],
+        "module host : sim\nfn ready()->bool { true }",
+        r#"
+module source : sim
+struct Point { qty:i32 }
+struct Batch {
+    items:[Point], entries:OrderedMap<Text,Point>, last:Point?, sample:[Point;2]
+}
+var data:Batch=default
+fn seed() {
+    data.items.push(Point { qty:7 })
+    data.entries["qty"]=Point { qty:9 }
+    data.last=Point { qty:6 }
+    data.sample[1].qty=2
+}
+"#,
+        r#"
+module target : sim
+struct Sample { amount:i32, active:bool=true }
+struct Storage {
+    rows:[Sample], entries:OrderedMap<Text,Sample>, last:Sample?, sample:[Sample;2]
+}
+var store:Storage=default
+fn tick() { store.rows[0].amount+=3; store.entries["qty"].amount+=4 }
+"#,
+    );
+    let revision = Revision::from_release(&next).unwrap();
+    let migration: Migration = serde_json::from_value(json!([
+        {"relocate":["source::data","target::store"]},
+        {"relocate":["source::Batch","target::Storage"]},
+        {"relocate":["source::Point","target::Sample"]},
+        {"relocateField":["source::Batch","items","rows"]},
+        {"relocateField":["source::Point","qty","amount"]}
+    ]))
+    .unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-move-nested-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let old = "source::data";
+        for bad in [
+            Migration::default()
+                .relocate(old, "target::store")
+                .relocate("source::Batch", "target::Storage")
+                .relocate_field("source::Batch", "items", "rows"),
+            migration
+                .clone()
+                .relocate("source::Point", "target::Sample"),
+            migration
+                .clone()
+                .relocate("source::Point", "target::Storage"),
+            migration
+                .clone()
+                .relocate("source::Batch", "target::Sample"),
+        ] {
+            let plan = live.prepare(next.clone(), bad.clone()).unwrap();
+            let other = reference
+                .prepare_change(&base, &change, &revision, bad)
+                .unwrap();
+            assert!(matches!(live.adopt(plan), Err(Error::Blocked(_))));
+            assert!(matches!(reference.adopt(&other), Err(Error::Blocked(_))));
+            assert_eq!((live.generation(), reference.generation()), (0, 0));
+        }
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration.clone())
+            .unwrap();
+        live.invoke("source::seed", &[]).unwrap();
+        reference.call("source::seed").unwrap();
+        let first = [field("items"), Index(0), field("qty")];
+        let second = [field("entries"), Key("qty".into()), field("qty")];
+        let last = [field("last"), Projection::Case("some".into()), field("qty")];
+        let sample = [field("sample"), Index(1), field("qty")];
+        let aliases = [&first, &first, &second, &last, &sample].map(|path| {
+            (
+                live.handle(old, path).unwrap(),
+                reference.handle(old, path).unwrap(),
+            )
+        });
+        live.adopt(plan).unwrap();
+        reference.adopt(&other).unwrap();
+        assert_eq!(
+            live.snapshot().resources["target::store"]["rows"][0],
+            json!({"amount":7,"active":true})
+        );
+        live.invoke("target::tick", &[]).unwrap();
+        reference.call("target::tick").unwrap();
+        for ((a, b), expected) in aliases.iter().zip([10, 10, 13, 6, 2]) {
+            assert_eq!(live.resolve(a).unwrap(), expected);
+            assert_eq!(reference.resolve(b).unwrap(), expected);
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
 fn rename_preserves_references_in_records_lists_and_map_values() {
     let (base, change, next) = versions(vec![], HOST, OLD, NEW);
     let revision = Revision::from_release(&next).unwrap();

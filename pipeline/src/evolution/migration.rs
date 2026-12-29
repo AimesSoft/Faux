@@ -67,6 +67,13 @@ fn closure_reason(path: &dyn std::fmt::Display, value: &Value) -> String {
     format!("{path} → 旧闭包 {name}，需先解除或重建")
 }
 
+fn value_record(loaded: &Loaded, name: &str) -> bool {
+    use faux::core::Kind;
+    loaded.linked.decls.get(name).is_some_and(|decl| {
+        matches!(decl.kind, Kind::Record | Kind::UniqueRecord)
+    }) && matches!(loaded.program.config.layouts.get(name), Some(Layout::Record(_)))
+}
+
 impl Migration {
     /// 根与声明的来源在准备时核验。登记则只核验边界时实际留存的键，
     /// 为此保留同名重建的定义集合，无需继续持有旧发布物。
@@ -157,9 +164,49 @@ impl Migration {
         Some(result)
     }
 
+    /// 容器没有独立声明，跟随已匹配的元素类型。空数组与空分支也必须核对；
+    /// 不允许借记录重命名改变表键、容器种类、定长数组长度或变体。
+    fn retained_layout(&self, old: &Config, next: &Config, from: &str, to: &str) -> bool {
+        if from == to {
+            return true;
+        }
+        let same = |a: &str, b: &str| self.retained_layout(old, next, a, b);
+        match (&old.layouts[from], &next.layouts[to]) {
+            (Layout::Array(a), Layout::Array(b)) => same(a, b),
+            (Layout::FixedArray(a, n), Layout::FixedArray(b, m)) => n == m && same(a, b),
+            (Layout::Map(k, a), Layout::Map(key, b)) => {
+                k == key && from.split_once('<').map(|p| p.0) == to.split_once('<').map(|p| p.0)
+                    && same(a, b)
+            }
+            (Layout::Sum(a), Layout::Sum(b))
+                if from.starts_with("optional<") && to.starts_with("optional<") =>
+            {
+                same(&a["some"], &b["some"])
+            }
+            (Layout::Record(a), Layout::Record(b))
+                if from.starts_with("tuple<") && to.starts_with("tuple<") =>
+            {
+                a.len() == b.len() && a.iter().all(|(name, ty)| b.get(name).is_some_and(|t| same(ty, t)))
+            }
+            (Layout::Record(_), Layout::Record(_)) => self.retained_target(from) == Some(to),
+            _ => false,
+        }
+    }
+
     fn validate_fields(&self, old: &Loaded, next: &Loaded) -> Result<(), Error> {
         let before = &old.program.config;
         let after = &next.program.config;
+        let mut sources = BTreeSet::new();
+        let mut targets = BTreeSet::new();
+        for (source, target, conversion) in &self.transforms {
+            if value_record(old, source)
+                && (conversion.is_some() || !value_record(next, target)
+                    || old.linked.decls[source].kind != next.linked.decls[target].kind
+                    || !sources.insert(source) || !targets.insert(target))
+            {
+                return Err(blocked(format!("记录迁移无效或歧义：{source} → {target}")));
+            }
+        }
         for (layout, fields) in &self.drop_fields {
             // 重命名的组件仍会保留同名成员，须对照实际目标布局。
             let target = self.retained_target(layout).unwrap_or(layout);
@@ -171,9 +218,14 @@ impl Migration {
                 }
             }
         }
+        // 位置见证按目标布局重新链接。同一目标不能出现两套旧字段表。
+        let mut field_layouts = BTreeSet::new();
         for (layout, moves) in &self.field_moves {
             let target = self.retained_target(layout)
                 .ok_or_else(|| blocked(format!("字段所在布局 {layout} 没有保留身份")))?;
+            if !field_layouts.insert(target) {
+                return Err(blocked(format!("字段所在布局 {target} 有多个来源")));
+            }
             let (Some(Layout::Record(a)), Some(Layout::Record(b))) =
                 (before.layouts.get(layout), after.layouts.get(target))
             else {
@@ -187,7 +239,8 @@ impl Migration {
             for (from, to) in moves {
                 if !sources.insert(from) || !targets.insert(to)
                     || !a.contains_key(from) || a.contains_key(to) || b.contains_key(from)
-                    || a.get(from) != b.get(to) || self.drops_field(layout, from)
+                    || !b.get(to).is_some_and(|ty| self.retained_layout(before, after, &a[from], ty))
+                    || self.drops_field(layout, from)
                 {
                     return Err(blocked(format!("字段迁移无效或歧义：{layout}.{from} → {target}.{to}")));
                 }
@@ -196,7 +249,7 @@ impl Migration {
         Ok(())
     }
 
-    /// 指定根的唯一旧身份。新旧类型一致时递归迁移其内容。
+    /// 指定根、组件或普通记录的唯一旧身份，递归迁移其内容。
     pub fn relocate(mut self, old: &str, next: &str) -> Self {
         self.transforms.push((old.into(), next.into(), None));
         self
@@ -415,6 +468,10 @@ impl Migration {
         }
         let mut mappings = BTreeMap::new();
         for (source, target, entry) in &self.transforms {
+            // 普通记录只定义类型的对应关系，不单独占据持久根。
+            if value_record(old, source) {
+                continue;
+            }
             if !resources.contains_key(source)
                 || !after.resources.contains_key(target)
                 || self.initialize.contains(target)
@@ -718,11 +775,7 @@ impl Migration {
         if from.starts_with("$fn:") {
             return Err(blocked(closure_reason(&path, value)));
         }
-        if from != to
-            && !(old.program.config.components.contains_key(from)
-                && next.program.config.components.contains_key(to)
-                && self.retained_target(from) == Some(to))
-        {
+        if !self.retained_layout(&old.program.config, &next.program.config, from, to) {
             return Err(blocked(format!("{path} 从 {from} 变为 {to} 需要显式迁移")));
         }
         let before = &old.program.config;
