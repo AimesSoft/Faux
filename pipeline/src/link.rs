@@ -794,6 +794,7 @@ impl Linked {
                         | Op::Component { .. }
                         | Op::Events { .. }
                         | Op::Inputs
+                        | Op::Snapshot
                         | Op::OpenCursor {
                             source: CursorSource::Rows { .. } | CursorSource::Inputs { .. },
                         }

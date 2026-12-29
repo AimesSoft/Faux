@@ -17,6 +17,41 @@ fn reject(files: &[SourceFile], why: &str) {
 }
 
 #[test]
+fn callers_recheck_domain_effects_after_resolving_calls_and_patches() {
+    let data = file("data", "
+        var n:i32 = 1
+        fn read()->i32 { n }
+        fn write()->i32 { n += 1; n }
+        fn pause()->i32 { yield; n }
+        fn change(x:inout i32)->i32 { x+=1; x }
+        fn plain()->i32 { 7 }");
+    let caller = |domain: &str, body: &str| SourceFile {
+        text: format!("module app : {domain}\nfn act()->i32 {{ {body} }}"),
+        ..file("app", "")
+    };
+    for domain in ["any", "gpu", "view"] {
+        reject(&[data.clone(), caller(domain, "data.write()")], "域不允许效果");
+        let mut session = Session::new(
+            faux::build(&[data.clone(), caller(domain, "var n=5; data.change(&n)")]).unwrap().code,
+            &[],
+        ).unwrap();
+        assert_eq!(session.call("app.act", vec![]).unwrap(), Value::Int(6));
+    }
+    for domain in ["any", "gpu"] {
+        reject(&[data.clone(), caller(domain, "data.read()")], "域不允许效果");
+        let inputs = file("app", "use std.game.*
+            struct Sample { n:i32 }
+            fn sum()->i32 { var n=0; for s in inputs::<Sample>() { n += s.n }; n }");
+        let text = inputs.text.replacen(": sim", &format!(": {domain}"), 1);
+        reject(&[support::runner(), SourceFile { text, ..inputs }], "域不允许效果");
+    }
+    reject(&[data.clone(), caller("view", "data.pause()")], "不能让出");
+    emit_artifacts(&[data.clone(), caller("view", "data.read()")]).unwrap();
+    let patch = file("edit", "patch add on data.plain { before { data.write() } }");
+    reject(&[data, caller("view", "data.plain()"), patch], "域不允许效果");
+}
+
+#[test]
 fn source_claims_do_not_freeze_effects_of_later_changes() {
     let base = file(
         "base",

@@ -197,7 +197,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             match &decl.kind {
                 DeclKind::Routine(routine) => {
                     if routine.claims.iter().any(|claim| matches!(claim, Claim::NoSuspend))
-                        || (routine.flavor == RoutineKind::System && ast.domain == "view")
+                        || ast.domain == "view"
                     {
                         synchronous.push((Key::Decl(sym()), file, decl.pos, "这个函数或表现域系统"));
                     }
@@ -442,6 +442,20 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     checked.diagnostics.extend(suspension_diagnostics);
     checked.diagnostics.extend(function_diagnostics);
     checked.diagnostics.extend(claim_diagnostics);
+    // 直接操作由类型检查器限制。沿调用、默认实参和子句传播后，还要复核入口所在域。
+    for (index, symbol) in res.symbols.iter().enumerate() {
+        if symbol.kind != SymKind::Routine { continue; }
+        let file = symbol.file;
+        let module = &program.files[file].1;
+        let effect = checked.effects[&SymId(index)];
+        if module.domain != "sim" && (effect.writes_world || effect.reads_world && module.domain != "view") {
+            checked.diagnostics.push(Diagnostic {
+                file,
+                pos: module.decls[symbol.decl].pos,
+                message: format!("域不允许效果：{}::{}", symbol.module, symbol.name),
+            });
+        }
+    }
     for (key, file, pos) in pure_lambdas {
         let effect = summaries[&key].world;
         if effect.reads_world || effect.writes_world || effect.external {

@@ -311,3 +311,33 @@ fn empty_records_and_legacy_opaque_save_handles_have_different_layouts() {
     assert_eq!(layouts["std.shell::SaveTicket"], Layout::SaveTicket);
     assert_eq!(layouts["std.shell::WorldSnapshot"], Layout::Snapshot);
 }
+
+#[test]
+fn a_snapshot_remains_a_world_read_after_relinking() {
+    use faux_exec::abi::Fact;
+    let files = faux::library::complete(vec![SourceFile {
+        path: "report.fx".into(),
+        text: "module report : sim
+            use std.shell.snapshot
+            fn capture() { let _ = snapshot() }
+            fn forward() { capture() }".into(),
+        is_mod: false,
+    }]);
+    let mut modules = faux::emit_artifacts(&files).unwrap();
+    let report = modules.iter().position(|m| m.pkg == "report").unwrap();
+    assert!(modules[report].decls.iter().all(|d| d.effects.read));
+    let load = |modules: Vec<_>| {
+        let count = modules.len();
+        load_program(modules, count, Default::default(), None, &Default::default())
+    };
+    let loaded = load(modules.clone()).unwrap();
+    assert!(!loaded.changes.iter().any(|change| {
+        matches!(&change.key, Fact::Effects(id) if id.starts_with("report::"))
+    }));
+    modules[report].domain = faux::core::Domain::Any;
+    for decl in &mut modules[report].decls {
+        decl.effects.read = false;
+    }
+    let error = load(modules).err().unwrap();
+    assert!(error.contains("域不允许效果"), "{error}");
+}
