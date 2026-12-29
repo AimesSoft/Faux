@@ -64,10 +64,13 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `"drain"` | 推进当前版本的挂起工作和延迟队列一次，返回当前状态 |
 | `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置。省略 `name` 时查看程序目录 |
 | `{"frames":{"region":"service::step"}}` | 查询当前执行计划中这个区域的展开帧、来源与实际实现 |
+| `{"check_edits":{"version":"…","edits":[…],"name":"adjust::scale"}}` | 按指定版本检查编辑并查询候选。省略 `name` 查候选目录 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"prepare":{"generation":0,"change":{"base":"…","edits":[…]}}}` | 返回[采用计划](#保留计划等旧工作完成)的编号，可检查、预演、采用或排空 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+
+`check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
 `work` 在挂起时提交本段写入。恢复时仍运行原来版本，排空前阻止采用和导出。恢复失败会丢弃本次推进的写入，修正条件后可再次 `drain`。挂起工作的后续输出通过程序状态或已提交的外部请求读取。`invoke` 和回调入口在执行前检查传递挂起。
 
@@ -158,7 +161,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 ]
 ```
 
-最外层 `Ok` 表示宿主成功交付一个符合当前签名的值，`Err` 表示已发生的外部故障，故障记录也只消费一次。业务错误放在 `Ok` 内。缺记录、次序或实参不符、返回布局不符、试图从记录复制旧函数值时返回 `FAUX_UNAVAILABLE`，后续不会再推进或采用这份试验。可以另开分支重试。分支自行换版或在线实例已换版时 `promote` 返回 `FAUX_STALE`。采用不会把分支写入覆盖到线上，也不会自动释放分支。C11 测试中的 `tests/trial.sh` 根据 `release change` 的输出生成完整请求。
+最外层 `Ok` 表示宿主成功交付一个符合当前签名的值，`Err` 表示已发生的外部故障，故障记录也只消费一次。业务错误放在 `Ok` 内。缺记录、次序或实参不符、返回布局不符、试图从记录复制旧函数值或 `unique struct` 时返回 `FAUX_UNAVAILABLE`，后续不会再推进或采用这份试验。可以另开分支重试。分支自行换版或在线实例已换版时 `promote` 返回 `FAUX_STALE`。采用不会把分支写入覆盖到线上，也不会自动释放分支。C11 测试中的 `tests/trial.sh` 根据 `release change` 的输出生成完整请求。
 
 同名泛型外调有多种具体签名时，记录还需要 `layout`。通过 `inspect` 或 `trial_inspect` 查询外调声明，`externalLayouts` 列出该版本各调用点使用的参数与结果布局。以下两条记录只适用于先调用整数宽度为 32 位的版本，再调用 64 位版本的情况。
 

@@ -51,6 +51,22 @@ JSON
 
 前两次申请仍分别返回旧评分 2、4。第三次调用读到新评分 7，单独调用 `scale(2)` 仍得 4。单独撤下 `growth` 时评分为 7，状态是 `Conflict`。同时撤下两个包的工作也返回 7，此后评分回到 2。换成 `--profile interpreter` 得到相同结果。测试还从导出的定义重建全量原生程序，对照评分和独立调用。
 
+## 采用前查询候选定义
+
+在 `initial` 上调用 `notebook::review`。它用 `std.program.preview_edits` 检查输入，第二个参数指定要在候选版本中查询的定义。空串表示查整个目录。
+
+```sh
+faux_live --profile interpreter run initial <<'JSON'
+{"op":"call","entry":"notebook::review","args":["[{\"patch\":\"growth::twice\",\"target\":\"notebook::score\",\"op\":\"scale\",\"value\":2}]","growth::twice"]}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"report"}
+JSON
+```
+
+第一项的文本结果包含工作使用的 `version`、可提交的 `change`、影响 `impact` 和新定义 `candidate`。此时评分仍为 2，也没有为候选生成代码。程序可以读取 `/change` 交给 `request_adoption`。若有歧义，先查看 `/selectors` 中各位置的来源、检查结果及 `targets`，明确选择后重新预检。冲突报告没有 `change`。
+
+工具用 `{"op":"checkEdits","version":"…","edits":[…],"name":"growth::twice"}` 取得同一份报告。`Checked` 表示已取得报告，版本不符返回 `Stale`。预检编辑不会替换已有计划，也不依赖线上状态修订。查看迁移后的数据仍用 `prepare` 和 `preview`。
+
 ## 按顺序组合独立变更
 
 两个作者分别为同一份发布物编制变更，给评分乘二和加三。`apply_batch` 把收到的变更文本数组交给 `std.program.compose_changes`。它核对每个基础版本，按数组顺序合并固定的编辑，检查整个组合。成功后，应用仍可查询影响、保存或申请采用。这里一次申请只推进一代。

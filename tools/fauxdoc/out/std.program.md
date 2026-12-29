@@ -19,6 +19,7 @@
   - [`forget_result`](#fn-forget_result)（`extern`）
   - [`read_property`](#fn-read_property)（`extern`）
   - [`compose_changes`](#fn-compose_changes)（`extern`）
+  - [`preview_edits`](#fn-preview_edits)（`extern`）
 
 <a id="section-fn"></a>
 ## 函数
@@ -236,5 +237,23 @@ extern fn compose_changes(changes: [Text]) -> Text
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
 | `changes` | 值 | `[Text]` | — |
+
+- 返回：`Text`
+
+<a id="fn-preview_edits"></a>
+### `extern fn` `preview_edits`
+
+按当前工作版本检查编辑数组。返回变更、影响与候选定义，名称为空时查候选目录。冲突时返回错误和可选位置，不申请采用。
+
+```fx
+extern fn preview_edits(edits:Text, name:Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `edits` | 值 | `Text` | — |
+| `name` | 值 | `Text` | — |
 
 - 返回：`Text`
