@@ -203,3 +203,82 @@ fn a_program_can_install_its_first_io_dependency_without_the_project() {
     }
     fs::remove_dir_all(&cache).unwrap();
 }
+
+#[test]
+fn replay_an_actual_clock_exchange_and_release_the_last_tested_image_with_the_branch() {
+    use faux_pipeline::evolution::{Replay, Revision};
+    let cache = std::env::temp_dir().join(format!("faux-clock-replay-{}", std::process::id()));
+    let base = service();
+    let next = base
+        .edit(&json!([{"add":"module update : sim\nfn current()->i32 { 9 }"}]))
+        .unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = Instance::new(
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap(),
+        )
+        .unwrap();
+        let submission = instance.invoke("client::time", &[]).unwrap();
+        let id = submission["Ok"].as_i64().unwrap();
+        let mut events =
+            vec![json!({"entry":"std.io::unix_millis","args":[],"result":{"Ok":submission}})];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let result = instance.invoke("client::result", &[json!(id)]).unwrap();
+            events.push(json!({"entry":"std.io::poll_io","args":[id],"result":{"Ok":result}}));
+            if result.get("Pending").is_none() {
+                assert!(result["Ok"].is_array(), "{result}");
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        let replay = || serde_json::from_value::<Replay>(json!(events)).unwrap();
+        let reference = base.instantiate().unwrap();
+        let desired = Revision::from_release(&next).unwrap();
+        let plan = reference.prepare(&desired).unwrap();
+        let log = replay();
+        let mut oracle = reference.trial_replay(&plan, &log).unwrap();
+        let plan = instance.prepare(next.clone(), Default::default()).unwrap();
+        let copy = replay();
+        let mut branch = instance.trial_replay(&plan, &copy).unwrap();
+        drop(plan);
+        for (position, event) in events.iter().enumerate() {
+            let args = event["args"].as_array().unwrap();
+            let name = if position == 0 {
+                "client::time"
+            } else {
+                "client::result"
+            };
+            let outcome = branch.work(name, args).unwrap();
+            assert_eq!(outcome, oracle.work(name, args).unwrap());
+            assert_eq!(outcome.unwrap(), event["result"]["Ok"]);
+            assert_eq!(log.remaining(), events.len() - position - 1);
+            assert_eq!(copy.remaining(), log.remaining());
+        }
+        assert!(branch.blockers().is_empty() && oracle.blockers().is_empty());
+        let mut other = Instance::shared(instance.executable().clone()).unwrap();
+        assert_eq!(other.promote(&branch), Err(Error::Invalid));
+        instance.promote(&branch).unwrap();
+        let watch = instance.watch();
+        let batches = watch.live_batches();
+        assert_eq!(batches > 0, profile == Profile::Jit);
+        let second = instance.invoke("client::time", &[]).unwrap();
+        assert_eq!(second["Ok"], id + 1);
+        assert!(wait(&mut instance, &second["Ok"])["Ok"].is_array());
+        instance
+            .adopt(instance.prepare(base.clone(), Default::default()).unwrap())
+            .unwrap();
+        assert_eq!(instance.promote(&branch), Err(Error::Stale));
+        assert!(watch.alive());
+        assert_eq!(watch.live_batches(), batches);
+        assert!(matches!(
+            branch.work("client::time", &[]),
+            Err(Error::Unavailable(_))
+        ));
+        assert_eq!(instance.promote(&branch), Err(Error::Stale));
+        drop(branch);
+        assert!(!watch.alive());
+        assert_eq!(watch.live_batches(), 0);
+    }
+    fs::remove_dir_all(cache).unwrap();
+}
