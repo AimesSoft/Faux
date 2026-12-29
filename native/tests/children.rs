@@ -659,3 +659,231 @@ task parent() {
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn cancellation_runs_registered_cleanup_on_the_old_version_before_adoption() {
+    let cache = std::env::temp_dir().join(format!("faux-task-cleanup-{}", std::process::id()));
+    let base = release();
+    let edited = base
+        .edit(&json!([{"add": r#"module cleanup : sim
+use batches.*
+use std.tasks.*
+fn note(n:i32) { total=total*10+weight(n) }
+fn release(n:i32) { note(n); revise_only() }
+fn fail(n:i32)->i32 { note(7); 1/n }
+fn register()->bool { on_cancel("cleanup::note","[9]") }
+fn suspend() { yield }
+fn invalid()->bool {
+    on_cancel("cleanup::note","[true]") or
+    on_cancel("cleanup::suspend","[]") or
+    on_cancel("batches::make","[1]") or
+    on_cancel("unknown","[]")
+}
+task child() {
+    if invalid() { note(9) }
+    if not on_cancel("cleanup::release","[2]") { note(8) }
+    if not on_cancel("cleanup::note","[1]") { note(8) }
+    yield
+    note(6)
+}
+task parent() {
+    on_cancel("cleanup::note","[3]")
+    start_child("cleanup::child","[]")
+}
+task broken() {
+    on_cancel("cleanup::note","[4]")
+    on_cancel("cleanup::fail","[0]")
+    yield
+}
+task normal() { register(); note(5) }
+task family() {
+    on_cancel("cleanup::note","[0]")
+    start_child("cleanup::broken","[]")
+}
+task failed_registration() {
+    register()
+    fail(0)
+}
+"#}]))
+        .unwrap();
+    let mut runs = runners(&edited, &cache);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let app =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        runs.push(Runner::Native(
+            Instance::new(app.prepare(edited.clone()).unwrap()).unwrap(),
+        ));
+    }
+    for mut r in runs {
+        assert_eq!(r.work("cleanup::register"), Some(json!(false)));
+        assert_eq!(
+            r.invoke("launch", &[json!("cleanup::parent"), json!("[]")])
+                .unwrap(),
+            json!({"Ok":1})
+        );
+        r.step();
+        r.step();
+        assert_eq!(r.invoke("value", &[]).unwrap(), 0);
+        assert_eq!(r.invoke("cancel", &[json!(1)]).unwrap(), true);
+        for (total, status, entry) in [
+            (0, "Unknown", "note"),
+            (1, "Unknown", "release"),
+            (12, "Pending", "note"),
+        ] {
+            r.step();
+            assert_eq!(r.invoke("value", &[]).unwrap(), total);
+            assert_eq!(
+                r.invoke("result", &[json!(1)]).unwrap(),
+                json!({"Pending":1})
+            );
+            assert_eq!(r.invoke("status", &[]).unwrap(), status);
+            let chain = r.blocking();
+            assert!(
+                chain
+                    .iter()
+                    .any(|x| x.contains(&format!("取消清理 cleanup::{entry}"))),
+                "{chain:?}"
+            );
+            assert_eq!(r.invoke("cancel", &[json!(1)]).unwrap(), false);
+        }
+        r.step();
+        assert_eq!(r.invoke("value", &[]).unwrap(), 123);
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(r.invoke("weight", &[json!(3)]).unwrap(), 7);
+        assert!(r.blocking().is_empty());
+        for id in [1, 2] {
+            assert_eq!(
+                r.invoke("result", &[json!(id)]).unwrap(),
+                json!({"Cancelled":id})
+            );
+        }
+        assert_eq!(
+            r.invoke("launch", &[json!("cleanup::broken"), json!("[]")])
+                .unwrap(),
+            json!({"Ok":3})
+        );
+        r.step();
+        assert_eq!(r.invoke("cancel", &[json!(3)]).unwrap(), true);
+        for _ in 0..3 {
+            r.step();
+        }
+        let failed = r.invoke("result", &[json!(3)]).unwrap();
+        assert!(
+            failed["Failed"].as_str().unwrap().contains("DivideZero"),
+            "{failed}"
+        );
+        assert_eq!(r.invoke("value", &[]).unwrap(), 1238);
+        assert_eq!(
+            r.invoke("launch", &[json!("cleanup::normal"), json!("[]")])
+                .unwrap(),
+            json!({"Ok":4})
+        );
+        r.step();
+        assert!(r.blocking().is_empty());
+        assert_eq!(r.invoke("value", &[]).unwrap(), 12389);
+        // 父项已返回，等待被取消的子项。子项清理失败仍需清理父项并上报首个故障。
+        assert_eq!(
+            r.invoke("launch", &[json!("cleanup::family"), json!("[]")])
+                .unwrap(),
+            json!({"Ok":5})
+        );
+        r.step();
+        r.step();
+        assert_eq!(r.invoke("cancel", &[json!(5)]).unwrap(), true);
+        for _ in 0..4 {
+            r.step();
+        }
+        for id in [5, 6] {
+            let error = r.invoke("result", &[json!(id)]).unwrap();
+            assert!(
+                error["Failed"].as_str().unwrap().contains("DivideZero"),
+                "{error}"
+            );
+        }
+        assert_eq!(r.invoke("value", &[]).unwrap(), 1238984);
+        assert!(r.blocking().is_empty());
+        assert_eq!(
+            r.invoke(
+                "launch",
+                &[json!("cleanup::failed_registration"), json!("[]")]
+            )
+            .unwrap(),
+            json!({"Ok":7})
+        );
+        r.step();
+        assert!(r.invoke("result", &[json!(7)]).unwrap()["Failed"].is_string());
+        assert!(r.blocking().is_empty());
+        assert_eq!(r.invoke("value", &[]).unwrap(), 1238984);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn cancelling_a_host_parent_on_another_thread_drains_cleanup_and_its_children() {
+    let cache = std::env::temp_dir().join(format!("faux-host-cleanup-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":r#"module cleanup : sim
+use batches.*
+use std.tasks.*
+fn finish() {
+    if on_cancel("batches::add","[100]") { add(100) }
+    add(1)
+    submit()
+}
+task collect() {
+    on_cancel("cleanup::finish","[]")
+    yield
+    add(100)
+}"#}]))
+        .unwrap();
+    let next = base
+        .edit(&json!([{"add":"module changed : sim
+patch increased on batches.weight { around(n) { next(n)+5 } }"}]))
+        .unwrap();
+
+    macro_rules! drain {
+        ($instance:expr, $plan:expr) => {{
+            let instance = &mut *$instance;
+            let parent = instance.begin("input").unwrap();
+            assert_eq!(instance.resume(&parent,"batches::launch",&[json!("cleanup::collect"),json!("[]")]).unwrap(),json!({"Ok":1}));
+            instance.drain_once().unwrap();
+            std::thread::spawn(move || parent.cancel()).join().unwrap();
+            instance.drain_once().unwrap();
+            let reason=instance.drain_and_adopt(&$plan,Instant::now(),|_| Ok(())).unwrap_err();
+            assert!(matches!(&reason,Error::Blocked(why) if why.iter().any(|s| s.contains("取消清理 cleanup::finish"))),"{reason}");
+            assert_eq!(instance.invoke("batches::value",&[]).unwrap(),0);
+            let mut drains=0;
+            instance.drain_and_adopt(&$plan,Instant::now()+Duration::from_secs(5),|i| {
+                assert!(i.begin("another").is_err());
+                drains+=1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(drains,2);
+        }};
+    }
+    for mut r in runners(&base, &cache) {
+        match &mut r {
+            Runner::Native(i) => {
+                let plan = i.prepare(next.clone(), Default::default()).unwrap();
+                drain!(i, plan);
+            }
+            Runner::Reference(i) => {
+                let revision = i.revision().derive_release(&next).unwrap();
+                let plan = i.prepare(&revision).unwrap();
+                drain!(i, plan);
+            }
+        }
+        assert_eq!(r.invoke("value", &[]).unwrap(), 4);
+        assert_eq!(r.invoke("weight", &[json!(1)]).unwrap(), 6);
+        assert_eq!(
+            r.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Cancelled":1})
+        );
+        assert_eq!(
+            r.invoke("result", &[json!(2)]).unwrap(),
+            json!({"Done":"4"})
+        );
+        assert!(r.blocking().is_empty());
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

@@ -134,21 +134,30 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
         if self.cancelled() {
             return Err(Error::Cancelled);
         }
+        Ok(self.derive(kind, name, Some(self.clone())))
+    }
+
+    fn derive(&self, kind: Hold, name: &str, parent: Option<Self>) -> Self {
         let origin = format!("{} → {name}", self.0.lease.origin());
-        Ok(Self(Arc::new(Scope {
+        Self(Arc::new(Scope {
             owner: self.0.owner.clone(),
             generation: self.generation(),
             revision: self.revision().clone(),
             activity: self.0.activity.clone(),
             lease: self.0.activity.hold(kind, origin),
-            parent: Some(self.clone()),
+            parent,
             group: self.0.group.clone(),
             cancelled: AtomicBool::new(false),
-        })))
+        }))
     }
 
     pub fn child(&self, name: &str) -> Result<Self, Error> {
         self.extend(Hold::Task, name)
+    }
+
+    /// 清理仍属原工作，保留代次、接纳组及来源。已触发的取消不能再跳过清理本身。
+    pub(super) fn cleanup(&self, entry: &str) -> Self {
+        self.derive(Hold::Task, &format!("取消清理 {entry}"), None)
     }
 
     /// 回调绑定在提交操作的工作上。结算胜者取走续体，之后可以在串行边界内重入。

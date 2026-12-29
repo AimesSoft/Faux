@@ -54,12 +54,27 @@ struct Node<V> {
     parent: Option<i64>,
     work: Work<V>,
     call: Option<Call>,
+    cleanup: Vec<Call>,
+    cleaning: Option<Work<V>>,
     children: usize,
     outcome: Option<Outcome>,
 }
 
+impl<V> Node<V> {
+    // 子项先于父项完成，清理也可能再次失败。保留第一个故障，取消优先于正常返回。
+    fn record(&mut self, result: Outcome) {
+        if matches!(self.outcome, None | Some(Outcome::Done(_)))
+            || matches!(self.outcome, Some(Outcome::Cancelled))
+                && matches!(result, Outcome::Failed(_))
+        {
+            self.outcome = Some(result);
+        }
+    }
+}
+
 enum Action {
     Start(i64, Call, Arc<()>),
+    OnCancel(i64, Call),
     Cancel(i64),
     Take(i64),
 }
@@ -105,7 +120,7 @@ impl<V> Default for Tasks<V> {
 
 fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
     let region = loaded.message_entry(entry)?;
-    let args: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let args: Vec<Value> = crate::release::decode_document(text.as_bytes())?;
     let params = &region.header.signature.params;
     if args.len() != params.len() || params.iter().zip(&args).any(|((_,ty),v)|
         !matches!(ty, Ty::Value(t) if faux_exec::check::fits(v,t,&loaded.program.config.layouts))) {
@@ -141,6 +156,21 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                         Err(e) => json!({"Error":e}),
                     }
                 }
+                ("on_cancel", [Value::String(entry), Value::String(text)]) => {
+                    // 只允许本子任务登记。不能把捕获的环境、挂起栈或未验证的参数
+                    // 延长到清理期，也不能由正在清理的任务再次给自己登记。
+                    if let Some(id) = state.active
+                        && state.nodes[&id].cleaning.is_none()
+                        && loaded.value_entry(entry, false).is_some()
+                        && loaded.check_synchronous(entry).is_ok()
+                        && let Ok(call) = check(&loaded, entry, text)
+                    {
+                        state.actions.push(Action::OnCancel(id, call));
+                        json!(true)
+                    } else {
+                        json!(false)
+                    }
+                }
                 ("cancel_child", [id]) => {
                     let id = id.as_i64()?;
                     let mut cursor = state.active;
@@ -155,7 +185,10 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                             .actions
                             .iter()
                             .any(|a| matches!(a,Action::Cancel(n) if *n==id))
-                        && !state.nodes.get(&id).is_some_and(|job| job.work.cancelled());
+                        && !state
+                            .nodes
+                            .get(&id)
+                            .is_some_and(|job| job.cleaning.is_some() || job.work.cancelled());
                     if can_cancel {
                         state.actions.push(Action::Cancel(id));
                     }
@@ -266,11 +299,16 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                             parent,
                             work,
                             call: Some(call),
+                            cleanup: Vec::new(),
+                            cleaning: None,
                             children: 0,
                             outcome: None,
                         },
                     );
                     state.ready.push_back(id);
+                }
+                Action::OnCancel(id, call) => {
+                    state.nodes.get_mut(&id).unwrap().cleanup.push(call);
                 }
                 Action::Cancel(id) => {
                     if let Some(node) = state.nodes.get(&id) {
@@ -305,8 +343,8 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 return false;
             };
             let node = state.nodes.get_mut(&id).unwrap();
-            let work = node.work.clone();
             let call = node.call.take().unwrap();
+            let work = node.cleaning.as_ref().unwrap_or(&node.work).clone();
             state.segment = Some(node.group.clone());
             state.active = Some(id);
             (id, work, call)
@@ -323,34 +361,43 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 state.queue_turn = true;
                 return true;
             }
-            // 子孙可能已在两次恢复之间失败。父项正常返回不能抹掉这个失败。
-            Ok(Some(value)) => {
-                node.outcome
-                    .get_or_insert_with(|| Outcome::Done(value.to_string()));
+            Ok(Some(value)) if node.outcome.is_none() => {
+                node.outcome = Some(Outcome::Done(value.to_string()));
             }
-            Err(Error::Cancelled) => node.outcome = Some(Outcome::Cancelled),
-            Err(error) => node.outcome = Some(Outcome::Failed(error.to_string())),
+            Ok(Some(_)) => {}
+            Err(Error::Cancelled) => node.record(Outcome::Cancelled),
+            Err(error) => node.record(Outcome::Failed(error.to_string())),
         }
         let mut current = Some(id);
         while let Some(id) = current {
-            let node = &state.nodes[&id];
+            let node = state.nodes.get_mut(&id).unwrap();
             if node.children != 0 || node.call.is_some() {
+                break;
+            }
+            let cancelled = node.work.cancelled();
+            if cancelled {
+                node.record(Outcome::Cancelled);
+            }
+            // 已经取消的任务没有可恢复的旧栈了。每个清理入口单独执行一次，
+            // 即使其中一个失败也继续收尾。保留失败供父项和领取方观察。
+            if (cancelled
+                || node.cleaning.is_some()
+                || matches!(node.outcome, Some(Outcome::Cancelled)))
+                && let Some(cleanup) = node.cleanup.pop()
+            {
+                node.cleaning = Some(node.work.cleanup(&cleanup.entry));
+                node.call = Some(cleanup);
+                state.ready.push_back(id);
                 break;
             }
             let node = state.nodes.remove(&id).unwrap();
             current = node.parent;
-            let result = if node.work.cancelled() {
-                Outcome::Cancelled
-            } else {
-                node.outcome.unwrap()
-            };
+            let result = node.outcome.unwrap();
             if let Some(p) = current {
                 let parent = state.nodes.get_mut(&p).unwrap();
                 parent.children -= 1;
-                if !matches!(result, Outcome::Done(_))
-                    && matches!(parent.outcome, None | Some(Outcome::Done(_)))
-                {
-                    parent.outcome = Some(result.clone());
+                if !matches!(result, Outcome::Done(_)) {
+                    parent.record(result.clone());
                 }
             }
             state.saved.results.insert(id, result);

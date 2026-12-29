@@ -8,3 +8,7 @@ enum ChildResult { Pending(i64), Done(Text), Failed(Text), Cancelled(i64), Unkno
 extern fn start_child(entry: Text, arguments: Text) -> Child
 extern fn poll_child(id: i64) -> ChildResult
 extern fn cancel_child(id: i64) -> bool
+
+// 在当前子任务登记取消时的同步收尾，参数是按值复制的 JSON 数组。
+// 登记随本段提交。取消后先结束子孙，再按登记的逆序逐段执行。
+extern fn on_cancel(entry: Text, arguments: Text) -> bool
