@@ -438,12 +438,24 @@ unsafe extern "C" fn dispatch<const TYPED: bool>(
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),
             })?;
             let format = handler.map(|_| if TYPED { Format::Typed } else { Format::Plain });
+            // 两种操作都属于当前实例，但只有 submit 使用完成队列。
+            let operation = match &command {
+                Command::Poll { id } => Some((*id, "begin", "complete")),
+                Command::Complete { id, .. } => Some((*id, "submit", "poll")),
+                _ => None,
+            };
             guard
                 .dispatch(command, format, |request| {
                     let handler = handler.ok_or("external callback unavailable")?;
                     callback(handler, context, request)
                 })
-                .map_err(Failure::Runtime)
+                .map_err(|error| match (error, operation) {
+                    (Error::Invalid, Some((id, source, action))) => Failure::Input(
+                        "operation",
+                        format!("操作 {id} 来自 {source}，请用 {action} 交付结果"),
+                    ),
+                    (error, _) => Failure::Runtime(error),
+                })
         })
     }
 }

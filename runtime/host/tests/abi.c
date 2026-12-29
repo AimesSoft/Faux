@@ -249,6 +249,11 @@ static void drain_plan(FauxBuffer prepare) {
        survives, the callback was consumed and its writes were rolled back. */
     uint64_t failed = request_id("{\"begin\":{\"entry\":\"service::external\"}}");
     expect(command, FAUX_OK, NULL, NULL);
+    char query[128];
+    snprintf(query, sizeof(query), "{\"poll\":{\"id\":%" PRIu64 "}}", failed);
+    char *invalid = response(query, FAUX_INVALID);
+    assert(strstr(invalid, "\"input\":\"operation\"") && strstr(invalid, "complete"));
+    free(invalid);
     expect(step, FAUX_BLOCKED, NULL, NULL);
     char complete[128];
     snprintf(complete, sizeof(complete), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[]}}", failed);
@@ -282,6 +287,13 @@ static void drain_plan(FauxBuffer prepare) {
     contains("\"status\"", "\"plans\":[]", 1);
     expect(step, FAUX_OK, "18", NULL);
     position("adopt_plan", chosen, FAUX_STALE, NULL);
+    uint64_t io = request_id("{\"submit\":{\"entry\":\"service::delivered\",\"request\":\"clock\"}}");
+    snprintf(complete, sizeof(complete), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[]}}", io);
+    invalid = response(complete, FAUX_INVALID);
+    assert(strstr(invalid, "\"input\":\"operation\"") && strstr(invalid, "poll"));
+    free(invalid);
+    snprintf(query, sizeof(query), "\"operations\":[%" PRIu64 "]", io);
+    contains("\"status\"", query, 1);
     api->close(host);
 }
 

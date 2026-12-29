@@ -105,7 +105,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 注册与操作有不同寿命。宿主收件箱里的消息可以只保存注册号和实参。注册不持有旧程序，换版后第一次 `deliver` 会检查声明来源、同步约束、参数和返回值的全部嵌套布局。函数体被修订时仍按新逻辑执行。同名异源、入口撤下或嵌套布局改变时返回 `FAUX_STALE`。即使参数是空数组也会检查元素布局。只接受按值传参的独立同步函数，不能用消息携带旧闭包、帧快照或存档票。已接纳的异步操作使用 `begin` 和 `complete`，它们绑定原工作，未结算前阻塞换版。
 
-同一份宿主库为 `begin`、`submit` 和所有宿主引用统一发号。编号不复用，也不保证连续。用闭包号 `cancel` 或用操作号 `release` 会返回 `FAUX_STALE`，原操作和引用保持有效。程序内部的 `std.io` 操作号只用于该实例的语言接口。
+同一份宿主库为 `begin`、`submit` 和所有宿主引用统一发号。编号不复用，也不保证连续。用闭包号 `cancel` 或用操作号 `release` 会返回 `FAUX_STALE`，原操作和引用保持有效。`begin` 的操作用 `complete` 交付，`submit` 的操作用 `poll` 领取。混用两种命令返回 `FAUX_INVALID`，`input` 为 `operation`，不结算原操作，也不中断排空。程序内部的 `std.io` 操作号只用于该实例的语言接口。
 
 `status.operations` 列出操作号，`status.blockers` 的回调路径以 `#操作号` 结尾。`operation_details` 逐项列出 `id`、接纳代次 `generation`、回调入口 `entry`、种类 `kind` 和状态 `state`。`pending` 时仍可竞争取消。`claimed` 表示完成线程已取得续体，旧版仍受它阻塞，宿主应继续 `poll` 至收到结果。交付或成功取消后移除记录。种类取 `begin`、`read`、`write`、`exchange` 或 `clock`，不保留请求内容。
 
