@@ -85,16 +85,42 @@ impl super::Report {
 
     pub(in crate::delivery) fn frames(
         &self,
+        base: &Release,
         program: &Release,
         loaded: &faux_pipeline::Loaded,
         region: &str,
     ) -> Result<Value, String> {
-        program.selected_frames(
+        let mut result = program.selected_frames(
             loaded,
             region,
             self.backend(region),
             &self.execution_id,
             self.frames.get(region).map(Vec::as_slice),
-        )
+        )?;
+        let rejected = self
+            .rejected
+            .iter()
+            .filter(|r| r.entry.region == region)
+            .collect::<Vec<_>>();
+        if !rejected.is_empty() {
+            let diff = base.revision_locations(program)?;
+            let mut paths = Names::new();
+            for r in &rejected {
+                if let Some(source) = &r.revision_source {
+                    paths
+                        .entry(source.clone())
+                        .or_insert_with(|| diff.traces(region, source));
+                }
+            }
+            result["invalidation"] = json!({
+                "baseline":self.baseline,
+                "candidates":rejected,
+                "paths":paths,
+                "revisions":diff.revisions.iter().filter(|(name,_)|
+                    paths.values().flatten().any(|trace| trace["revision"].as_str() == Some(name.as_str()))
+                ).collect::<BTreeMap<_,_>>()
+            });
+        }
+        Ok(result)
     }
 }

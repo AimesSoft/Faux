@@ -154,12 +154,13 @@ impl Instance {
         let release = exe.release();
         let report = exe.report.clone();
         let loaded = exe.loaded.clone();
+        let baseline = exe.base.release.clone();
         let frame_report = report.clone();
         let frame_loaded = loaded.clone();
         let program = faux_pipeline::program::bind_with_queries(
             release,
             &self.mail,
-            move |program, region| frame_report.frames(program, &frame_loaded, region),
+            move |program, region| frame_report.frames(&baseline, program, &frame_loaded, region),
             move |info| report.annotate_layouts(&loaded, info),
         );
         let tasks = self.tasks.bind(exe.loaded.clone());

@@ -282,7 +282,7 @@ impl Executable {
     }
     /// 当前入口所选实现的展开树。只读选版元数据，不运行被查询函数。
     pub fn frames(&self, region: &str) -> Result<serde_json::Value, String> {
-        self.report.frames(&self.release, &self.loaded, region)
+        self.report.frames(&self.base.release, &self.release, &self.loaded, region)
     }
     pub fn loaded(&self) -> &Loaded {
         &self.loaded

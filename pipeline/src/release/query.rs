@@ -190,6 +190,13 @@ impl Release {
     }
 
     pub(super) fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
+        self.dependencies_at(|_, _, _, _, _| {})
+    }
+
+    fn dependencies_at(
+        &self,
+        mut at: impl FnMut(&str, &str, &str, &str, Option<&faux::core::Source>),
+    ) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
         for (name, (id, _)) in self.definitions() {
@@ -206,6 +213,7 @@ impl Release {
                     _ => None,
                 };
                 if let Some(registry) = &output {
+                    at(registry, &name, "registration", &node.key, Some(&node.site));
                     users
                         .entry(name.clone())
                         .or_default()
@@ -213,6 +221,12 @@ impl Release {
                 }
                 for dep in deps {
                     if output.as_ref() != Some(&dep) {
+                        let kind = match &node.op {
+                            Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan }
+                                if matches!(&plan.target, PlanTarget::Decl(target) if key(target) == dep) => "call",
+                            _ => "reference",
+                        };
+                        at(&name, &dep, kind, &node.key, Some(&node.site));
                         users.entry(dep).or_default().insert(name.clone());
                     }
                 }
@@ -220,14 +234,17 @@ impl Release {
         }
         for (id, c) in self.conditions.iter() {
             for reference in &c.references {
+                at(&key(id), &key(reference), "condition", "$when", None);
                 users.entry(key(reference)).or_default().insert(key(id));
             }
         }
         for (owner, edge) in self.order_edges() {
+            at(&key(owner), &key(&edge.target), "order", "$order", None);
             users.entry(key(&edge.target)).or_default().insert(key(owner));
         }
         for choice in &self.dispatch {
             for source in [&choice.method, &choice.implementation] {
+                at(&key(&choice.site.decl), &key(source), "dispatch", &choice.site.key, None);
                 users
                     .entry(key(source))
                     .or_default()
@@ -245,12 +262,14 @@ impl Release {
                     .into_iter()
                     .chain(fields::mentioned(node, &nodes))
                 {
+                    at(&name, &reference, "field", &node.key, Some(&node.site));
                     users.entry(reference).or_default().insert(name.clone());
                 }
             }
             users.entry(name).or_default().insert(key(field.owner));
         }
         for patch in self.patches() {
+            at(&key(&patch.target.decl), &key(&patch.id), "layer", &patch.target.key, None);
             users
                 .entry(key(&patch.id))
                 .or_default()

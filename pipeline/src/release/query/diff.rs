@@ -2,46 +2,92 @@
 use super::*;
 use std::collections::VecDeque;
 
-/// 仅记录发生变化的定义和字段。edges 的方向与查询相同，从使用者到依赖。
+/// 使用者到静态依赖。两版单独收集，禁止把两份程序的边拼成一条路径。
+#[derive(Default)]
+struct Bindings {
+    edges: BTreeMap<String, BTreeSet<String>>,
+    sites: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
+}
+
+impl Bindings {
+    fn paths(&self, source: &str, mut wanted: impl FnMut(&str) -> bool) -> Vec<Vec<String>> {
+        let mut parents = BTreeMap::from([(source, None::<&str>)]);
+        let mut pending = VecDeque::from([source]);
+        let mut paths = vec![];
+        while let Some(id) = pending.pop_front() {
+            if wanted(id) {
+                let mut at = id;
+                let mut path = vec![at.to_owned()];
+                while let Some(previous) = parents[at] {
+                    path.push(previous.to_owned());
+                    at = previous;
+                }
+                path.reverse();
+                paths.push(path);
+            }
+            for dep in self.edges.get(id).into_iter().flatten() {
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    parents.entry(dep.as_str())
+                {
+                    slot.insert(Some(id));
+                    pending.push_back(dep);
+                }
+            }
+        }
+        paths
+    }
+}
+
 #[derive(Default)]
 pub struct RevisionDiff {
     pub revisions: BTreeMap<String, Value>,
-    edges: [BTreeMap<String, BTreeSet<String>>; 2],
+    bindings: [Bindings; 2],
 }
 
 impl RevisionDiff {
     /// 每个相关修订给出一条最短的静态依赖路径。间接调用不猜测目标。
     pub fn paths(&self, source: &str) -> Vec<Vec<String>> {
-        // 同一条路径上的绑定必须同时存在于某一版，不能在两版之间拼接边。
         let mut result = BTreeMap::new();
-        for edges in &self.edges {
-            let mut parents = BTreeMap::from([(source, None::<&str>)]);
-            let mut pending = VecDeque::from([source]);
-            while let Some(id) = pending.pop_front() {
-                if self.revisions.contains_key(id) {
-                    let mut at = id;
-                    let mut path = vec![at.to_owned()];
-                    while let Some(previous) = parents[at] {
-                        path.push(previous.to_owned());
-                        at = previous;
-                    }
-                    path.reverse();
-                    let existing = result.entry(id).or_insert_with(Vec::new);
-                    if existing.is_empty() || path.len() < existing.len() {
-                        *existing = path;
-                    }
-                }
-                for dep in edges.get(id).into_iter().flatten() {
-                    if let std::collections::btree_map::Entry::Vacant(slot) =
-                        parents.entry(dep.as_str())
-                    {
-                        slot.insert(Some(id));
-                        pending.push_back(dep);
-                    }
+        for bindings in &self.bindings {
+            for path in bindings.paths(source, |id| self.revisions.contains_key(id)) {
+                let existing = result
+                    .entry(path.last().unwrap().clone())
+                    .or_insert_with(Vec::new);
+                if existing.is_empty() || path.len() < existing.len() {
+                    *existing = path;
                 }
             }
         }
         result.into_values().collect()
+    }
+
+    /// 从落选入口经失效前提追到修改。只列每一版中有完整静态依据的路径。
+    /// 多处引用同一目标时保留全部位置，不推断实际执行了哪一处。
+    pub fn traces(&self, entry: &str, via: &str) -> Vec<Value> {
+        let mut traces = vec![];
+        for (bindings, side) in self.bindings.iter().zip(["before", "after"]) {
+            let Some(prefix) = bindings.paths(entry, |id| id == via).pop() else {
+                continue;
+            };
+            for mut path in bindings.paths(via, |id| self.revisions.contains_key(id)) {
+                if self.revisions[path.last().unwrap()][side].is_null() {
+                    continue;
+                }
+                path.splice(..1, prefix.iter().cloned());
+                let links = path
+                    .windows(2)
+                    .map(|pair| {
+                        let sites = bindings
+                            .sites
+                            .get(&pair[0])
+                            .and_then(|deps| deps.get(&pair[1]));
+                        json!({"owner":pair[0],"target":pair[1],"sites":sites})
+                    })
+                    .collect::<Vec<_>>();
+                traces.push(json!({"side":side,"revision":path.last().unwrap(),"links":links}));
+            }
+        }
+        traces
     }
 }
 
@@ -154,6 +200,15 @@ impl Release {
 
     /// 与 inspect 返回相同的修订号和引入身份。只比较前后两版，无需重放历史。
     pub fn revision_diff(&self, next: &Release) -> Check<RevisionDiff> {
+        self.compare_revisions(next, false)
+    }
+
+    /// 对调试查询额外索引源位置。正常装载只需修订和静态依赖。
+    pub fn revision_locations(&self, next: &Release) -> Check<RevisionDiff> {
+        self.compare_revisions(next, true)
+    }
+
+    fn compare_revisions(&self, next: &Release, locations: bool) -> Check<RevisionDiff> {
         let mut diff = RevisionDiff::default();
         if self.version() == next.version() {
             return Ok(diff);
@@ -188,10 +243,22 @@ impl Release {
                     .insert(name.clone(), json!({"before":old,"after":new}));
             }
         }
-        for (edges, program) in diff.edges.iter_mut().zip([self, next]) {
-            for (dep, users) in program.dependencies().0 {
+        for (bindings, program) in diff.bindings.iter_mut().zip([self, next]) {
+            let (users, _) = program.dependencies_at(|owner, dep, kind, anchor, site| {
+                if !locations {
+                    return;
+                }
+                bindings
+                    .sites
+                    .entry(owner.into())
+                    .or_default()
+                    .entry(dep.into())
+                    .or_default()
+                    .push(json!({"kind":kind,"key":anchor,"source":site}));
+            });
+            for (dep, users) in users {
                 for user in users {
-                    edges.entry(user).or_default().insert(dep.clone());
+                    bindings.edges.entry(user).or_default().insert(dep.clone());
                 }
             }
         }

@@ -13,7 +13,7 @@ fn lost_aot_candidates_trace_back_to_the_original_edit_after_another_edit_and_re
 fn unit(x:i32)->i32 { x+1 }
 fn price(x:i32)->i32 { unit(x)*3 }
 fn unrelated(x:i32)->i32 { x+41 }
-fn quote(x:i32)->i32 { price(x)+5 }"
+fn quote(x:i32)->i32 { price(x)+price(x+1) }"
             .into(),
         is_mod: false,
     }])
@@ -48,6 +48,33 @@ fn quote(x:i32)->i32 { price(x)+5 }"
                 report.revisions.contains_key("rates::unrelated"),
                 report.version == two.version()
             );
+            let frames = app.frames("rates::quote").unwrap();
+            let why = &frames["invalidation"];
+            assert_eq!(why["baseline"], initial.version());
+            assert_eq!(why["revisions"][unit], report.revisions[unit]);
+            assert!(why["revisions"].get("rates::unrelated").is_none());
+            for side in ["before", "after"] {
+                let trace = why["paths"][unit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["side"] == side && t["revision"] == unit)
+                    .unwrap();
+                let hops = trace["links"].as_array().unwrap();
+                assert_eq!(hops.len(), 2);
+                assert_eq!(hops[0]["owner"], "rates::quote");
+                assert_eq!(hops[0]["target"], "rates::price");
+                let sites = hops[0]["sites"].as_array().unwrap();
+                assert_eq!(sites.len(), 2);
+                assert_ne!(sites[0]["key"], sites[1]["key"]);
+                for site in sites {
+                    assert_eq!(site["kind"], "call");
+                    assert_eq!(site["source"]["line"], 5);
+                }
+                assert_eq!(hops[1]["owner"], "rates::price");
+                assert_eq!(hops[1]["target"], unit);
+                assert_eq!(hops[1]["sites"][0]["source"]["line"], 3);
+            }
             let rejected = report
                 .rejected
                 .iter()
