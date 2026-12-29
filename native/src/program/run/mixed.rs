@@ -230,6 +230,10 @@ impl std::ops::Deref for Shapes {
 }
 
 impl Shapes {
+    fn new(program: &Program) -> Self {
+        Self { names: program.config.layouts.clone(), order: program.config.order.clone() }
+    }
+
     fn codec<'a>(&'a self, ids: &'a rt::RuntimeIds) -> Codec<'a, &'a rt::RuntimeIds> {
         Codec { layouts: &self.names, keys: Keys::new(&self.names, &self.order), ids }
     }
@@ -436,7 +440,7 @@ impl MixedTable<'_> {
         let leaf_tasks = interpreted_tasks(self.program);
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
         let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
-        let layouts = Rc::new(Shapes { names: self.program.config.layouts.clone(), order: self.program.config.order.clone() });
+        let layouts = Rc::new(Shapes::new(self.program));
         let shared = self.image.shared.as_ref();
         // 区域代码按本体编号编成；会话编号表的本体段不一致时整份回退原生桥，不重新生成代码。
         let mut keeps = None;
@@ -547,7 +551,65 @@ impl MixedTable<'_> {
         sleeping: &BTreeSet<String>,
         leaf_tasks: &BTreeSet<String>,
     ) -> Result<Linked, String> {
-        let program = self.program;
+        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping, leaf_tasks)?;
+        Ok(Linked {
+            entry: self.library.entry(index)?,
+            saved: plan.saved,
+            params: plan.params,
+            result: plan.result,
+            layouts,
+            steps: plan.steps,
+            callees: OnceCell::new(),
+            fields: OnceCell::new(),
+            sites: self.sites.clone(),
+            step_sites: self.program.regions[name].steps.iter().map(|step| step.site.clone()).collect(),
+            itself: OnceCell::new(),
+            hosted: OnceCell::new(),
+            _library: self.library.clone(),
+        })
+    }
+}
+
+/// 区域入口也要链接原生桥，供实体编号不一致时使用。发布前沿用链接时的
+/// 参数、保存槽和逐操作检查，实际的编号与库地址仍在创建会话时绑定。
+pub(crate) fn bridge_failures<'a>(
+    program: &Program,
+    names: impl Iterator<Item = &'a String>,
+) -> Names<String> {
+    let ids = runtime_ids(program);
+    let layouts = Shapes::new(program);
+    let sleeping = sleepers(program);
+    let leaf_tasks = interpreted_tasks(program);
+    let mut failures = Names::new();
+    for name in names {
+        // 暂由 VM 发起可挂起任务，任务自身仍可独立使用叶任务恢复桥。
+        if program.regions[name].steps.iter().any(|step| {
+            matches!(&step.op, Op::Start(target, _) | Op::Schedule(target, ..) if sleeping.contains(target))
+        }) {
+            failures.insert(name.clone(), "启动可挂起任务".into());
+        } else if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping, &leaf_tasks) {
+            failures.insert(name.clone(), reason);
+        }
+    }
+    failures
+}
+
+struct BridgePlan {
+    saved: Option<Vec<(Operand, Option<usize>)>>,
+    params: Vec<Operand>,
+    result: Operand,
+    steps: Vec<StepPlan>,
+}
+
+impl BridgePlan {
+    fn prepare(
+        program: &Program,
+        name: &str,
+        ids: &rt::RuntimeIds,
+        layouts: &Shapes,
+        sleeping: &BTreeSet<String>,
+        leaf_tasks: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         let region = &program.regions[name];
         if sleeping.contains(name) && !leaf_tasks.contains(name) {
             return Err(format!("混合字槽桥的原生入口不可让出：{name}"));
@@ -560,7 +622,7 @@ impl MixedTable<'_> {
         let codec = layouts.codec(ids);
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
         let result = |layout: &str| Operand::link(program, &Ty::Value(layout.into()));
-        let map_key = |slot: &str| Ok::<_, String>(MapKey::link(layout_id(slot_type(region, slot)), &layouts, operand(slot)?));
+        let map_key = |slot: &str| Ok::<_, String>(MapKey::link(layout_id(slot_type(region, slot)), layouts, operand(slot)?));
         let typed = |slot: &str| match operand(slot)? {
             Operand::Word(layout) => Ok(layout),
             _ => Err(format!("混合桥需要数值字槽：{name} {slot}")),
@@ -808,8 +870,7 @@ impl MixedTable<'_> {
                 })
             })
             .collect::<Result<_, String>>()?;
-        Ok(Linked {
-            entry: self.library.entry(index)?,
+        Ok(Self {
             saved,
             params: region
                 .header
@@ -819,15 +880,7 @@ impl MixedTable<'_> {
                 .map(|(_, ty)| Operand::link(program, ty))
                 .collect::<Result<_, _>>()?,
             result: result(&region.header.signature.result)?,
-            layouts,
             steps,
-            callees: OnceCell::new(),
-            fields: OnceCell::new(),
-            sites: self.sites.clone(),
-            step_sites: region.steps.iter().map(|step| step.site.clone()).collect(),
-            itself: OnceCell::new(),
-            hosted: OnceCell::new(),
-            _library: self.library.clone(),
         })
     }
 }

@@ -35,6 +35,7 @@ struct Catalog<'a> {
     facts: &'a BTreeMap<Fact, String>,
     entries: &'a BTreeMap<EntryKey, Vec<String>>,
     versions: &'a Names<Version>,
+    unavailable: &'a Names<String>,
 }
 
 impl Catalog<'_> {
@@ -44,6 +45,9 @@ impl Catalog<'_> {
         symbol: &str,
         selected: &mut BTreeMap<EntryKey, String>,
     ) -> bool {
+        if self.unavailable.contains_key(&entry.region) {
+            return false;
+        }
         if let Some(previous) = selected.get(entry) {
             return previous == symbol;
         }
@@ -76,6 +80,19 @@ pub fn publish(
     handlers: &Names<String>,
     baseline: &BTreeMap<Fact, String>,
 ) -> Result<Vec<Rejection>, String> {
+    publish_available(loaded, candidates, versions, shapes, handlers, baseline, &Names::new())
+}
+
+/// 在保留候选及其补丁归因的同时，禁止选入无法链接的入口和依赖它的直接调用版。
+pub(crate) fn publish_available(
+    loaded: &mut Loaded,
+    candidates: &BTreeMap<EntryKey, Vec<String>>,
+    versions: &Names<Version>,
+    shapes: &Names<AbiShape>,
+    handlers: &Names<String>,
+    baseline: &BTreeMap<Fact, String>,
+    unavailable: &Names<String>,
+) -> Result<Vec<Rejection>, String> {
     let mut plan = SessionPlan {
         session: loaded.program.config.session.clone(),
         entries: vec![],
@@ -98,6 +115,7 @@ pub fn publish(
         facts: &facts,
         entries: candidates,
         versions,
+        unavailable,
     };
     let mut selected = BTreeMap::new();
     for rank in 0..candidates.values().map(Vec::len).max().unwrap_or(0) {

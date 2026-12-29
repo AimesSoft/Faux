@@ -518,11 +518,32 @@ fn run() -> Result<(), String> {
             &domains,
             shared,
         )?;
-        let fast: Vec<_> = audit.plan.entries.iter()
-            .filter(|(_, binding)| matches!(binding, faux_exec::abi::Binding::CheckedCode(_)))
-            .map(|(entry, _)| entry)
-            .collect();
+        use faux_exec::abi::Binding;
+        exports.extend(image.symbols.values().chain(table.image.symbols.values()).copied());
+        let rejected = image.bind_shared_plan(&loaded.program, &audit.plan, &table.image.symbols)?;
+        let hosted = image.hosted_entries().into_iter().collect::<BTreeSet<_>>();
+        let mut fast = Vec::new();
+        let mut bridges = Vec::new();
+        let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (key, binding) in &audit.plan.entries {
+            let route = match binding {
+                Binding::CheckedCode(_) => {
+                    fast.push(key);
+                    "fast_vm"
+                }
+                _ if hosted.contains(key.region.as_str()) => "region",
+                _ => {
+                    bridges.push(key);
+                    "native_bridge"
+                }
+            };
+            if key.domain == faux_exec::abi::Domain::Sim {
+                routes.entry(route).or_default().insert(&key.region);
+            }
+        }
         let mut report = serde_json::to_value(&audit).unwrap();
+        report["hosted"] = json!(hosted);
+        report["native_bridge"] = json!(bridges);
         report["fast_vm"] = json!(fast);
         report["exec"] = json!([]);
         let output = Path::new(output);
@@ -533,7 +554,8 @@ fn run() -> Result<(), String> {
         )
         .map_err(|error| format!("无法写入入口计划：{error}"))?;
         let text = audit.summary() + &format!(
-            "快速 VM（同一世界与帧事务）{}：{}\nexec（其余解释入口）0：\n",
+            "区域入口 {}，原生桥 {}\n快速 VM（同一世界与帧事务）{}：{}\nexec（其余解释入口）0：\n",
+            hosted.len(), bridges.len(),
             fast.len(), fast.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
         );
         fs::write(output.join("entries.txt"), &text)
@@ -542,41 +564,12 @@ fn run() -> Result<(), String> {
             print!("{text}");
             return Ok(());
         }
-        use faux_exec::abi::Binding;
-        let sealed_symbols = image.symbols.clone();
-        image.symbols = audit
-            .plan
-            .entries
-            .iter()
-            .filter_map(|(entry, binding)| match binding {
-                Binding::Signed(symbol) => {
-                    Some((entry.region.clone(), symbol[6..].parse().unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
-        let table_symbols = table.image.symbols.clone();
-        exports.extend(sealed_symbols.values().chain(table_symbols.values()).copied());
-        image.append_table(table.image);
-        // 只按发布结果挑构建时编好的区域入口，不生成代码。
-        let rejected = image.select_shared_hosted(&loaded.program, &audit.plan, &sealed_symbols, &table_symbols);
         if std::env::var("N6_HOSTED_ENTRY").as_deref() != Ok("none") {
-            eprintln!("{}", json!({"hosted": image.hosted_entries(),
+            eprintln!("{}", json!({"hosted": hosted,
                 "not_hosted": rejected.iter().map(|(name, reason)| format!("{name}：{reason}")).collect::<Vec<_>>()}));
         }
-        // 模拟域入口按函数计：区域路径、旧原生桥（全速或读表）、快速 VM。
-        let hosted = image.hosted_entries().into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
-        let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
-        for (key, binding) in &audit.plan.entries {
-            if key.domain != faux_exec::abi::Domain::Sim { continue; }
-            let route = match binding {
-                Binding::CheckedCode(_) => "fast_vm",
-                _ if hosted.contains(&key.region) => "region",
-                _ => "native_bridge",
-            };
-            routes.entry(route).or_default().insert(&key.region);
-        }
         eprintln!("{}", json!({"entries": routes.iter().map(|(route, names)| (*route, names.len())).collect::<BTreeMap<_, _>>()}));
+        image.append_table(table.image);
         Some(image)
     } else {
         None
@@ -791,7 +784,6 @@ fn run() -> Result<(), String> {
         // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
         // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
         let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
-        let plan = &image.interpret_bridged(plan);
         let mut code = match faux_vm::Passes::from_env() {
             Some(passes) => {
                 let start = Instant::now();

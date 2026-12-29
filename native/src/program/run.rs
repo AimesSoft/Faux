@@ -27,6 +27,7 @@ use std::{
 pub use inputs::PreparedInputs;
 pub use value_vm::ValueVmCode;
 pub use mixed::MixedTable;
+pub(crate) use mixed::bridge_failures;
 pub use scheduler::MixedScheduler;
 
 #[repr(C)]

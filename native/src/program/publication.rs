@@ -1,8 +1,8 @@
 use super::{Fallback, Image, Region, successors};
-use crate::selection::{Rejection, publish, summarize};
+use crate::selection::{Rejection, publish_available, summarize};
 use faux_exec::{
     abi::{Binding, Domain, EntryKey, EntryKind, Fact, Meter, Names, SessionPlan, Version},
-    ir::Op,
+    ir::{Op, Program},
 };
 use faux_pipeline::{
     Loaded,
@@ -60,6 +60,8 @@ pub struct Audit {
     pub interpreted_due_to_data: Vec<EntryKey>,
     pub checked: usize,
     pub without_candidate: Vec<EntryKey>,
+    /// 有本体候选，但本会话的混合桥无法承接的入口。
+    pub unavailable: Names<String>,
     pub rejections: Vec<Rejection>,
     /// 各版本前提的来历，与 `requires` 逐项对应：空是函数自己用到的，否则是带进它的被内联者。
     pub sources: Names<Vec<Option<String>>>,
@@ -113,6 +115,9 @@ impl Audit {
         text.push_str(&summarize(&self.rejections));
         for entry in &self.without_candidate {
             text.push_str(&format!("{}：本体镜像没有此候选\n", entry.region));
+        }
+        for (name, reason) in &self.unavailable {
+            text.push_str(&format!("{name}：使用 VM，{reason}\n"));
         }
         text
     }
@@ -219,6 +224,51 @@ fn calls(region: &Region) -> BTreeSet<String> {
         pending.extend(successors(op, pc, &sites));
     }
     targets
+}
+
+/// 单程序镜像只有全速版，Call 和 Next 直接引用被调者的符号。
+/// 沿反向直接边排除无法链接的调用者，排队目标仍按自己的入口选版。
+pub(crate) fn full_aot_unavailable(program: &Program, image: &Image) -> Names<String> {
+    let mut unavailable = super::run::bridge_failures(program, image.symbols.keys());
+    if unavailable.is_empty() {
+        return unavailable;
+    }
+    let mut callers = Names::<Vec<&String>>::new();
+    for name in image.symbols.keys() {
+        for target in calls(&program.regions[name]) {
+            callers.entry(target).or_default().push(name);
+        }
+    }
+    let mut pending: Vec<_> = unavailable.keys().cloned().collect();
+    while let Some(target) = pending.pop() {
+        for &caller in callers.get(&target).into_iter().flatten() {
+            if !unavailable.contains_key(caller) {
+                unavailable.insert(caller.clone(), format!("缺少直接调用目标 {target}"));
+                pending.push(caller.clone());
+            }
+        }
+    }
+    unavailable
+}
+
+/// 动态和静态共享镜像都在当前程序上检查桥能力，再由发布器验证版本前提和直接边。
+pub(crate) fn publish_candidates(
+    current: &mut Loaded,
+    image: &Image,
+    candidates: &BTreeMap<EntryKey, Vec<String>>,
+    versions: &Names<Version>,
+    facts: &BTreeMap<Fact, String>,
+) -> Result<(Vec<Rejection>, Names<String>), String> {
+    let unavailable = if image.base_ids().is_some() {
+        let names = candidates.iter().filter(|(_, list)| !list.is_empty()).map(|(key, _)| &key.region);
+        super::run::bridge_failures(&current.program, names)
+    } else {
+        Names::new()
+    };
+    let rejections = publish_available(
+        current, candidates, versions, &Names::new(), &Names::new(), facts, &unavailable,
+    )?;
+    Ok((rejections, unavailable))
 }
 
 pub fn audit(
@@ -395,14 +445,7 @@ fn audit_candidates(
 ) -> Result<Audit, String> {
     let Candidates { entries: candidates, versions, facts, sources, tables } =
         collect_candidates(baseline, current, image, table_image, domains, shared_regions)?;
-    let rejections = publish(
-        current,
-        &candidates,
-        &versions,
-        &Names::new(),
-        &Names::new(),
-        &facts,
-    )?;
+    let (rejections, unavailable) = publish_candidates(current, image, &candidates, &versions, &facts)?;
     let plan = current.backend_plan().unwrap().clone();
     let signed = plan
         .entries
@@ -457,6 +500,7 @@ fn audit_candidates(
     };
     Ok(Audit {
         checked: plan.entries.len() - signed,
+        unavailable,
         signed,
         table_due_to_data: table
             .iter()

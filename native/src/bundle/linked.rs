@@ -3,9 +3,9 @@
 use super::{BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION};
 use crate::program::{
     Image, lower_shared_hosted,
-    publication::{call_entry, collect_candidates, lower_session_tables},
+    publication::{call_entry, collect_candidates, lower_session_tables, publish_candidates},
 };
-use faux_exec::abi::{Binding, Domain, EntryKey, Fact, Names, Version};
+use faux_exec::abi::{Domain, EntryKey, Fact, Names, Version};
 use faux_pipeline::Loaded;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,7 +68,7 @@ impl StaticBundle {
                     "n6_region_distance",
                 ]
                 .into_iter()
-                .filter(|_| self.image.hosted_symbols().next().is_some())
+                .filter(|_| self.image.has_region_fields())
                 .map(str::to_owned),
             )
             .collect()
@@ -94,27 +94,15 @@ impl StaticBundle {
                 (entry, candidates)
             })
             .collect();
-        crate::selection::publish(
+        publish_candidates(
             current,
+            &self.image,
             &entries,
             &self.versions,
-            &Names::new(),
-            &Names::new(),
             &self.facts.into_iter().collect(),
         )?;
         let plan = current.backend_plan().ok_or("未发布入口表")?;
-        let sealed = std::mem::take(&mut self.image.symbols);
-        for (key, binding) in &plan.entries {
-            if let Binding::Signed(symbol) = binding {
-                let index = symbol
-                    .strip_prefix("region")
-                    .and_then(|n| n.parse().ok())
-                    .ok_or_else(|| format!("无效的静态入口 {symbol}"))?;
-                self.image.symbols.insert(key.region.clone(), index);
-            }
-        }
-        self.image
-            .select_shared_hosted(&current.program, plan, &sealed, &self.table);
+        self.image.bind_shared_plan(&current.program, plan, &self.table)?;
         Ok(self.image)
     }
 }

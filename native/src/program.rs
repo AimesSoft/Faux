@@ -441,18 +441,33 @@ impl Image {
         shared.enabled.get(name).map(|&index| self.hosted[index].tabled)
     }
 
-    /// 共享世界里没有区域入口的本体函数改由解释器执行：旧原生桥逐操作回调宿主、经逻辑值传参，比优化过的
-    /// 字节码慢。其余绑定不变；封闭镜像没有这种选择，原样返回。
+    /// 兼容旧调用者。原生桥的可用性已在选版时检查，发布后的计划可以直接传给会话。
     pub fn interpret_bridged(&self, plan: &faux_exec::abi::SessionPlan) -> faux_exec::abi::SessionPlan {
+        plan.clone()
+    }
+
+    /// 用冻结计划绑定镜像符号，并为已选的原生入口匹配区域实现。
+    /// 没有区域实现的原生入口保留原生桥，解释入口不参与链接。
+    pub fn bind_shared_plan(
+        &mut self,
+        program: &Program,
+        plan: &faux_exec::abi::SessionPlan,
+        table: &BTreeMap<String, usize>,
+    ) -> Result<Vec<(String, String)>, String> {
         use faux_exec::abi::Binding;
-        let mut plan = plan.clone();
-        let Some(shared) = self.shared.as_ref().filter(|shared| !shared.enabled.is_empty()) else { return plan };
-        for (key, binding) in &mut plan.entries {
-            if matches!(binding, Binding::Signed(_) | Binding::Bridge(_)) && !shared.enabled.contains_key(&key.region) {
-                *binding = Binding::CheckedCode(key.region.clone());
+        let mut symbols = BTreeMap::new();
+        for (key, binding) in &plan.entries {
+            if let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding {
+                let index = self.symbols.get(&key.region).into_iter().chain(table.get(&key.region))
+                    .find(|index| *symbol == format!("region{index}"))
+                    .ok_or_else(|| format!("原生符号 {symbol} 不属于区域 {}", key.region))?;
+                if symbols.insert(key.region.clone(), *index).is_some_and(|old| old != *index) {
+                    return Err(format!("同一区域绑定了不同原生符号：{}", key.region));
+                }
             }
         }
-        plan
+        let sealed = std::mem::replace(&mut self.symbols, symbols);
+        Ok(self.select_shared_hosted(program, plan, &sealed, table))
     }
 
     /// 共享世界镜像构建时用的本体编号；会话须按它分段编号（本体段在前）。
@@ -779,7 +794,7 @@ pub fn without_physicalization<T>(f: impl FnOnce() -> T) -> T {
 /// 超线性增长，整份展开会让装载期的中端各遍跑到分钟级。
 const INLINE_CALLER_LIMIT: usize = 4000;
 
-/// 所有入口都绑到原生版的区域：解释器从不执行它们。
+/// 所有独立入口都绑定到原生版的区域，供字节码装载器跳过独立优化。
 pub fn native_regions(plan: &faux_exec::abi::SessionPlan) -> BTreeSet<String> {
     use faux_exec::abi::Binding;
     let mut native = BTreeSet::new();

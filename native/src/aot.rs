@@ -8,10 +8,9 @@ pub use crate::bundle::{
     BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta,
 };
 use crate::program::{
-    Image, interpreted_tasks, lower_shared_hosted,
-    publication::{Audit, audit_session_tables_with_regions, lower_session_tables},
+    Image, lower_shared_hosted, native_regions,
+    publication::{Audit, audit_session_tables_with_regions, full_aot_unavailable, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable},
-    native_regions, sleepers,
 };
 use faux_exec::{
     abi::{Binding, Domain, EntryKey, EntryKind, Meter, Names, SessionPlan},
@@ -310,20 +309,21 @@ pub struct AotModule {
 }
 
 /// 入口选择和内联是两个维度。VM 装载时也可能内联，实际跨后端次数由 faux_vm::count 统计。
-fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, String)]) {
+fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, String)], unavailable: &Names<String>) {
     if std::env::var_os("FAUX_AOT_REPORT").is_none() { return; }
     for name in image.hosted_entries() { eprintln!("{name}：独立原生区域入口"); }
     for (caller, callee) in image.hosted_inlines() { eprintln!("{caller}：原生内联 {callee}"); }
-    let native = native_regions(&image.interpret_bridged(plan));
+    let native = native_regions(plan);
     for (name, reason) in rejected {
         let route = if native.contains(name) { "原生桥" } else { "VM" };
+        let reason = unavailable.get(name).unwrap_or(reason);
         eprintln!("{name}：没有区域入口，独立调用路径 {route}，{reason}");
     }
 }
 
-/// 会话里由解释器执行的部分：装载时优化过的字节码。原生执行的区域只供内联。
+/// 按冻结的独立入口计划优化字节码，保留区域内调用槽等路径需要的执行形。
 fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
-    let native = native_regions(&image.interpret_bridged(plan));
+    let native = native_regions(plan);
     let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
     if let Some(base) = image.base_ids() {
         code.set_base_ids(base.clone());
@@ -347,7 +347,6 @@ impl AotModule {
         program.check()?;
         let mut image = lower_shared_hosted(program, roots, true)?;
         image.attach_region_fields();
-        let sealed_symbols = image.symbols.clone();
 
         let view_set: BTreeSet<&str> = views.iter().map(String::as_str).collect();
         let sim_roots: Vec<String> = roots
@@ -358,12 +357,10 @@ impl AotModule {
         let sim_reachable = collect_reachable(program, &sim_roots);
         let view_reachable = collect_reachable(program, views);
 
-        let sleeping = sleepers(program);
-        let leaf_tasks = interpreted_tasks(program);
+        let unavailable = full_aot_unavailable(program, &image);
         let mut entries = BTreeMap::new();
         for name in program.regions.keys() {
-            let can_native = image.symbols.contains_key(name)
-                && (!sleeping.contains(name) || leaf_tasks.contains(name));
+            let can_native = image.symbols.contains_key(name) && !unavailable.contains_key(name);
             let binding = if can_native {
                 Binding::Signed(format!("region{}", image.symbols[name]))
             } else {
@@ -400,9 +397,9 @@ impl AotModule {
             session: program.config.session.clone(),
             entries: entries.into_iter().collect(),
         };
-        let rejected = image.select_shared_hosted(program, &plan, &sealed_symbols, &BTreeMap::new());
-        report_selection(&image, &plan, &rejected);
-        let exports: Vec<usize> = sealed_symbols.values().copied().collect();
+        let rejected = image.bind_shared_plan(program, &plan, &BTreeMap::new())?;
+        report_selection(&image, &plan, &rejected, &unavailable);
+        let exports: Vec<usize> = image.symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(program, &image, &plan)?;
         Ok(Self {
@@ -443,34 +440,14 @@ impl AotModule {
             domains,
             true,
         )?;
-        let sealed_symbols = image.symbols.clone();
-        let table_symbols = table.image.symbols.clone();
-        let mut exports: Vec<usize> = sealed_symbols
+        let exports: Vec<usize> = image.symbols
             .values()
-            .chain(table_symbols.values())
+            .chain(table.image.symbols.values())
             .copied()
             .collect();
-        exports.sort_unstable();
-        exports.dedup();
-        image.symbols = audit
-            .plan
-            .entries
-            .iter()
-            .filter_map(|(entry, binding)| match binding {
-                Binding::Signed(symbol) => {
-                    Some((entry.region.clone(), symbol[6..].parse().unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
+        let rejected = image.bind_shared_plan(&current.program, &audit.plan, &table.image.symbols)?;
         image.append_table(table.image);
-        let rejected = image.select_shared_hosted(
-            &current.program,
-            &audit.plan,
-            &sealed_symbols,
-            &table_symbols,
-        );
-        report_selection(&image, &audit.plan, &rejected);
+        report_selection(&image, &audit.plan, &rejected, &audit.unavailable);
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(&current.program, &image, &audit.plan)?;
         Ok((
@@ -532,10 +509,10 @@ impl AotModule {
         &self.program
     }
 
-    /// 由解释器执行的区域，及它的字节码是否经过装载时优化。
+    /// 由解释器执行的独立入口，及其字节码是否经过装载时优化。
     pub fn interpreted_entries(&self) -> BTreeMap<&str, bool> {
         let optimized: BTreeSet<&str> = self.code.optimized().collect();
-        let native = native_regions(&self.image.interpret_bridged(&self.plan));
+        let native = native_regions(&self.plan);
         self.program.regions.keys().filter(|name| !native.contains(*name))
             .map(|name| (name.as_str(), optimized.contains(name.as_str()))).collect()
     }
@@ -548,7 +525,7 @@ impl AotModule {
             library: self.artifact.library.clone(),
             sites: self.image.sites.clone().into(),
         };
-        let mut session = unsafe { table.session(&self.code, &self.image.interpret_bridged(&self.plan)) }?;
+        let mut session = unsafe { table.session(&self.code, &self.plan) }?;
         session.set_extern_handler(extern_handler);
         Ok(AotSession::from_mixed(session))
     }
