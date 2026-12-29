@@ -221,6 +221,23 @@ fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
             format!("module fee : sim\npatch adjust on calls.run at {at} {{ map(v) {{ v+1 }} }}");
         let sources = files(&[&host, &patch]);
         let release = Release::compile(&sources).unwrap();
+        let info = release.inspect("calls::run").unwrap();
+        let site = info["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["key"] == key)
+            .unwrap();
+        assert_eq!(site["callee"]["kind"], "indirect");
+        assert_eq!(site["callee"]["source"]["op"]["local"]["slot"], "f");
+        assert_eq!(site["callee"]["bindings"].as_array().unwrap().len(), 2);
+        assert!(
+            info["unknown"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|u| u["kind"] == "indirect")
+        );
         let mut modules = faux::emit_artifacts(&sources).unwrap();
         let layer = modules.pop().unwrap();
         let previous = published(modules, &[]);
@@ -248,7 +265,17 @@ fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
             let mut change = json!([{"revise":"calls::run","body":body}]);
             assert_eq!(release.edit(&change).is_ok(), unchanged, "{body} {at}");
             if !unchanged {
-                change[0]["targets"] = json!({"fee::adjust":key});
+                let report = release.preview_with_conflicts(&change).err().unwrap();
+                let selector = &report["selectors"][0];
+                assert_eq!(selector["callee"], site["callee"]);
+                let candidate = selector["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["key"] == key)
+                    .unwrap();
+                assert_eq!(candidate["callee"]["source"]["op"]["local"]["slot"], "g");
+                change[0]["targets"] = candidate["targets"].clone();
             }
             let program = release.edit(&change).unwrap();
             assert_eq!(
@@ -291,7 +318,24 @@ fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 { var cb=f; #
     let mut change = json!([{"revise":"calls::run","body":"{ var cb=f; cb=g; #spot cb(n) }"}]);
     assert!(release.edit(&change).is_err());
     change[0]["targets"] = json!({"fee::adjust":"spot"});
-    release.edit(&change).unwrap();
+    let info = release
+        .edit(&change)
+        .unwrap()
+        .inspect("calls::run")
+        .unwrap();
+    let call = info["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["key"] == "spot")
+        .unwrap();
+    let callee = &call["callee"];
+    assert_eq!(callee["bindings"][0]["mode"], "inout");
+    assert_ne!(callee["source"]["op"]["local"]["slot"], "f");
+    assert_eq!(
+        callee["source"]["op"]["local"]["slot"],
+        callee["bindings"][0]["slot"]
+    );
 }
 
 #[test]

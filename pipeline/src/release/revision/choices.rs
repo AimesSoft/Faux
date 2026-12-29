@@ -110,7 +110,9 @@ fn describe(next: &Release, id: &Id, item: &mut Value) {
         if let Some(node) = operation(next, &patch.target) {
             item["node"] = json!(node);
             let mut refs = query::references(node).0;
-            refs.extend(fields::projected(node, &next.nodes(&patch.target.decl)));
+            let nodes = next.nodes(&patch.target.decl);
+            refs.extend(fields::projected(node, &nodes));
+            query::describe_callee(node, &nodes, item);
             item["references"] = json!(refs);
         }
     }
@@ -269,11 +271,11 @@ impl Release {
                 .map(|p| &p.api.captures);
             let owner = field.map(fields::Field::id);
             let target = key(owner.as_ref().unwrap_or(&anchor.decl));
-            selectors.push(
-                json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
+            let mut item = json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
                 "target":target,"targetOrigin":self.origins[&target],
-                "key":anchor.key,"node":old,"captures":captures,"candidates":candidates}),
-            );
+                "key":anchor.key,"node":old,"captures":captures,"candidates":candidates});
+            query::describe_callee(old, &self.nodes(&anchor.decl), &mut item);
+            selectors.push(item);
         }
         if solved {
             groups.clear();

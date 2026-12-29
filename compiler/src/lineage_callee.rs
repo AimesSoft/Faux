@@ -120,3 +120,32 @@ pub fn same_callee<'a, 'b>(
 ) -> bool {
     Calls::new(old).same(&Calls::new(new), a, b, |a, b| a.op == b.op)
 }
+
+/// 返回函数值的计算节点及沿途的局部绑定。借用或可写位置的值可能已变化，
+/// 到该处即止，不能把它的初值当成本次调用的函数。
+pub fn callee_source<'a>(
+    nodes: impl IntoIterator<Item = &'a Node>,
+    call: &Node,
+) -> Option<(&'a Node, Vec<&'a Node>)> {
+    if call.op != Op::CallFn {
+        return None;
+    }
+    let index = Calls::new(nodes);
+    let mut node = *index.nodes.get(call.edges.first()?.child.as_str())?;
+    let mut path = vec![];
+    let mut seen = BTreeSet::new();
+    while let Op::Local { slot } | Op::LocalPos { slot } = &node.op {
+        let Some(&(binding, slot)) = index.bindings.get(slot.as_str()) else {
+            break;
+        };
+        if !seen.insert(&binding.key) {
+            return None;
+        }
+        path.push(binding);
+        if !matches!(binding.op, Op::Bind { .. }) || slot.mode != Mode::Val {
+            break;
+        }
+        node = *index.nodes.get(binding.edges.first()?.child.as_str())?;
+    }
+    Some((node, path))
+}

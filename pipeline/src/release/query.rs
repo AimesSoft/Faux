@@ -107,6 +107,33 @@ pub(super) fn site_references(node: &Node, nodes: &[&Node]) -> (Vec<String>, Opt
     references(node)
 }
 
+// 函数值沿着不可写的局部追到最初的计算，真正调用的实现仍属 indirect。
+// 这里列的是计算函数值所需的引用，不把它们添加到调用本身的直接依赖。
+pub(super) fn describe_callee(node: &Node, nodes: &[&Node], item: &mut Value) {
+    let node = if node.op == Op::Block && node.key.ends_with("$expr") {
+        let Some(edge) = node.edges.first() else { return };
+        let Some(child) = nodes.iter().find(|n| n.key == edge.child) else { return };
+        *child
+    } else {
+        node
+    };
+    let Some((source, path)) = faux::lineage::callee_source(nodes.iter().copied(), node) else { return };
+    let mut source_info = json!(source);
+    let mut refs = site_references(source, nodes).0;
+    refs.extend(fields::mentioned(source, nodes));
+    source_info["references"] = json!(refs);
+    let bindings = path.into_iter().filter_map(|binding| {
+        let (slot, alias) = match &binding.op {
+            Op::Bind { slot } => (slot, false),
+            Op::Alias { slot } => (slot, true),
+            _ => return None,
+        };
+        Some(json!({"key":binding.key,"slot":slot.key,"mode":slot.mode,
+            "alias":alias,"initial":binding.edges.first()?.child}))
+    }).collect::<Vec<_>>();
+    item["callee"] = json!({"kind":"indirect","source":source_info,"bindings":bindings});
+}
+
 impl Release {
     /// 对同一版本只读预检。检查候选的执行形，但不创建实例或准备执行后端。
     /// 失败报告与 build_change 一致，保留可供作者显式重绑的位置。
@@ -478,6 +505,7 @@ impl Release {
                     }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
+                    describe_callee(node, &nodes, &mut item);
                     if condition {
                         item["condition"] = json!(true);
                         item["owner"] = json!(format!("{}::{name_of_patch}", target.pkg));

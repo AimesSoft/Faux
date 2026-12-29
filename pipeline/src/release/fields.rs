@@ -477,6 +477,7 @@ impl Release {
                 }
                 deps.extend(mentioned(node, &nodes));
                 item["references"] = json!(deps);
+                query::describe_callee(node, &nodes, &mut item);
                 item
             })
             .collect::<Vec<_>>();

@@ -55,11 +55,14 @@ fn update(edits:Text)->i32 {
     ticket=request_adoption(build_change(edits))
     value()
 }
-fn choose(edits:Text,version:Text,index:i32)->i32 {
+fn choose(edits:Text,version:Text,index:i32,from:Text,to:Text)->i32 {
     let report=preview(edits)
     if read_property(report,"/version")!=version {return -1}
     let path="/selectors/0/candidates/"+format(index)
     if read_property(report,path+"/valid")!="true" {return -2}
+    let source="/callee/source/op/local/slot"
+    if read_property(report,"/selectors/0"+source)!=from {return -3}
+    if read_property(report,path+source)!=to {return -4}
     let targets=read_property(report,path+"/targets")
     update(replace_property(edits,"/0/targets",targets))
 }
@@ -83,11 +86,16 @@ fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
             .iter()
             .position(|c| c["key"] == "spot" && c["valid"] == true)
             .unwrap();
-        let args = [
+        let mut args = [
             json!(modified.to_string()),
             report["version"].clone(),
             json!(selected),
+            json!("f"),
+            json!("f"),
         ];
+        assert_eq!(call("calls::choose", &args), -4);
+        assert_eq!(call("calls::value", &[]), 9);
+        args[4] = json!("g");
         assert_eq!(call("calls::choose", &args), 9);
         assert_eq!(call("calls::status", &[]), "Adopted");
         assert_eq!(call("calls::value", &[]), 15);
