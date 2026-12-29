@@ -931,3 +931,53 @@ patch stop on client.cancel { replace(id) { cancel_io(id) } }"}]))
         assert_eq!(run(host, Command::Status)["blockers"], json!([]));
     });
 }
+
+#[test]
+fn child_cancellation_settles_io_before_switching_the_callers_version() {
+    exercise(
+        include_str!("../../../examples/evolving/cleanup.fx"),
+        |host, base, _| {
+            use faux_pipeline::evolution::Error;
+            // 更换关闭操作的实现，覆盖来自解释器或 JIT 的清理。
+            let change = base
+                .change(&json!([{"add": "module tracing : sim
+patch release on sampling.close { around(id) { next(id) } }"}]))
+                .unwrap();
+            assert_eq!(run(host, Command::Adopt(change))["generation"], 1);
+            assert_eq!(call(host, "sampling::revise", &[]), json!({"Ok":1}));
+            assert_eq!(run(host, Command::Drain)["generation"], 1);
+            assert_eq!(call(host, "sampling::pending", &[]), json!([1]));
+            assert_eq!(call(host, "sampling::stop", &[json!(1)]), true);
+            let waiting = run(host, Command::Drain);
+            assert_eq!(waiting["generation"], 1);
+            assert!(
+                waiting["blockers"]
+                    .to_string()
+                    .contains("取消清理 sampling::close"),
+                "{waiting}"
+            );
+            assert_eq!(call(host, "sampling::pending", &[]), json!([1]));
+            assert_eq!(call(host, "sampling::status", &[]), "Pending");
+            assert!(matches!(
+                host.dispatch(Command::Export, None),
+                Err(Error::Blocked(_))
+            ));
+            assert_eq!(run(host, Command::Drain)["generation"], 2);
+            assert_eq!(call(host, "sampling::pending", &[]), json!([]));
+            assert_eq!(call(host, "sampling::status", &[]), "Adopted");
+            assert_eq!(call(host, "sampling::spent", &[]), 1);
+            assert_eq!(
+                call(host, "sampling::result", &[json!(1)]),
+                json!({"Cancelled":1})
+            );
+            assert_eq!(call(host, "sampling::launch", &[]), json!({"Ok":2}));
+            run(host, Command::Drain);
+            assert_eq!(call(host, "sampling::pending", &[]), json!([2]));
+            assert_eq!(run(host, Command::Drain)["blockers"], json!([]));
+            assert_eq!(call(host, "sampling::spent", &[]), 6);
+            assert_eq!(call(host, "sampling::pending", &[]), json!([]));
+            assert!(call(host, "sampling::result", &[json!(2)])["Done"].is_string());
+            run(host, Command::Export);
+        },
+    );
+}

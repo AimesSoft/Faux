@@ -158,6 +158,42 @@ done
 
 快照中两条路径各有独立的 relay、paused 和下层，已提交的总值是 2。取消 2 号后，第一次查询分别得到 `Pending` 和 `Cancelled`。再排空一步，1 号完成。保存的参数是 4，恢复后加 2，再记入总值，得到 8。子句给结果加 7，relay 再加 10，所以领取到 `{"Done":"25"}`。尚有普通队列工作时，调度器在该队列和就绪子任务之间轮流推进。
 
+### 在取消时结算 I/O
+
+[采样任务](cleanup.fx) 在第一次让出前提交时钟操作，用 `on_cancel` 登记操作号和关闭函数。只允许当前子任务登记能同步调用的公开函数，参数以 JSON 数组按值复制。注册失败返回 `false`，示例会立即关闭操作。登记随当前段提交。任务正常返回时自行清理。
+
+取消后先等子孙退出，再按登记的逆序在原版逐个运行清理函数。每次清理独立提交。一次清理故障只撤销这一段，后续清理照常，任务和上层都能领取首个故障。清理期间不能给自己再次登记。清理函数启动的子项也须退出才能结束该工作。已经发出的文件或网络请求仍需由应用核对。
+
+```sh
+work=$(mktemp -d)
+cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
+tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/cleanup.fx
+cat >"$work/jobs" <<'JOBS'
+{"op":"call","entry":"sampling::revise"}
+{"op":"drain"}
+{"op":"call","entry":"sampling::stop","args":[1]}
+{"op":"drain"}
+{"op":"snapshot"}
+{"op":"call","entry":"sampling::pending"}
+{"op":"call","entry":"sampling::status"}
+{"op":"drain"}
+{"op":"call","entry":"sampling::pending"}
+{"op":"call","entry":"sampling::result","args":[1]}
+{"op":"call","entry":"sampling::status"}
+{"op":"call","entry":"sampling::spent"}
+{"op":"call","entry":"sampling::launch"}
+{"op":"drain"}
+{"op":"drain"}
+{"op":"call","entry":"sampling::spent"}
+JOBS
+for mode in interpreter jit; do
+    "$tool" --profile "$mode" run "$work/app" "$work/jobs"
+done
+```
+
+第二次排空后，快照同时列出操作号 1 和清理入口 `sampling::close`。此时 `pending` 返回 `[1]`，换版仍为 `Pending`。第三次排空按旧价记入 1，操作表变空，任务结果为 `Cancelled`，换版得到 `Adopted`。第二个任务正常返回，用新价 5 结算，总数为 6。
+
 ## 修改模块内部函数
 
 [计价库](quote.fx) 的 `quote::adjust` 只在库内参与普通名字查找。库可以把它作为函数值交给使用者。[修订模块](reprice.fx) 查询私有声明，将自己的一个函数体移入库中，随后给这个内部函数增加子句。移入的 `unit` 按计价库的作用域绑定为 1。修订模块中同名常量的值为 100。
