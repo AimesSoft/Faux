@@ -47,25 +47,32 @@ fn main() {
         assert!(status.success(), "构建静态入口失败：{args:?}");
     };
     let objects: Vec<String> = units.iter().map(|unit| format!("{unit}.o")).collect();
-    std::thread::scope(|scope| {
-        for (file, object) in units.iter().zip(&objects) {
-            let path = source.join(file).canonicalize().expect("请先运行打包器");
-            let run = &run;
-            scope.spawn(move || {
-                run(&[
-                    "clang",
-                    "-target",
-                    target,
-                    "-O3",
-                    "-Wno-override-module",
-                    "-c",
-                    path.to_str().unwrap(),
-                    "-o",
-                    object,
-                ]);
-            });
-        }
-    });
+    let jobs = env::var("NUM_JOBS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1usize)
+        .max(1);
+    for (files, targets) in units.chunks(jobs).zip(objects.chunks(jobs)) {
+        std::thread::scope(|scope| {
+            for (file, object) in files.iter().zip(targets) {
+                let path = source.join(file).canonicalize().expect("请先运行打包器");
+                let run = &run;
+                scope.spawn(move || {
+                    run(&[
+                        "clang",
+                        "-target",
+                        target,
+                        "-O3",
+                        "-Wno-override-module",
+                        "-c",
+                        path.to_str().unwrap(),
+                        "-o",
+                        object,
+                    ]);
+                });
+            }
+        });
+    }
     // 归档会留住旧成员，先删掉再重建。
     let _ = std::fs::remove_file(out.join("libfaux_base.a"));
     let mut archive = vec!["ar", "rcs", "libfaux_base.a"];
