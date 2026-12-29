@@ -909,3 +909,46 @@ fn a_successful_native_word_call_must_fill_exactly_the_linked_output_window() {
         assert_eq!(session.snapshot().resources["count"], 0);
     }
 }
+
+#[test]
+fn work_local_handles_stay_inside_synchronous_calls_even_when_the_value_is_empty() {
+    let code = compile_text(r#"
+{"session":"handle","entry":"main","layouts":{"i32":"I32","bool":"Bool","snap":"Snapshot","items":{"Array":"snap"},"maybe":{"Sum":{"none":"i32","some":"snap"}},"ticket":"SaveTicket"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"old":{"Value":"snap"}}}
+main:0 ! Call ["old","capture",{}]
+main:3 - Int ["n",4]
+main:4 - Return "n"
+region capture {"signature":{"params":[],"result":"snap"},"slots":{"s":{"Value":"snap"}}}
+capture:0 ! Snapshot "s"
+capture:1 - Return "s"
+region grouped {"signature":{"params":[["x",{"Value":"items"}]],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+grouped:0 - Int ["n",7]
+grouped:1 - Return "n"
+region alt {"signature":{"params":[["x",{"Value":"maybe"}]],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+alt:0 - Int ["n",7]
+alt:1 - Return "n"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let main = session.link("main").unwrap();
+    let capture = session.link("capture").unwrap();
+    let grouped = session.link("grouped").unwrap();
+    let alt = session.link("alt").unwrap();
+    let mut meter = FrameMeter { budget:8, fuel:8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(frame.enter_root(&capture).is_err());
+    assert!(frame.enter_values(&capture, &[], None).is_err());
+    let activation = frame.open_activation();
+    for (entry, layout, value) in [(&grouped, "items", json!([])), (&alt, "maybe", json!({"none":3}))] {
+        assert!(frame.local(activation, layout, &value).is_err());
+        assert!(frame.enter(entry, vec![MixedArgument::Value(value.clone())], None).is_err());
+        assert!(frame.enter_values(entry, std::slice::from_ref(&value), None).is_err());
+        let call = MixedCall { disjoint:site("a:0"), charge:site("a:1"), meter_owner:None };
+        assert!(frame.call(entry, vec![MixedArgument::Value(value)], call).is_err());
+    }
+    assert!(frame.local(activation, "ticket", &json!("forged")).is_err());
+    assert_eq!(frame.meter().budget, 8);
+    assert!(matches!(frame.enter_root(&main).unwrap().unwrap(), MixedOutcome::Returned(v) if v == 4));
+    assert!(frame.local(activation, "snap", &json!(0)).is_err());
+    frame.close_activation(activation);
+    frame.commit().unwrap();
+}

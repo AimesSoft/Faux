@@ -30,6 +30,7 @@ pub struct MixedEntry {
     session: Rc<()>,
     target: usize,
     view_only: bool,
+    local_handles: bool,
     signature: Signature,
     places: Vec<Option<Rc<faux_runtime::AbiShape>>>,
 }
@@ -517,6 +518,7 @@ impl MixedNativeContext<'_, '_> {
         if !Rc::ptr_eq(self.driver.mixed_identity.as_ref().unwrap(), &entry.session) {
             return Err("排队入口不属于此混合会话".into());
         }
+        if entry.local_handles { return Err("排队入口不能传递快照或存档票据".into()); }
         let due = if let Some(delay) = delay {
             match (self.driver.frame - 1).checked_add(delay.max(1) as u64) {
                 Some(due) => Some(due),
@@ -710,6 +712,7 @@ pub struct MixedSession<'a> {
     view_roots: Vec<Option<Route>>,
     view_calls: Option<Routes>,
     view_only: Vec<bool>,
+    local_layouts: std::collections::BTreeSet<String>,
     tasks: Vec<Option<Route>>,
     kickoff_events: Vec<Event>,
 }
@@ -738,7 +741,11 @@ impl Code {
         driver.publish_events = true;
         let identity = Rc::new(());
         driver.mixed_identity = Some(identity.clone());
-        MixedSession { driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(), view_calls: None, view_only: Vec::new(), tasks: Vec::new(), kickoff_events: Vec::new() }
+        MixedSession {
+            driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(),
+            view_calls: None, view_only: Vec::new(), local_layouts: self.cfg.work_local_layouts(),
+            tasks: Vec::new(), kickoff_events: Vec::new(),
+        }
     }
 
     /// 冻结模拟域的 `Call` 入口。缺席的区域执行 VM；显式原生绑定必须解析成功。
@@ -1101,7 +1108,8 @@ impl<'code> MixedSession<'code> {
             result: function.result.clone(),
         };
         let view_only = self.view_only.get(target).copied().unwrap_or(false);
-        Ok(MixedEntry { session: self.identity.clone(), target, view_only, signature, places })
+        let local_handles = signature.has_local_handles(&self.local_layouts);
+        Ok(MixedEntry { session: self.identity.clone(), target, view_only, local_handles, signature, places })
     }
 
     fn target(&self, region: &str) -> Result<usize, String> {
@@ -1191,7 +1199,9 @@ impl MixedFrame<'_, '_> {
     /// 仅为实际取位置的原生局部值创建格。没有取位置的值留在原生栈帧。
     pub fn local(&mut self, activation: u64, layout: &str, value: &Value) -> Result<Place, String> {
         let driver = &mut self.session.driver;
-        if !driver.fits.value(value, layout) { return Err("外壳局部值不合布局".into()); }
+        if self.session.local_layouts.contains(layout) || !driver.fits.value(value, layout) {
+            return Err("外壳局部值不合布局".into());
+        }
         Ok(driver.world.local(activation, layout, value, &driver.code.cfg))
     }
 
@@ -1371,6 +1381,8 @@ impl MixedFrame<'_, '_> {
     fn check_entry(&self, entry: &MixedEntry) -> Result<(), String> {
         self.check(&entry.session)?;
         if entry.view_only && !self.view { return Err("表现入口需要只读表现段".into()); }
+        // 普通函数可在段内传递快照。宿主不能以根调用、直接入口或位置参数跨出这段。
+        if entry.local_handles { return Err("外壳入口不能传递快照或存档票据".into()); }
         Ok(())
     }
 
