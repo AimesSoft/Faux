@@ -300,8 +300,20 @@ impl<'a> Lower<'a> {
         let order = self.order(&patches, &edges);
         if !self.diagnostics.is_empty() { return; }
         let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
+        let mut replacements = std::collections::HashSet::new();
         for index in order {
             let binding = bindings[index];
+            let (file, decl) = self.symbol_decl(binding.patch);
+            let DeclKind::Patch(patch) = &decl.kind else { unreachable!() };
+            for advice in &patch.advice {
+                // 整个调用表达式和实参求好后的调用是两个独立位置。
+                if matches!(advice, Advice::Replace { .. })
+                    && patch.when.as_ref().and_then(|expr| crate::effects::known(self.program, res, file, expr)) != Some(false)
+                    && !replacements.insert((binding.target, binding.node, binding.whole)) {
+                    self.diagnostics.push(Diagnostic { file, pos: decl.pos,
+                        message: format!("互斥替换：{} @ {:?}", self.qualified(binding.target), patch.site) });
+                }
+            }
             groups.entry((binding.target, binding.node)).or_default().push(binding);
         }
         self.woven = groups;

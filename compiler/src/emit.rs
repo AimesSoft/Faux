@@ -199,23 +199,6 @@ pub(crate) fn core_rule(res: &Resolution, implementation: &crate::types::Impleme
 }
 
 impl Context<'_> {
-    /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
-    fn known(&self, file: usize, expr: &Expr) -> Option<bool> {
-        match &expr.kind {
-            ExprKind::Bool(value) => Some(*value),
-            ExprKind::Unary { op: ast::UnOp::Not, operand } => self.known(file, operand).map(|value| !value),
-            ExprKind::Binary { op: ast::BinOp::And, left, right } => Some(self.known(file, left)? && self.known(file, right)?),
-            ExprKind::Binary { op: ast::BinOp::Or, left, right } => Some(self.known(file, left)? || self.known(file, right)?),
-            _ => {
-                let Some(Target::Sym(id)) = self.res.refs.get(&(file, expr.id)) else { return None };
-                let symbol = &self.res.symbols[id.0];
-                match &self.program.files[symbol.file].1.decls[symbol.decl].kind {
-                    DeclKind::Const { value, .. } if symbol.file == file => self.known(file, value),
-                    _ => None,
-                }
-            }
-        }
-    }
     fn literal(&self, file: usize, expr: &Expr) -> Result<Value, String> {
         use crate::code::Value as Literal;
         match self.checked.literals.get(&(file, expr.id)) {
@@ -2354,7 +2337,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
         // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
-        let when = match patch.when.as_ref().map(|when| (when, ctx.known(file, when))) {
+        let when = match patch.when.as_ref().map(|when| (when, crate::effects::known(program, res, file, when))) {
             Some((_, Some(false))) => continue,
             Some((when, None)) => Some(when),
             _ => None,

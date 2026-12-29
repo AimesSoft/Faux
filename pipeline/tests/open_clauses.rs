@@ -113,12 +113,17 @@ fn ambiguous_nodes_cycles_and_duplicate_replacements_are_conflicts() {
             .contains("成环")
     );
     let replacement = B.replace("around(x) { next(x) + 3 }", "replace(x) { x }");
-    let graph = compiled(&[
-        BASE,
-        A,
-        &replacement,
-        &replacement.replace("bonus", "another"),
-    ]);
+    let other = replacement.replace("bonus", "another");
+    let inputs = sources(&[BASE, A, &replacement, &other]);
+    for error in [
+        faux::build(&inputs).err().unwrap(),
+        faux::emit_artifacts(&inputs).unwrap_err(),
+    ] {
+        assert!(error.join("").contains("互斥替换"), "{error:?}");
+    }
+    // 分别合法的制品合并时，装载器也应拒绝冲突。
+    let mut graph = compiled(&[BASE, A, &replacement]);
+    graph.push(compiled(&[BASE, A, &other]).pop().unwrap());
     assert!(
         faux_pipeline::link::link(graph, None)
             .err()
@@ -254,4 +259,26 @@ fn same_named_clause_and_split_require_an_explicit_unique_target() {
     let mut all: Vec<_> = selected.into_iter().map(|p| p.artifact).collect();
     all.push(mapped);
     assert_eq!(run(all, "counter::step", 1), 9);
+}
+
+#[test]
+fn replacements_respect_evaluation_stage_and_statically_disabled_clauses() {
+    let host = "module math : sim
+fn apply(n:i32) -> i32 { n+1 }
+fn calculate(n:i32) -> i32 { #site apply(n) }";
+    let edits = "module adjust : sim
+const disabled:bool = false
+patch once on math.calculate at #site { replace(n) { n + 10 } }
+patch skipped when disabled on math.calculate at #site { replace(n) { n + 20 } }
+patch whole on math.calculate at expr #site { replace { 30 } }";
+    let graph = compiled(&[host, edits]);
+    assert_eq!(run(graph, "math::calculate", 1), 30);
+    let mut session =
+        faux::run::Session::new(faux::build(&sources(&[host, edits])).unwrap().code, &[]).unwrap();
+    assert_eq!(
+        session
+            .call("math.calculate", vec![Product::Int(1)])
+            .unwrap(),
+        Product::Int(30)
+    );
 }

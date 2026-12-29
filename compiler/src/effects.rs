@@ -112,6 +112,24 @@ struct Analysis<'src> {
     fallbacks: HashMap<SymId, Vec<Key>>,
 }
 
+/// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
+pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Option<bool> {
+    match &expr.kind {
+        ExprKind::Bool(value) => Some(*value),
+        ExprKind::Unary { op: UnOp::Not, operand } => known(program, res, file, operand).map(|value| !value),
+        ExprKind::Binary { op: BinOp::And, left, right } => Some(known(program, res, file, left)? && known(program, res, file, right)?),
+        ExprKind::Binary { op: BinOp::Or, left, right } => Some(known(program, res, file, left)? || known(program, res, file, right)?),
+        _ => {
+            let Some(Target::Sym(id)) = res.refs.get(&(file, expr.id)) else { return None };
+            let symbol = &res.symbols[id.0];
+            match &program.files[symbol.file].1.decls[symbol.decl].kind {
+                DeclKind::Const { value, .. } if symbol.file == file => known(program, res, file, value),
+                _ => None,
+            }
+        }
+    }
+}
+
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
     let mut analysis = Analysis {
         program, res, checked, aliases, expressions: HashMap::new(), parameters: HashSet::new(),
