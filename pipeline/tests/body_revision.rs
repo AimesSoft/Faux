@@ -440,3 +440,39 @@ fn count(n:i32)->i32 { if n==0 { 0 } else { first.count(n-1)+2 } }";
             .contains("引入记录的依赖")
     );
 }
+
+#[test]
+fn identical_new_closures_remember_which_external_declaration_they_bound() {
+    let base = release(&["module app : sim\nfn call(n:i32)->i32 { n }"]);
+    let branch = |factor: i32| {
+        restore(base.edit(&json!([
+        {"add":format!("module lib : sim\nfn adjust(n:i32)->i32 {{ n*{factor} }}"),"path":"lib.fx"},
+        {"revise":"app::call","body":"{ let f = fn(x:i32) { #bound lib.adjust(x) }; f(n) }"}
+    ])).unwrap())
+    };
+    let a = branch(2);
+    let b = branch(3);
+    let left = derived(&a, "app::call");
+    let right = derived(&b, "app::call");
+    assert_eq!(left["id"], right["id"]);
+    assert_ne!(left["origin"], right["origin"]);
+    let patch =
+        json!([{"patch":"extension::wrap","target":left["id"],"key":"bound","op":"add","value":1}]);
+    let added = |release: &Release| {
+        restore(release.edit(&patch).unwrap())
+            .inspect("extension::wrap")
+            .unwrap()["origin"]
+            .clone()
+    };
+    assert_ne!(added(&a), added(&b));
+    let revised = restore(
+        a.edit(&json!([{"revise":"lib::adjust","body":"{ n+1 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(left["origin"], derived(&revised, "app::call")["origin"]);
+    for (release, expected) in [(&a, 4), (&b, 6), (&revised, 3)] {
+        let result =
+            serde_json::to_value(release.observe("app::call", &[json!(2)]).unwrap()).unwrap();
+        assert_eq!(result["result"], expected);
+    }
+}

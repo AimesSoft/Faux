@@ -62,33 +62,89 @@ fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     (output.into_iter().collect(), unknown)
 }
 
+// 替换整个具名体会重新引入其中的匿名函数。这个体新引用的外部
+// 声明不一定在初始包的绑定表中，所以同一层嵌套一起收集当前绑定。
+fn derived_bodies<'a>(
+    module: &'a Artifact,
+    file: &ast::File,
+    packages: &BTreeMap<&str, &String>,
+) -> Check<BTreeMap<&'a str, String>> {
+    let mut owners = BTreeMap::new();
+    for d in &module.decls {
+        if let Some(derived) = d.id.derivation() {
+            let mut owner = &*derived.owner;
+            while let Some(parent) = owner.derivation() {
+                owner = &parent.owner;
+            }
+            owners
+                .entry(owner.name.as_str())
+                .or_insert_with(|| (owner, BTreeMap::new()));
+        }
+    }
+    for scope in faux::lineage::scopes(module) {
+        let Some((_, bindings)) = owners.get_mut(scope.id.name.as_str()) else {
+            continue;
+        };
+        for name in scope.nodes().flat_map(|node| references(node).0) {
+            if let Some((pkg, _)) = name.split_once("::")
+                && pkg != module.pkg
+                && let Some(source) = packages.get(pkg)
+            {
+                bindings.insert(name, *source);
+            }
+        }
+    }
+    let change = packages[module.pkg.as_str()];
+    owners
+        .into_iter()
+        .map(|(name, (owner, bindings))| {
+            let body = syntax::editable_body(file, owner);
+            let bytes =
+                serde_json::to_vec(&(change, owner, body, bindings)).map_err(|e| e.to_string())?;
+            Ok((name, digest(&bytes)))
+        })
+        .collect()
+}
+
 impl Release {
     // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
     // 另一个体内新增匿名函数而变化，不能拿来标识某个匿名函数。
     pub(super) fn definition_origins(&self) -> Check<BTreeMap<String, Value>> {
         let mut origins = BTreeMap::new();
         let changes = self.source_identities()?;
+        let packages = self
+            .modules()
+            .iter()
+            .map(|m| m.pkg.as_str())
+            .zip(&changes)
+            .collect::<BTreeMap<_, _>>();
         for (at, module) in self.modules().iter().enumerate() {
             let change = &changes[at];
             let (path, file) = &self.syntax()[at];
+            let bodies = derived_bodies(module, file, &packages)?;
             for (ordinal, id) in revision::definition_order(module).enumerate() {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
                 if let Some(derived) = id.derivation() {
-                    let mut owner = &*derived.owner;
-                    while let Some(parent) = owner.derivation() {
-                        owner = &parent.owner;
-                    }
-                    // 替换整个具名体会重新引入其中的匿名函数。不同分支即便
-                    // 分到相同的语法节点号，也必须核对这一次引入它们的体。
-                    let body = syntax::editable_body(file, owner);
-                    let bytes =
-                        serde_json::to_vec(&(&change, owner, body)).map_err(|e| e.to_string())?;
-                    origin["change"] = json!(digest(&bytes));
+                    origin["change"] = json!(bodies[id.name.as_str()]);
                     origin["ordinal"] = json!(derived.node);
                     origin["owner"] = json!(key(&derived.owner));
                 }
                 origins.insert(key(id), origin);
             }
+        }
+        // 子句若指向后来引入的派生体，宿主包的来源不足以区分不同分支。
+        for patch in self
+            .patches()
+            .filter(|p| p.target.decl.derivation().is_some())
+        {
+            let target = origins
+                .get(&key(&patch.target.decl))
+                .cloned()
+                .ok_or_else(|| format!("子句目标缺少来源：{}", key(&patch.id)))?;
+            let origin = origins.get_mut(&key(&patch.id)).unwrap();
+            origin["change"] = json!(digest(
+                &serde_json::to_vec(&(&origin["change"], target)).map_err(|e| e.to_string())?
+            ));
         }
         for (name, field) in self.fields() {
             let at = field.package;
