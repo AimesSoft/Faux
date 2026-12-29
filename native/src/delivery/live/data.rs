@@ -1,5 +1,5 @@
 //! 只传递逻辑位置。宿主在线程间转交句柄，读取和换版仍在原实例的串行边界验证。
-use super::{Bound, Error, Instance, Lease, Migration};
+use super::{Bound, Closures, Error, Instance, Lease, Migration};
 use faux_exec::model::Projection;
 use faux_vm::MixedLocation;
 use serde_json::Value;
@@ -61,6 +61,7 @@ impl Instance {
         name: &str,
         path: &[Projection],
     ) -> Result<Handle, Error> {
+        Closures::projected(self.loaded(), entity, name, path)?;
         let location = self
             .bound
             .session
@@ -91,12 +92,25 @@ impl Instance {
 
     pub fn resolve(&self, handle: &Handle) -> Result<Value, Error> {
         self.with_location(handle, |location| {
-            self.bound
+            let mut value = self
+                .bound
                 .session
                 .scheduler
                 .session()
-                .read_location(location)
-        })
+                .read_location(location)?;
+            let ty = Closures::projected(
+                self.loaded(),
+                location.entity(),
+                location.name(),
+                location.path(),
+            )
+            .ok()?;
+            Some(
+                self.closures
+                    .encode(location.name(), ty, &mut value)
+                    .map(|_| value),
+            )
+        })?
     }
 
     /// 借用前复核身份。所有租约副本释放以前不允许换版或导出检查点。

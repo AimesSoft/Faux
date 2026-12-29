@@ -363,6 +363,11 @@ impl<'p> Instance<'p> {
     }
 
     fn track(&mut self, root: Root, name: &str, path: &[Projection]) -> Result<Handle, Error> {
+        let entity = match &root {
+            Root::Component(id, ..) => Some(*id),
+            _ => None,
+        };
+        Closures::projected(self.revision.loaded(), entity, name, path)?;
         let mut place = Place {
             root,
             path: Vec::new(),
@@ -411,7 +416,20 @@ impl<'p> Instance<'p> {
 
     pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
         let place = self.bound_place(handle)?;
-        self.session.world.read(&place).map_err(|_| Error::Stale)
+        let mut value = self.session.world.read(&place).map_err(|_| Error::Stale)?;
+        let (entity, name) = match &place.root {
+            Root::Component(id, name, _) => (Some(*id), name),
+            Root::Resource(name) => (None, name),
+            Root::Local(..) => return Err(Error::Invalid),
+        };
+        let ty = Closures::projected(
+            self.revision.loaded(),
+            entity,
+            name,
+            place.path.iter().map(|(step, _)| step),
+        )?;
+        self.closures.encode(name, ty, &mut value)?;
+        Ok(value)
     }
 
     /// 借用前复核完整位置，不复制内容。借用只阻止换版，后续读取仍需 resolve。
@@ -642,7 +660,9 @@ impl<'p> Instance<'p> {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         let state = self.next_state()?;
-        let decoded = self.closures.arguments(self.revision.loaded(), entry, args)?;
+        let decoded = self
+            .closures
+            .arguments(self.revision.loaded(), entry, args)?;
         let observed = std::cell::Cell::new(false);
         let mut result = self
             .session
@@ -661,7 +681,8 @@ impl<'p> Instance<'p> {
                 })
             });
         if let Ok(Some(value)) = &mut result {
-            self.closures.returned(self.revision.loaded(), entry, value)?;
+            self.closures
+                .returned(self.revision.loaded(), entry, value)?;
         }
         let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(entry))

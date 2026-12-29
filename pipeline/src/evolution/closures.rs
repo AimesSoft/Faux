@@ -1,7 +1,10 @@
 //! 复制普通值，按执行布局把其中的函数换成实例私有的编号。
 //! 编号不在进程内重用。原环境留在注册表中，释放前阻止发布。
 use super::{Activity, Error, Hold, Lease, Loaded};
-use faux_exec::abi::{Layout, Names, Ty};
+use faux_exec::{
+    abi::{Layout, Names, Ty},
+    model::Projection,
+};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -77,6 +80,36 @@ impl Closures {
             .remove(&id)
             .map(drop)
             .ok_or(Error::Stale)
+    }
+
+    /// 位置跟随迁移后的根重新求布局。函数的封装边界不能当作普通和型拆开。
+    pub fn projected<'a, 'p>(
+        loaded: &'a Loaded,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'p Projection>,
+    ) -> Result<&'a str, Error> {
+        let config = &loaded.program.config;
+        let mut ty = if entity.is_some() {
+            config.components.get(name)
+        } else {
+            config.resources.get(name).map(|(ty, _)| ty)
+        }
+        .ok_or_else(|| Error::Failed(format!("位置不存在 {name}")))?;
+        for step in path {
+            if ty.starts_with("$fn:") {
+                return Err(Error::Failed(format!("不能从 {name} 投影闭包的内部表示")));
+            }
+            ty = match (&config.layouts[ty], step) {
+                (Layout::Record(fields), Projection::Field(k)) => fields.get(k),
+                (Layout::Sum(tags), Projection::Case(k)) => tags.get(k),
+                (Layout::Array(t) | Layout::FixedArray(t, _), Projection::Index(_))
+                | (Layout::Map(_, t), Projection::Key(_)) => Some(t),
+                _ => None,
+            }
+            .ok_or_else(|| Error::Failed(format!("无效的位置 {name}.{step:?}")))?;
+        }
+        Ok(ty)
     }
 
     fn walk(

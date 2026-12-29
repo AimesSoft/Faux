@@ -296,3 +296,51 @@ fn run(r:Reply)->i32 {
         assert_eq!(call(host, json!("status")).unwrap()["closures"], json!([]));
     });
 }
+
+#[test]
+fn a_closure_copied_out_of_a_live_position_pins_the_body_even_after_unbinding_it() {
+    let base = Release::compile(&[SourceFile {
+        path: "pool.fx".into(),
+        text: r#"
+module pool : sim
+struct Box { items:[escaping fn(i32)->i32] = [] }
+var held:Box = default
+fn remember(n:i32) {
+    let f:escaping fn(i32)->i32 = fn(x:i32){ x+n }
+    held.items = [f]
+}
+fn clear() { held.items = [] }
+fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"pool::apply","body":"{ f(7) }"}]))
+        .unwrap();
+    profiles(&base, |host| {
+        call(
+            host,
+            json!({"invoke":{"entry":"pool::remember","args":[6]}}),
+        )
+        .unwrap();
+        let handle = call(
+            host,
+            json!({"track":{"name":"pool::held","path":[{"Field":"items"},{"Index":0}]}}),
+        )
+        .unwrap();
+        let read = json!({"read":{"id":handle}});
+        let value = call(host, read.clone()).unwrap();
+        let id = value["$closure"].as_u64().unwrap();
+        call(host, json!({"invoke":{"entry":"pool::clear","args":[]}})).unwrap();
+        assert_eq!(call(host, read), Err(Error::Stale));
+        let apply = json!({"invoke":{"entry":"pool::apply","args":[value]}});
+        assert_eq!(call(host, apply.clone()).unwrap(), 11);
+        let adopt = json!({"adopt":change});
+        assert!(matches!(call(host, adopt.clone()), Err(Error::Blocked(_))));
+        call(host, json!({"release":{"id":id}})).unwrap();
+        assert_eq!(call(host, adopt).unwrap()["generation"], 1);
+        assert_eq!(call(host, apply), Err(Error::Stale));
+    });
+}
