@@ -13,6 +13,8 @@ use std::{
 };
 
 mod bodies;
+mod sites;
+pub(in crate::release) use sites::Draft;
 #[cfg(test)]
 mod tests;
 
@@ -20,9 +22,10 @@ mod tests;
 /// 没有编辑过的选择器沿用归档内的目标，不能拿物理位置重绑。
 fn preserve_sites(
     base: &Release,
-    at: usize,
-    source: &SourceFile,
+    previous: Option<usize>,
+    sources: &[SourceFile],
     file: &mut File,
+    incoming: &mut BTreeSet<faux::core::Id>,
 ) -> Result<(), String> {
     use ast::{DeclKind::Patch, Site};
     if !file.decls.iter().any(
@@ -30,25 +33,31 @@ fn preserve_sites(
     ) {
         return Ok(());
     }
-    let old = &base.syntax()[at].1;
-    let text = base.original(at, source)?;
-    let originals = old
-        .decls
-        .iter()
-        .zip(&text.0.decls)
-        .filter_map(|(a, b)| match (&a.kind, &b.kind) {
-            (Patch(logical), Patch(physical)) => Some((&physical.name, (logical, physical))),
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut originals = BTreeMap::new();
+    let text;
+    if let Some(at) = previous {
+        text = base.original(at, &sources[at])?;
+        for (a, b) in base.syntax()[at].1.decls.iter().zip(&text.0.decls) {
+            if let (Patch(logical), Patch(physical)) = (&a.kind, &b.kind) {
+                originals.insert(&physical.name, (logical, physical));
+            }
+        }
+    }
     for decl in &mut file.decls {
         if let Patch(patch) = &mut decl.kind
             && matches!(patch.site, Site::Node { .. } | Site::Position(_))
-            && let Some((logical, physical)) = originals.get(&patch.name)
-            && patch.target == physical.target
-            && json!(patch.site) == json!(physical.site)
         {
-            patch.site = logical.site.clone();
+            if let Some((logical, physical)) = originals.get(&patch.name)
+                && patch.target == physical.target
+                && json!(patch.site) == json!(physical.site)
+            {
+                patch.site = logical.site.clone();
+            } else {
+                incoming.insert(faux::core::Id::named(
+                    file.module.join("."),
+                    patch.name.clone(),
+                ));
+            }
         }
     }
     Ok(())
@@ -183,25 +192,38 @@ pub(super) fn derive_inputs(
     let mut edits = vec![];
     let mut order = vec![];
     let mut layout = hosts != base.hosts();
+    let mut fresh = BTreeSet::new();
     for (source, mut file) in files.iter().zip(incoming) {
         let name = file.module.join(".");
         let previous = old.remove(name.as_str());
         layout |= previous != Some(order.len());
         order.push(name.clone());
-        if let Some(i) = previous
-            && let Cow::Owned(parsed) = &mut file
-        {
-            preserve_sites(base, i, &old_files[i], parsed)?;
+        let reintroduced = removed.contains(name.as_str());
+        if reintroduced {
+            file = Cow::Owned(source.parsed.0.clone());
+        }
+        let prior = fresh.len();
+        if let Cow::Owned(parsed) = &mut file {
+            preserve_sites(
+                base,
+                previous.filter(|_| !reintroduced),
+                old_files,
+                parsed,
+                &mut fresh,
+            )?;
         }
         if let Some(i) = previous
-            && !removed.contains(name.as_str())
+            && !reintroduced
         {
-            if matches!(file, Cow::Borrowed(_)) || equivalent(&base.syntax()[i].1, &file) {
-                continue;
-            }
-            if let Some(revisions) = bodies::edits(base, i, &file)? {
-                edits.extend(revisions);
-                continue;
+            // 作者改写的物理号可能正好等于归档的旧逻辑号。这种修改仍需检查。
+            if fresh.len() == prior {
+                if matches!(file, Cow::Borrowed(_)) || equivalent(&base.syntax()[i].1, &file) {
+                    continue;
+                }
+                if let Some(revisions) = bodies::edits(base, i, &file)? {
+                    edits.extend(revisions);
+                    continue;
+                }
             }
             edits.push(json!({"remove":name}));
         }
@@ -226,10 +248,15 @@ pub(super) fn derive_inputs(
         return Ok(base.clone());
     }
     let edits = Value::Array(edits);
-    let layout = layout.then_some((order.as_slice(), hosts));
+    let layout = layout.then_some(Draft {
+        order: &order,
+        hosts,
+        files,
+        fresh,
+    });
     let apply = |batch: &Value| {
         let pinned = base.pinned_edits(batch)?;
-        base.apply_edits_with_layout(&pinned, layout)
+        base.apply_edits_with_layout(&pinned, layout.as_ref())
     };
     apply(&edits).map_err(|error| {
         // 候选位置也必须落在本次草稿上。沿用旧工程写回会丢失移动、

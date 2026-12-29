@@ -456,3 +456,113 @@ patch raise on quote.#generated."$Rules.second" at expr node {} {{ map(v){{ quot
         after.inspect("fee::raise").unwrap()["origin"]
     );
 }
+
+#[test]
+fn a_new_position_uses_the_current_text_even_if_the_old_line_is_another_call() {
+    let old = project(&[("quote.fx", TWO_CALLS)]);
+    let host = format!("// 增加一行\n{TWO_CALLS}");
+    let moved = move_call(&old, &host, 23);
+    let mut draft = moved.project_files().unwrap();
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} }".into(),
+        is_mod: true,
+    });
+    let first = reopen(
+        moved
+            .with_project_files(&draft, &Default::default(), &json!([]))
+            .unwrap(),
+        93,
+    );
+    assert_eq!(first.project_files().unwrap(), draft);
+    draft[1].text = draft[1].text.replace("@5:11", "@6:11");
+    let second = reopen(
+        first
+            .with_project_files(&draft, &Default::default(), &json!([]))
+            .unwrap(),
+        29,
+    );
+    assert_eq!(second.project_files().unwrap(), draft);
+    // 新输入 @5:11 与归档的逻辑行号一致，仍然是一次实际的改绑。
+    draft[1].text = draft[1].text.replace("@6:11", "@5:11");
+    let again = reopen(
+        second
+            .with_project_files(&draft, &Default::default(), &json!([]))
+            .unwrap(),
+        93,
+    );
+    assert_eq!(again.project_files().unwrap(), draft);
+    // 旧归档的逻辑行号不能用作新工程中的物理位置。
+    draft[1].text = draft[1].text.replace("@5:11", "@4:11");
+    assert!(
+        again
+            .with_project_files(&draft, &Default::default(), &json!([]))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_new_number_uses_the_reparsed_host_with_or_without_a_prior_publication() {
+    let base = project(&[("quote.fx", HOST)]);
+    let revised = base
+        .edit(&json!([{"revise":"quote::tick","body":"{ seen+=1; 2+2 }"}]))
+        .unwrap();
+    let mut draft = revised.project_files().unwrap();
+    let key = call_key(&Release::compile(&draft).unwrap());
+    assert_ne!(key, call_key(&base));
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: format!(
+            "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
+            &key[1..]
+        ),
+        is_mod: true,
+    });
+    for old in [&base, &revised] {
+        let next = reopen(
+            old.with_project_files(&draft, &Default::default(), &json!([]))
+                .unwrap(),
+            109,
+        );
+        assert_eq!(next.project_files().unwrap(), draft);
+        assert_eq!(
+            next.inspect("fee::change").unwrap()["editableTarget"]["key"],
+            call_key(&base)
+        );
+    }
+}
+
+#[test]
+fn a_new_site_and_an_unchanged_site_in_the_same_batch_use_their_own_coordinates() {
+    let fee = "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} }";
+    let old = project(&[("quote.fx", TWO_CALLS), ("fee.fx", fee)]);
+    let mut draft = old.project_files().unwrap();
+    draft[0].text = format!("// 两行\n// 增补\n{TWO_CALLS}");
+    draft.push(SourceFile {
+        path: "tax.fx".into(),
+        text: "module tax : sim\npatch change on quote.read at @6:11 { replace(n){7} }".into(),
+        is_mod: true,
+    });
+    let next = reopen(
+        old.with_project_files(&draft, &Default::default(), &json!([]))
+            .unwrap(),
+        79,
+    );
+    draft[1].text = fee.replace("@5:11", "@7:11");
+    assert_eq!(next.project_files().unwrap(), draft);
+    assert_eq!(
+        old.inspect("fee::change").unwrap()["origin"],
+        next.inspect("fee::change").unwrap()["origin"]
+    );
+    // 明确撤销后重交，仍按当前原文定位，且不能沿用刚撤回的来源。
+    let reintroduced = reopen(
+        next.with_project_files(&draft, &Default::default(), &json!([{"remove":"fee"}]))
+            .unwrap(),
+        79,
+    );
+    assert_eq!(reintroduced.project_files().unwrap(), draft);
+    assert_ne!(
+        next.inspect("fee::change").unwrap()["origin"],
+        reintroduced.inspect("fee::change").unwrap()["origin"]
+    );
+}

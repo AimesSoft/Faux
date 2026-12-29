@@ -452,7 +452,7 @@ impl Release {
     }
 
     // 源码工程提交的清单同时固定模块顺序和基础模块范围。
-    fn apply_edits_with_layout(&self, edits: &Value, layout: Option<(&[String], usize)>) -> Check<Self> {
+    fn apply_edits_with_layout(&self, edits: &Value, layout: Option<&project::Draft<'_>>) -> Check<Self> {
         document::check_value(edits, 1)?;
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
@@ -529,7 +529,7 @@ impl Release {
         added: batch::Packages,
         revisions: Vec<BodyEdit>,
         moves: Vec<revision::Retarget>,
-        layout: Option<(&[String], usize)>,
+        layout: Option<&project::Draft<'_>>,
     ) -> Check<Self> {
         // 基础模块可以在同一批里交回一份新定义。它保留原来的发布顺序与角色，
         // 但既不继承旧来源，也不把旧引用悄悄接到新名字上。
@@ -574,7 +574,8 @@ impl Release {
         let mut anchors = self.retarget(&mut files, &mut introductions, &targets, &moves)?;
         let moved = anchors.iter().map(|(id, _, _)| id.clone()).collect::<BTreeSet<_>>();
         anchors.extend(batch::apply(self, &mut files, patches)?);
-        let host_count = if let Some((order, count)) = layout {
+        let host_count = if let Some(draft) = layout {
+            let (order, count) = (draft.order, draft.hosts);
             let positions = order.iter().enumerate()
                 .map(|(index, pkg)| (pkg.as_str(), index))
                 .collect::<BTreeMap<_, _>>();
@@ -595,7 +596,13 @@ impl Release {
         let generated = self.relocate_generated(
             &mut files, &removed, &moved, &targets, &mut anchors, &appending,
         )?;
+        let expected = layout.map(|draft| draft.bind(self, &mut files)).transpose()?;
         let result = Self::checked_with_additions(files, host_count, introductions, &appending, &introduced)?;
+        for (patch, site) in expected.into_iter().flatten() {
+            if result.position_sites.get(&patch) != Some(&site) {
+                return Err(format!("补丁 {} 在原文与候选中选中的位置不一致", key(&patch)));
+            }
+        }
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
