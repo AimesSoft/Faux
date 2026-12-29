@@ -3,7 +3,7 @@ use faux::SourceFile;
 use faux_exec::reference::FrameMeter;
 use faux_native::{
     aot::{AotModule, AotSession},
-    delivery::{Executable, Instance, Profile},
+    delivery::{Executable, Instance, Profile, Report},
 };
 use faux_pipeline::{Script, release::Release};
 use faux_vm::count;
@@ -182,22 +182,28 @@ fn prepare(base: &Rc<Executable>, next: &Release) -> Result<Rc<Executable>, Stri
     Ok(exe)
 }
 
-fn reopen(path: &Path, profile: Profile, active: Option<&Executable>) -> Result<(), String> {
+fn reopen(path: &Path, profile: Profile, active: Option<(&Report, std::thread::ThreadId)>) -> Result<(), String> {
     let before = memory();
     let start = Instant::now();
     let app = Executable::load(path, profile)?;
     let wall = start.elapsed().as_nanos();
     let report = app.report();
-    if let Some(original) = active {
-        assert_eq!(original.report().version, report.version);
-        assert_eq!(original.report().aot, report.aot);
-        assert_eq!(original.report().bytecode, report.bytecode);
-        assert_eq!(original.report().compiled, report.reused_jit);
+    let origin = if let Some((original, owner)) = active {
+        assert_eq!(original.version, report.version);
+        assert_eq!(original.aot, report.aot);
+        assert_eq!(original.bytecode, report.bytecode);
+        assert_eq!(original.compiled, report.reused_jit);
         assert!(report.compiled.is_empty() && report.compile_ns == 0);
+        if owner == std::thread::current().id() {
+            "same_thread"
+        } else {
+            "worker"
+        }
     } else {
         assert!(report.reused_jit.is_empty());
         assert_eq!(!report.compiled.is_empty(), profile == Profile::Jit);
-    }
+        "new_process"
+    };
     let result = run(
         &mut app.session(None)?,
         "load::outer",
@@ -209,7 +215,7 @@ fn reopen(path: &Path, profile: Profile, active: Option<&Executable>) -> Result<
     );
     println!(
         "{}",
-        json!({"restart":profile,"same_thread":active.is_some(),"version":report.version,
+        json!({"restart":profile,"reload":origin,"version":report.version,
         "result":result,"input":[SEED,TOTAL,TOTAL],"wall_ns":wall,"compile_ns":report.compile_ns,
         "compiled":report.compiled,"reused_jit":report.reused_jit,"bytecode":report.bytecode,
         "before":before,"after":memory()})
@@ -277,8 +283,12 @@ fn experiment(dir: &Path) -> Result<(), String> {
             assert!(status.success());
         }
         // 保留同一基础镜像的活动会话，另从磁盘重开。上面两个子进程没有这些引用。
-        reopen(&path, Profile::Interpreter, Some(&delta))?;
-        reopen(&path, Profile::Jit, Some(&machine))?;
+        let owner = std::thread::current().id();
+        for report in [delta.report(), machine.report()] {
+            let load = || reopen(&path, report.profile, Some((report, owner)));
+            load()?;
+            std::thread::scope(|scope| scope.spawn(load).join().unwrap())?;
+        }
         for n in [0, TOTAL] {
             println!(
                 "{}",

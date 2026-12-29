@@ -21,13 +21,23 @@ def check_samples(rows):
     """Reject mixed versions, incomplete intervals or inconsistent summaries."""
     version = rows[0]["version"]
     reopenings = {}
+    with_workers = any("reload" in row for row in rows)
     for row in rows:
         if "edit" in row:
             version = row["version"]
         if row["version"] != version:
             raise ValueError(f"unexpected version for {row.get('entry', 'publication')}")
-        if "restart" in row and "same_thread" in row:
-            key = row["restart"], row["same_thread"]
+        if "restart" in row and (with_workers or "same_thread" in row):
+            if with_workers:
+                origin = row["reload"]
+                if "same_thread" in row:
+                    raise ValueError("mixed reload formats")
+            else:
+                # The earlier benchmark ran only a cold process and a live local reload.
+                if not isinstance(row["same_thread"], bool):
+                    raise ValueError("invalid same_thread flag")
+                origin = "same_thread" if row["same_thread"] else "new_process"
+            key = row["restart"], origin
             if key in reopenings:
                 raise ValueError(f"duplicate reopen sample {key}")
             reopenings[key] = row
@@ -82,11 +92,17 @@ def check_samples(rows):
                 end = start + duration
 
     if reopenings:
-        keys = {(p, live) for p in ("Interpreter", "Jit") for live in (True, False)}
+        origins = ["new_process", "same_thread"]
+        if with_workers:
+            origins.append("worker")
+        keys = {(p, origin) for p in ("Interpreter", "Jit") for origin in origins}
         if set(reopenings) != keys:
-            raise ValueError("need fresh-process and same-thread reloads in both profiles")
-        cold = reopenings["Jit", False]
-        for (profile, live), row in reopenings.items():
+            raise ValueError(f"need {origins} reloads in both profiles")
+        cold = reopenings["Jit", "new_process"]
+        if not cold["compiled"]:
+            raise ValueError("the fresh process did not compile the edited entries")
+        for (profile, origin), row in reopenings.items():
+            live = origin != "new_process"
             if any(row[k] != cold[k] for k in ("version", "result", "input")):
                 raise ValueError("reloaded programs, inputs or results differ")
             jit = profile == "Jit"
@@ -99,7 +115,7 @@ def check_samples(rows):
 
 def attach_counts(timed, measured):
     """Attach counters only when both builds selected the same program and implementations."""
-    fields = ("version", "edit", "prepare", "restart", "same_thread", "reused_jit", "reused", "inlined", "compiled", "bytecode",
+    fields = ("version", "edit", "prepare", "restart", "reload", "same_thread", "reused_jit", "reused", "inlined", "compiled", "bytecode",
               "rejected", "entry", "input", "result", "rounds", "repeat", "warmup")
     for a, b in zip(timed, measured, strict=True):
         for key in fields:
