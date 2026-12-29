@@ -41,6 +41,7 @@ impl Code {
     }
     pub(crate) fn check_stream(&self, image: &Code) -> Result<(), String> {
         if image.version != self.version
+            || image.fixed != self.fixed
             || image.cfg != self.cfg
             || image.root != self.root
             || image.before != self.before

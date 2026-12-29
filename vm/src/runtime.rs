@@ -850,6 +850,7 @@ impl World {
                 }
             }
         }
+        ids.extend(&code.fixed);
         let ordered = ids.last().is_some_and(|max| {
             *max > cfg
                 .installed
@@ -2074,6 +2075,70 @@ impl World {
     pub(crate) fn born_counter(&self) -> u64 {
         self.born
     }
+    /// 在未发布的目标世界中重建根与实体。运行中的旧世界只读，逻辑出生号与
+    /// 物理槽分开保留。没有活位置跨过此边界，所有字段按新布局重新编码。
+    pub(crate) fn inherit(
+        &mut self, old: &World, before: &Config, after: &Config,
+        values: &Names<Value>,
+        mut convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        if !values.keys().eq(after.resources.keys()) { return Err("候选状态根不全".into()); }
+        let mut resources = Vec::new();
+        for (key, value) in values {
+            let ty = &after.resources[key].0;
+            if !crate::verify::fits(value, ty, &after.layouts) { return Err(format!("资源 {key} 布局不符")); }
+            resources.push((self.resource_id(key), self.pack_value(value, after, ty)));
+        }
+        let (frame, born, mut installs, witness) = old.data.counters();
+        let mut entities = Vec::new();
+        for id in old.data.live_entities() {
+            let mut parts = Vec::new();
+            for (key, install, value) in old.data.entity_components(id).map_err(|e| format!("{e:?}"))? {
+                let name = old.runtime_ids().components.identity(key).ok_or("旧组件没有身份")?;
+                let from = &before.components[name];
+                let to = after.components.get(name).ok_or_else(|| format!("对象 {id} 仍有组件 {name}"))?;
+                let data = old.unpack_value(&value, before, from);
+                let migrated = convert(from, to, &data, &format!("对象 {id} → {name}"))?;
+                if !crate::verify::fits(&migrated, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
+                parts.push((self.component_id(name), install, self.pack_value(&migrated, after, to)));
+                installs = installs.max(install);
+            }
+            entities.push((id, parts));
+        }
+        let events = old.frame_events(before);
+        let events = events.iter().map(|event| {
+            let ty = event.layout.as_str();
+            convert(ty, ty, &event.value, &format!("已提交事件 {ty}")).map(|data| (ty, data))
+        }).collect::<Result<Vec<_>, _>>()?;
+        // 先还原上一段的事件，再推进到同一提交边界。
+        self.data.restore_snapshot(frame.saturating_sub(1), born, installs, witness, resources, entities)
+            .map_err(|e| format!("候选状态布局不匹配：{e:?}"))?;
+        self.born = old.born;
+        self.entities = old.entities.clone();
+        self.direct_entities = old.direct_entities;
+        self.names = old.names.clone();
+        self.ordered |= old.ordered;
+        self.serial = old.serial.max(self.serial).max(self.data.witness_clock());
+        let requested = std::mem::replace(&mut self.fixed, old.fixed.clone());
+        for logical in requested.into_keys().filter(|key| !old.fixed.contains_key(key)) {
+            if old.entities.contains_key(&logical) {
+                return Err(format!("新固定位置 {logical} 与活动对象身份冲突"));
+            }
+            let id = self.data.spawn();
+            self.fixed.insert(logical, id);
+            self.names.insert(id, logical);
+            self.direct_entities = false;
+        }
+        self.invalidate_entities();
+        if frame > 0 {
+            self.data.begin();
+            for (ty, data) in events { self.emit(0, ty, &data, after); }
+            self.publish(0);
+            self.data.finish(false);
+        }
+        Ok(())
+    }
+
     /// 从完整校验并解码的存档载荷原子恢复运行时世界状态。
     pub fn restore_from_decoded(
         &mut self,

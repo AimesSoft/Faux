@@ -929,6 +929,25 @@ impl<'code> MixedSession<'code> {
         Ok((decoded.report, decoded.valid_timers))
     }
 
+    /// 仅供发布到尚未接纳工作的候选会话。任务必须由旧调度器排空。
+    pub fn inherit(
+        &mut self, old: &MixedSession<'_>, values: &BTreeMap<String, Value>,
+        convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        let driver = &mut self.driver;
+        driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, values, convert)?;
+        driver.hot.refresh_after_restore(driver.code, &driver.world);
+        driver.frame = old.driver.frame;
+        driver.serial = old.driver.serial;
+        driver.save_meta = old.driver.save_meta.clone();
+        Ok(())
+    }
+
+    pub fn launch_name(&self, launch: &MixedLaunch) -> Result<&str, String> {
+        if !Rc::ptr_eq(&self.identity, &launch.session) { return Err("任务不属于此会话".into()); }
+        Ok(&self.driver.code.funcs[launch.launch.target].name)
+    }
+
     /// 帧提交或回滚后的只读逻辑世界，不暴露物理槽、安装号或待发表事件。
     /// 任务队列和已提交外壳效果由宿主持有。
     pub fn snapshot(&self) -> MixedSnapshot {

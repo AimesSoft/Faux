@@ -537,7 +537,7 @@ impl AotModule {
 
 /// 共享世界 AOT + VM 混合执行会话句柄：直接推进 `root` / `step` / `present` 并产出强类型 `HostRequest`。
 pub struct AotSession<'a> {
-    scheduler: MixedScheduler<'a>,
+    pub(crate) scheduler: MixedScheduler<'a>,
     entries: BTreeMap<String, MixedEntry>,
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
@@ -707,14 +707,9 @@ impl<'a> AotSession<'a> {
         self.ensure_entry(entry)?;
         let linked = &self.entries[entry];
         let frame = self.scheduler.frame();
-        let mut value = None;
-        let result = self.scheduler.step(vec![], &mut meter, 1, |active, _| {
-            let outcome = active.enter_values(linked, args, None)?;
-            if let Ok(faux_vm::MixedOutcome::Returned(v)) = &outcome { value = Some(v.clone()); }
-            Ok(outcome)
-        })?;
-        Ok(result.map(|(segments, effects)| {
-            self.last_segments = segments;
+        let result = self.scheduler.work(linked, args, &mut meter)?;
+        Ok(result.map(|(value, effects)| {
+            self.last_segments = 1;
             self.overlay.clear();
             self.host_requests.clear();
             self.commit_effects(effects, frame, false);

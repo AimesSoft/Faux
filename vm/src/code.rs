@@ -221,6 +221,9 @@ pub struct Code {
     /// 本体程序的身份编号；有值时会话编号表先放本体段、再放模组新增段。
     #[serde(skip)]
     pub(crate) base_ids: Option<faux_runtime::RuntimeIds>,
+    /// 原生入口的固定对象身份不能从解释指令恢复。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) fixed: BTreeSet<u64>,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) schemas: Names<String>,
@@ -232,7 +235,7 @@ impl PartialEq for Code {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(feature = "portable")]
         if self.portable_enabled != other.portable_enabled { return false; }
-        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.cfg == other.cfg && self.funcs == other.funcs && self.schemas == other.schemas
+        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.fixed == other.fixed && self.cfg == other.cfg && self.funcs == other.funcs && self.schemas == other.schemas
             && self.root == other.root && self.before == other.before && self.version == other.version
     }
 }
@@ -912,6 +915,11 @@ fn compile_inner(source: &Program, _canonical: bool, native: &BTreeSet<String>) 
         base_ids: None,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
+        fixed: source.regions.iter().filter(|(name, _)| native.contains(*name))
+            .flat_map(|(_, region)| region.steps.iter().filter_map(|step| match &step.op {
+                Op::Install(id, ..) | Op::Component(_, id, _) | Op::Detach(id, _) => Some(*id),
+                _ => None,
+            })).collect(),
         cfg: source.config.clone(),
         funcs,
         schemas: source

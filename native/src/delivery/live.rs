@@ -1,0 +1,247 @@
+//! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
+use super::{Executable, ExternHandler, Loaded, Release, Report};
+use crate::aot::AotSession;
+use faux_exec::reference::{ExecutionFault, FrameMeter};
+use faux_pipeline::evolution::{Activity, Error, Hold, Lease, Migration};
+use faux_vm::{Failure, MixedSnapshot};
+use serde_json::Value;
+use std::rc::Rc;
+
+/// 两字段不可拆开或替换。先析构会话，再释放其代码。对外只给出与 self 同寿命的借用。
+struct Bound {
+    session: AotSession<'static>,
+    suspending: std::collections::BTreeSet<String>,
+    executable: Rc<Executable>,
+}
+
+impl Bound {
+    fn new(executable: Rc<Executable>, handler: Option<ExternHandler>) -> Result<Self, Error> {
+        // SAFETY: Rc 的不可变分配地址稳定。会话仅借用其中的 Code，整个寿命内下方
+        // executable 都持有该分配。Bound 私有，没有取出会话或修改代码的接口。
+        let code = unsafe { &*Rc::as_ptr(&executable) };
+        let session = code.session(handler).map_err(Error::Failed)?;
+        Ok(Self {
+            session,
+            suspending: faux_exec::live::suspending(&executable.loaded().program),
+            executable,
+        })
+    }
+}
+
+/// 准备时不复制世界。仅显式预演依赖当时的状态修订。
+pub struct Plan {
+    owner: Rc<()>,
+    generation: u64,
+    base: String,
+    observed: Option<u64>,
+    candidate: Rc<Executable>,
+    migration: Migration,
+    blockers: Vec<String>,
+}
+
+impl Plan {
+    pub fn blockers(&self) -> &[String] {
+        &self.blockers
+    }
+    pub fn report(&self) -> &Report {
+        self.candidate.report()
+    }
+}
+
+pub struct Instance {
+    owner: Rc<()>,
+    generation: u64,
+    revision: u64,
+    bound: Bound,
+    activity: Activity,
+    handler: Option<ExternHandler>,
+}
+
+fn fault(f: Failure) -> Error {
+    Error::Fault(ExecutionFault {
+        kind: f.kind,
+        frame: f.frame,
+        segment: f.segment,
+        site: f.site,
+    })
+}
+
+impl Instance {
+    pub fn new(executable: Executable) -> Result<Self, Error> {
+        Self::shared(Rc::new(executable))
+    }
+
+    pub fn shared(executable: Rc<Executable>) -> Result<Self, Error> {
+        Ok(Self {
+            owner: Rc::new(()),
+            generation: 0,
+            revision: 0,
+            bound: Bound::new(executable, None)?,
+            activity: Activity::default(),
+            handler: None,
+        })
+    }
+
+    pub fn executable(&self) -> &Rc<Executable> {
+        &self.bound.executable
+    }
+    pub fn current_release(&self) -> &Release {
+        self.executable().release()
+    }
+    pub fn loaded(&self) -> &Loaded {
+        self.executable().loaded()
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn snapshot(&self) -> MixedSnapshot {
+        self.bound.session.snapshot()
+    }
+    pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds {
+        self.bound.session.runtime_ids()
+    }
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.bound.session.set_extern_handler(handler.clone());
+        self.handler = handler;
+    }
+
+    pub fn take_host_requests(&mut self) -> Vec<faux_vm::HostRequest> {
+        self.bound.session.take_host_requests()
+    }
+
+    pub fn take_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bound.session.output)
+    }
+
+    pub fn hold(&self, kind: Hold, origin: impl Into<String>) -> Lease {
+        self.activity.hold(kind, origin)
+    }
+
+    pub fn blockers(&self) -> Vec<String> {
+        let mut result = self.bound.session.scheduler.blockers();
+        result.extend(self.activity.blockers());
+        result
+    }
+
+    pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
+        migration.validate_origins(self.current_release(), &next)?;
+        let candidate = self.executable().prepare(next).map_err(Error::Conflict)?;
+        let mut blockers = self.blockers();
+        blockers.extend(migration.closure_blockers(self.loaded(), &self.snapshot().resources));
+        Ok(Plan {
+            owner: self.owner.clone(),
+            generation: self.generation,
+            base: self.current_release().version().to_owned(),
+            observed: None,
+            candidate: Rc::new(candidate),
+            migration,
+            blockers,
+        })
+    }
+
+    fn stage(&self, plan: &Plan) -> Result<Bound, Error> {
+        if !Rc::ptr_eq(&plan.owner, &self.owner) {
+            return Err(Error::Invalid);
+        }
+        if self.generation != plan.generation
+            || plan.base != self.current_release().version()
+            || plan.observed.is_some_and(|r| r != self.revision)
+        {
+            return Err(Error::Stale);
+        }
+        let blockers = self.blockers();
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
+        let old = self.loaded();
+        let next = plan.candidate.loaded();
+        let migration = &plan.migration;
+        let roots = migration.migrate(old, next, &self.snapshot().resources)?;
+        let mut bound = Bound::new(plan.candidate.clone(), self.handler.clone())?;
+        let mut error = None;
+        bound
+            .session
+            .scheduler
+            .inherit(
+                &self.bound.session.scheduler,
+                &roots,
+                |from, to, value, path| {
+                    migration
+                        .transfer(old, next, from, to, value, path)
+                        .map_err(|e| {
+                            let why = e.to_string();
+                            error = Some(e);
+                            why
+                        })
+                },
+            )
+            .map_err(|reason| error.unwrap_or_else(|| Error::Blocked(vec![reason])))?;
+        Ok(bound)
+    }
+
+    /// 预演不发布也不保留试验写入。再次采用将核对依赖并重做纯迁移。
+    pub fn preview(&self, plan: &mut Plan) -> Result<MixedSnapshot, Error> {
+        let result = self.stage(plan)?.session.snapshot();
+        plan.observed = Some(self.revision);
+        Ok(result)
+    }
+
+    pub fn adopt(&mut self, plan: impl std::borrow::Borrow<Plan>) -> Result<(), Error> {
+        let mut candidate = self.stage(plan.borrow())?;
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        // 已提交的外部输出归原工作，换版不会重发或清除。
+        candidate.session.output = std::mem::take(&mut self.bound.session.output);
+        candidate.session.log = std::mem::take(&mut self.bound.session.log);
+        candidate.session.host_requests = self.bound.session.take_host_requests();
+        self.bound = candidate;
+        self.generation = generation;
+        Ok(())
+    }
+
+    fn meter(&self) -> FrameMeter {
+        let s = &self.executable().base.script;
+        FrameMeter {
+            budget: s.budget,
+            fuel: s.fuel,
+        }
+    }
+
+    pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+        let next = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
+        let result = self
+            .bound
+            .session
+            .invoke(name, args, self.meter())
+            .map_err(Error::Failed)?
+            .map_err(fault)?;
+        self.revision = next;
+        Ok(result)
+    }
+
+    /// 同步宿主入口。挂起任务用 work 接纳，以 drain_once 恢复。
+    pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        if self.bound.suspending.contains(name) {
+            return Err(format!("{name} 可能挂起，请使用异步入口"));
+        }
+        self.work(name, args)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "工作挂起".into())
+    }
+
+    pub fn drain_once(&mut self) -> Result<u64, String> {
+        let next = self.revision.checked_add(1).ok_or("状态修订耗尽")?;
+        let count = self
+            .bound
+            .session
+            .step(&[], vec![], self.meter())?
+            .map_err(|e| fault(e).to_string())?;
+        self.revision = next;
+        Ok(count)
+    }
+}

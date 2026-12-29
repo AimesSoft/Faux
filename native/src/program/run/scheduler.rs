@@ -79,6 +79,78 @@ impl<'code> MixedScheduler<'code> {
         self.sleeping.len() + self.kickoff_ready.len()
     }
 
+    pub fn blockers(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for (i, _) in self.sleeping.iter().enumerate() {
+            paths.push(format!("工作 {} → 挂起续体 {i}", self.frame));
+        }
+        for launch in self
+            .kickoff_ready
+            .iter()
+            .chain(self.timers.iter().map(|(_, task)| task))
+        {
+            paths.push(format!(
+                "队列 {:?} → {}",
+                launch.due,
+                self.session.launch_name(launch).unwrap()
+            ));
+        }
+        paths
+    }
+
+    pub(crate) fn inherit(
+        &mut self,
+        old: &MixedScheduler<'_>,
+        values: &std::collections::BTreeMap<String, serde_json::Value>,
+        convert: impl FnMut(&str, &str, &serde_json::Value, &str) -> Result<serde_json::Value, String>,
+    ) -> Result<(), String> {
+        if !old.blockers().is_empty() {
+            return Err("旧工作尚未排空".into());
+        }
+        self.session.inherit(&old.session, values, convert)?;
+        self.frame = old.frame;
+        Ok(())
+    }
+
+    /// 一次通用根工作。只在根提交后才接纳它排入的动作，后续调用 step 可排空。
+    pub(crate) fn work(
+        &mut self,
+        entry: &MixedEntry,
+        args: &[serde_json::Value],
+        meter: &mut FrameMeter,
+    ) -> Result<Result<(Option<serde_json::Value>, Vec<MixedEffect>), Failure>, String> {
+        let active = self
+            .timers
+            .iter()
+            .filter_map(|(due, launch)| self.session.encode_timer(*due, launch).ok())
+            .collect();
+        self.session.set_save_context(active, self.task_count());
+        let mut frame = self.session.begin(self.frame, vec![], meter)?;
+        let result = match frame.enter_values(entry, args, None)? {
+            Ok(outcome) => outcome,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        frame.publish_segment();
+        let launches = frame.take_launches();
+        let effects = frame.commit()?;
+        for launch in launches {
+            if let Some(due) = launch.due {
+                self.timers.push((due, launch));
+            } else {
+                self.kickoff_ready.push(launch);
+            }
+        }
+        self.frame += 1;
+        let value = match result {
+            MixedOutcome::Returned(v) => Some(v),
+            MixedOutcome::Suspended(cont) => {
+                self.sleeping.push(cont);
+                None
+            }
+        };
+        Ok(Ok((value, effects)))
+    }
+
     /// 导出当前已提交状态的完整存档（含当前帧号、全部待触发定时器与挂起任务数）。
     pub fn export_save(&self) -> Result<SaveData, String> {
         let mut encoded_timers = Vec::with_capacity(self.timers.len());
@@ -123,7 +195,9 @@ impl<'code> MixedScheduler<'code> {
         }
         let dropped = self.sleeping.len() + self.kickoff_ready.len();
         self.session.set_save_context(active_timers, dropped);
-        let mut frame = self.session.begin_segment(0, 0, vec![], meter, Some(vec![]))?;
+        let mut frame = self
+            .session
+            .begin_segment(0, 0, vec![], meter, Some(vec![]))?;
         let outcome = match frame.enter_root(entry)? {
             Ok(outcome) => outcome,
             Err(failure) => return Ok(Err(failure)),
