@@ -299,17 +299,34 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 每次现场采样最多保留 1,024 个匹配位置。相邻两次中有一次超过上限时，该段标记 `truncated`。只有上一次采样完整，才能确认新位置是本次加入的。只有本次采样完整，才能确认旧位置已撤下。后续完整采样恢复正常比较，整次观察仍保留 `locationLimit` 和截断标记。
 
+## 在发布物中查原文
+
+需要[完整源码工程](../examples/evolving/project_cli.md)时，用 `release project build` 编制。接上面的 `tool` 和 `out`，从仓库根目录执行。
+
+```sh
+"$tool" release project build "$out/store" examples/evolving service.fx --mods rule.fx correction.fx
+"$tool" release project inspect "$out/store"
+"$tool" release project export "$out/store" "$out/full.json"
+"$tool" release inspect "$out/full.json" rule::weight
+"$tool" release inspect "$out/full.json" correction::premium
+```
+
+`rule::weight` 的 `projectSource` 指向声明。它的 `uses[0].projectSource` 和 `correction::premium` 的 `targetSource` 都指向 `rule.fx` 里的 `weight(1)`。读取 `path` 对应文件的 UTF-8 原始字节，从 `range.start` 取到 `range.end` 之前。移动文件、修改注释或换行后，程序版本 `version` 可以不变，字节区间须按新的 `projectRevision` 重新查询。子句的 `clauseRange` 指向对应通知，`selectorRange` 包含 `at`。
+
+工程索引按文件列出 `definitions` 和词法绑定 `lexical`。局部使用可按 `binderRange` 找到绑定。定义查询的 `lexicalUses` 包含签名里的类型引用等位置。省略的类型（如方法形参 `self` 的隐含类型）占空区间。给调用添加子句时，使用 `uses` 的 `owner` 和 `key`。没有独立原文的合成声明或执行节点列在 `unmapped`，外调声明的 `external` 只描述接口与效果。见[原文区间、使用位置与重绑预检](tests/project_query.rs)。
+
 ## 编辑器查询与预检
 
 在 LSP 客户端配置 `faux-pipeline release lsp 发布物路径`，例如 `"$tool" release lsp "$out/pab"`。该进程通过标准输入输出接收 LSP 消息。每条消息使用以字节计数的 `Content-Length` 和 UTF-8 JSON。初始化响应的 `executeCommandProvider` 列出可用命令。
 
-通过 `workspace/executeCommand` 先发 `{"command":"faux.program","arguments":[]}` 取得版本和目录。其余命令的 `arguments` 是只含一个对象的数组。对象带上刚取得的 `version`，以及下表中的字段。
+通过 `workspace/executeCommand` 先发 `{"command":"faux.program","arguments":[]}` 取得版本和目录。其余命令的 `arguments` 是只含一个对象的数组。对象带上刚取得的 `version` 和下表中的字段。若目录返回 `projectRevision`，也须一并带上。
 
 | 命令 | 参数 | 返回 |
 | --- | --- | --- |
+| `faux.project` | 无额外参数 | 随附工程的文件、来源、绑定和区间 |
 | `faux.inspect` | `name`，查字段时可附 `observation` | 同 `release inspect`，观察来自同版本的 `release observe` |
 | `faux.frames` | `region` | 同 `release frames`，含内联调用位置和生效子句 |
-| `faux.preview` | `edits`，可选 `name` | 检查派生与参考装载，返回 `change`、`impact` 和候选的 `inspect` 结果 `candidate` |
+| `faux.preview` | `edits`，可选 `name` | 检查派生与参考装载，返回 `change`、`impact` 和候选的 `inspect` 结果 `candidate`。附带工程时另有 `targetProjectRevision` 和完整文件差异 `projectDiff` |
 
 下面是一条请求的 JSON 正文。发送前把 `version` 换成目录给出的实际值。
 
@@ -329,6 +346,6 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 }
 ```
 
-服务只读，每个命令重新装入该路径的发布物。若文件已换成另一版，旧查询返回 `-32801`，`error.data.version` 给出当前版本。候选不合法返回 `-32803`。把成功响应的 `result.change` 作为文件交给 `release derive` 可发布候选。预检没有访问运行实例，活动工作、状态迁移和后端可用性由实例采用流程检查。
+服务只读，每个命令重新装入该路径的发布物。若程序版本或工程修订已变化，旧查询返回 `-32801`，`error.data` 给出当前 `version` 和可选的 `projectRevision`。候选不合法返回 `-32803`。把成功响应的 `result.change` 作为文件交给 `release derive` 可发布候选。预检没有访问运行实例，活动工作、状态迁移和后端可用性由实例采用流程检查。
 
 可用 `cargo test --locked --offline --manifest-path pipeline/Cargo.toml --test release_lsp` 重跑真实子进程交互。
