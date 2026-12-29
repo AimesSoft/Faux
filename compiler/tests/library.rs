@@ -635,3 +635,66 @@ extern fn inputs<T:Stamped>()->[T]",
     );
     build(&sources("impl Stamped for Reading {}")).unwrap();
 }
+
+#[test]
+fn explicit_imports_do_not_become_runner_columns_or_event_operations() {
+    use faux::core::{Kind, Op, PlanTarget};
+    let api = file("feed", "interface Event {}\ninterface Component {}");
+    for (import, local) in [
+        ("use feed.*", ""),
+        ("use feed.Event\nuse feed.Component", "interface Event {}\ninterface Component {}"),
+        ("use feed.{Event,Component}", "interface Component {}"),
+    ] {
+        let runner = file(
+            "std.game",
+            &format!("{import}
+                {local}
+                extern struct Entity
+                extern fn emit<T:Event>(item:T)
+                extern fn query1<T:Component>()"),
+        );
+        let app = file(
+            "user",
+            "use std.game.emit
+             struct Record { n:i32 }
+             impl feed.Event for Record {}
+             fn post() { emit(Record { n:3 }) }",
+        );
+        let files = [api.clone(), runner, app];
+        let built = build(&files).unwrap();
+        let module = &built.program.files[1].1;
+        for name in ["Component", "Event"] {
+            assert_eq!(library::column_role(module, name), None);
+        }
+        let items = &faux::emit_artifacts(&files).unwrap()[2].decls;
+        let record = items.iter().find(|item| item.id.name == "Record").unwrap();
+        assert_eq!(record.kind, Kind::Record);
+        let post = items.iter().find(|item| item.id.name == "post").unwrap();
+        assert!(post.body.as_ref().unwrap().nodes.iter().any(|node|
+            matches!(&node.op, Op::Apply { plan }
+                if matches!(&plan.target, PlanTarget::Decl(id)
+                    if id.pkg == "std.game" && id.name == "emit"))));
+    }
+}
+
+#[test]
+fn an_imported_phase_keeps_its_ordinary_registry_entries() {
+    let api = file("feed", "struct Phase { key:i32 }");
+    for import in ["use feed.Phase", "use feed.{Phase}"] {
+        let runner = file(
+            "std.game",
+            &format!("{import}
+                struct Phase {{ before:[Id<Phases>], after:[Id<Phases>] }}
+                registry Phases: Phase
+                define Phases.first = Phase {{ key:42 }}
+                fn run()->i32 {{ Phases[Phases.first].key }}"),
+        );
+        let files = [api.clone(), runner];
+        let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+        assert_eq!(session.call("std.game.run", vec![]).unwrap(), faux::code::Value::Int(42));
+        let modules = faux::emit_artifacts(&files).unwrap();
+        let table = modules[1].decls.iter().find(|item| item.id.name == "Phases").unwrap();
+        let record = modules[0].decls.iter().find(|item| item.id.name == "Phase").unwrap();
+        assert!(!library::scheduled_registry(table, record));
+    }
+}

@@ -2,7 +2,7 @@
 //! 没有相应外部协议的同名函数、状态和接口仍由普通的解析与派发路径处理。
 use super::query;
 use crate::{
-    ast::{DeclKind, File, Mode, Record, Routine, Type},
+    ast::{DeclKind, File, Imported, Mode, Record, Routine, Type},
     resolve::{Program, Resolution, SymId},
 };
 use std::collections::{HashMap, HashSet};
@@ -18,8 +18,30 @@ fn named(ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Named { path, args, .. } if path == &[name] && args.is_empty())
 }
 
+// 显式引入的名字优先于本模块的同名声明。通配引入的优先级低于本模块。
+// 这里也供仅读取声明、尚未构造解析表的工具使用。
+pub(super) fn local_name(file: &File, wanted: &str) -> bool {
+    for import in file.uses.iter().rev() {
+        match &import.names {
+            Imported::Itself if import.path.last().is_some_and(|name| name == wanted) => {
+                return import.path[..import.path.len() - 1] == file.module;
+            }
+            Imported::Some(names) if names.iter().any(|name| name == wanted) => {
+                return import.path == file.module;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn interface(file: &File, wanted: &str) -> bool {
+    local_name(file, wanted) && file.decls.iter().any(|decl|
+        matches!(&decl.kind, DeclKind::Interface { name, .. } if name == wanted))
+}
+
 fn handle(file: &File, wanted: &str) -> bool {
-    file.decls.iter().any(|decl| decl.external &&
+    local_name(file, wanted) && file.decls.iter().any(|decl| decl.external &&
         matches!(&decl.kind, DeclKind::Record { flavor: Record::Struct, name, .. } if name == wanted))
 }
 
@@ -27,7 +49,7 @@ fn argument(routine: &Routine, expected: &str) -> bool {
     matches!(routine.params.as_slice(), [p] if p.mode == Mode::Value && p.default.is_none() && named(&p.ty, expected))
 }
 
-fn game_primitive(r: &Routine, entity: bool) -> bool {
+fn game_primitive(file: &File, r: &Routine, entity: bool) -> bool {
     let [name] = r.name.as_slice() else {
         return false;
     };
@@ -35,7 +57,8 @@ fn game_primitive(r: &Routine, entity: bool) -> bool {
     let plain = r.generics.is_empty();
     let result = r.result.as_ref();
     let bound = |name: &str| {
-        r.generics.len() == r.bounds.len()
+        interface(file, name)
+            && r.generics.len() == r.bounds.len()
             && r.generics.iter().all(|param| {
                 r.bounds
                     .iter()
@@ -77,10 +100,7 @@ fn game_primitive(r: &Routine, entity: bool) -> bool {
 pub fn column_role(file: &File, name: &str) -> Option<Record> {
     if file.module != ["std", "game"]
         || !matches!(name, "Component" | "Event")
-        || !file
-            .decls
-            .iter()
-            .any(|d| matches!(&d.kind, DeclKind::Interface { name: n, .. } if n == name))
+        || !interface(file, name)
     {
         return None;
     }
@@ -92,7 +112,7 @@ pub fn column_role(file: &File, name: &str) -> Option<Record> {
             && matches!(&d.kind, DeclKind::Routine(r)
             if r.const_generics.is_empty()
                 && (r.name == ["events"] || r.name == ["emit"])
-                && game_primitive(r, false))
+                && game_primitive(file, r, false))
     });
     events.then_some(Record::Event)
 }
@@ -118,7 +138,7 @@ impl Bindings {
                         bindings.primitives.insert(id);
                     }
                     DeclKind::Routine(r) if decl.external && r.const_generics.is_empty() => {
-                        if game && game_primitive(r, entity) {
+                        if game && game_primitive(file, r, entity) {
                             bindings.primitives.insert(id);
                         }
                         if snapshot
@@ -145,6 +165,7 @@ impl Bindings {
                     } if entity
                         && name == "components"
                         && path == &["Map"]
+                        && interface(file, "Component")
                         && matches!(bounds.as_slice(), [bound] if bound == &["Component"])
                         && matches!(args.as_slice(), [key, value] if named(key, "Entity") && named(value, param)) =>
                     {

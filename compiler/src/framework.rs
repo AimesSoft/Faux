@@ -69,9 +69,10 @@ fn schema(registry: &str, entry: &str, has: impl Fn(&str, Slot<'_>) -> bool) -> 
     has("after", Slot::Order(registry)) && has("before", Slot::Order(registry))
 }
 
-fn registry_id(ty: &Type, name: &str) -> bool {
+fn registry_id(file: &File, ty: &Type, name: &str) -> bool {
     matches!(ty, Type::Named { path, args, .. } if path == &["Id"] &&
-        matches!(args.as_slice(), [Type::Named { path, .. }] if path == &[name] || path == &["std", "game", name]))
+        matches!(args.as_slice(), [Type::Named { path, .. }]
+            if path == &[name] && bindings::local_name(file, name) || path == &["std", "game", name]))
 }
 
 pub fn scheduler_registry(file: &File, index: usize) -> bool {
@@ -79,13 +80,14 @@ pub fn scheduler_registry(file: &File, index: usize) -> bool {
     let DeclKind::Registry { name, entry: Type::Named { path, .. } } = &file.decls[index].kind else { return false };
     let Some((entry, module)) = path.split_last() else { return false };
     if !module.is_empty() && module != file.module { return false; }
+    if module.is_empty() && !bindings::local_name(file, entry) { return false; }
     let Some(fields) = file.decls.iter().find_map(|decl| match &decl.kind {
         DeclKind::Record { name, fields, .. } if name == entry => Some(fields),
         _ => None,
     }) else { return false };
     schema(name, entry, |key, slot| fields.iter().any(|field| field.name == key && match slot {
-        Slot::Order(registry) => matches!(&field.ty, Type::Array(ty) if registry_id(ty, registry)),
-        Slot::Phase => registry_id(&field.ty, "Phases"),
+        Slot::Order(registry) => matches!(&field.ty, Type::Array(ty) if registry_id(file, ty, registry)),
+        Slot::Phase => registry_id(file, &field.ty, "Phases"),
         Slot::Run => matches!(&field.ty, Type::Function { params, sim: true, result, .. }
             if params.is_empty() && matches!(result.as_ref(), Type::Tuple(items) if items.is_empty())),
     }))
