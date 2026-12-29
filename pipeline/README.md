@@ -29,6 +29,17 @@ cargo build --release --manifest-path pipeline/Cargo.toml
 python3 pipeline/compare.py
 ```
 
+从仓库根目录离线复验可编辑工程，第二条命令只检查一个分类。
+
+```sh
+python3 pipeline/check_projects.py
+python3 pipeline/check_projects.py 'patches/*'
+```
+
+脚本按 `conformance/` 的入口、输入、帧数和控制操作运行。对预期拒绝的程序，普通发布物和工程编译必须给出相同的拒绝。管线和参考编译器的诊断都必须符合预期文件、行号和规则。
+
+对可编译的程序，脚本重开结构化归档和完整归档，再仅凭源码工程与对应记录重建，检查完整归档字节和逐帧快照。随后在内存里改动一个字面量或表达式并重复验证。修改版每帧的总预算和模组燃料各为 50,000。两个版本都和从源码独立编译的参考会话对照。修订和独立重编对故障节点的编号不同时，还要核对文件和原文字节区间。
+
 标准运行器的输入类型可用 `shop.stock.Reading`、`shop.stock::Reading` 或唯一短名 `Reading`。同名类型必须指定模块。JSON 快照中，资源、登记表及记录或枚举在各自组内重名时使用点分全名。组件名为 `id` 时也加模块名，实体自身的 `id` 仍是编号。名称由装载时的声明决定，不随本次实际出现的事件或实体改变。磁盘存档沿用全名，旧存档中的唯一短名仍可读取。见[双模块差分](tests/runner.rs)和[存档测试](../compiler/tests/save.rs)。
 
 ## 可再次编辑的发布物
