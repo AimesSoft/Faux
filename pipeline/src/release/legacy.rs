@@ -1,10 +1,34 @@
-//! 格式 1 曾将顺序通知的条件写成体末两个合成节点。
+//! 格式 1 曾将顺序通知的条件写成体末两个合成节点，函数值调用只有一层。
 //! 从重新检查后的语法和类型图重建旧编码，只用于完整比较。
 use super::*;
 use faux::core::{Access, Advice, Edge, Source, Tick, Use};
 
-pub(super) fn matches_guard_graph(release: &Release, stored: &[Artifact]) -> bool {
-    if !release.modules().iter().any(|module| {
+pub(super) fn matches(release: &Release, stored: &[Artifact]) -> bool {
+    if matches_guard_graph(release, release.modules(), stored) {
+        return true;
+    }
+    let contains_calls = release.modules().iter().any(|m| {
+        let members = m
+            .decls
+            .iter()
+            .flat_map(|d| &d.members)
+            .chain(m.extensions.iter().flat_map(|e| &e.members));
+        faux::lineage::scopes(m)
+            .flat_map(|scope| scope.nodes())
+            .chain(
+                members
+                    .filter_map(|item| item.fallback_tree.as_ref())
+                    .flat_map(|tree| &tree.body.nodes),
+            )
+            .any(|node| node.op == Op::CallFn)
+    });
+    contains_calls
+        && faux::emit::previous_call_graph(release.syntax().to_vec())
+            .is_ok_and(|prior| prior == stored || matches_guard_graph(release, &prior, stored))
+}
+
+fn matches_guard_graph(release: &Release, modules: &[Artifact], stored: &[Artifact]) -> bool {
+    if !modules.iter().any(|module| {
         module.patches.iter().any(|patch| {
             patch.when.is_some()
                 && !matches!(patch.advice, Advice::ExtraCase { .. })
@@ -13,7 +37,7 @@ pub(super) fn matches_guard_graph(release: &Release, stored: &[Artifact]) -> boo
     }) {
         return false;
     }
-    let mut prior = release.modules().to_vec();
+    let mut prior = modules.to_vec();
     for (module, (path, file)) in prior.iter_mut().zip(release.syntax()) {
         let guards = file
             .decls

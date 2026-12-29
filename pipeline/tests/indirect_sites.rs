@@ -275,3 +275,114 @@ fn read(v:ref i32)->i32 { v+1 }
 patch adjust on callbacks.run at #spot { around(x){ next(read(&x)) } }";
     check(&[HOST, patch], 3, 1101);
 }
+
+#[test]
+fn raw_unlabelled_calls_have_distinct_structured_edit_positions() {
+    let host = HOST.replace("#spot ", "");
+    let release = Release::compile(&files(&[&host])).unwrap();
+    let inspect = release.inspect("callbacks::run").unwrap();
+    let key = inspect["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|site| site["op"] == "callFn")
+        .unwrap()["key"]
+        .as_str()
+        .unwrap();
+    for (site, expected) in [(key.to_owned(), 701), (format!("{key}$expr"), 700)] {
+        let patch = json!({"patch":"more::apply","target":"callbacks::run","key":site,"op":"replace","value":7});
+        let edited = release.edit(&json!([patch])).unwrap();
+        let current = Release::decode(&edited.encode().unwrap()).unwrap();
+        assert_eq!(
+            current
+                .instantiate()
+                .unwrap()
+                .invoke("callbacks::read", &[json!(3)])
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            current.remove(&["more"]).unwrap().version(),
+            release.version()
+        );
+    }
+}
+
+// 按旧格式手工写回调用处的边和通知签名。不能依赖新版编译器的兼容代码生成预期值。
+#[test]
+fn prior_single_site_call_graphs_require_an_exact_match_before_conversion() {
+    for (change, expected) in [
+        ("", 901),
+        (
+            "module more : sim\npatch adjust on callbacks.run at expr #spot { replace { 7 } }",
+            700,
+        ),
+        (
+            "module more : sim\npatch adjust on callbacks.run at #spot { map(x){x+1} }",
+            1001,
+        ),
+    ] {
+        let sources = if change.is_empty() {
+            files(&[HOST])
+        } else {
+            files(&[HOST, change])
+        };
+        let current = Release::compile(&sources).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&current.encode().unwrap()).unwrap();
+        let root = old["modules"][0]["decls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["id"]["name"] == "run")
+            .unwrap();
+        let nodes = root["body"]["nodes"].as_array_mut().unwrap();
+        nodes.retain(|n| n["key"] != "spot$expr");
+        let block = nodes.last_mut().unwrap();
+        assert_eq!(block["edges"][0]["child"], "spot$expr");
+        block["edges"][0]["child"] = json!("spot");
+        if !change.is_empty() {
+            let package = &mut old["modules"][1];
+            let patch = &mut package["patches"][0];
+            patch["target"]["key"] = json!("spot");
+            patch["api"]["params"] = json!([]);
+            for import in package["imports"].as_array_mut().unwrap() {
+                if import["target"]["name"] == "run" {
+                    import["anchor"] = json!("spot");
+                    import["api"]["params"] = json!([]);
+                }
+            }
+        }
+        let reopened = Release::decode(&old.to_string()).unwrap();
+        assert_eq!(reopened.version(), current.version());
+        assert_eq!(
+            reopened
+                .instantiate()
+                .unwrap()
+                .invoke("callbacks::read", &[json!(3)])
+                .unwrap(),
+            expected
+        );
+        let changed = reopened
+            .edit(&json!([{"patch":"newer::map","target":"callbacks::run","op":"add","value":1}]))
+            .unwrap();
+        let fresh = Release::decode(&changed.encode().unwrap()).unwrap();
+        assert_eq!(
+            fresh
+                .instantiate()
+                .unwrap()
+                .invoke("callbacks::read", &[json!(3)])
+                .unwrap(),
+            expected + 100
+        );
+        let root = old["modules"][0]["decls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["id"]["name"] == "run")
+            .unwrap();
+        let nodes = root["body"]["nodes"].as_array_mut().unwrap();
+        let call = nodes.iter_mut().find(|n| n["key"] == "spot").unwrap();
+        call["edges"][1]["child"] = json!("e0");
+        assert!(Release::decode(&old.to_string()).is_err());
+    }
+}

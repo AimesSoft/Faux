@@ -37,6 +37,8 @@ fn mode(mode: ast::Mode) -> Mode {
 
 struct Context<'a> {
     instance_check: bool,
+    legacy_calls: bool,
+    whole_calls: HashSet<(usize, ast::NodeId)>,
     // 字面量也有可选择的子节点。存在节点级子句时保留求值树，不能先折叠成一个值。
     node_targets: HashSet<SymId>,
     keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), (String, Option<Id>)>>,
@@ -948,7 +950,24 @@ impl Tree<'_> {
                 .borrow_mut()
                 .insert((self.file, expr.id, whole), (self.nodes[index].key.clone(), self.clause.clone()));
         }
+        // 裸调用在结构化编辑中也可按 eN$expr 选择。未被选择时保留原图编号。
+        if self.ctx.whole_calls.contains(&(self.file, expr.id)) && self.has_call_stage(index) {
+            return Ok(self.call_expression(index, expr, pos));
+        }
         Ok(index)
+    }
+
+    fn has_call_stage(&self, index: usize) -> bool {
+        matches!(self.nodes[index].op, Op::Apply { .. }) ||
+            !self.ctx.legacy_calls && self.nodes[index].op == Op::CallFn
+    }
+
+    fn call_expression(&mut self, child: usize, expr: &Expr, pos: Pos) -> usize {
+        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
+        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
+        self.nodes[outer].named = self.nodes[child].named;
+        self.ctx.keys.borrow_mut().insert((self.file, expr.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
+        outer
     }
 
     fn expr_access(&self, expr: &Expr) -> Access {
@@ -1202,14 +1221,8 @@ impl Tree<'_> {
                 self.nodes[child].key = label.clone();
                 self.nodes[child].named = true;
                 ctx.keys.borrow_mut().insert((self.file, inner.id, false), (label.clone(), self.clause.clone()));
-                if matches!(self.nodes[child].op, Op::Apply { .. } | Op::CallFn) {
-                    let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
-                    self.nodes[outer].key = format!("{label}$expr");
-                    self.nodes[outer].named = true;
-                    ctx.keys
-                        .borrow_mut()
-                        .insert((self.file, inner.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
-                    outer
+                if self.has_call_stage(child) {
+                    self.call_expression(child, inner, pos)
                 } else {
                     ctx.keys.borrow_mut().insert((self.file, inner.id, true), (label.clone(), self.clause.clone()));
                     child
@@ -1645,13 +1658,10 @@ impl Tree<'_> {
 
     fn binding_init(&mut self, value: &ast::Expr, alias: bool) -> Result<usize, String> {
         let child = self.expr(value, alias)?;
-        if !matches!(self.nodes[child].op, Op::Apply { .. } | Op::CallFn) {
+        if !self.has_call_stage(child) {
             return Ok(child);
         }
-        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
-        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
-        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
-        Ok(outer)
+        Ok(self.call_expression(child, value, value.pos))
     }
 
     fn binding_anchor(&mut self, binding: usize, stmt: &ast::Stmt) -> usize {
@@ -2311,10 +2321,41 @@ pub struct ReleaseBindings {
     pub registrations: BTreeMap<Id, Registration>,
 }
 
+/// 只在核对格式 1 的旧发布物时重建它的单一函数值调用位点。禁止用此图执行。
+#[doc(hidden)]
+pub fn previous_call_graph(files: Vec<(String, ast::File)>) -> Result<Vec<Artifact>, Vec<String>> {
+    let (program, res, sigs, checked) = crate::check_syntax(files)?;
+    let mut bindings = ReleaseBindings::default();
+    emit_graph(&program, &res, &sigs, &checked, false, Some(&mut bindings), true).map_err(|why| vec![why])
+}
+
 pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
-                        instance_check: bool, mut bindings: Option<&mut ReleaseBindings>) -> Result<Vec<Artifact>, String> {
+                        instance_check: bool, bindings: Option<&mut ReleaseBindings>) -> Result<Vec<Artifact>, String> {
+    emit_graph(program, res, sigs, checked, instance_check, bindings, false)
+}
+
+fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
+          instance_check: bool, mut bindings: Option<&mut ReleaseBindings>, legacy_calls: bool) -> Result<Vec<Artifact>, String> {
+    let mut whole_calls = HashSet::new();
+    for binding in &checked.bindings {
+        let Some(node) = binding.node else { continue };
+        let host = res.symbols[binding.target.0].file;
+        let patch = &res.symbols[binding.patch.0];
+        let DeclKind::Patch(patch) = &program.files[patch.file].1.decls[patch.decl].kind else { continue };
+        if legacy_calls {
+            // 旧写法不可能在间接调用位点绑定实参，不能借此接受缺参数的伪造图。
+            if binding.call && !checked.calls.contains_key(&(host, node)) && !binding.params.is_empty()
+                && patch.advice.iter().any(|a| matches!(a, ast::Advice::Around { .. } | ast::Advice::Replace { .. })) {
+                return Err("旧函数值调用位点不能绑定实参".into());
+            }
+        } else if matches!(patch.site, ast::Site::Node { whole: true, .. }) {
+            whole_calls.insert((host, node));
+        }
+    }
     let ctx = Context {
         instance_check,
+        legacy_calls,
+        whole_calls,
         node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
         program,
         res,
@@ -2512,7 +2553,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         } else {
             interface(ctx.ty(&binding.result))
         };
-        if let Some(node) = binding.node && binding.call {
+        if let Some(node) = binding.node && binding.call && (!legacy_calls || checked.calls.contains_key(&(host.file, node))) {
             let names = checked.calls.get(&(host.file, node)).map(|plan| &plan.names);
             for (index, (ty, passing)) in binding.params.iter().enumerate() {
                 api.params.push(Slot {
