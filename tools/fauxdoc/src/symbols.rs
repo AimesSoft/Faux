@@ -503,6 +503,7 @@ type Key = (String, String);
 struct FormSchema {
     registry: Key,
     clauses: HashMap<String, Key>,
+    field_types: HashMap<String, String>,
 }
 
 pub struct SymbolIndex {
@@ -520,52 +521,51 @@ pub struct SymbolIndex {
     entries: HashMap<Key, HashMap<String, Vec<SymbolTarget>>>,
 }
 
-/// 同一模块里的名字补上模块名，已限定的路径原样拆开。
-fn qualify(module: &str, path: &[String]) -> Key {
-    match path {
-        [name] => (module.to_string(), name.clone()),
-        _ => (path[..path.len() - 1].join("."), path[path.len() - 1].clone()),
-    }
-}
-
-/// 形式、注册表和条目类型在同一个模块里，按声明就能读出子句引用的注册表。
-fn form_schema(parsed: &ParsedModule, form: &Form) -> FormSchema {
-    let registry = qualify(&parsed.module_name, &form.registry);
-    let clauses = form
-        .fields
-        .iter()
-        .filter_map(|(clause, field)| {
-            let ty = match form_field_type(parsed, form, field)? {
-                Type::Array(item) => item,
-                ty => ty,
-            };
-            match ty {
-                Type::Named { path, args, .. } if path == &["Id"] => match args.as_slice() {
-                    [Type::Named { path, .. }] => {
-                        Some((clause.clone(), qualify(&parsed.module_name, path)))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
-        })
-        .collect();
-    FormSchema { registry, clauses }
-}
-
-/// 声明形式的一个字段在条目类型里写的类型。
-pub fn form_field_type<'a>(parsed: &'a ParsedModule, form: &Form, field: &str) -> Option<&'a Type> {
-    let registry = form.registry.last()?;
-    let record = parsed.file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Registry { name, entry: Type::Named { path, .. } } if name == registry => path.last(),
+/// 按各声明所在模块解析路径，最后把字段类型链接写回声明形式所在的页面。
+fn form_schema(
+    modules: &BTreeMap<&str, &ParsedModule>,
+    index: &SymbolIndex,
+    parsed: &ParsedModule,
+    form: &Form,
+) -> Option<FormSchema> {
+    let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses);
+    let registry = ctx.resolve_path(&form.registry)?;
+    let table = modules.get(registry.module.as_str())?;
+    let entry = table.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Registry { name, entry: Type::Named { path, .. } } if name == &registry.name => Some(path),
         _ => None,
     })?;
-    parsed.file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Record { name, fields, .. } if name == record => {
-            fields.iter().find(|f| f.name == field).map(|f| &f.ty)
-        }
+    let mut schema = FormSchema {
+        registry: (registry.module, registry.name),
+        clauses: HashMap::new(),
+        field_types: HashMap::new(),
+    };
+    let table_ctx = LinkContext::new(index, &table.module_name, &table.file.uses);
+    // 输入可以只有注册表，没有条目记录的源码；此时仍为登记保留到注册表的链接。
+    let Some(record) = table_ctx.resolve_path(entry) else { return Some(schema) };
+    let owner = modules.get(record.module.as_str())?;
+    let Some(fields) = owner.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Record { name, fields, .. } if name == &record.name => Some(fields),
         _ => None,
-    })
+    }) else { return Some(schema) };
+    let mut ctx = LinkContext::new(index, &owner.module_name, &owner.file.uses);
+    ctx.output_module = &parsed.module_name;
+    for (clause, field) in &form.fields {
+        let Some(field) = fields.iter().find(|f| &f.name == field) else { continue };
+        schema.field_types.insert(field.name.clone(), ctx.render_type(&field.ty));
+        let ty = match &field.ty {
+            Type::Array(item) => item.as_ref(),
+            ty => ty,
+        };
+        if let Type::Named { path, args, .. } = ty
+            && path == &["Id"]
+            && let [Type::Named { path, .. }] = args.as_slice()
+            && let Some(target) = ctx.resolve_path(path)
+        {
+            schema.clauses.insert(clause.clone(), (target.module, target.name));
+        }
+    }
+    Some(schema)
 }
 
 impl SymbolIndex {
@@ -611,11 +611,12 @@ impl SymbolIndex {
             entries: HashMap::new(),
         };
 
+        let sources = modules.iter().map(|m| (m.module_name.as_str(), m)).collect();
         for parsed in modules {
             for form in &parsed.file.forms {
-                index
-                    .forms
-                    .insert((parsed.module_name.clone(), form.name.clone()), form_schema(parsed, form));
+                if let Some(schema) = form_schema(&sources, &index, parsed, form) {
+                    index.forms.insert((parsed.module_name.clone(), form.name.clone()), schema);
+                }
             }
         }
         index.collect_entries(modules);
@@ -745,6 +746,7 @@ impl SymbolIndex {
 pub struct LinkContext<'a> {
     index: &'a SymbolIndex,
     current_module: &'a str,
+    output_module: &'a str,
     uses: &'a [Use],
     local_generics: HashSet<String>,
 }
@@ -761,6 +763,7 @@ impl<'a> LinkContext<'a> {
         Self {
             index,
             current_module,
+            output_module: current_module,
             uses,
             local_generics: HashSet::new(),
         }
@@ -846,6 +849,10 @@ impl<'a> LinkContext<'a> {
                 .find(|((module, form), _)| form == name && self.imported(module, name))
                 .map(|(_, schema)| schema)
         })
+    }
+
+    pub fn form_field_type(&self, form: &Form, field: &str) -> Option<&str> {
+        self.form(&form.name)?.field_types.get(field).map(String::as_str)
     }
 
     /// 条目所用的形式和它登记到的注册表。
@@ -948,7 +955,7 @@ impl<'a> LinkContext<'a> {
     }
 
     pub fn link_target(&self, label: &str, target: &SymbolTarget) -> String {
-        let href = SymbolIndex::href(self.current_module, target);
+        let href = SymbolIndex::href(self.output_module, target);
         format!("[{}]({})", inline_code(label), href)
     }
 
@@ -986,7 +993,7 @@ impl<'a> LinkContext<'a> {
             Type::Named { path, args, .. } => {
                 let label = path.join(".");
                 if let Some(target) = self.resolve_path(path) {
-                    out.push_link(&label, &SymbolIndex::href(self.current_module, &target));
+                    out.push_link(&label, &SymbolIndex::href(self.output_module, &target));
                 } else {
                     out.push_code(&label);
                 }

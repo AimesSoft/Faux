@@ -6,7 +6,7 @@ use crate::{
         format_expr, format_mode, format_pattern, trim_edges,
     },
     symbols::{
-        DeclCategory, DeclMeta, Item, LinkContext, ParsedModule, SymbolIndex, form_field_type,
+        DeclCategory, DeclMeta, Item, LinkContext, ParsedModule, SymbolIndex,
         impl_target, inline_code,
     },
 };
@@ -366,7 +366,7 @@ fn item_note(parsed: &ParsedModule, meta: &DeclMeta, index: &SymbolIndex) -> Str
     }
 }
 
-fn render_form(out: &mut String, parsed: &ParsedModule, form: &Form, snippet: &str, ctx: &LinkContext) {
+fn render_form(out: &mut String, form: &Form, snippet: &str, ctx: &LinkContext) {
     out.push_str(&format!("\n- 登记到：{}\n", ctx.link_path(&form.registry)));
     code_block(out, snippet);
     if form.fields.is_empty() {
@@ -375,8 +375,7 @@ fn render_form(out: &mut String, parsed: &ParsedModule, form: &Form, snippet: &s
     out.push_str("\n| 子句 | 条目字段 | 类型 |\n| --- | --- | --- |\n");
     for (clause, field) in &form.fields {
         let clause = if clause == "body" { "函数体（`body`）".to_string() } else { inline_code(clause) };
-        let ty = form_field_type(parsed, form, field)
-            .map_or("—".to_string(), |ty| escape_table_cell(&ctx.render_type(ty)));
+        let ty = escape_table_cell(ctx.form_field_type(form, field).unwrap_or("—"));
         out.push_str(&format!("| {clause} | {} | {ty} |\n", inline_code(field)));
     }
 }
@@ -460,7 +459,7 @@ fn render_decl(
         Item::Form(idx) => {
             let form = &parsed.file.forms[idx];
             description(out, &source.docs(form.pos));
-            return render_form(out, parsed, form, source.snippet(part), &base_ctx);
+            return render_form(out, form, source.snippet(part), &base_ctx);
         }
         Item::Entry(idx) => {
             let app = &parsed.file.applications[idx].1;

@@ -522,6 +522,25 @@ patch more on inc { map(v) { v } }
     }
 
     #[test]
+    fn imported_table_and_clause_links_follow_the_declarations() {
+        let inputs = [
+            ("shape.fx", "module shape : sim\nstruct Entry { deps:[Id<api.Items>] }"),
+            ("tables.fx", "module api : sim\nuse shape.Entry\nregistry Items:Entry"),
+            ("bind.fx", "module ui : sim\nuse api.Items\nform command for Items { after:deps }"),
+            ("item.fx", "module menu : sim\nuse ui.command\ncommand checkout after optional login\ndefine api.Items.login = shape.Entry { deps:[] }"),
+        ];
+        let docs = render_sources(&inputs).unwrap();
+        let form = &docs.pages["ui"];
+        assert!(form.contains("[`api.Items`](api.md#registry-items)"), "{form}");
+        let page = &docs.pages["menu"];
+        assert!(page.contains("- 登记到：[`Items`](api.md#registry-items)"), "{page}");
+        assert!(page.contains("- `after`：`optional` [`login`](#define-api-items-login)"), "{page}");
+        let partial = render_sources(&inputs[1..]).unwrap();
+        assert!(partial.pages["menu"].contains("api.md#registry-items"));
+        assert!(partial.pages["ui"].contains("| `after` | `deps` | — |"));
+    }
+
+    #[test]
     fn component_role_needs_only_the_import() {
         // 输入里没有 std/game.fx 时，仍按引入关系认出组件；同名的本地接口不算。
         let game = "module a : sim\nuse std.game.*\nstruct Hp { n: i32 }\nimpl Component for Hp {}\n";
