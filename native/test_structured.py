@@ -37,6 +37,16 @@ def check(full, pipeline, receiver, root):
     def call(name, *args):
         return {"op": "call", "entry": name, "args": args}
 
+    # 编制首个扩展后，只把定义图和结构化编辑交给没有文本前端的接收端。
+    run(full, "--cache", "cache", "build", "notes", examples / "self_edit.fx")
+    run(full, "run", "notes", commands=[{"op": "archive", "path": "notes.json"}])
+    growth = [{"add": "module growth : sim\nfn scale(x:i32)->i32 { 2*x }\n"
+                      "patch wrap on notebook.score { around(n) { scale(next(n)) } }"}]
+    (root / "growth.json").write_text(json.dumps(growth))
+    run(pipeline, "release", "change", "notes.json", "ready", "growth.json")
+    prepared = json.loads((root / "ready").read_text())
+    assert all("module" in edit for edit in prepared["edits"])
+
     for profile in ["interpreter", "jit"]:
         def live(app, commands, reject=False):
             text = run(receiver, "--profile", profile, "run", app,
@@ -69,6 +79,29 @@ def check(full, pipeline, receiver, root):
         assert reopened[0]["version"] == replies[-1]["version"]
         assert [reopened[0]["result"], reopened[-1]["result"]] == [8, 13]
         print(profile, "2 -> 6 -> 4 -> 8 -> 13")
+
+        score = call("notebook::score", 1)
+        adjust = call("notebook::adjust_use", "bonus::tip", "growth::scale", "/uses/0", 3)
+        publish = "notes-" + profile
+        chain = live("notes", [
+            call("notebook::compose", json.dumps(prepared["edits"])),
+            adjust, dict(score, sample=True), call("growth::scale", 2),
+            call("notebook::compose", '[{"remove":"growth"}]'), call("notebook::status"),
+            {"op": "export", "dir": publish},
+        ])
+        assert [r["result"] for r in chain[:6]] == [2, 4, 7, 4, 7, "Conflict"], chain
+        assert chain[2]["sample"]["version"] == chain[5]["version"]
+        # 第三位作者重开，按已引入的子句身份打补丁，再同时撤回相互依赖的扩展。
+        revise = [{"patch": "third::more", "target": "bonus::tip",
+                   "key": "$entry", "op": "add", "value": 5}]
+        erase = [{"remove": name} for name in ["growth", "bonus", "third"]]
+        after = live(publish, [score, {"op": "inspect", "id": "bonus::tip"},
+                     {"op": "prepare", "change": revise}, {"op": "adopt"}, score,
+                     call("growth::scale", 2), call("notebook::compose", json.dumps(erase)), score])
+        assert after[1]["result"]["origin"]["module"] == "bonus"
+        assert [after[i]["result"] for i in [0, 4, 5, 6, 7]] == [7, 12, 4, 12, 2], after
+        assert after[7]["version"] == prepared["base"]
+        print(profile, "2 -> 4 -> 7 -> 12 -> 2")
 
 
 if __name__ == "__main__":

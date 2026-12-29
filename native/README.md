@@ -55,7 +55,9 @@ FAUX_STRUCTURED_ONLY=1 CARGO_TARGET_DIR="$work/app" cargo build --offline --lock
 python3 -B native/test_structured.py "$work/tools/debug/faux-live" "$work/tools/debug/faux-pipeline" "$work/app/debug/faux-live"
 ```
 
-上例需要本机支持 JIT。两个策略都检查未改动时的 AOT、拒绝裸文本、应用变更与构建端派生的完整归档一致、运行中自修改、重新发布和再次编辑。静态受限宿主可运行 `sh runtime/host/test-native.sh static`，其中还检查静态库符号并链接独立 C 客户端。
+上例需要本机支持 JIT。两个策略都检查未改动时的 AOT、拒绝裸文本、应用变更与构建端派生的完整归档一致、运行中自修改、重新发布和再次编辑。第二组由运行中的 Faux 组合结构化模块，再定位新子句中的单次使用。输入 1 得到 2、4、7，单独调用 scale(2) 仍为 4。只撤回被依赖的扩展会返回 Conflict。重开后按来源再改一次子句，得到 12，同时撤回三项扩展后恢复初版身份和结果 2。
+
+静态受限宿主可运行 `sh runtime/host/test-native.sh static`，其中还检查静态库符号并链接独立 C 客户端。
 
 ### 交付物逐帧差分
 
