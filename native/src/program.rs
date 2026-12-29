@@ -1388,7 +1388,10 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 if pc >= next && let Some(pair) = record_pair(program, region, pc, &predecessors, &uses)
                     && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root) && !stack.places.contains(root))
                     && pair.1.iter().all(|output| !stack.values.contains_key(output)) {
-                    if table.is_some() && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
+                    // 融合入口属于预编译镜像。增量调用者保留成对读取，再经冻结调用槽
+                    // 进入本版选定的实现，复用旧批次时也可在 AOT 与 JIT 之间重新绑定。
+                    if scope != Scope::Delta && table.is_some()
+                        && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
                         && pair.1.iter().all(|output| uses[*output] == 2)
                         && let Some(dst) = distance_call(program, region, pc + 4, pair.1)
                         && pc + 5 < region.steps.len()

@@ -292,8 +292,13 @@ impl Distance {
         let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == name
             && key.domain == Domain::Sim && key.kind == EntryKind::Call && key.meter == meter).map(|(_, binding)| binding);
         let base = binding(Meter::Base);
-        let native = |binding: Option<&Binding>| matches!(binding, Some(Binding::Signed(_) | Binding::Bridge(_)));
-        let meters = [native(base), native(binding(Meter::Inherited).or(base))];
+        // Signed 与 Bridge 都可能来自活跃的 JIT 批次。只有目标仍为 AOT 才能将调用
+        // 融合进同一镜像的字段读取，否则调用者要经过本版已链接的入口。
+        let aot = |binding: Option<&Binding>| {
+            let Some(Binding::Signed(symbol) | Binding::Bridge(symbol)) = binding else { return false };
+            !matches!(&library.0, Symbols::Overlay(_, machines) if machines.contains_key(symbol))
+        };
+        let meters = [aot(base), aot(binding(Meter::Inherited).or(base))];
         if !meters.into_iter().any(|enabled| enabled) { return Ok(None) }
         Ok(Some(Self {
             entry: unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_distance")?) },

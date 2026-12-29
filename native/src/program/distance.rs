@@ -130,11 +130,8 @@ pub(super) fn has_distance_pair(program: &Program, region: &Region) -> bool {
 #[path = "../../../compiler/tests/support/mod.rs"]
 mod support;
 
-#[test]
-fn pair_fusion_checks_the_actual_body_and_each_coordinate() {
-    use crate::delivery::{Executable, Profile};
-    use serde_json::json;
-
+#[cfg(test)]
+fn metric_program() -> faux_pipeline::release::Release {
     let source = r#"module metric : sim
 use std.game.*
 struct Point { size: i16, weight: i16 }
@@ -160,7 +157,7 @@ fn sum() -> i32 {
     }
     value
 }"#;
-    let release = faux_pipeline::release::Release::compile(&faux::library::complete(vec![
+    faux_pipeline::release::Release::compile(&faux::library::complete(vec![
         support::runner(),
         faux::SourceFile {
             text: source.into(),
@@ -168,7 +165,15 @@ fn sum() -> i32 {
             is_mod: false,
         },
     ]))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn pair_fusion_checks_the_actual_body_and_each_coordinate() {
+    use crate::delivery::{Executable, Profile};
+    use serde_json::json;
+
+    let release = metric_program();
     let script = serde_json::from_value(json!({"frames":0})).unwrap();
     let program = release.load(&script).unwrap().program;
     let callee = &program.regions["metric::gap"];
@@ -217,6 +222,114 @@ patch change on metric.gap { around(previous, current) { 7 } }";
                 .unwrap(),
             Some(json!(expected))
         );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn paired_reads_follow_the_selected_callee_when_reusing_a_jit_caller() {
+    use crate::delivery::{Executable, Profile};
+    use faux_exec::reference::{FrameMeter, Session};
+    use serde_json::json;
+
+    let original = metric_program();
+    let caller = original
+        .edit(&json!([{"add": "module compute : sim
+use std.game.*
+patch accumulate on metric.sum { around() {
+    var total = 22
+    for (_, p) in query1::<&metric.Sample>() {
+        for (_, q) in query1::<&metric.Sample>() {
+            total += metric.gap(p.reading, q.reading)
+        }
+    }
+    total
+}}"}]))
+        .unwrap();
+    // 分量次序变了，仍可识别这段运算。旧的调用者必须重新绑定被调入口。
+    let both = caller
+        .edit(&json!([{"revise": "metric::gap", "body": "{
+            abs(i32(previous.weight) - i32(current.weight)) +
+                abs(i32(previous.size) - i32(current.size))
+        }"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-pair-jit-{}", std::process::id()));
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    let [jit, vm] = [Profile::Jit, Profile::Interpreter]
+        .map(|policy| Executable::build(original.clone(), script(), &dir, policy).unwrap());
+    let first = jit.prepare(caller.clone()).unwrap();
+    let second = first.prepare(both.clone()).unwrap();
+    let restored = second.prepare(caller.clone()).unwrap();
+    assert!(first.report().compiled.contains("metric::sum"));
+    assert!(second.report().reused_jit.contains("metric::sum"));
+    assert!(second.report().compiled.contains("metric::gap"));
+    assert!(restored.report().reused_jit.contains("metric::sum"));
+    for (release, candidate, reverse) in [
+        (&caller, &first, 4),
+        (&both, &second, 0),
+        (&caller, &restored, 4),
+    ] {
+        let loaded = release.load(&script()).unwrap();
+        let mut oracle = Session::new(&loaded.program).unwrap();
+        let full =
+            Executable::build(release.clone(), script(), &dir, Profile::Interpreter).unwrap();
+        let interpreted = vm.prepare(release.clone()).unwrap();
+        let mut sessions = [&full, &interpreted, candidate].map(|exe| exe.session(None).unwrap());
+        let meter = || FrameMeter {
+            budget: 100,
+            fuel: 100,
+        };
+        oracle
+            .root_values("metric::setup", &[], 0, false, meter())
+            .unwrap()
+            .unwrap();
+        for session in &mut sessions {
+            session
+                .invoke("metric::setup", &[], meter())
+                .unwrap()
+                .unwrap();
+        }
+        for limit in 0..=24 {
+            for (budget, fuel) in [(limit, 100), (100, limit)] {
+                let meter = || FrameMeter { budget, fuel };
+                let expected = oracle
+                    .root_values("metric::sum", &[], 0, false, meter())
+                    .unwrap()
+                    .map_err(|e| (e.kind, e.site));
+                let [aot, vm, jit] = sessions.each_mut().map(|session| {
+                    faux_vm::count::start();
+                    let got = session
+                        .invoke("metric::sum", &[], meter())
+                        .unwrap()
+                        .map_err(|e| (e.kind, e.site));
+                    let stats = faux_vm::count::take();
+                    assert_eq!(got, expected, "budget={budget} fuel={fuel}");
+                    stats
+                });
+                assert_eq!((aot.ops, jit.ops), (0, 0));
+                assert_eq!(
+                    vm.vm_to_native, jit.jit_to_aot,
+                    "budget={budget} fuel={fuel}"
+                );
+                let edges = |stats: faux_vm::count::Stats| {
+                    stats
+                        .bridges
+                        .into_iter()
+                        .map(|b| (b.key.site, b.key.target, b.calls))
+                        .collect::<Vec<_>>()
+                };
+                if limit == 24 {
+                    assert_eq!(expected, Ok(Some(json!(131104))));
+                }
+                if expected.is_ok() && faux_vm::count::ENABLED {
+                    assert_eq!(jit.jit_to_aot, reverse);
+                    if reverse == 0 {
+                        assert_eq!(jit.jit_regions["metric::gap"].calls, 4);
+                    }
+                }
+                assert_eq!(edges(vm), edges(jit));
+            }
+        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
