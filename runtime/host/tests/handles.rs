@@ -852,3 +852,76 @@ fn collect(rows:OrderedMap<Original,i32>)->i32 { sum(rows) }
         assert_eq!(after["resources"]["pricing::prices"], json!({}));
     });
 }
+
+#[test]
+fn a_dropped_extension_does_not_transfer_the_identity_of_its_former_payload() {
+    let initial = Release::compile(&[SourceFile {
+        path: "ledger.fx".into(),
+        text: r#"
+module ledger : sim
+struct Balance { n:i32 }
+var cash:Balance=default
+fn add(n:i32){ cash.n+=n }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let extension = r#"
+module history : sim
+use ledger.*
+struct Entry { n:i32 }
+extend Balance { past:Entry=Entry{n:7} }
+"#;
+    let base = initial.edit(&json!([{"add":extension}])).unwrap();
+    let change = base
+        .change(&json!([
+            {"remove":"history"},
+            {"add":"module history : sim\nstruct Entry { n:i32 }\nvar now:Entry=Entry{n:99}"}
+        ]))
+        .unwrap();
+    let migration =
+        |steps: Value| json!({"migrate":{"change":change, "generation":0, "migration":steps}});
+    let restore = base
+        .derive(&change)
+        .unwrap()
+        .change(&json!([{"remove":"history"},{"add":extension}]))
+        .unwrap();
+    let drop = json!({"discardField":["ledger::Balance","past"]});
+    profiles(&base, |host| {
+        let alive = call(host, json!({"track":{"name":"ledger::cash"}})).unwrap();
+        let dead = call(
+            host,
+            json!({"track":{"name":"ledger::cash","path":[{"Field":"past"}]}}),
+        )
+        .unwrap();
+        call(host, json!({"invoke":{"entry":"ledger::add","args":[5]}})).unwrap();
+        let before = json!({"n":5, "past":{"n":7}});
+        assert!(matches!(
+            call(host, migration(json!([]))),
+            Err(Error::Blocked(paths)) if paths[0].contains("ledger::cash.past")
+        ));
+        assert_eq!(call(host, json!({"read":{"id":alive}})).unwrap(), before);
+        call(host, migration(json!([drop]))).unwrap();
+        assert_eq!(
+            call(host, json!({"read":{"id":alive}})).unwrap(),
+            json!({"n":5})
+        );
+        assert_eq!(call(host, json!({"read":{"id":dead}})), Err(Error::Stale));
+        assert_eq!(
+            call(host, json!("snapshot")).unwrap()["resources"]["history::now"],
+            json!({"n":99})
+        );
+        call(
+            host,
+            json!({"migrate":{"change":restore,"generation":1,
+            "migration":[{"discard":"history::now"}]}}),
+        )
+        .unwrap();
+        assert_eq!(call(host, json!({"read":{"id":alive}})).unwrap(), before);
+        assert_eq!(call(host, json!({"read":{"id":dead}})), Err(Error::Stale));
+        for id in [alive, dead] {
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
+    });
+}

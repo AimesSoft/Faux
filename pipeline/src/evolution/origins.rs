@@ -83,11 +83,15 @@ impl Origins {
             if !visited.insert(name) {
                 continue;
             }
-            if let (Some(before), Some(after)) =
-                (old.definition_origin(name), next.definition_origin(name))
-                && before != after
-            {
-                return Some(format!("{root} → {name} 同名异源"));
+            if let Some(before) = old.definition_origin(name) {
+                // 删除成员后不再沿这条边传递身份。旧值是否允许丢弃由实际迁移检查，
+                // 仍从其他成员可达的同名类型会沿对应路径单独核对。
+                let Some(after) = next.definition_origin(name) else {
+                    continue;
+                };
+                if before != after {
+                    return Some(format!("{root} → {name} 同名异源"));
+                }
             }
             if let Some(children) = self.edges.get(name) {
                 pending.extend(children.iter().map(String::as_str));
