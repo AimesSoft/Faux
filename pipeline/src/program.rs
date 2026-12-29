@@ -211,6 +211,10 @@ pub fn bind_with_queries(
                         .unwrap_or(usize::MAX),
                 ),
             ),
+            ("quote_text", [value @ Text(_)]) => Text(value.to_string()),
+            ("replace_property", [Text(document), Text(pointer), Text(value)]) => {
+                report(crate::release::replace_property(document, pointer, value))
+            }
             ("read_property", [Text(document), Text(pointer)]) => {
                 let value = decode::<Json>(document).and_then(|j| {
                     j.pointer(pointer)

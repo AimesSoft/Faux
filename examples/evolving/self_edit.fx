@@ -62,3 +62,17 @@ fn apply_batch(changes: [Text]) -> i32 {
 }
 
 fn review(edits:Text, name:Text) -> Text { preview_edits(edits, name) }
+
+fn caption() -> Text { "before" }
+
+// pointer 从该版本定义的 editableBody 起算。文字内容由程序按 JSON 字符串编码。
+fn edit_text(version: Text, id: Text, pointer: Text, content: Text) -> Text {
+    if version != current_program() { return "Stale" }
+    let body = read_property(inspect_definition(id), "/editableBody")
+    let revised = replace_property(body, pointer, quote_text(content))
+    let change = revise_definition(id, revised)
+    if read_property(change, "/base") != version { return change }
+    last_report = analyze_change(change)
+    ticket = request_adoption(change)
+    status()
+}

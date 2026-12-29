@@ -23,6 +23,7 @@ mod batch;
 mod dependencies;
 mod document;
 pub use document::{decode_document, json_depth};
+pub(crate) use document::replace_property;
 mod fields;
 mod inline;
 mod legacy;

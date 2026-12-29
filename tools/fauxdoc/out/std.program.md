@@ -20,6 +20,8 @@
   - [`read_property`](#fn-read_property)（`extern`）
   - [`compose_changes`](#fn-compose_changes)（`extern`）
   - [`preview_edits`](#fn-preview_edits)（`extern`）
+  - [`quote_text`](#fn-quote_text)（`extern`）
+  - [`replace_property`](#fn-replace_property)（`extern`）
 
 <a id="section-fn"></a>
 ## 函数
@@ -255,5 +257,41 @@ extern fn preview_edits(edits:Text, name:Text) -> Text
 | --- | --- | --- | --- |
 | `edits` | 值 | `Text` | — |
 | `name` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-quote_text"></a>
+### `extern fn` `quote_text`
+
+把任意文本编码成一个 JSON 字符串，可用于替换名称或文本字面量。
+
+```fx
+extern fn quote_text(content: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `content` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-replace_property"></a>
+### `extern fn` `replace_property`
+
+用一个 JSON 值替换文档中已有的 JSON Pointer 位置，返回新文档。失败时返回含 error 的对象，不改程序。
+
+```fx
+extern fn replace_property(document: Text, pointer: Text, value: Text) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `document` | 值 | `Text` | — |
+| `pointer` | 值 | `Text` | — |
+| `value` | 值 | `Text` | — |
 
 - 返回：`Text`

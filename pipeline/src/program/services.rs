@@ -20,10 +20,11 @@ fn contract(decl: &Decl) -> Option<(&'static [&'static str], &'static str)> {
         ("std.program", "current_program") => (&[], "text"),
         (
             "std.program",
-            "inspect_definition" | "inspect_frames" | "build_change" | "analyze_change",
+            "inspect_definition" | "inspect_frames" | "build_change" | "analyze_change" | "quote_text",
         ) => (&["text"], "text"),
         ("std.program", "observe_field") => (&["text", "i32"], "text"),
         ("std.program", "revise_definition" | "read_property" | "preview_edits") => (&["text", "text"], "text"),
+        ("std.program", "replace_property") => (&["text", "text", "text"], "text"),
         ("std.program", "patch_integer") => (&["text", "text", "text", "text", "i32"], "text"),
         ("std.program", "compose_changes") => (&["array<text>"], "text"),
         ("std.program", "request_adoption") => (&["text"], "i64"),

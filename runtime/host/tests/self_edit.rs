@@ -1140,3 +1140,42 @@ fn revise(s:Text)->i64 { request_adoption(build_change(s)) }";
         assert_eq!(run(host, Command::Snapshot)["resources"]["calc::count"], 0);
     });
 }
+
+#[test]
+fn a_running_program_edits_a_single_part_of_its_body_and_rechecks_the_result() {
+    exercise(NOTEBOOK, |host, base, _| {
+        let pointer = "/block/stmts/0/kind/Expr/kind/Str";
+        let edit = |host: &mut Host, version: &str, path: &str, text: &str| {
+            call(
+                host,
+                "notebook::edit_text",
+                &[json!(version), json!("notebook::caption"), json!(path), json!(text)],
+            )
+        };
+        let caption = |host: &mut Host| call(host, "notebook::caption", &[]);
+        assert_eq!(caption(host), "before");
+        for path in ["/missing", "/block/stmts/0/kind/Expr/kind"] {
+            let error = edit(host, base.version(), path, "no");
+            let message: Value = serde_json::from_str(error.as_str().unwrap()).unwrap();
+            assert!(message["error"].is_string(), "{message}");
+            assert_eq!(run(host, Command::Status)["generation"], 0);
+            assert_eq!(call(host, "notebook::status", &[]), "Unknown");
+        }
+        let text = "一行\n\"new\"\\end\t🚀";
+        assert_eq!(edit(host, base.version(), pointer, text), "Pending");
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(caption(host), text);
+        assert_eq!(edit(host, base.version(), pointer, "old"), "Stale");
+        assert_eq!(caption(host), text);
+        let release = Release::decode(&run(host, Command::Export).to_string()).unwrap();
+        let old = base.inspect("notebook::caption").unwrap();
+        let new = release.inspect("notebook::caption").unwrap();
+        assert_eq!(new["origin"], old["origin"]);
+        assert_ne!(new["revision"], old["revision"]);
+        assert_eq!(new["introducedBody"], old["editableBody"]);
+        let mut next = Host::open(release.clone()).unwrap();
+        assert_eq!(caption(&mut next), text);
+        assert_eq!(edit(&mut next, release.version(), pointer, "again"), "Pending");
+        assert_eq!(caption(&mut next), "again");
+    });
+}

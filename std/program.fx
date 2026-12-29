@@ -24,3 +24,7 @@ extern fn read_property(document: Text, pointer: Text) -> Text
 extern fn compose_changes(changes: [Text]) -> Text
 /// 按当前工作版本检查编辑数组。返回变更、影响与候选定义，名称为空时查候选目录。冲突时返回错误和可选位置，不申请采用。
 extern fn preview_edits(edits:Text, name:Text) -> Text
+/// 把任意文本编码成一个 JSON 字符串，可用于替换名称或文本字面量。
+extern fn quote_text(content: Text) -> Text
+/// 用一个 JSON 值替换文档中已有的 JSON Pointer 位置，返回新文档。失败时返回含 error 的对象，不改程序。
+extern fn replace_property(document: Text, pointer: Text, value: Text) -> Text
