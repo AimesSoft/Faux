@@ -250,6 +250,12 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        let terms: Vec<_> = if self.checked.instances.is_empty() && self.checked.action_instances.is_empty() {
+            vec![]
+        } else {
+            self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
+                .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect()
+        };
         for (id, symbol) in res.symbols.iter().enumerate() {
             if matches!(symbol.kind, SymKind::Fallback(_)) { continue; }
             let id = SymId(id);
@@ -259,8 +265,6 @@ impl<'a> Lower<'a> {
                         if *template != id { continue; }
                         let name = crate::core::Id::named(symbol.module.clone(), symbol.name.clone()).specialized(argument);
                         let root = SymId(res.symbols.len() + self.out.state_instances.len());
-                        let terms: Vec<_> = self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
-                            .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect();
                         let actual = state_argument(argument, &terms);
                         let Some(actual) = actual else {
                             self.error(format!("不能还原状态实参 `{}`", name.name));
@@ -280,6 +284,33 @@ impl<'a> Lower<'a> {
                     self.out.qualified_names.insert(id, self.qualified(id));
                     self.out.state_types.insert(id, ty.clone());
                     self.out.resources.push((id, symbol.name.clone(), self.zero(ty)));
+                }
+                DeclKind::Routine(routine) if routine.flavor == RoutineKind::Action
+                    && routine.body.is_some() && !self.checked.snapshot_functions.contains(&id) =>
+                {
+                    let signature = &self.sigs.routines[&id];
+                    let targets = self.out.timer_signatures.entry(self.out.by_sym[&id]).or_default();
+                    if signature.generics.is_empty() {
+                        targets.push(crate::code::TimerSignature {
+                            types: vec![],
+                            params: signature.params.iter().map(|p| p.ty.clone()).collect(),
+                        });
+                    } else {
+                        for (action, actuals) in &self.checked.action_instances {
+                            if action.pkg != symbol.module || action.name != symbol.name { continue; }
+                            let types: Vec<_> = signature.generics.iter().cloned().zip(actuals.iter().cloned()).collect();
+                            let Some(args) = types.iter().map(|(name, actual)| {
+                                Some((name.clone(), state_argument(actual, &terms)?))
+                            }).collect::<Option<Vec<_>>>() else {
+                                self.error(format!("不能还原定时动作 `{}` 的泛型实参", symbol.name));
+                                return;
+                            };
+                            targets.push(crate::code::TimerSignature {
+                                types,
+                                params: signature.params.iter().map(|p| crate::check::instantiate(&p.ty, &args)).collect(),
+                            });
+                        }
+                    }
                 }
                 DeclKind::Record { flavor, .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
@@ -597,9 +628,6 @@ impl<'a> Lower<'a> {
     fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
         let func = self.out.by_sym[&sym];
         let signature = &self.sigs.routines[&sym];
-        if routine.flavor == RoutineKind::Action && !self.checked.snapshot_functions.contains(&sym) {
-            self.out.timer_params.insert(func, signature.params.iter().map(|p| p.ty.clone()).collect());
-        }
         if !self.res.symbols[sym.0].private && routine.implementation.is_none() && signature.generics.is_empty()
             && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
             && !self.checked.snapshot_functions.contains(&sym)
@@ -2248,12 +2276,13 @@ impl<'a> Lower<'a> {
                 l.error("这里要一个有函数体的任务或动作");
                 return l.constant(Value::Unit);
             };
+            let types = l.call_types(target, &l.checked.calls[&(l.file, call.id)].types);
             let frames = delay.map(|delay| l.expr(delay));
             let mut submit = |l: &mut Self, args: &[Slot]| {
                 l.pos = call.pos;
                 l.emit(match frames {
-                    Some(frames) => Instr::Schedule(func, args.to_vec(), frames),
-                    None => Instr::Start(func, args.to_vec()),
+                    Some(frames) => Instr::Schedule(func, args.to_vec(), frames, types.clone()),
+                    None => Instr::Start(func, args.to_vec(), types.clone()),
                 });
                 l.constant(Value::Unit)
             };

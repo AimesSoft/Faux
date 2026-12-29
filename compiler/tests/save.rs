@@ -1091,3 +1091,33 @@ fn queue() { schedule(step([]), frames:1) }"#,
         assert_eq!(changed.export_save().unwrap(), before);
     }
 }
+
+#[test]
+fn generic_task_and_timer_keep_the_callers_specialization_after_return() {
+    let source = SourceFile {
+        path: "queue.fx".into(),
+        is_mod: false,
+        text: r#"module jobs : sim
+struct Request {}
+var count<T>: i32 = 0
+task process<T>(tag:T,n:i32) { count<T> += n; yield; count<T> += n }
+action charge<T>(tag:T,n:i32) { count<T> += n }
+fn enqueue<U>(tag:U,n:i32) { start process(tag,n); schedule(charge(tag,n), frames:2) }
+fn queue() { enqueue(Request {},3); enqueue(true,5) }
+"#
+        .into(),
+    };
+    let mut session = Session::new(build(&[source]).unwrap().code, &[]).unwrap();
+    session.call("jobs.queue", vec![]).unwrap();
+    for factor in 1..=3 {
+        assert!(session.step(vec![]), "{:?}", session.fault());
+        assert_eq!(
+            session.resource("count<jobs.Request>"),
+            Some(&Value::Int(3 * factor))
+        );
+        assert_eq!(
+            session.resource("count<bool>"),
+            Some(&Value::Int(5 * factor))
+        );
+    }
+}

@@ -1579,3 +1579,116 @@ fn clear() { selected = Choice.Skip }
         }
     }
 }
+
+#[test]
+fn generic_timers_keep_their_instantiation_across_both_save_readers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+struct Request {}
+var count<T>: i32 = 0
+action charge<T>(tag:T,n:i32) { count<T> += n }
+fn enqueue<U>(tag:U,n:i32) { schedule(charge(tag,n), frames:2) }
+fn queue() { enqueue(Request {},3); enqueue(true,5) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    let report = session.import_save(&saved).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let roundtrip = session.export_save().unwrap();
+    assert_eq!(saved.timers, roundtrip.timers);
+    assert_ne!(saved.timers[0].func, saved.timers[1].func);
+    let mut legacy = saved.clone();
+    for timer in &mut legacy.timers {
+        timer.func = "jobs.charge".into();
+    }
+    assert!(session.import_save(&legacy).unwrap().warnings.is_empty());
+    let old = serde_json::from_value(json!(legacy)).unwrap();
+    assert!(source.import_save(&old).unwrap().warnings.is_empty());
+    assert_eq!(saved.timers, session.export_save().unwrap().timers);
+    assert_eq!(
+        json!(saved.timers),
+        json!(source.export_save().unwrap().timers)
+    );
+
+    let mut invalid = saved.clone();
+    invalid.timers[1].func = saved.timers[0].func.clone();
+    assert!(session.import_save(&invalid).is_err());
+    let bad = serde_json::from_value(json!(invalid)).unwrap();
+    assert!(source.import_save(&bad).is_err());
+    assert_eq!(saved.timers, session.export_save().unwrap().timers);
+    assert_eq!(
+        json!(saved.timers),
+        json!(source.export_save().unwrap().timers)
+    );
+    let transferred = serde_json::from_value(json!(roundtrip)).unwrap();
+    assert!(
+        source
+            .import_save(&transferred)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    for _ in 0..3 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    for (ty, expected) in [("jobs.Request", 3), ("bool", 5)] {
+        let root = format!("count<{ty}>");
+        assert_eq!(session.resources()[&format!("jobs::{root}")], expected);
+        assert_eq!(state["resources"][&root], expected);
+    }
+
+    // 反向由执行形发起延迟，源码会话按保存的时刻和专化恢复。
+    session
+        .step::<true>(&["jobs::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let issued = session.export_save().unwrap();
+    assert_eq!(issued.timers.len(), 2);
+    let from_vm = serde_json::from_value(json!(issued)).unwrap();
+    assert!(source.import_save(&from_vm).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    assert_eq!(state["resources"]["count<jobs.Request>"], 6);
+    assert_eq!(state["resources"]["count<bool>"], 10);
+    assert_eq!(
+        json!(session.export_save().unwrap().resources),
+        json!(source.export_save().unwrap().resources)
+    );
+}
+
+#[test]
+fn const_specializations_reject_ambiguous_unspecialized_timers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+var total: i32 = 0
+action add<const N:i32>() { total += N }
+fn queue() { schedule(add::<3>(), frames:1); schedule(add::<5>(), frames:1) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let mut session = code.simulation();
+    let original = source.export_save().unwrap();
+    let saved: SaveData = serde_json::from_value(json!(original)).unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let before = session.export_save().unwrap();
+    let mut legacy = saved;
+    legacy.timers[1].func = "jobs.add".into();
+    let old = serde_json::from_value(json!(legacy)).unwrap();
+    assert!(session.import_save(&legacy).unwrap_err().contains("唯一"));
+    assert!(source.import_save(&old).unwrap_err().contains("唯一"));
+    assert_eq!(source.export_save().unwrap(), original);
+    assert_eq!(session.export_save().unwrap(), before);
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    assert_eq!(session.resources()["jobs::total"], 8);
+    assert_eq!(source.resource("total"), Some(&faux::code::Value::Int(8)));
+}

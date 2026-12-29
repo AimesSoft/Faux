@@ -114,8 +114,8 @@ pub enum Instr {
     Detach(Slot, SymId),
     Has(Slot, Slot, SymId),
     Emit(Slot),
-    Start(usize, Vec<Slot>),
-    Schedule(usize, Vec<Slot>, Slot),
+    Start(usize, Vec<Slot>, Vec<(String, crate::core::Ty)>),
+    Schedule(usize, Vec<Slot>, Slot, Vec<(String, crate::core::Ty)>),
     Yield,
     /// 往注册表里登记一项：注册表，名字，值。
     Define(Slot, SymId, Slot, Slot),
@@ -193,12 +193,17 @@ pub(crate) struct Entry {
     pub synchronous_function: bool,
 }
 
+pub(crate) struct TimerSignature {
+    pub types: Vec<(String, crate::core::Ty)>,
+    pub params: Vec<crate::types::Ty>,
+}
+
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
     pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
     /// 能从定时器恢复的动作，含模块私有动作。实参在入队前已补全。
-    pub(crate) timer_params: HashMap<usize, Vec<crate::types::Ty>>,
+    pub(crate) timer_signatures: HashMap<usize, Vec<TimerSignature>>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,

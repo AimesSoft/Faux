@@ -1536,65 +1536,88 @@ pub fn decode_world_for_restore(
         if saved_timer.func.is_empty() {
             return Err("定时器目标函数名不能为空".into());
         }
-        let Some(matched_name) =
-            resolve_named(&saved_timer.func, func_names.iter().copied(), "定时器函数")?
-        else {
-            warnings.push(format!(
-                "定时器目标函数 `{}` 在当前程序中不存在，已取消",
-                saved_timer.func
-            ));
-            continue;
-        };
-        let target = code
-            .funcs
-            .iter()
-            .position(|f| f.name == matched_name)
-            .ok_or_else(|| format!("找不到函数 `{matched_name}`"))?;
-        let func = &code.funcs[target];
-        check_timer_handles(func, &local)?;
-        if saved_timer.args.len() != func.params {
-            return Err(format!(
-                "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
-                func.name,
-                func.params,
-                saved_timer.args.len()
-            ));
-        }
-        let mut decoded_args = Vec::with_capacity(func.params);
-        let mut arg_layouts = Vec::with_capacity(func.params);
-        for (idx, encoded_arg) in saved_timer.args.iter().enumerate() {
-            let Ty::Value(layout_name) = &func.types[idx] else {
+        let decode = |target: usize| -> Result<_, String> {
+            let mut notes = vec![];
+            let mut tags = max_tag;
+            let func = &code.funcs[target];
+            check_timer_handles(func, &local)?;
+            if saved_timer.args.len() != func.params {
                 return Err(format!(
-                    "定时器函数 `{}` 的第 {idx} 个参数不是值类型",
-                    func.name
+                    "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
+                    func.name,
+                    func.params,
+                    saved_timer.args.len()
                 ));
+            }
+            let mut decoded_args = Vec::with_capacity(func.params);
+            let mut arg_layouts = Vec::with_capacity(func.params);
+            for (idx, encoded_arg) in saved_timer.args.iter().enumerate() {
+                let Ty::Value(layout_name) = &func.types[idx] else {
+                    return Err(format!(
+                        "定时器函数 `{}` 的第 {idx} 个参数不是值类型",
+                        func.name
+                    ));
+                };
+                let decoded = decode_rt_value(
+                    cfg,
+                    runtime_ids,
+                    layout_name,
+                    encoded_arg,
+                    meta,
+                    &mut notes,
+                    &mut tags,
+                )?;
+                decoded_args.push(decoded);
+                arg_layouts.push(layout_name.clone());
+            }
+            let timer = DecodedTimer {
+                due_frame: saved_timer.due_frame,
+                target,
+                func: func.name.clone(),
+                args: decoded_args,
+                arg_layouts,
+                metered: saved_timer.metered,
             };
-            let decoded = decode_rt_value(
-                cfg,
-                runtime_ids,
-                layout_name,
-                encoded_arg,
-                meta,
-                &mut warnings,
-                &mut max_tag,
-            )?;
-            decoded_args.push(decoded);
-            arg_layouts.push(layout_name.clone());
-        }
+            Ok((timer, notes, tags))
+        };
+        let matched = resolve_named(&saved_timer.func, func_names.iter().copied(), "定时器函数")?;
+        let (timer, notes, tags) = if let Some(name) = matched {
+            let target = func_names.iter().position(|&candidate| candidate == name).unwrap();
+            decode(target)?
+        } else {
+            // 旧源码存档没有 #实参。只考虑同一模块中参数完整匹配的专化。
+            // 尝试其他候选时产生的警告和内部编号不能进入恢复后的世界。
+            let base = saved_timer.func.split('#').next().unwrap();
+            let mut candidates = func_names
+                .iter()
+                .enumerate()
+                .filter_map(|(target, name)| {
+                    let (decl, suffix) = name.split_once("#[")?;
+                    (suffix.ends_with(']') && qualified(decl)? == qualified(base)?).then_some(target)
+                })
+                .peekable();
+            if candidates.peek().is_none() {
+                warnings.push(format!(
+                    "定时器目标函数 `{}` 在当前程序中不存在，已取消",
+                    saved_timer.func
+                ));
+                continue;
+            }
+            let mut matching = candidates.filter_map(|target| decode(target).ok());
+            match (matching.next(), matching.next()) {
+                (Some(one), None) if base == saved_timer.func => one,
+                _ => return Err(format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func)),
+            }
+        };
+        warnings.extend(notes);
+        max_tag = tags;
         valid_timers.push(SavedTimer {
             due_frame: saved_timer.due_frame,
-            func: func.name.clone(),
+            func: timer.func.clone(),
             args: saved_timer.args.clone(),
             metered: saved_timer.metered,
         });
-        restored_timers.push(DecodedTimer {
-            due_frame: saved_timer.due_frame,
-            target,
-            func: func.name.clone(),
-            args: decoded_args,
-            arg_layouts,
-            metered: saved_timer.metered,
-        });
+        restored_timers.push(timer);
     }
 
     let report = LoadReport {

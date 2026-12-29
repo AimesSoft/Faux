@@ -10,7 +10,7 @@ use crate::code::{Float, FunctionTypes, Program, Tag, Value};
 use crate::number::bounds;
 use crate::resolve::SymId;
 use crate::types::Ty;
-use crate::vm::{State, World};
+use crate::vm::{State, Timer, World};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -838,6 +838,15 @@ pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, contex
 
 // ---- 状态快照与恢复 ----
 
+/// 与执行形的专化入口共用声明顺序和实参表示。形参改名不改变入口。
+fn timer_name(name: &str, types: &[(String, crate::core::Ty)]) -> String {
+    if types.is_empty() {
+        return name.to_owned();
+    }
+    let args: Vec<_> = types.iter().map(|(_, ty)| ty).collect();
+    format!("{name}#{}", serde_json::json!(args))
+}
+
 /// 捕获当前运行状态为版本化 `SaveData`。
 pub fn capture_snapshot(
     code: &Program,
@@ -874,20 +883,20 @@ pub fn capture_snapshot(
     }
 
     let mut timers = Vec::with_capacity(state.timers.len());
-    for (due_frame, func_idx, args, metered) in &state.timers {
+    for timer in &state.timers {
         let func = code
             .funcs
-            .get(*func_idx)
-            .ok_or_else(|| format!("定时器引用了未知函数索引 {func_idx}"))?;
-        let mut encoded_args = Vec::with_capacity(args.len());
-        for arg in args {
+            .get(timer.func)
+            .ok_or_else(|| format!("定时器引用了未知函数索引 {}", timer.func))?;
+        let mut encoded_args = Vec::with_capacity(timer.args.len());
+        for arg in &timer.args {
             encoded_args.push(encode_value(code, registries, arg)?);
         }
         timers.push(SavedTimer {
-            due_frame: *due_frame,
-            func: func.name.clone(),
+            due_frame: timer.due,
+            func: timer_name(&func.name, &timer.types),
             args: encoded_args,
-            metered: *metered,
+            metered: timer.metered,
         });
     }
 
@@ -1029,15 +1038,38 @@ pub(crate) fn restore_with_defaults(
         if saved_timer.func.is_empty() {
             return Err("定时器目标函数名不能为空".into());
         }
-        let Some(func_idx) = code.funcs.iter().position(|f| f.name == saved_timer.func) else {
+        let name = saved_timer.func.split_once('#').map_or(saved_timer.func.as_str(), |(name, _)| name);
+        let Some(func_idx) = code.funcs.iter().position(|f| f.name == name) else {
             warnings.push(format!(
                 "定时器目标函数 `{}` 在当前程序中不存在，已取消",
                 saved_timer.func
             ));
             continue;
         };
-        let params = code.timer_params.get(&func_idx)
+        let signatures = code.timer_signatures.get(&func_idx)
             .ok_or_else(|| format!("定时器目标 `{}` 不是可恢复的动作", saved_timer.func))?;
+        let mut decoded_args = Vec::with_capacity(saved_timer.args.len());
+        for arg in &saved_timer.args {
+            decoded_args.push(decode_value_inner(code, registries, arg, &mut warnings, &mut max_tag)?);
+        }
+        // 早期源码存档仅有声明名。实参必须能唯一确定目标，不能按遍历顺序选。
+        let signature = match signatures.as_slice() {
+            [only] if saved_timer.func == name => only,
+            _ if saved_timer.func == name => {
+                let mut matching = signatures.iter().filter(|s| {
+                    s.params.len() == decoded_args.len() && s.params.iter().zip(&decoded_args)
+                        .all(|(ty, value)| validate_value_type(code, value, ty, name).is_ok())
+                });
+                match (matching.next(), matching.next()) {
+                    (Some(one), None) => one,
+                    _ => return Err(format!("无法唯一确定定时器动作 `{name}` 的泛型实参")),
+                }
+            }
+            _ => signatures.iter()
+                .find(|s| timer_name(name, &s.types) == saved_timer.func)
+                .ok_or_else(|| format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func))?,
+        };
+        let params = &signature.params;
         // 入队时已求出默认值。读档只检查实参，不调用当前版本的默认表达式。
         if params.len() != saved_timer.args.len() {
             return Err(format!(
@@ -1045,13 +1077,16 @@ pub(crate) fn restore_with_defaults(
                 saved_timer.func, params.len(), saved_timer.args.len()
             ));
         }
-        let mut decoded_args = Vec::with_capacity(params.len());
-        for (index, (arg, ty)) in saved_timer.args.iter().zip(params).enumerate() {
-            let value = decode_value_inner(code, registries, arg, &mut warnings, &mut max_tag)?;
-            validate_value_type(code, &value, ty, &format!("{}[{index}]", saved_timer.func))?;
-            decoded_args.push(value);
+        for (index, (value, ty)) in decoded_args.iter().zip(params).enumerate() {
+            validate_value_type(code, value, ty, &format!("{}[{index}]", saved_timer.func))?;
         }
-        restored_timers.push((saved_timer.due_frame, func_idx, decoded_args, saved_timer.metered));
+        restored_timers.push(Timer {
+            due: saved_timer.due_frame,
+            func: func_idx,
+            args: decoded_args,
+            metered: saved_timer.metered,
+            types: signature.types.clone(),
+        });
     }
 
     let state = State {

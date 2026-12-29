@@ -380,3 +380,47 @@ fn specialized_roots_reopen_with_their_fully_qualified_type_arguments() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn typed_jobs_finish_on_their_original_body_before_adoption() {
+    let program = r#"module jobs : sim
+struct Request {}
+var count<T>: i32 = 0
+task process<T>(tag:T,n:i32) { count<T> += n; yield; count<T> += n }
+action charge<T>(tag:T,n:i32) { count<T> += n }
+fn enqueue<U>(tag:U,n:i32) { start process(tag,n); schedule(charge(tag,n), frames:2) }
+fn queue() { enqueue(Request {},3); enqueue(true,5) }
+"#;
+    let base = reopen(Release::compile(&[source(program)]).unwrap());
+    let next = reopen(
+        base.edit(&json!([
+            {"revise":"jobs::charge","body":"{ count<T> += 10*n }"}
+        ]))
+        .unwrap(),
+    );
+    let dir = std::env::temp_dir().join(format!("faux-generic-work-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        live.invoke("jobs::queue", &[]).unwrap();
+        let plan = live.prepare(next.clone(), Migration::default()).unwrap();
+        for factor in [1, 2, 3] {
+            assert!(matches!(live.adopt(&plan), Err(Error::Blocked(_))));
+            live.drain_once().unwrap();
+            let resources = live.snapshot().resources;
+            assert_eq!(resources["jobs::count<jobs.Request>"], 3 * factor);
+            assert_eq!(resources["jobs::count<bool>"], 5 * factor);
+        }
+        live.adopt(plan).unwrap();
+        live.invoke("jobs::queue", &[]).unwrap();
+        for _ in 0..3 {
+            live.drain_once().unwrap();
+        }
+        let resources = live.snapshot().resources;
+        assert_eq!(resources["jobs::count<jobs.Request>"], 45);
+        assert_eq!(resources["jobs::count<bool>"], 75);
+        assert!(live.blockers().is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -467,10 +467,10 @@ impl Session {
 
         let now = self.machine.state.frame;
         let timers = std::mem::take(&mut self.machine.state.timers);
-        let (due, waiting): (Vec<_>, Vec<_>) = timers.into_iter().partition(|(at, ..)| *at <= now);
+        let (due, waiting): (Vec<_>, Vec<_>) = timers.into_iter().partition(|timer| timer.due <= now);
         self.machine.state.timers = waiting;
-        for (_, func, args, metered) in due {
-            let task = self.machine.task_for(func, args, metered);
+        for timer in due {
+            let task = self.machine.timer_task(timer);
             segment(self, task, &mut events, &mut queue, &mut later, &mut position)?;
         }
         for system in code.systems.iter().filter(|system| !system.view) {

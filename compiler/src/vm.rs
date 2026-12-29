@@ -60,6 +60,15 @@ pub struct Task {
     frames: Vec<Frame>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Timer {
+    pub due: u64,
+    pub func: usize,
+    pub args: Vec<Value>,
+    pub metered: bool,
+    pub types: Vec<(String, crate::core::Ty)>,
+}
+
 #[derive(Clone, Default)]
 pub struct World {
     /// 实体按出生的先后排列，查询就按这个顺序走。
@@ -76,8 +85,7 @@ pub struct World {
 pub struct State {
     pub world: World,
     pub tasks: Vec<Task>,
-    /// 到期的帧，动作，实参。
-    pub timers: Vec<(u64, usize, Vec<Value>, bool)>,
+    pub timers: Vec<Timer>,
     pub frame: u64,
 }
 
@@ -184,6 +192,17 @@ impl Machine {
     pub fn task_for(&mut self, func: usize, args: Vec<Value>, metered: bool) -> Task {
         let metered = metered || self.code.mods.contains(&self.code.funcs[func].module);
         Task { frames: vec![self.frame(func, args.into_iter(), 0, metered)] }
+    }
+
+    pub(crate) fn timer_task(&mut self, timer: Timer) -> Task {
+        let mut task = self.task_for(timer.func, timer.args, timer.metered);
+        task.frames[0].types = timer.types;
+        task
+    }
+
+    fn call_types(&self, types: &[(String, crate::core::Ty)]) -> Vec<(String, crate::core::Ty)> {
+        let caller = &self.stack.last().unwrap().types;
+        types.iter().map(|(name, ty)| (name.clone(), self.code.project(ty.instance(caller)))).collect()
     }
 
     /// 执行一个任务，直到它结束或让出。
@@ -660,7 +679,7 @@ impl Machine {
                 }
                 Instr::MakeFn { target, types, captures, dst } => {
                     let captures = self.values(captures)?;
-                    let types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
+                    let types = self.call_types(types);
                     self.set(*dst, Value::Function { target: target.clone(), types: crate::code::FunctionTypes(types), captures });
                 }
                 Instr::CallFn { callee, args, dst } => {
@@ -679,7 +698,7 @@ impl Machine {
                     let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
                     let mut frame = self.frame(*func, args.into_iter(), *dst, metered);
-                    frame.types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
+                    frame.types = self.call_types(types);
                     self.stack.push(frame);
                 }
                 Instr::CallMethod { receiver, iface, method, args, dst } => {
@@ -810,17 +829,19 @@ impl Machine {
                     let event = self.value(*event)?;
                     self.events.push(event);
                 }
-                Instr::Start(func, args) => {
+                Instr::Start(func, args, types) => {
                     self.charge()?;
                     let args = self.values(args)?;
-                    let task = self.task_for(*func, args, self.metered());
+                    let mut task = self.task_for(*func, args, self.metered());
+                    task.frames[0].types = self.call_types(types);
                     self.started.push(task);
                 }
-                Instr::Schedule(func, args, frames) => {
+                Instr::Schedule(func, args, frames, types) => {
                     let due = self.state.frame + self.int(*frames)?.max(1) as u64;
                     let args = self.values(args)?;
                     let metered = self.metered();
-                    self.state.timers.push((due, *func, args, metered));
+                    let types = self.call_types(types);
+                    self.state.timers.push(Timer { due, func: *func, args, metered, types });
                 }
                 Instr::Yield => return Ok(None),
                 Instr::Define(dst, registry, name, value) => {

@@ -62,7 +62,7 @@ pub struct Built {
 
 /// 从源码一路做到可以执行的程序。出错时返回各条错误信息。
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
-    let (program, resolution, signatures, checked) = frontend(sources)?;
+    let (program, resolution, signatures, mut checked) = frontend(sources)?;
     let needs_instances = signatures.implementations.values().any(|item| {
         !resolution.runner.columns.contains_key(&item.iface) && item.store.is_none()
     });
@@ -82,7 +82,7 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
     })) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|error| vec![error])?;
-        validate_instances(&artifacts).map_err(|error| vec![error])?;
+        checked.action_instances = program_instances(&artifacts).map_err(|error| vec![error])?.actions;
     }
     let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
     match lower::lower(&program, &resolution, &signatures, &checked, &mods) {
@@ -223,6 +223,7 @@ fn check_explicit_syntax(
     if !checked.state_args.is_empty() || monomorph::checks_snapshots(&program) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|e| vec![e])?;
         let instances = program_instances(&artifacts).map_err(|e| vec![e])?;
+        checked.action_instances = instances.actions;
         for (index, sym) in resolution.symbols.iter().enumerate() {
             if sym.kind == resolve::SymKind::Routine && instances.snapshot_functions.contains(&(sym.module.clone(), sym.name.clone())) {
                 checked.snapshot_functions.insert(resolve::SymId(index));

@@ -86,6 +86,7 @@ struct Loader<'a> {
     proofs: Vec<Proof>,
     active: Vec<Frame<'a>>,
     closures: BTreeMap<(Key, String), (Id, Vec<Ty>)>,
+    actions: BTreeMap<(Key, String), (Id, Vec<Ty>)>,
     roots: BTreeMap<Key, (Id, Ty)>,
     dispatch: BTreeMap<(Anchor, String), Dispatch>,
 }
@@ -100,6 +101,7 @@ pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, S
 
 pub struct Instances {
     pub closures: Vec<(Id, Vec<Ty>)>,
+    pub(crate) actions: Vec<(Id, Vec<Ty>)>,
     pub roots: Vec<(Id, Ty)>,
     pub dispatch: Vec<Dispatch>,
     pub(crate) snapshot_functions: HashSet<Key>,
@@ -137,7 +139,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
             ValueTypes::read(artifacts, snapshots::handle)
         } else { ValueTypes::default() },
         patches, calls, reaches: BTreeMap::new(),
-        roots: BTreeMap::new(), dispatch: BTreeMap::new(),
+        roots: BTreeMap::new(), dispatch: BTreeMap::new(), actions: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
@@ -169,6 +171,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
     Ok(Instances {
         snapshot_functions,
         closures: loader.closures.into_values().collect(),
+        actions: loader.actions.into_values().collect(),
         roots: loader.roots.into_values().collect(),
         dispatch: loader.dispatch.into_values().collect(),
     })
@@ -370,6 +373,10 @@ impl<'a> Loader<'a> {
                     }
                 };
                 if let Some(callee) = self.declarations.get(&key(&id)).copied() {
+                    if matches!(node.op, Op::Schedule { .. }) && !actuals.is_empty() {
+                        self.actions.entry((key(&id), serde_json::to_string(&actuals).unwrap()))
+                            .or_insert_with(|| (id.clone(), actuals.clone()));
+                    }
                     if !self.snapshots.0.is_empty() && matches!(node.op, Op::Start { .. } | Op::Schedule { .. }) {
                         let args = callee.generics.iter().map(|p| p.name().to_owned()).zip(actuals.iter().cloned()).collect();
                         let output = self.project(substitute(&callee.api.result, &args), site, &mut vec![])?;
