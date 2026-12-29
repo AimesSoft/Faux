@@ -27,9 +27,8 @@ impl DiagnosticSources {
     }
 
     fn locate(&self, owner: &str, key: &str) -> Option<(SourceLoc, &Value, &Value)> {
-        let (i, doc, def) = self
-            .snapshot
-            .files
+        let documents = self.snapshot.documents().ok()?;
+        let (i, doc, def) = documents
             .iter()
             .enumerate()
             .find_map(|(i, doc)| Some((i, doc, doc.index.get("definitions")?.get(owner)?)))?;
@@ -42,13 +41,9 @@ impl DiagnosticSources {
         let start = usize::try_from(range["start"].as_u64()?).ok()?;
         let end = usize::try_from(range["end"].as_u64()?).ok()?;
         doc.text.get(start..end)?;
-        let files = self.lines.get_or_init(|| {
-            self.snapshot
-                .files
-                .iter()
-                .map(|_| OnceLock::new())
-                .collect()
-        });
+        let files = self
+            .lines
+            .get_or_init(|| documents.iter().map(|_| OnceLock::new()).collect());
         let offsets = files[i].get_or_init(|| {
             std::iter::once(0)
                 .chain(doc.text.match_indices('\n').map(|(pos, _)| pos + 1))

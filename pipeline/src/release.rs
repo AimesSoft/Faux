@@ -322,7 +322,7 @@ impl Release {
             return Err("发布物的类型图与语法和绑定不一致".into());
         }
         match archive.project {
-            Some(snapshot) => result.open_project(snapshot),
+            Some(snapshot) => result.open_project(snapshot)?.pack_project(),
             None => Ok(result),
         }
     }

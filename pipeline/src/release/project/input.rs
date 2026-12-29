@@ -40,29 +40,32 @@ impl Input {
 }
 
 impl Document {
+    pub(super) fn parse(&self) -> Check<Parsed> {
+        self.parsed
+            .get_or_init(|| parse(&self.path, &self.text))
+            .clone()
+    }
+
     pub(super) fn input(&self) -> Check<Input> {
         let source = SourceFile {
             path: self.path.clone(),
             text: self.text.clone(),
             is_mod: self.is_mod,
         };
-        match &self.parsed {
-            Some(parsed) => Ok(Input {
-                source,
-                parsed: parsed.clone(),
-            }),
-            None => Input::new(source),
-        }
+        Ok(Input {
+            source,
+            parsed: self.parse()?,
+        })
     }
 }
 
 impl Release {
     pub(super) fn original(&self, at: usize, source: &SourceFile) -> Check<Parsed> {
-        if let Some(doc) = self.archive.project.as_ref().and_then(|s| s.files.get(at))
+        if let Some(snapshot) = &self.archive.project
+            && let Some(doc) = snapshot.documents()?.get(at)
             && doc.text == source.text
-            && let Some(parsed) = &doc.parsed
         {
-            return Ok(parsed.clone());
+            return doc.parse();
         }
         parse(&source.path, &source.text)
     }
@@ -70,19 +73,17 @@ impl Release {
     pub(super) fn inputs(&self, files: &[SourceFile]) -> Check<Vec<Input>> {
         let mut known = BTreeMap::new();
         if let Some(snapshot) = &self.archive.project {
-            for doc in &snapshot.files {
-                if let Some(parsed) = &doc.parsed {
-                    known.insert(doc.text.as_str(), parsed);
-                }
+            for doc in snapshot.documents()? {
+                known.insert(doc.text.as_str(), doc);
             }
         }
         files
             .iter()
             .cloned()
             .map(|source| match known.get(source.text.as_str()) {
-                Some(&parsed) => Ok(Input {
+                Some(&doc) => Ok(Input {
                     source,
-                    parsed: parsed.clone(),
+                    parsed: doc.parse()?,
                 }),
                 None => Input::new(source),
             })
@@ -95,8 +96,10 @@ mod tests {
     use super::*;
 
     fn parsed(release: &Release, index: usize) -> &Parsed {
-        release.snapshot().unwrap().files[index]
+        release.snapshot().unwrap().documents().unwrap()[index]
             .parsed
+            .get()
+            .unwrap()
             .as_ref()
             .unwrap()
     }

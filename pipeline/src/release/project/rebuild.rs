@@ -168,12 +168,16 @@ impl Release {
         if snapshot.revision != snapshot.identity()? {
             return Err("工程修订与源码记录不符".into());
         }
-        let hosts = snapshot.files.iter().take_while(|f| !f.is_mod).count();
-        if hosts == 0 || snapshot.files[hosts..].iter().any(|f| !f.is_mod) {
+        let hosts = snapshot
+            .documents()?
+            .iter()
+            .take_while(|f| !f.is_mod)
+            .count();
+        if hosts == 0 || snapshot.documents()?[hosts..].iter().any(|f| !f.is_mod) {
             return Err("需要先给出基础模块，再给出扩展".into());
         }
         let mut files = vec![];
-        for doc in &mut Arc::make_mut(&mut snapshot).files {
+        for doc in Arc::make_mut(&mut snapshot).constructing()? {
             let parsed = parse(&doc.path, &doc.text)?;
             let path = doc.index["sourcePath"].as_str().ok_or("缺少模块引入路径")?;
             let ids =
@@ -183,7 +187,7 @@ impl Release {
                 .restore(&parsed.0, &ids)
                 .map_err(|e| format!("{}:{e}", doc.path))?;
             files.push((path.to_owned(), file));
-            doc.parsed = Some(parsed);
+            doc.parsed = Ok(parsed).into();
         }
         Self::checked(files, hosts, source.introductions)?.open_project(snapshot)
     }

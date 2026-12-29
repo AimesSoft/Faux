@@ -222,8 +222,9 @@ pub(super) fn index(
 // 仅在新表与归档不符时，按当时规则整份重建。不能直接忽略收到的索引差异。
 pub(super) fn legacy_snapshot(release: &Release) -> Check<Arc<Snapshot>> {
     let mut legacy = release.snapshot()?.clone();
-    for (at, doc) in legacy.files.iter_mut().enumerate() {
-        let (file, ranges) = doc.parsed.as_deref().ok_or("工程未核对原文区间")?;
+    for (at, doc) in legacy.constructing()?.iter_mut().enumerate() {
+        let parsed = doc.parse()?;
+        let (file, ranges) = parsed.as_ref();
         let ids = serde_json::from_value(doc.index["nodes"].clone()).map_err(|e| e.to_string())?;
         let mut old = build_index(release, at, file, ranges, &ids, true)?;
         for field in ["definitions", "unmapped"] {
@@ -580,7 +581,10 @@ mod tests {
         }
         // 旧表、新表各取一部分，即便重新计算 S，仍不符合任何一版规则。
         let mut hybrid = (*legacy).clone();
-        hybrid.files[0].index = current.snapshot().unwrap().files[0].index.clone();
+        hybrid.constructing().unwrap()[0].index = current.snapshot().unwrap().documents().unwrap()
+            [0]
+        .index
+        .clone();
         hybrid.revision = hybrid.identity().unwrap();
         Arc::make_mut(&mut old.archive).project = Some(Arc::new(hybrid));
         assert!(Release::decode(&old.encode().unwrap()).is_err());

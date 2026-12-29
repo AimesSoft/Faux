@@ -10,6 +10,8 @@ mod input;
 use input::{Input, Parsed, parse};
 mod mapping;
 mod merge;
+mod packed;
+use packed::Files;
 mod positions;
 mod rebuild;
 mod render;
@@ -29,7 +31,7 @@ pub(super) struct Snapshot {
     // 已撤销的定义在同一物理路径重新出现时也不能复用原身份。
     lineage: String,
     parent: Option<(String, String)>,
-    files: Vec<Document>,
+    files: Files,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,7 +44,7 @@ struct Document {
     index: Value,
     layout: rebuild::Layout,
     #[serde(skip)]
-    parsed: Option<Parsed>,
+    parsed: std::sync::OnceLock<Check<Parsed>>,
 }
 
 impl Snapshot {
@@ -70,15 +72,16 @@ impl Snapshot {
         .map_err(|e| e.to_string())?;
         Ok(digest(&bytes))
     }
-    fn sources(&self) -> Vec<SourceFile> {
-        self.files
+    fn sources(&self) -> Check<Vec<SourceFile>> {
+        Ok(self
+            .documents()?
             .iter()
             .map(|d| SourceFile {
                 path: d.path.clone(),
                 text: d.text.clone(),
                 is_mod: d.is_mod,
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -189,18 +192,18 @@ impl Release {
     }
 
     pub fn project_files(&self) -> Check<Vec<SourceFile>> {
-        Ok(self.snapshot()?.sources())
+        self.snapshot()?.sources()
     }
 
     pub(super) fn source_mapping(&self, at: usize) -> Option<(&str, &Value)> {
-        let file = self.archive.project.as_ref()?.files.get(at)?;
+        let file = self.archive.project.as_ref()?.documents().ok()?.get(at)?;
         Some((&file.path, &file.index))
     }
 
     pub fn project_info(&self) -> Check<Value> {
         let snapshot = self.snapshot()?;
         let files = snapshot
-            .files
+            .documents()?
             .iter()
             .map(|f| {
                 let mut record = f.index.clone();
@@ -254,7 +257,7 @@ impl Release {
         }
         let files = self
             .snapshot()?
-            .files
+            .documents()?
             .iter()
             .map(Document::input)
             .collect::<Check<Vec<_>>>()?;
@@ -298,9 +301,9 @@ impl Release {
         }
         // 重建的是一次具体引入的原文。作者撤销后交回同名源文件时，
         // 不能把旧标记转给它，同一引入的移动或局部修订则保留标记。
-        if previous.files.iter().any(|doc| doc.reconstructed) {
+        if previous.documents()?.iter().any(|doc| doc.reconstructed) {
             let generated = previous
-                .files
+                .documents()?
                 .iter()
                 .filter(|doc| doc.reconstructed)
                 .filter_map(|doc| doc.index["origin"].as_str())
@@ -386,7 +389,7 @@ impl Release {
             && result
                 .iter()
                 .map(|i| &i.source)
-                .eq(previous.sources().iter())
+                .eq(previous.sources()?.iter())
         {
             return Ok(self.clone());
         }
@@ -426,7 +429,7 @@ impl Release {
                 continue;
             }
             if let Some(at) = self.modules().iter().position(|m| m.pkg == pkg) {
-                let old = &self.snapshot()?.files[at];
+                let old = &self.snapshot()?.documents()?[at];
                 let file = old.input()?;
                 if file.parsed.0.decls.iter().any(|decl| {
                     matches!(&decl.kind,ast::DeclKind::Patch(q)
@@ -498,7 +501,7 @@ impl Release {
                     .map_err(|e| format!("{}:{e}", source.path))?,
                 path: source.path,
                 text: source.text,
-                parsed: Some(parsed),
+                parsed: Ok(parsed).into(),
                 is_mod: source.is_mod,
                 reconstructed: reconstructed.contains(pkg),
                 index,
@@ -508,7 +511,7 @@ impl Release {
             version: self.version.clone(),
             parent,
             lineage,
-            files,
+            files: Files::Open(files),
             revision: String::new(),
         };
         snapshot.revision = snapshot.identity()?;
@@ -522,13 +525,13 @@ impl Release {
             || snapshot.lineage.len() != 64
             || !snapshot.lineage.bytes().all(|b| b.is_ascii_hexdigit())
             || snapshot.parent.is_none() && snapshot.lineage != self.version()
-            || snapshot.files.len() != self.syntax().len()
+            || snapshot.documents()?.len() != self.syntax().len()
         {
             return Err("工程修订与程序版本、内容或对应记录不符".into());
         }
-        inventory(snapshot.files.iter().map(|d| d.path.as_str()))?;
+        inventory(snapshot.documents()?.iter().map(|d| d.path.as_str()))?;
         let mut reconstructed = BTreeSet::new();
-        for (i, doc) in snapshot.files.iter().enumerate() {
+        for (i, doc) in snapshot.documents()?.iter().enumerate() {
             let pkg = &self.modules()[i].pkg;
             if doc.is_mod != (i >= self.hosts())
                 || doc.index["module"] != *pkg
@@ -543,7 +546,7 @@ impl Release {
         if faux::HAS_SOURCE_FRONTEND {
             self = self.attach(
                 snapshot
-                    .files
+                    .documents()?
                     .iter()
                     .map(Document::input)
                     .collect::<Check<_>>()?,
