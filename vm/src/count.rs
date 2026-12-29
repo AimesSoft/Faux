@@ -8,6 +8,9 @@
 
 use serde::Serialize;
 
+/// 当前构建是否包含运行计数器。
+pub const ENABLED: bool = cfg!(feature = "count");
+
 /// 一次计数的结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {

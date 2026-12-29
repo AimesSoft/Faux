@@ -329,3 +329,81 @@ patch in_cents on meter.record { around(delta) { next(scale(delta)) } }
         },
     );
 }
+
+#[test]
+fn migration_uses_the_selected_backend_and_requires_an_exact_old_input_schema() {
+    profiles(
+        "schema",
+        r#"
+module records : sim
+struct Reading { n:i32 }
+struct Batch { items:[Reading] }
+var data:Batch = Batch { items:[] }
+var count:i32 = 1
+fn increment(n:i32)->i32 { n+1 }
+fn append() { data.items.push(Reading{n:5}) }
+"#,
+        r#"
+module update : sim
+use records.*
+extend Reading { weight:i32=7 }
+struct LegacyReading { n:i32 }
+struct LegacyBatch { items:[LegacyReading] }
+fn incompatible(batch:Batch)->Batch { batch }
+fn upgrade(old:LegacyBatch)->Batch {
+    Batch { items:[Reading{n:old.items[0].n, weight:19}] }
+}
+"#,
+        |i, _, next| {
+            let root = "records::data";
+            let count = "records::count";
+            let handle = i.handle(root, &[]).unwrap();
+            let transform = |entry| Migration::default().convert(root, root, entry);
+            let bad = i
+                .prepare(next.clone(), transform("update::incompatible"))
+                .unwrap();
+            // 空数组仅按值校验会通过，但新旧 Reading 的结构不同。
+            assert!(
+                matches!(i.adopt(&bad),Err(Error::Blocked(paths)) if paths[0].contains("旧布局"))
+            );
+            assert_eq!(i.resolve(&handle).unwrap(), json!({"items":[]}));
+            i.invoke("records::append", &[]).unwrap();
+            assert!(matches!(i.adopt(&bad), Err(Error::Blocked(_))));
+            let mut plan = i
+                .prepare(
+                    next.clone(),
+                    transform("update::upgrade").convert(count, count, "records::increment"),
+                )
+                .unwrap();
+            assert!(plan.report().aot.contains("records::increment"));
+            let profile = plan.report().profile;
+            faux_vm::count::start();
+            let preview = i.preview(&mut plan).unwrap();
+            let stats = faux_vm::count::take();
+            if faux_vm::count::ENABLED {
+                match profile {
+                    Profile::Jit => {
+                        assert_eq!(stats.ops, 0, "{stats:?}");
+                        assert_eq!(stats.native_calls, 2, "{stats:?}");
+                    }
+                    Profile::Interpreter => {
+                        assert_eq!(stats.native_calls, 1, "{stats:?}");
+                        assert!(
+                            stats.ops > 0 && stats.regions.contains_key("update::upgrade"),
+                            "{stats:?}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(i.resolve(&handle).unwrap(), json!({"items":[{"n":5}]}));
+            i.adopt(plan).unwrap();
+            assert_eq!(preview.resources, i.snapshot().resources);
+            assert_eq!(i.resolve(&handle), Err(Error::Stale));
+            assert_eq!(
+                i.snapshot().resources[root],
+                json!({"items":[{"n":5,"weight":19}]})
+            );
+            assert_eq!(i.snapshot().resources[count], 2);
+        },
+    );
+}

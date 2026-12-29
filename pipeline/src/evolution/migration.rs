@@ -92,6 +92,19 @@ impl Migration {
         next: &Loaded,
         resources: &Names<Value>,
     ) -> Result<Names<Value>, Error> {
+        self.migrate_with(old, next, resources, |entry, value| {
+            run_reference(next, entry, value)
+        })
+    }
+
+    /// 各后端只负责隔离执行已审查的函数。源布局、传递效果与结果校验由此处共享。
+    pub fn migrate_with(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+        mut run: impl FnMut(&str, &Value) -> Result<Value, Error>,
+    ) -> Result<Names<Value>, Error> {
         let before = &old.program.config;
         let after = &next.program.config;
         if !resources.keys().eq(before.resources.keys()) {
@@ -146,7 +159,8 @@ impl Migration {
                     let old_ty = &before.resources[source].0;
                     if let Some(entry) = entry {
                         self.ensure_no_closure(old, old_ty, value, source)?;
-                        convert(next, entry, old_ty, ty, value)?
+                        validate_converter(old, next, entry, old_ty, ty, value)?;
+                        run(entry, value)?
                     } else {
                         self.transfer(old, next, old_ty, ty, value, source)?
                     }
@@ -339,13 +353,57 @@ impl Migration {
     }
 }
 
-fn convert(
+/// 允许显式声明一份与旧模式同形的参数记录。仅比较布局名会漏掉嵌套的同名修订，
+/// 仅校验当前值又会把空集合、非活跃分支误认作可以直接传入。
+fn compatible_input(
+    before: &Names<Layout>,
+    after: &Names<Layout>,
+    from: &str,
+    input: &str,
+) -> bool {
+    let mut pending = vec![(from, input)];
+    let mut seen = BTreeSet::new();
+    while let Some((a, b)) = pending.pop() {
+        if !seen.insert((a, b)) {
+            continue;
+        }
+        match (&before[a], &after[b]) {
+            (Layout::Record(old), Layout::Record(new)) if old.len() == new.len() => {
+                for (name, ty) in old {
+                    let Some(target) = new.get(name) else {
+                        return false;
+                    };
+                    pending.push((ty, target));
+                }
+            }
+            (Layout::Sum(old), Layout::Sum(new)) if old.keys().eq(new.keys()) => {
+                for (name, ty) in old {
+                    pending.push((ty, &new[name]));
+                }
+            }
+            (Layout::Map(k, v), Layout::Map(key, value)) => {
+                pending.push((k, key));
+                pending.push((v, value));
+            }
+            (Layout::Array(old), Layout::Array(new)) => pending.push((old, new)),
+            (Layout::FixedArray(old, n), Layout::FixedArray(new, m)) if n == m => {
+                pending.push((old, new))
+            }
+            (old, new) if a == b && old == new => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn validate_converter(
+    old: &Loaded,
     next: &Loaded,
     entry: &str,
     from: &str,
     to: &str,
     value: &Value,
-) -> Result<Value, Error> {
+) -> Result<(), Error> {
     let program = &next.program;
     let signature = next
         .linked
@@ -355,10 +413,21 @@ fn convert(
         .and_then(|_| program.regions.get(entry))
         .map(|region| &region.header.signature)
         .ok_or_else(|| blocked(format!("迁移函数 {entry} 不存在")))?;
-    if !matches!(&signature.params[..], [(_, Ty::Value(ty))] if ty == from)
-        || signature.result != to
+    let [(_, Ty::Value(input))] = &signature.params[..] else {
+        return Err(blocked(format!("迁移函数 {entry} 需要一个按值参数")));
+    };
+    if signature.result != to
+        || !compatible_input(
+            &old.program.config.layouts,
+            &program.config.layouts,
+            from,
+            input,
+        )
+        || !fits(value, input, &program.config.layouts)
     {
-        return Err(blocked(format!("迁移函数 {entry} 需要 {from} → {to}")));
+        return Err(blocked(format!(
+            "迁移函数 {entry} 需要旧布局 {from} → 新布局 {to}"
+        )));
     }
     // 按实际织入的同步调用图审查，包括包装层与函数值分派。
     let mut pending = vec![entry];
@@ -413,6 +482,11 @@ fn convert(
             }
         }
     }
+    Ok(())
+}
+
+fn run_reference(next: &Loaded, entry: &str, value: &Value) -> Result<Value, Error> {
+    let program = &next.program;
     let mut isolated = Session::new(program).map_err(Error::Failed)?;
     let meter = FrameMeter {
         budget: program.config.budget,

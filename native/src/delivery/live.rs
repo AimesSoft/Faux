@@ -184,7 +184,21 @@ impl Instance {
         let old = self.loaded();
         let next = plan.candidate.loaded();
         let migration = &plan.migration;
-        let roots = migration.migrate(old, next, &self.snapshot().resources)?;
+        let roots =
+            migration.migrate_with(old, next, &self.snapshot().resources, |entry, value| {
+                // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
+                let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
+                isolated
+                    .invoke(entry, std::slice::from_ref(value), self.meter())
+                    .map_err(Error::Failed)?
+                    .map_err(|fault| {
+                        Error::Failed(format!(
+                            "迁移 {entry} 在 {} 故障：{:?}",
+                            fault.site, fault.kind
+                        ))
+                    })?
+                    .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+            })?;
         let handler = program::bind(plan.candidate.release(), &self.mail, self.handler.clone());
         let mut bound = Bound::new(plan.candidate.clone(), handler)?;
         let mut error = None;
