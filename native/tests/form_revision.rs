@@ -161,3 +161,76 @@ fn faux_retains_an_extension_as_data_while_the_republished_program_has_no_such_m
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_running_program_can_find_and_change_a_registry_value_through_its_registration() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/rates.fx".into(),
+        is_mod: false,
+        text: r#"module rates : sim
+use std.program.*
+struct Level { price:i32 }
+registry Table:Level
+define Table.base=Level { price:3 }
+var ticket:i64=0
+fn revised()->Level { Level { price:7 } }
+fn total(n:i32)->i32 { Table[Table.base].price*n }
+fn update()->i32 {
+    let entry=read_property(inspect_definition("rates::Table"),"/registrations/0/valueOwner")
+    let body=read_property(inspect_definition("rates::revised"),"/editableBody")
+    ticket=request_adoption(revise_definition(entry,body))
+    total(2)
+}
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+"#
+        .into(),
+    }]);
+    let initial = Release::compile(&files).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-registry-values-{}", std::process::id()));
+    let code = dir.join("code");
+    let app = dir.join("app");
+    Executable::build_program(initial, Default::default(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(code).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(instance.invoke("rates::update", &[]).unwrap(), 6);
+        assert_eq!(instance.invoke("rates::status", &[]).unwrap(), "Adopted");
+        let selected = instance.executable().report();
+        assert!(selected.aot.contains("rates::revised"));
+        // 注册表的键和布局未改，读表入口可以复用。旧值内嵌在全速候选中。
+        assert!(selected.aot.contains("rates::total"), "{}", json!(selected));
+        assert!(
+            selected
+                .rejected
+                .iter()
+                .any(|r| r.entry.region == "rates::total"),
+            "{}",
+            json!(selected)
+        );
+        let current = instance.current_release();
+        let (reference, full) = fresh.get_or_insert_with(|| {
+            let next = Release::decode(&current.encode().unwrap()).unwrap();
+            let reference = next.instantiate().unwrap();
+            let executable = Executable::build_program(
+                next,
+                Default::default(),
+                &dir.join("fresh"),
+                Profile::default(),
+            )
+            .unwrap();
+            (reference, Instance::new(executable).unwrap())
+        });
+        assert_eq!(current.version(), full.current_release().version());
+        for n in [-3, 0, 2, 11] {
+            let args = [json!(n)];
+            assert_eq!(instance.invoke("rates::total", &args).unwrap(), 7 * n);
+            assert_eq!(reference.invoke("rates::total", &args).unwrap(), 7 * n);
+            assert_eq!(full.invoke("rates::total", &args).unwrap(), 7 * n);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
