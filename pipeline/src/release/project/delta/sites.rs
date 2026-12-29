@@ -1,11 +1,11 @@
-//! 新写的行列或节点号先在整批原文中选中一次，再通过两棵语法树的对应
-//! 送入候选。原文中的坐标可以重合，不能把坐标表反查当成词法绑定。
+//! 新写的行列或节点号只在已对应的声明内换算。单独的草稿还可能缺少同批
+//! 的结构化修改，真正的选择和类型检查只在整批候选上执行。
 use super::super::{
     Input,
     positions::{Ids, declaration_nodes},
 };
 use crate::link::{Check, key};
-use crate::release::{Release, Syntax};
+use crate::release::Syntax;
 use faux::{
     ast::{DeclKind::Patch, NodeId, Site},
     core::Id,
@@ -21,22 +21,37 @@ pub(in crate::release) struct Draft<'a> {
     pub(super) fresh: BTreeSet<Id>,
 }
 
-type Targets = BTreeMap<Id, (usize, NodeId)>;
+type Targets = BTreeMap<Id, (usize, BTreeSet<NodeId>)>;
+type Positions = BTreeMap<NodeId, Pos>;
 
-struct Projection<'a> {
-    nodes: Ids,
-    positions: &'a BTreeMap<NodeId, Pos>,
-}
-
-impl Projection<'_> {
-    fn apply(&self, site: &mut Site, from: NodeId) -> Option<NodeId> {
-        let to = *self.nodes.get(&from)?;
-        match site {
-            Site::Node { id, .. } => *id = to,
-            Site::Position(pos) => *pos = *self.positions.get(&to)?,
-            _ => return None,
+// 调用与被调者等多个语法节点可以共享起点。仅投影坐标和完整候选集，
+// 不从中任挑一个。类型检查器须唯一命中，且结果必须属于投影前的请求。
+fn project(
+    site: &mut Site,
+    nodes: &Ids,
+    positions: &(Positions, Positions),
+) -> Option<BTreeSet<NodeId>> {
+    match site {
+        Site::Node { id, .. } => {
+            *id = *nodes.get(id)?;
+            Some(BTreeSet::from([*id]))
         }
-        Some(to)
+        Site::Position(pos) => {
+            let mut candidates = BTreeSet::new();
+            let mut target = None;
+            for (old, &new) in nodes {
+                if positions.0.get(old) == Some(pos) {
+                    let &at = positions.1.get(&new)?;
+                    if target.replace(at).is_some_and(|prior| prior != at) {
+                        return None;
+                    }
+                    candidates.insert(new);
+                }
+            }
+            *pos = target?;
+            Some(candidates)
+        }
+        _ => None,
     }
 }
 
@@ -53,28 +68,28 @@ fn targets(resolution: &Resolution) -> BTreeMap<Id, &Symbol> {
 }
 
 impl Draft<'_> {
-    pub(in crate::release) fn bind(&self, base: &Release, files: &mut [Syntax]) -> Check<Targets> {
+    pub(in crate::release) fn bind(&self, files: &mut [Syntax]) -> Check<Targets> {
         if self.fresh.is_empty() {
             return Ok(Targets::new());
         }
         // 清单后的模块是派生时补入的依赖和显式追加项，没有待解析的草稿。
-        let mut raw = self
+        let raw = self
             .files
             .iter()
             .map(|input| (input.path.clone(), input.parsed.0.clone()))
             .chain(files[self.files.len()..].iter().cloned())
             .collect::<Vec<_>>();
-        let resolve =
-            |files| faux::resolve_explicit_syntax(files).map_err(|errors| errors.join("\n"));
-        // 登记和声明形式展开所得的节点也可能是目标。两端分别解析选择器，
-        // 先确认同一声明，再比较声明内的语法，不按名字猜测位置。
-        let (physical, raw_bindings) = resolve(raw.clone())?;
-        let (logical, new_bindings) = resolve(files.to_vec())?;
+        // 原文只需能找到新选择器对应的声明。无关代码中暂时失效的名字
+        // 可能由同批修订修复，候选仍完整重查所有名字和绑定。
+        let physical = faux::expand_explicit_syntax(raw).map_err(|errors| errors.join("\n"))?;
+        let raw_bindings = faux::resolve::resolve(&physical);
+        let (logical, new_bindings) =
+            faux::resolve_explicit_syntax(files.to_vec()).map_err(|errors| errors.join("\n"))?;
         let right = targets(&new_bindings);
         let mut owners = BTreeMap::new();
         let mut positions = BTreeMap::new();
         for (patch, a) in targets(&raw_bindings) {
-            if (self.fresh.contains(&patch) || base.position_sites.contains_key(&patch))
+            if self.fresh.contains(&patch)
                 && let Some(b) = right.get(&patch)
                 && a.file == b.file
                 && a.module == b.module
@@ -91,39 +106,6 @@ impl Draft<'_> {
             }
         }
         let mut maps = BTreeMap::new();
-        let mapping = |(host, before, after): (usize, usize, usize)| -> Check<_> {
-            let physical = &physical.files[host].1;
-            let logical = &logical.files[host].1;
-            let nodes = declaration_nodes(physical, before, logical, after)?;
-            let inverse = nodes.iter().map(|(&a, &b)| (b, a)).collect();
-            Ok((
-                Projection {
-                    nodes: inverse,
-                    positions: &positions[&host].0,
-                },
-                Projection {
-                    nodes,
-                    positions: &positions[&host].1,
-                },
-            ))
-        };
-        // 宿主在这一批也发生编辑时，先把仍有对应的旧位置换到当前原文，
-        // 避免拿已经过期的行列号去检查无关的新补丁。旧绑定仍由派生复核。
-        for (_, file) in &mut raw {
-            for decl in &mut file.decls {
-                let Patch(p) = &mut decl.kind else { continue };
-                let id = Id::named(file.module.join("."), p.name.clone());
-                if !self.fresh.contains(&id)
-                    && let Some(&(at, old)) = base.position_sites.get(&id)
-                    && let Some(&owner) = owners.get(&id)
-                    && self.order.get(owner.0) == Some(&base.modules()[at].pkg)
-                    && let Ok((to_raw, _)) = maps.entry(owner).or_insert_with(|| mapping(owner))
-                {
-                    to_raw.apply(&mut p.site, old);
-                }
-            }
-        }
-        let (_, checked) = faux::emit_release_bindings(raw).map_err(|errors| errors.join("\n"))?;
         let mut expected = Targets::new();
         for (_, file) in files {
             for decl in &mut file.decls {
@@ -133,20 +115,22 @@ impl Draft<'_> {
                     continue;
                 }
                 let missing = || format!("补丁 {} 的草稿位置与候选语法不对应", key(&id));
-                let &(host, selected) = checked.position_sites.get(&id).ok_or_else(missing)?;
-                let &owner = owners
-                    .get(&id)
-                    .filter(|o| o.0 == host)
-                    .ok_or_else(missing)?;
-                let (_, to_logical) = maps
-                    .entry(owner)
-                    .or_insert_with(|| mapping(owner))
+                let &(host, before, after) = owners.get(&id).ok_or_else(missing)?;
+                let nodes = maps
+                    .entry((host, before, after))
+                    .or_insert_with(|| {
+                        declaration_nodes(
+                            &physical.files[host].1,
+                            before,
+                            &logical.files[host].1,
+                            after,
+                        )
+                    })
                     .as_ref()
                     .map_err(|why| format!("{}：{why}", missing()))?;
-                let node = to_logical
-                    .apply(&mut p.site, selected)
-                    .ok_or_else(missing)?;
-                expected.insert(id, (host, node));
+                let selected =
+                    project(&mut p.site, nodes, &positions[&host]).ok_or_else(missing)?;
+                expected.insert(id, (host, selected));
             }
         }
         Ok(expected)

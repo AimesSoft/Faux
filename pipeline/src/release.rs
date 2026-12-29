@@ -596,10 +596,10 @@ impl Release {
         let generated = self.relocate_generated(
             &mut files, &removed, &moved, &targets, &mut anchors, &appending,
         )?;
-        let expected = layout.map(|draft| draft.bind(self, &mut files)).transpose()?;
+        let expected = layout.map(|draft| draft.bind(&mut files)).transpose()?;
         let result = Self::checked_with_additions(files, host_count, introductions, &appending, &introduced)?;
-        for (patch, site) in expected.into_iter().flatten() {
-            if result.position_sites.get(&patch) != Some(&site) {
+        for (patch, (host, nodes)) in expected.into_iter().flatten() {
+            if !result.position_sites.get(&patch).is_some_and(|(at, node)| *at == host && nodes.contains(node)) {
                 return Err(format!("补丁 {} 在原文与候选中选中的位置不一致", key(&patch)));
             }
         }

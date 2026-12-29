@@ -257,15 +257,29 @@ pub fn resolve_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resol
     resolve_files(files, None)
 }
 
-fn resolve_files(
+/// 仅展开显式工程声明，供草稿位置对应使用。函数体可能仍需同一批的
+/// 结构化修订才能通过解析和检查。发布时必须检查整批的最终语法。
+pub fn expand_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<resolve::Program, Vec<String>> {
+    expand_files(files, None)
+}
+
+fn expand_files(
     files: Vec<(String, ast::File)>,
     forms: Option<&mut emit::FormBindings>,
-) -> Result<(resolve::Program, resolve::Resolution), Vec<String>> {
+) -> Result<resolve::Program, Vec<String>> {
     let mut program = resolve::Program { files };
     forms::expand(&mut program, forms)?;
     framework::registrations(&mut program)?;
     forms::entries(&mut program.files)?;
     resolve::default_fields::expand(&mut program)?;
+    Ok(program)
+}
+
+fn resolve_files(
+    files: Vec<(String, ast::File)>,
+    forms: Option<&mut emit::FormBindings>,
+) -> Result<(resolve::Program, resolve::Resolution), Vec<String>> {
+    let program = expand_files(files, forms)?;
     let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));

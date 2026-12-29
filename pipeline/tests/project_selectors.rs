@@ -695,3 +695,117 @@ fn read()->i32 { inc(seen<i32>) }";
     let error = apply("quote::read", "{ inc(seen<bool>) }").err().unwrap();
     assert!(error.contains("草稿位置与候选语法不对应"), "{error}");
 }
+
+#[test]
+fn a_new_site_is_checked_with_the_whole_batch_not_the_intermediate_draft() {
+    let host = "module quote : sim
+fn inc(n:i32)->i32 {n+1}
+fn step(n:i32)->i32 { inc(n) }
+fn other()->i32 { 1 }
+fn read()->i32 { 10*step(1)+other() }";
+    let base = project(&[("quote.fx", host)]);
+    let used = base.inspect("quote::inc").unwrap()["uses"][0]["key"].clone();
+    let number = used.as_str().unwrap().strip_prefix('e').unwrap();
+    for selector in ["call inc", "@3:23", &format!("node {number}")] {
+        let mut draft = base.project_files().unwrap();
+        draft.push(SourceFile {
+            path: "growth.fx".into(),
+            text: format!("module growth : sim\nfn scale(n:i32)->i32{{2*n}}\npatch wrap on quote.step at {selector} {{ around(n){{ scale(next(n)) }} }}"),
+            is_mod: true,
+        });
+        draft.push(SourceFile {
+            path: "bonus.fx".into(),
+            text: "module bonus : sim\npatch tip on quote.other at call inc { map(x){x+3} }".into(),
+            is_mod: true,
+        });
+        assert!(
+            base.with_project_files(&draft, &Default::default(), &json!([]))
+                .is_err()
+        );
+        let edits = json!([{"revise":"quote::other","body":"{ inc(1) }"}]);
+        let next = reopen(
+            base.with_project_files(&draft, &Default::default(), &edits)
+                .unwrap(),
+            45,
+        );
+        let mut source = draft.clone();
+        source[0].text = host.replace("{ 1 }", "{ inc(1) }");
+        let written = reopen(
+            base.with_project_files(&source, &Default::default(), &json!([]))
+                .unwrap(),
+            45,
+        );
+        assert_eq!(next.project_files().unwrap(), source);
+        for patch in ["growth::wrap", "bonus::tip"] {
+            // 两种输入形式的修订自行分配节点号，比较已绑定的宿主和原文区间。
+            let current = next.inspect(patch).unwrap();
+            let source = written.inspect(patch).unwrap();
+            assert_eq!(
+                current["editableTarget"]["owner"],
+                source["editableTarget"]["owner"]
+            );
+            assert!(current["targetSource"]["range"].is_object());
+            assert_eq!(
+                current["targetSource"]["range"],
+                source["targetSource"]["range"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_position_cannot_acquire_a_call_created_later_at_the_same_coordinate() {
+    let host = "module quote : sim
+fn inc(n:i32)->i32 {n+1}
+fn read()->i32 { 1 }";
+    let base = project(&[("quote.fx", host)]);
+    let mut draft = base.project_files().unwrap();
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: "module fee : sim\npatch change on quote.read at @3:18 { replace(n){9} }".into(),
+        is_mod: true,
+    });
+    let edits = json!([{"revise":"quote::read","body":"{ inc(1) }"}]);
+    let error = base
+        .with_project_files(&draft, &Default::default(), &edits)
+        .err()
+        .unwrap();
+    assert!(error.contains("草稿位置与候选语法不对应"), "{error}");
+    // 在原文本身写明调用，则新坐标明确指向它。
+    draft[0].text = host.replace("{ 1 }", "{ inc(1) }");
+    reopen(
+        base.with_project_files(&draft, &Default::default(), &json!([]))
+            .unwrap(),
+        9,
+    );
+}
+
+#[test]
+fn a_new_site_does_not_require_a_renamed_dependency_to_keep_its_old_name() {
+    let host = "module quote : sim
+fn inc(n:i32)->i32 {n+1}
+fn step(n:i32)->i32 { inc(n) }
+fn other()->i32 { rate.old() }
+fn read()->i32 { 10*step(1)+other() }";
+    let base = project(&[
+        ("quote.fx", host),
+        ("rate.fx", "module rate : sim\nfn old()->i32 { 3 }"),
+    ]);
+    let mut draft = base.project_files().unwrap();
+    draft[1].text = draft[1].text.replace("old", "latest");
+    draft.push(SourceFile {
+        path: "fee.fx".into(),
+        text: "module fee : sim\npatch change on quote.step at @3:23 { replace(n){9} }".into(),
+        is_mod: true,
+    });
+    let edits = json!([{"revise":"quote::other","body":"{ rate.latest() }"}]);
+    assert!(
+        base.with_project_files(&draft, &Default::default(), &json!([]))
+            .is_err()
+    );
+    reopen(
+        base.with_project_files(&draft, &Default::default(), &edits)
+            .unwrap(),
+        93,
+    );
+}
