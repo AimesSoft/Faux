@@ -471,6 +471,10 @@ impl Live {
             reply["version"] = json!(self.instance.current_release().version());
             reply["generation"] = json!(self.instance.generation());
             reply["output"] = json!(self.instance.take_output());
+            let saves = self.instance.take_saves();
+            if !saves.is_empty() {
+                reply["saves"] = json!(saves);
+            }
             let requests = self
                 .instance
                 .take_json_requests()

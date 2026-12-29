@@ -388,6 +388,115 @@ task wait() { record(4); yield; record(5) }",
 }
 
 #[test]
+fn committed_saves_keep_their_snapshot_and_version_and_cannot_escape_a_trial() {
+    let app = App::from_source(
+        "save-outbox",
+        r#"module std.shell : sim
+extern struct SaveSlot
+extern unique struct SaveTicket
+extern struct WorldSnapshot
+extern fn SaveSlot.custom(path:Text)->SaveSlot
+extern fn snapshot()->WorldSnapshot
+extern fn save_ticket(slot:SaveSlot)->SaveTicket
+extern fn write_save(ticket:own SaveTicket, slot:SaveSlot, state:WorldSnapshot)
+var n:i32 = 0
+fn save()->i32 {
+    n += 1
+    let slot=SaveSlot.custom("early")
+    let before=snapshot()
+    n += 10
+    with t=save_ticket(slot) { write_save(move t,slot,before) }
+    with t=save_ticket(slot) { write_save(move t,SaveSlot.custom("wrong"),snapshot()) }
+    n
+}
+fn bad() { save(); n=1/(n-n) }"#,
+    );
+    let change = r#"module extra : sim
+use std.program.*
+use std.shell.{SaveSlot,save_ticket,write_save,snapshot}
+fn save() {
+    let slot=SaveSlot.custom("extra")
+    with t=save_ticket(slot) { write_save(move t,slot,snapshot()) }
+}
+fn withdraw(edits:Text) {
+    let _=request_adoption(build_change(edits))
+    save()
+}"#;
+    let remove = json!([{"remove":"extra"}]).to_string();
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"call","entry":"std.shell::save"}),
+                json!({"op":"checkpoint","path":"saved.json"}),
+                json!({"op":"call","entry":"std.shell::bad"}),
+                json!({"op":"prepare","change":[{"add":change}]}),
+                json!({"op":"trial","name":"lab","replay":[]}),
+                json!({"op":"trialCall","name":"lab","entry":"extra::save"}),
+                json!({"op":"promote","name":"lab"}),
+                json!({"op":"adopt"}),
+                json!({"op":"call","entry":"extra::withdraw","args":[remove]}),
+                json!({"op":"snapshot"}),
+            ],
+            false,
+        );
+        assert_eq!(rows[0]["result"], 11);
+        assert_eq!(rows[1]["status"], "Checkpointed");
+        assert_eq!(rows[2]["status"], "Fault");
+        assert_eq!(rows[5]["status"], "Unavailable");
+        assert_eq!(rows[6]["status"], "Unavailable");
+        assert_eq!(rows[6]["generation"], 0);
+        assert_eq!(rows[7]["status"], "Adopted");
+        assert_eq!(rows[8]["generation"], 2);
+        assert_ne!(rows[8]["start"]["version"], rows[8]["version"]);
+        assert_eq!(rows[9]["result"]["resources"]["std.shell::n"], 11);
+        for (i, row) in rows.iter().enumerate() {
+            if !matches!(i, 0 | 8) {
+                assert!(row.get("saves").is_none(), "{row}");
+            }
+            assert!(row["trial"].get("saves").is_none());
+        }
+        assert_eq!(rows[0]["saves"].as_array().unwrap().len(), 2);
+        let refused = &rows[0]["saves"][1];
+        assert_eq!(refused["commit"], 1);
+        assert_eq!(refused["index"], 1);
+        assert_eq!(refused["issued"], "early");
+        assert_eq!(refused["slot"], "wrong");
+        assert!(refused["snapshot"].is_null());
+        assert!(refused["error"].is_string());
+        assert_eq!(rows[8]["saves"].as_array().unwrap().len(), 1);
+        for (i, slot, n, commit) in [(0, "early", "1", 1), (8, "extra", "11", 2)] {
+            let saved = &rows[i]["saves"][0];
+            assert_eq!(saved["version"], rows[i]["start"]["version"]);
+            assert_eq!(saved["generation"], rows[i]["start"]["generation"]);
+            assert_eq!(saved["commit"], commit);
+            assert_eq!(saved["index"], 0);
+            assert_eq!(saved["issued"], slot);
+            assert_eq!(saved["slot"], slot);
+            assert!(saved["error"].is_null());
+            assert_eq!(saved["format"], "fauxsave-v1");
+            let world: faux_vm::save::SaveData =
+                serde_json::from_str(saved["snapshot"].as_str().unwrap()).unwrap();
+            let value = world
+                .resources
+                .iter()
+                .find(|r| r.name == "std.shell.n")
+                .unwrap();
+            assert_eq!(json!(value.value), json!({"Int":n}));
+        }
+        let resumed = app.stream(
+            profile,
+            &["resume", "base", "saved.json"],
+            &[json!({"op":"call","entry":"std.shell::save"})],
+            true,
+        );
+        assert_eq!(resumed[0]["result"], 22);
+        assert_eq!(resumed[0]["saves"][0]["commit"], 2);
+    }
+}
+
+#[test]
 fn queued_signatures_are_from_the_actual_site_even_if_the_arguments_are_identical() {
     let app = App::from_source(
         "generic-outbox",
