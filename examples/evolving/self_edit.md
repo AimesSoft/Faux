@@ -53,7 +53,7 @@ JSON
 
 ## 接单期间准备新版本
 
-`prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版，按需执行 JIT。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程准备解释指令、核对链接，返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。
+`prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版。新机器码或优化后的解释指令都在准备线程生成。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程恢复本地共享的常量和寄存器布局，核对链接并返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。
 
 ```sh
 faux_live --profile jit run initial <<'JSON'
