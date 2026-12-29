@@ -557,3 +557,109 @@ fn compute() {
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn cyclic_graph_keeps_sparse_birth_ids_aliases_and_shared_updates_after_restart() {
+    profiles(
+        "cycle",
+        r#"
+module graph : sim
+use std.game.*
+struct Node { edge:Entity, value:i32 }
+impl Component for Node {}
+var head:Entity=default
+var tail:Entity=default
+var cursor:Entity=default
+fn build() {
+    let dead=spawn()
+    head=spawn()
+    let gap=spawn()
+    tail=spawn()
+    destroy(dead)
+    destroy(gap)
+    head.add(Node { edge:tail, value:2 })
+    tail.add(Node { edge:head, value:5 })
+    cursor=head
+}
+fn remove() { destroy(head) }
+"#,
+        r#"
+module walk : sim
+use graph.*
+use std.game.*
+extend Node { visits:i32=9 }
+fn step() -> i32 {
+    let target=cursor
+    var result:i32=0
+    for (id, node) in query1::<&Node>() {
+        if id == target {
+            cursor=node.edge
+            node.visits+=1
+            node.value+=node.visits
+            result=node.value
+        }
+    }
+    result
+}
+"#,
+        |i, base, next| {
+            use faux_pipeline::evolution::{Instance as Reference, Revision};
+            let a = Revision::from_release(base).unwrap();
+            let b = Revision::from_release(next).unwrap();
+            let mut r = Reference::new(&a).unwrap();
+            i.invoke("graph::build", &[]).unwrap();
+            r.call("graph::build").unwrap();
+            let state = i.snapshot();
+            let head = state.resources["graph::head"].as_u64().unwrap();
+            let tail = state.resources["graph::tail"].as_u64().unwrap();
+            assert!(head > 1 && tail > head + 1);
+            assert_eq!(state.entities.len(), 2);
+            assert_eq!(r.value("graph::head"), Some(json!(head)));
+            assert_eq!(r.value("graph::tail"), Some(json!(tail)));
+            let node = "graph::Node";
+            let root = i.component_handle(head, node, &[]).unwrap();
+            let alias = i
+                .component_handle(
+                    state.resources["graph::cursor"].as_u64().unwrap(),
+                    node,
+                    &[field("value")],
+                )
+                .unwrap();
+            let back = i.component_handle(tail, node, &[field("edge")]).unwrap();
+            let other = r.component_handle(head, node, &[]).unwrap();
+            let plan = r.prepare(&b).unwrap();
+            r.adopt(&plan).unwrap();
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            assert_eq!(i.resolve(&back).unwrap(), head);
+            assert_eq!(
+                i.resolve(&root).unwrap(),
+                json!({"edge":tail,"value":2,"visits":9})
+            );
+            assert_eq!(i.resolve(&root), r.resolve(&other));
+            assert_eq!(i.invoke("walk::step", &[]).unwrap(), 12);
+            assert_eq!(r.invoke("walk::step", &[]).unwrap(), 12);
+            assert_eq!(i.resolve(&alias).unwrap(), 12);
+            assert_eq!(i.snapshot().resources["graph::cursor"], tail);
+            let mut restored =
+                Instance::restore(i.executable().clone(), i.checkpoint().unwrap()).unwrap();
+            let restored_root = restored.component_handle(head, node, &[]).unwrap();
+            for (expected, cursor) in [(15, head), (23, tail), (26, head)] {
+                assert_eq!(r.invoke("walk::step", &[]).unwrap(), expected);
+                assert_eq!(i.invoke("walk::step", &[]).unwrap(), expected);
+                assert_eq!(restored.invoke("walk::step", &[]).unwrap(), expected);
+                assert_eq!(i.resolve(&root), r.resolve(&other));
+                assert_eq!(restored.resolve(&restored_root), i.resolve(&root));
+                assert_eq!(i.snapshot().entities, restored.snapshot().entities);
+                assert_eq!(restored.snapshot().resources["graph::cursor"], cursor);
+            }
+            i.invoke("graph::remove", &[]).unwrap();
+            r.call("graph::remove").unwrap();
+            assert_eq!(i.resolve(&root), Err(Error::Stale));
+            assert_eq!(i.resolve(&alias), Err(Error::Stale));
+            assert_eq!(r.resolve(&other), Err(Error::Stale));
+            assert_eq!(i.resolve(&back).unwrap(), head);
+            assert_eq!(restored.resolve(&restored_root).unwrap()["value"], 23);
+        },
+    );
+}
