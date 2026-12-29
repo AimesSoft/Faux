@@ -64,6 +64,56 @@ pub(super) fn revision(definition: &Value) -> Check<String> {
 }
 
 impl Release {
+    // 顶层具名登记会生成一个只调用取值函数的登记体，以及包住原表达式的块。
+    // 合成节点编号分配在文件末尾，其他声明的编辑可能挪动它们。修订比较只
+    // 消去这些编号，保留目标、类型、求值次序和用户表达式的全部位置信息。
+    pub(super) fn registration_revision(&self, decl: &faux::core::Decl) -> Option<Value> {
+        let mut result;
+        if let Some(registration) = self.entries.get(&decl.id) {
+            if registration.value == decl.id {
+                return None;
+            }
+            result = decl.clone();
+            let body = result.body.as_mut()?;
+            let positions = body
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (node.key.clone(), index.to_string()))
+                .collect::<BTreeMap<_, _>>();
+            for node in &mut body.nodes {
+                for edge in &mut node.edges {
+                    edge.child = positions.get(&edge.child)?.clone();
+                }
+                node.key = positions.get(&node.key)?.clone();
+            }
+            body.root = positions.get(&body.root)?.clone();
+        } else if self.entry_values.contains_key(&decl.id) {
+            result = decl.clone();
+            let body = result.body.as_mut()?;
+            let root = body.nodes.iter_mut().find(|node| node.key == body.root)?;
+            root.key = "$value".into();
+            body.root = root.key.clone();
+        } else {
+            return None;
+        }
+        Some(json!(result))
+    }
+
+    pub(super) fn revision_definitions(&self) -> BTreeMap<String, Value> {
+        let mut definitions = self
+            .definitions()
+            .into_iter()
+            .map(|(name, (_, definition))| (name, definition))
+            .collect::<BTreeMap<_, _>>();
+        for decl in self.modules().iter().flat_map(|module| &module.decls) {
+            if let Some(item) = self.registration_revision(decl) {
+                definitions.insert(key(&decl.id), item);
+            }
+        }
+        definitions
+    }
+
     /// 与 inspect 返回相同的修订号和引入身份。只比较前后两版，无需重放历史。
     pub fn revision_diff(&self, next: &Release) -> Check<RevisionDiff> {
         let mut diff = RevisionDiff::default();
@@ -71,11 +121,7 @@ impl Release {
             return Ok(diff);
         }
         let items = |p: &Release| {
-            let mut body: BTreeMap<_, _> = p
-                .definitions()
-                .into_iter()
-                .map(|(id, (_, definition))| (id, definition))
-                .collect();
+            let mut body = p.revision_definitions();
             body.extend(
                 p.fields()
                     .into_iter()

@@ -270,52 +270,58 @@ impl EditableBody {
     }
 }
 
-pub(super) fn argument_lambda<'a>(file: &'a File, id: &Id) -> Option<(&'a str, &'a Block)> {
+fn expression_lambda<'a>(expr: &'a Expr, id: &Id) -> Option<&'a Block> {
     let node = id
         .derivation()?
         .node
         .strip_prefix('e')?
         .parse::<u32>()
         .ok()?;
-    let routine = routine(file, &root(file, id))?;
-    for param in &routine.params {
-        let Some(expr) = &param.default else {
-            continue;
-        };
-        let mut found = None;
-        faux::walk::expr(expr, &mut |_| {}, &mut |item| {
-            if item.id.0 == node
-                && let ExprKind::Lambda { body, .. } = &item.kind
-            {
-                found = Some((param.binder.name.as_str(), body));
-            }
-        });
-        if found.is_some() {
-            return found;
+    let mut found = None;
+    faux::walk::expr(expr, &mut |_| {}, &mut |item| {
+        if item.id.0 == node
+            && let ExprKind::Lambda { body, .. } = &item.kind
+        {
+            found = Some(body);
         }
-    }
-    None
+    });
+    found
 }
 
-pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
-    if id.derivation().is_some() {
-        let root = root(file, id);
-        return body(file, &root)
-            .and_then(|outer| lambda(outer, id))
-            .or_else(|| argument_lambda(file, id).map(|(_, block)| block));
+pub(super) fn argument_lambda<'a>(file: &'a File, id: &Id) -> Option<(&'a str, &'a Block)> {
+    id.derivation()?;
+    let routine = routine(file, &root(file, id))?;
+    routine.params.iter().find_map(|param| {
+        Some((
+            param.binder.name.as_str(),
+            expression_lambda(param.default.as_ref()?, id)?,
+        ))
+    })
+}
+
+impl Release {
+    pub(super) fn body<'a>(&self, file: &'a File, id: &Id) -> Option<&'a Block> {
+        if id.derivation().is_some() {
+            let root = root(file, id);
+            return self
+                .body(file, &root)
+                .and_then(|outer| lambda(outer, id))
+                .or_else(|| argument_lambda(file, id).map(|(_, block)| block))
+                .or_else(|| expression_lambda(self.value_expression(file, &root)?, id));
+        }
+        let (name, number) = revision::clause(&id.name);
+        file.decls
+            .iter()
+            .find_map(|decl| match &decl.kind {
+                DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
+                    routine.body.as_ref()
+                }
+                DeclKind::Generate { name, body, .. } if name == &id.name => Some(body),
+                DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
+                _ => None,
+            })
+            .or_else(|| application(file, id)?.routine.body.as_ref())
     }
-    let (name, number) = revision::clause(&id.name);
-    file.decls
-        .iter()
-        .find_map(|decl| match &decl.kind {
-            DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
-                routine.body.as_ref()
-            }
-            DeclKind::Generate { name, body, .. } if name == &id.name => Some(body),
-            DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
-            _ => None,
-        })
-        .or_else(|| application(file, id)?.routine.body.as_ref())
 }
 
 pub(super) fn expression_block(expr: &Expr) -> Check<Block> {
@@ -365,15 +371,6 @@ pub(super) fn expression<'a>(file: &'a File, id: &Id) -> Option<&'a Expr> {
     })
 }
 
-pub(super) fn editable_body(file: &File, id: &Id) -> Check<Option<EditableBody>> {
-    if let Some(body) = body(file, id) {
-        return Ok(Some(extract(file, body)));
-    }
-    expression(file, id)
-        .map(|expr| expression_block(expr).map(|b| extract(file, &b)))
-        .transpose()
-}
-
 pub(super) fn state(file: &File, id: &Id) -> Option<usize> {
     if id.derivation().is_some() {
         return None;
@@ -383,17 +380,43 @@ pub(super) fn state(file: &File, id: &Id) -> Option<usize> {
         .position(|decl| matches!(&decl.kind, DeclKind::State { name, .. } if name == &id.name))
 }
 
-// default 由声明类型与字段默认值共同决定，不能把它折叠成一次读取到的具体值。
-pub(super) fn published_body(file: &File, id: &Id) -> Check<Value> {
-    if let Some(body) = editable_body(file, id)? {
-        Ok(json!(body))
-    } else if state(file, id).is_some() {
-        Ok(json!({"default":true}))
-    } else {
-        Ok(Value::Null)
+impl Release {
+    // 先找发射出的取值声明，再按目标节点回到展开前的 define。
+    // 声明形式生成的登记没有独立的 define，其体仍在原应用上。
+    pub(super) fn entry_index(&self, file: &File, id: &Id) -> Option<usize> {
+        let target = self.entry_values.get(id)?;
+        file.decls.iter().position(
+            |d| matches!(&d.kind, DeclKind::Define(define) if define.target.id == *target),
+        )
+    }
+
+    pub(super) fn value_expression<'a>(&self, file: &'a File, id: &Id) -> Option<&'a Expr> {
+        match self.entry_index(file, id).map(|i| &file.decls[i].kind) {
+            Some(DeclKind::Define(registration)) => Some(&registration.value),
+            _ => expression(file, id),
+        }
+    }
+
+    pub(super) fn editable_body(&self, file: &File, id: &Id) -> Check<Option<EditableBody>> {
+        if let Some(body) = self.body(file, id) {
+            return Ok(Some(extract(file, body)));
+        }
+        self.value_expression(file, id)
+            .map(|expr| expression_block(expr).map(|b| extract(file, &b)))
+            .transpose()
+    }
+
+    // default 由声明类型与字段默认值共同决定，不能把它折叠成一次读取到的具体值。
+    pub(super) fn published_body(&self, file: &File, id: &Id) -> Check<Value> {
+        if let Some(body) = self.editable_body(file, id)? {
+            Ok(json!(body))
+        } else if state(file, id).is_some() {
+            Ok(json!({"default":true}))
+        } else {
+            Ok(Value::Null)
+        }
     }
 }
-
 impl Input {
     pub(super) fn insert(&self, file: &mut File, target: &str) -> Check<Block> {
         match self {

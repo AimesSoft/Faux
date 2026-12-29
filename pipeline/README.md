@@ -122,6 +122,12 @@ JSON
 
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
 
+## 修订顶层登记值
+
+注册表的 `registrations` 列出每条登记的 `owner` 和 `valueOwner`。前者执行登记，后者计算值。对 `define Items.book = Item { price: 3 }` 这样的具名登记，后者是编译器生成的无参函数。对 `define Items["book"] = Item { price: 3 }` 这样的文本键登记，二者是同一声明。
+
+用 `valueOwner` 返回的完整身份读取 `editableBody` 或发起 `revise`。修改值会保留原注册表、键和身份。具名登记还可在表达式内部使用子句。声明形式展开出的登记没有独立的源码表达式，直接修订原声明形式的函数体。见[登记值、匿名函数和同名注册表](tests/form_revision.rs)。
+
 ## 修订状态初值
 
 `{"revise":"config::count","body":"{ part(6) }"}` 在状态声明所在的模块重新检查初值。显式初值可移植为结构化块。状态根的 `= default` 在 `editableBody` 和 `introducedBody` 中用 `{"default":true}` 表示。把这个对象交给 `revise` 或 `std.program.revise_definition`，就能恢复按当前类型和字段默认值初始化的规则。

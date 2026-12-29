@@ -95,7 +95,7 @@ impl Packages {
 }
 
 // e17 也可能是作者写下的标签。仅没有同名标签时才解释成结构化节点号。
-fn named(files: &[Syntax], target: &Id, anchor: &str) -> bool {
+fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool {
     let label = anchor.strip_suffix("$expr").unwrap_or(anchor);
     if !label.starts_with('e') {
         return false;
@@ -108,6 +108,11 @@ fn named(files: &[Syntax], target: &Id, anchor: &str) -> bool {
         .iter()
         .filter(|(_, file)| file.module.join(".") == target.pkg)
     {
+        if let Some(index) = release.entry_index(file, target)
+            && let DeclKind::Define(registration) = &file.decls[index].kind
+        {
+            faux::walk::expr(&registration.value, &mut |_| {}, &mut check);
+        }
         if let Some(app) = syntax::application(file, target) {
             for expr in app.routine.params.iter().filter_map(|p| p.default.as_ref()) {
                 faux::walk::expr(expr, &mut |_| {}, &mut check);
@@ -146,7 +151,11 @@ fn named(files: &[Syntax], target: &Id, anchor: &str) -> bool {
     found
 }
 
-pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(Id, Id, String)>> {
+pub(super) fn apply(
+    release: &Release,
+    files: &mut [Syntax],
+    patches: Vec<Pending>,
+) -> Check<Vec<(Id, Id, String)>> {
     if patches.is_empty() {
         return Ok(vec![]);
     }
@@ -162,7 +171,7 @@ pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(I
         before,
     } in patches
     {
-        let site = site(files, &target, &anchor);
+        let site = site(release, files, &target, &anchor);
         let file = &mut files
             .iter_mut()
             .rev()
@@ -218,7 +227,7 @@ pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(I
     Ok(anchors)
 }
 
-pub(super) fn site(files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
+pub(super) fn site(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
     use ast::{NodeId, Site};
     if anchor == "$entry" {
         Site::Boundary
@@ -226,7 +235,7 @@ pub(super) fn site(files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
         let (label, whole) = anchor
             .strip_suffix("$expr")
             .map_or((anchor, false), |s| (s, true));
-        if !named(files, target, anchor)
+        if !named(release, files, target, anchor)
             && let Some(index) = label
                 .strip_prefix('e')
                 .and_then(|s| s.split('$').next()?.parse().ok())
@@ -311,7 +320,12 @@ fn declaration(
     };
     let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
     let parent = target.name.split('@').next().unwrap();
-    path.extend(parent.split('.').map(str::to_owned));
+    // 登记值的生成函数是一个完整符号。它的名字本身包含点。
+    if parent.starts_with('$') {
+        path.push(parent.into());
+    } else {
+        path.extend(parent.split('.').map(str::to_owned));
+    }
     let patch = ast::Patch {
         name: id.name.clone(),
         target: path,

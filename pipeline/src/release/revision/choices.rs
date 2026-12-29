@@ -118,7 +118,7 @@ impl Release {
             for (_, dest) in positions.keys().filter(|(owner, _)| owner == &anchor.decl) {
                 let body = match dest {
                     Some(name) => parameters::body(file, &anchor.decl, name)?,
-                    None => match syntax::editable_body(file, &anchor.decl)? {
+                    None => match self.editable_body(file, &anchor.decl)? {
                         Some(body) => body,
                         None => continue,
                     },

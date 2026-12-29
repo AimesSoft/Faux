@@ -113,7 +113,9 @@ fn signature(file: &File) -> Check<Vec<u8>> {
     serde_json::to_vec(&template).map_err(|e| e.to_string())
 }
 
-pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check<()> {
+pub(super) fn validate(release: &Release) -> Check<()> {
+    let files = release.syntax();
+    let introductions = &release.archive.introductions;
     if introductions.is_empty() {
         return Ok(());
     }
@@ -126,7 +128,7 @@ pub(super) fn validate(files: &[Syntax], introductions: &Introductions) -> Check
         let file = current
             .get(pkg)
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
-        closures::validate(file, &initial.closures)?;
+        closures::validate(release, file, &initial.closures)?;
         if signature(&initial.file)? != signature(file)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
@@ -374,16 +376,27 @@ impl Release {
                 parameters::replace(&mut files[index].1, &id, parameter, edit)?;
             } else if let Some(field) = field {
                 field.replace(&mut files[index].1, edit)?;
+            } else if let Some(at) = self.entry_index(&files[index].1, &id) {
+                let file = &mut files[index].1;
+                let DeclKind::Define(entry) = &file.decls[at].kind else {
+                    unreachable!()
+                };
+                let original = syntax::expression_block(&entry.value)?;
+                let value = members::replacement(file, edit, &original)?;
+                let DeclKind::Define(entry) = &mut file.decls[at].kind else {
+                    unreachable!()
+                };
+                entry.value = value;
             } else if id.derivation().is_some() {
-                closures::replace(&mut files[index].1, &id, edit)?;
+                closures::replace(self, &mut files[index].1, &id, edit)?;
             } else {
                 replace(&mut files[index].1, &id, edit)?;
             }
         }
-        closures::prune(files, &mut introductions);
+        closures::prune(self, files, &mut introductions);
         for (id, anchor) in &targets {
             let (_, old) = self.selectors().find(|(p, _)| *p == id).unwrap();
-            let site = batch::site(files, &old.decl, anchor);
+            let site = batch::site(self, files, &old.decl, anchor);
             let file = &mut files
                 .iter_mut()
                 .find(|(_, f)| f.module.join(".") == id.pkg)

@@ -162,6 +162,7 @@ pub(super) fn erase(file: &mut File) {
                 .filter_map(|p| p.default.as_mut())
                 .for_each(&mut clear),
             DeclKind::Const { value, .. } => clear(value),
+            DeclKind::Define(registration) => clear(&mut registration.value),
             DeclKind::State { value, .. } => {
                 if let Some(mut expr) = value.take() {
                     clear(&mut expr);

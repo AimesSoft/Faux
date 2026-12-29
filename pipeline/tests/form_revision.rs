@@ -189,3 +189,174 @@ fn a_module_query_exports_reusable_syntax_and_explains_current_bindings_and_orig
     assert!(installed.edit(&exported["moduleEdits"]).is_err());
     assert!(first.inspect("more::*").is_err());
 }
+
+#[test]
+fn registry_values_retain_their_own_body_across_compiler_generated_forms() {
+    let root = base();
+    let setup = r#"module catalog : sim
+use rules.rule
+struct Item { value:i32 }
+registry Items: Item
+fn cost(n:i32)->i32 { n+1 }
+rule first(n:i32)->i32 { n }
+define Items.primary = Item { value: #price cost(1) }
+rule second(n:i32)->i32 { n+1 }
+define Items["special"] = Item { value: 7 }
+fn total()->i32 {
+    var out=0
+    for (_,item) in Items { out+=item.value }
+    out
+}"#;
+    let first = restore(root.edit(&json!([{"add":setup}])).unwrap());
+    let registry = first.inspect("catalog::Items").unwrap();
+    let owner = |name: &str| {
+        registry["registrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["entry"] == name)
+            .unwrap()["valueOwner"]
+            .as_str()
+            .unwrap()
+    };
+    let name = owner("primary");
+    let indexed = owner("special");
+    assert_ne!(name, indexed);
+    let original = first.inspect(name).unwrap();
+    assert!(original["editableBody"]["block"].is_object());
+    assert_eq!(original["registrations"][0]["entry"], "primary");
+    assert_eq!(run(&first, "catalog::total", &[]), 9);
+    let second = restore(
+        first
+            .edit(&json!([
+                {"revise":name,"body":"{ Item { value: #price cost(3) } }"},
+                {"revise":indexed,"body":"{ Item { value: cost(8) } }"},
+                {"patch":"tax::more","target":name,"key":"price","op":"add","value":5}
+            ]))
+            .unwrap(),
+    );
+    let now = second.inspect(name).unwrap();
+    assert_eq!(now["origin"], original["origin"]);
+    assert_eq!(now["introducedBody"], original["editableBody"]);
+    assert_ne!(now["revision"], original["revision"]);
+    assert_eq!(run(&second, "catalog::total", &[]), 18);
+    let revised = json!([{"revise":name,"body":"{ Item { value: #unit cost(5) } }"}]);
+    let report = second.preview_with_conflicts(&revised).err().unwrap();
+    assert!(
+        report["selectors"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["key"] == "unit" && c["valid"] == true)
+    );
+    let mut rebound = revised;
+    rebound[0]["targets"] = json!({"tax::more":"unit"});
+    let third = restore(second.edit(&rebound).unwrap());
+    assert_eq!(run(&third, "catalog::total", &[]), 20);
+    let restored = restore(
+        third
+            .edit(&json!([
+                {"remove":"tax"},
+                {"revise":name,"body":now["introducedBody"]},
+                {"revise":indexed,"body":third.inspect(indexed).unwrap()["introducedBody"]}
+            ]))
+            .unwrap(),
+    );
+    assert_eq!(run(&restored, "catalog::total", &[]), 9);
+    assert!(
+        first
+            .edit(&json!([{"revise":name,"body":"{ true }"}]))
+            .is_err()
+    );
+}
+
+#[test]
+fn each_published_registry_value_binds_to_its_actual_declaration() {
+    let first = restore(
+        base()
+            .edit(&json!([
+                {"add":"module alpha : sim\nregistry Stock:i32"},
+                {"add":"module beta : sim\nregistry Stock:i32"},
+                {"add":"module quantities : sim
+define alpha.Stock.item=1
+define beta.Stock.item=4
+fn total()->i32 {
+    var out=0
+    for (_,item) in alpha.Stock { out+=item*10 }
+    for (_,item) in beta.Stock { out+=item }
+    out
+}"}
+            ]))
+            .unwrap(),
+    );
+    let value = |catalog: &str| {
+        first.inspect(catalog).unwrap()["registrations"][0]["valueOwner"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let left = value("alpha::Stock");
+    let right = value("beta::Stock");
+    assert_ne!(left, right);
+    let initial = first.inspect(&left).unwrap();
+    let second = restore(
+        first
+            .edit(&json!([{"revise":right,"body":initial["editableBody"]}]))
+            .unwrap(),
+    );
+    assert_eq!(run(&first, "quantities::total", &[]), 14);
+    assert_eq!(run(&second, "quantities::total", &[]), 11);
+    let changes = first.impact(&second);
+    assert!(
+        !changes["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("alpha::Stock")),
+        "{changes}"
+    );
+    let diff = first.revision_diff(&second).unwrap();
+    assert!(!diff.revisions.contains_key(&left));
+    assert_eq!(
+        diff.revisions[&right]["after"]["revision"],
+        second.inspect(&right).unwrap()["revision"]
+    );
+    for field in ["origin", "revision", "editableBody"] {
+        assert_eq!(initial[field], second.inspect(&left).unwrap()[field]);
+    }
+}
+
+#[test]
+fn anonymous_functions_inside_registry_values_keep_their_own_source() {
+    let first = restore(
+        base()
+            .edit(&json!([
+                {"add":"module addition : sim
+use rules.*
+define Rules.bonus = Rule { run: fn(x:i32) { x+1 } }"}
+            ]))
+            .unwrap(),
+    );
+    let registry = first.inspect("rules::Rules").unwrap();
+    let reg = registry["registrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["entry"] == "bonus")
+        .unwrap();
+    let name = reg["valueOwner"].as_str().unwrap();
+    let entry = first.inspect(name).unwrap();
+    let nested = entry["anonymous"][0].as_str().unwrap();
+    let source = first.inspect(nested).unwrap();
+    assert!(source["editableBody"]["block"].is_object());
+    let second = restore(
+        first
+            .edit(&json!([{"revise":nested,"body":"{ x*3 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(run(&first, "actions::dispatch", &[json!(3)]), 4);
+    assert_eq!(run(&second, "actions::dispatch", &[json!(3)]), 9);
+    let revised = second.inspect(nested).unwrap();
+    assert_eq!(source["origin"], revised["origin"]);
+    assert_eq!(source["editableBody"], revised["introducedBody"]);
+    assert!(second.edit(&json!([{"revise":nested,"body":"{ 3 }"},{"revise":name,"body":entry["editableBody"]}])).is_err());
+}

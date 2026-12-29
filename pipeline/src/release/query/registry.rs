@@ -33,9 +33,9 @@ impl Release {
             .modules()
             .iter()
             .position(|module| module.pkg == owner.pkg)?;
-        let body = syntax::body(&self.syntax()[index].1, owner)?;
+        let file = &self.syntax()[index].1;
         let mut result = None;
-        faux::walk::scope(body, &mut |_| {}, &mut |expr| {
+        let mut visit = |expr: &ast::Expr| {
             let value = match &expr.kind {
                 ExprKind::Labeled { label, inner } if node.named && label == &node.key => {
                     inner.as_ref()
@@ -48,7 +48,12 @@ impl Release {
             {
                 result = Some((key(id), name.clone(), present));
             }
-        });
+        };
+        if let Some(body) = self.body(file, owner) {
+            faux::walk::scope(body, &mut |_| {}, &mut visit);
+        } else {
+            faux::walk::expr(self.value_expression(file, owner)?, &mut |_| {}, &mut visit);
+        }
         let (_, entry, _) = result.as_ref()?;
         if present {
             let child = &node.edges.first()?.child;
@@ -83,9 +88,13 @@ impl Release {
                     }
                     _ => continue,
                 };
-                if scope.id == target || registry == target {
+                let value = self
+                    .entries
+                    .get(scope.id)
+                    .map_or(scope.id, |source| &source.value);
+                if scope.id == target || registry == target || value == target {
                     let owner = key(scope.id);
-                    items.push(json!({"owner":owner,"registry":key(registry),"entry":entry,
+                    items.push(json!({"owner":owner,"valueOwner":key(value),"registry":key(registry),"entry":entry,
                         "unknown":entry.is_none(),"key":node.key,"site":node.site,"origin":self.origins.get(&owner)}));
                 }
             }

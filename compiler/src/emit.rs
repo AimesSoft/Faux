@@ -2228,8 +2228,22 @@ pub struct PatchCondition {
 
 pub type PatchConditions = BTreeMap<Id, PatchCondition>;
 
+/// 顶层登记的值可能在独立的无参函数里计算。登记目标节点属于展开前的
+/// 源文件，保留它才能在同文件含多个声明形式、同名注册表时找回具体的值。
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub target: ast::NodeId,
+    pub value: Id,
+}
+
+#[derive(Default)]
+pub struct ReleaseBindings {
+    pub conditions: PatchConditions,
+    pub registrations: BTreeMap<Id, Registration>,
+}
+
 pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
-                        instance_check: bool, mut conditions: Option<&mut PatchConditions>) -> Result<Vec<Artifact>, String> {
+                        instance_check: bool, mut bindings: Option<&mut ReleaseBindings>) -> Result<Vec<Artifact>, String> {
     let ctx = Context {
         instance_check,
         node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
@@ -2299,6 +2313,15 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 let root = tree.register(define)?;
                 decl.kind = Kind::Entry;
                 decl.id.name = format!("$entry{index}");
+                if let Some(bindings) = bindings.as_deref_mut() {
+                    let value = checked.calls.get(&(file, define.value.id)).filter(|call| {
+                        let target = &res.symbols[call.target.0];
+                        matches!(define.target.kind, ExprKind::Field { .. }) && target.file == file &&
+                            matches!(&module.decls[target.decl].kind, DeclKind::Routine(r)
+                                if matches!(r.result, Some(ast::Type::EntryOf { .. })))
+                    }).map_or_else(|| decl.id.clone(), |call| ctx.id(call.target));
+                    bindings.registrations.insert(decl.id.clone(), Registration { target: define.target.id, value });
+                }
                 decl.stage = Some(stage);
                 decl.body = Some(Body {
                     root: tree.nodes[root].key.clone(),
@@ -2364,7 +2387,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
         let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, file, when));
-        if enabled == Some(false) && conditions.is_none() { continue; }
+        if enabled == Some(false) && bindings.is_none() { continue; }
         let when = patch.when.as_ref().filter(|_| enabled.is_none());
         if let Some(when) = when && instance_check {
             let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
@@ -2384,7 +2407,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         };
         let target = lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
         let anchor = Anchor { decl: target.clone(), key };
-        if let (Some(conditions), Some(expression)) = (conditions.as_deref_mut(), patch.when.as_ref()) {
+        if let (Some(bindings), Some(expression)) = (bindings.as_deref_mut(), patch.when.as_ref()) {
             let mut references = std::collections::BTreeSet::new();
             crate::walk::expr(expression, &mut |_| {}, &mut |expr| {
                 if let Some(Target::Sym(id) | Target::Method(id) | Target::Entry(id, _)
@@ -2397,7 +2420,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             for number in 0..patch.advice.len() {
                 let mut id = ctx.id(sym);
                 if number != 0 { id.name = format!("{}@{}", id.name, number + 1); }
-                conditions.insert(id, record.clone());
+                bindings.conditions.insert(id, record.clone());
             }
             if enabled == Some(false) { continue; }
         }

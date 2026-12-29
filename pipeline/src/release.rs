@@ -40,6 +40,8 @@ pub struct Release {
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
     conditions: Arc<faux::emit::PatchConditions>,
+    entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
+    entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
 }
@@ -171,9 +173,8 @@ impl Release {
         for (path, file) in &files {
             syntax::validate(file).map_err(|why| format!("{path}: {why}"))?;
         }
-        revision::validate(&files, &introductions)?;
-        let (modules, conditions) =
-            faux::emit_release(files.clone()).map_err(|errors| errors.join("\n"))?;
+        let (modules, bindings) =
+            faux::emit_release_bindings(files.clone()).map_err(|errors| errors.join("\n"))?;
         if files.len() != modules.len() {
             return Err("模块与语法图不对应".into());
         }
@@ -192,10 +193,14 @@ impl Release {
             archive: Arc::new(archive),
             order,
             dispatch: linked.dispatch,
-            conditions: Arc::new(conditions),
+            conditions: Arc::new(bindings.conditions),
+            entry_values: Arc::new(bindings.registrations.values()
+                .map(|e| (e.value.clone(), e.target)).collect()),
+            entries: Arc::new(bindings.registrations),
             version,
             origins: Arc::default(),
         };
+        revision::validate(&release)?;
         release.origins = Arc::new(release.definition_origins()?);
         Ok(release)
     }
@@ -416,7 +421,7 @@ impl Release {
         }
         let (introductions, targets) = self.revise(&mut files, &removed, revisions)?;
         files.extend(added);
-        let anchors = batch::apply(&mut files, patches)?;
+        let anchors = batch::apply(self, &mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;
         // 允许同批修订把旧依赖彻底移走，但不能把残留引用自动交给同名新包。
         for old in self.modules().iter().filter(|m| !removed.contains(&m.pkg)) {

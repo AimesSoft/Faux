@@ -388,10 +388,12 @@ impl Release {
             .unwrap();
         let file = &self.syntax()[at].1;
         let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
-        let revision = diff::revision(definition)?;
+        let normalized = self.modules()[at].decls.iter().find(|d| &d.id == id)
+            .and_then(|d| self.registration_revision(d));
+        let revision = diff::revision(normalized.as_ref().unwrap_or(definition))?;
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":self.origins[name],"members":members,"editableBody":syntax::published_body(file,id)?,
+            "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.conditions.get(id),
@@ -401,8 +403,8 @@ impl Release {
     }
 
     pub fn impact(&self, next: &Release) -> Value {
-        let before = self.definitions();
-        let after = next.definitions();
+        let before = self.revision_definitions();
+        let after = next.revision_definitions();
         let added = after
             .keys()
             .filter(|id| !before.contains_key(*id))

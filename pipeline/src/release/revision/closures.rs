@@ -29,7 +29,7 @@ impl Source {
     }
 }
 
-pub(super) fn validate(file: &File, sources: &[Source]) -> Check<()> {
+pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Check<()> {
     let mut seen = BTreeSet::new();
     for source in sources {
         if source.retained.is_empty()
@@ -44,7 +44,7 @@ pub(super) fn validate(file: &File, sources: &[Source]) -> Check<()> {
                 || !seen.insert(id)
                 || syntax::root(file, id) != source.owner
                 || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
-                || syntax::body(file, id).is_none()
+                || release.body(file, id).is_none()
                 || source.introduced_body(id).is_none()
             {
                 return Err(format!("匿名函数的引入记录与声明不符：{}", key(id)));
@@ -65,6 +65,7 @@ fn enclosing(file: &File, id: &Id) -> Owner {
 
 // 新体可能引用原包引入时尚不存在的外部声明。
 fn current(
+    release: &Release,
     module: &Artifact,
     file: &File,
     packages: &BTreeMap<&str, &String>,
@@ -85,7 +86,7 @@ fn current(
             std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
                 body: match parameter.as_deref() {
                     Some(name) => Some(parameters::body(file, &owner, name)?),
-                    None => syntax::editable_body(file, &owner)?,
+                    None => release.editable_body(file, &owner)?,
                 },
                 owner,
                 parameter,
@@ -143,7 +144,7 @@ impl Release {
             .introductions
             .get(&module.pkg)
             .map_or(&[][..], |intro| intro.closures.as_slice());
-        let next = current(module, file, packages, saved)?;
+        let next = current(self, module, file, packages, saved)?;
         let mut result = BTreeMap::new();
         for source in saved.iter().chain(next.values()) {
             let change = source.digest(packages[module.pkg.as_str()])?;
@@ -157,13 +158,13 @@ impl Release {
     pub(in crate::release) fn introduced_body(&self, file: &File, id: &Id) -> Check<Value> {
         if let Some(initial) = self.archive.introductions.get(&id.pkg) {
             if id.derivation().is_none() {
-                return syntax::published_body(&initial.file, id);
+                return self.published_body(&initial.file, id);
             }
             if let Some(source) = initial.closures.iter().find(|s| s.retained.contains(id)) {
                 return Ok(json!(source.introduced_body(id)));
             }
         }
-        syntax::published_body(file, id)
+        self.published_body(file, id)
     }
 
     pub(super) fn remember_closures(
@@ -212,7 +213,7 @@ impl Release {
                 continue;
             };
             let saved = &mut introductions.get_mut(&module.pkg).unwrap().closures;
-            let added = current(module, file, &packages, saved)?;
+            let added = current(self, module, file, &packages, saved)?;
             saved.extend(
                 added
                     .into_iter()
@@ -223,11 +224,11 @@ impl Release {
     }
 }
 
-pub(super) fn prune(files: &[Syntax], introductions: &mut Introductions) {
+pub(super) fn prune(release: &Release, files: &[Syntax], introductions: &mut Introductions) {
     for (_, file) in files {
         if let Some(initial) = introductions.get_mut(&file.module.join(".")) {
             initial.closures.retain_mut(|s| {
-                s.retained.retain(|id| syntax::body(file, id).is_some());
+                s.retained.retain(|id| release.body(file, id).is_some());
                 !s.retained.is_empty()
             });
         }
@@ -235,7 +236,7 @@ pub(super) fn prune(files: &[Syntax], introductions: &mut Introductions) {
 }
 
 // 整份文件通过节点唯一性检查。只替换该节点下的块，保留参数和匿名函数自己的编号。
-pub(super) fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
+pub(super) fn replace(release: &Release, file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     fn find(tree: &mut Value, node: u32) -> Option<&mut Value> {
         match tree {
             Value::Object(map) => {
@@ -250,7 +251,7 @@ pub(super) fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     }
     let missing = || format!("没有可修订的匿名函数体：{}", edit.revise);
     let body = edit.body.insert(file, &edit.revise)?;
-    let previous = syntax::body(file, id).ok_or_else(missing)?.clone();
+    let previous = release.body(file, id).ok_or_else(missing)?.clone();
     if same_body(&previous, &body, &file.state_args)? {
         return Err(format!("重复修订：{}", edit.revise));
     }

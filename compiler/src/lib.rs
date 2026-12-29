@@ -80,15 +80,20 @@ pub fn emit_syntax(files: Vec<(String, ast::File)>) -> Result<Vec<core::Artifact
 
 /// 编译可编辑发布物时，保留不会出现在执行图中的条件绑定。
 pub fn emit_release(files: Vec<(String, ast::File)>) -> Result<(Vec<core::Artifact>, emit::PatchConditions), Vec<String>> {
-    let mut conditions = emit::PatchConditions::new();
-    Ok((emit_checked(files, Some(&mut conditions))?, conditions))
+    let (modules, bindings) = emit_release_bindings(files)?;
+    Ok((modules, bindings.conditions))
 }
 
-fn emit_checked(files: Vec<(String, ast::File)>, conditions: Option<&mut emit::PatchConditions>) -> Result<Vec<core::Artifact>, Vec<String>> {
+pub fn emit_release_bindings(files: Vec<(String, ast::File)>) -> Result<(Vec<core::Artifact>, emit::ReleaseBindings), Vec<String>> {
+    let mut bindings = emit::ReleaseBindings::default();
+    Ok((emit_checked(files, Some(&mut bindings))?, bindings))
+}
+
+fn emit_checked(files: Vec<(String, ast::File)>, bindings: Option<&mut emit::ReleaseBindings>) -> Result<Vec<core::Artifact>, Vec<String>> {
     let (program, resolution, signatures, checked) = check_syntax(files)?;
     lower::validate(&program, &resolution, &signatures, &checked)
         .map_err(|diagnostics| report(&program, &diagnostics))?;
-    emit::artifacts(&program, &resolution, &signatures, &checked, false, conditions)
+    emit::artifacts(&program, &resolution, &signatures, &checked, false, bindings)
         .map_err(|error| vec![error])
 }
 
