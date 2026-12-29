@@ -30,7 +30,10 @@ fn main() {
     if let Some(sdk) = env::var_os("SDKROOT") { clang.arg("-isysroot").arg(sdk); }
     run(&mut clang);
     let archive = out.join(if target.ends_with("msvc") { "faux_portable_core.lib" } else { "libfaux_portable_core.a" });
-    run(Command::new(tool("PORTABLE_AR", "llvm-ar")).arg("rcs").arg(archive).arg(obj));
+    // 本机 Unix 由系统归档器处理相同目标格式。交叉构建仍须使用目标感知的工具。
+    let local_unix = cfg!(unix) && target == env::var("HOST").unwrap();
+    let archiver = tool("PORTABLE_AR", if local_unix { "ar" } else { "llvm-ar" });
+    run(Command::new(archiver).arg("rcs").arg(archive).arg(obj));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=faux_portable_core");
 }
