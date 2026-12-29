@@ -33,6 +33,24 @@ const TAX: &str = "module tax : sim
 patch raise on quote.adjust { map(x) { x+1 } }";
 
 #[test]
+fn nested_clause_entries_instantiate_captures_and_generic_calls_at_their_host() {
+    let at_call = "module tax : sim
+patch raise on quote.read at call adjust { map(x) { x+1 } }";
+    let second = "module extra : sim
+patch add on tax.raise { map(v) { let f=fn(x:i32){ x+v }; f(10) } }";
+    let third = "module last : sim
+fn remember<T>(v:T)->escaping fn()->T { fn(){v} }
+patch twice on extra.add { map(v) { let f=remember(v); f()*2 } }";
+    for first in [TAX, at_call] {
+        let program = [HOST, first, second, third];
+        let artifacts = faux::emit_artifacts(&files(&program)).unwrap();
+        let instances = faux::program_instances(&artifacts).unwrap();
+        assert_eq!(instances.closures.len(), 2);
+        check(&program, "quote::read", 1, 26);
+    }
+}
+
+#[test]
 fn an_edit_can_wrap_a_published_clause_in_its_own_right() {
     let base = roundtrip(Release::compile(&files(&[HOST, TAX])).unwrap());
     let child = roundtrip(

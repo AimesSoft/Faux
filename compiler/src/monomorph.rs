@@ -87,6 +87,7 @@ struct Loader<'a> {
     snapshots: ValueTypes<'a>,
     declarations: BTreeMap<Key, &'a Decl>,
     patches: Vec<&'a Patch>,
+    by_site: BTreeMap<&'a Id, BTreeMap<&'a str, Vec<&'a Patch>>>,
     rules: Vec<Rule>,
     identities: Vec<&'a Id>,
     seen: HashSet<(Key, String, Vec<String>)>,
@@ -142,12 +143,17 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         }
         (id.clone(), targets)
     }).collect();
+    let mut by_site = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+    for &patch in &patches {
+        by_site.entry(&patch.target.decl).or_default()
+            .entry(patch.target.key.as_str()).or_default().push(patch);
+    }
     let mut loader = Loader {
         unique: ValueTypes::read(artifacts, |d| d.kind == Kind::UniqueRecord),
         snapshots: if declarations.values().any(|d| snapshots::handle(d)) {
             ValueTypes::read(artifacts, snapshots::handle)
         } else { ValueTypes::default() },
-        patches, calls, reaches: BTreeMap::new(),
+        patches, by_site, calls, reaches: BTreeMap::new(),
         roots: BTreeMap::new(), dispatch: BTreeMap::new(), actions: BTreeMap::new(),
         declarations, rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
@@ -321,10 +327,25 @@ impl<'a> Loader<'a> {
         if let Some(body) = &decl.body {
             self.nodes(&body.nodes, &bindings, Some(&decl.id), Some(&body.root))?;
         }
-        for patch in self.patches.clone().into_iter().filter(|patch| patch.target.decl == decl.id && patch.target.key == "$entry") {
-            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, Some(&patch.id), Some(&body.root))?; }
-        }
+        self.clauses(&decl.id, "$entry", &bindings)?;
         self.active.pop();
+        Ok(())
+    }
+
+    fn patches_at(&self, owner: &Id, site: &str) -> &[&'a Patch] {
+        self.by_site.get(owner).and_then(|sites| sites.get(site)).map_or(&[], Vec::as_slice)
+    }
+
+    // 声明和节点上的子句都可以再被织入。子句没有独立调用帧，整条链沿用
+    // 宿主的泛型实参，体内的调用点和匿名函数仍归各自的子句所有。
+    fn clauses(&mut self, owner: &Id, site: &str, bindings: &Bindings) -> Result<(), String> {
+        let mut pending = self.patches_at(owner, site).iter().rev().copied().collect::<Vec<_>>();
+        while let Some(patch) = pending.pop() {
+            if let Some(body) = &patch.body {
+                self.nodes(&body.nodes, bindings, Some(&patch.id), Some(&body.root))?;
+                pending.extend(self.patches_at(&patch.id, "$entry").iter().rev());
+            }
+        }
         Ok(())
     }
 
@@ -420,8 +441,8 @@ impl<'a> Loader<'a> {
                     self.visit(callee, actuals, defaults, edge, site)?;
                 }
             }
-            for patch in self.patches.clone().into_iter().filter(|patch| owner == Some(&patch.target.decl) && patch.target.key == node.key) {
-                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id), Some(&body.root))?; }
+            if let Some(owner) = owner {
+                self.clauses(owner, &node.key, bindings)?;
             }
         }
         scope.check(nodes, result)?;
