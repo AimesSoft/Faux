@@ -74,6 +74,71 @@ fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId, bool) -> Check<NodeId
     Ok(())
 }
 
+// impl 展开的每个方法都带一份相同的常量形参类型。解析时这些类型共享 Arc，
+// 归档后成为独立对象。先核对归属和完整类型，再只在实现声明中计入这些节点。
+fn shared_method_types(file: &File, tree: &mut Value) -> Check<()> {
+    let mut owners = BTreeMap::new();
+    for decl in &file.decls {
+        let DeclKind::Impl {
+            name,
+            generics,
+            methods,
+            ..
+        } = &decl.kind
+        else {
+            continue;
+        };
+        for (method, symbol) in methods {
+            if *symbol != format!("{name}.{method}")
+                || owners.insert(symbol, (name, generics)).is_some()
+            {
+                return Err(format!("实现方法身份不符或重复：{symbol}"));
+            }
+        }
+    }
+    for (index, decl) in file.decls.iter().enumerate() {
+        let DeclKind::Routine(routine) = &decl.kind else {
+            continue;
+        };
+        let Some(owner) = &routine.implementation else {
+            continue;
+        };
+        let [symbol] = routine.name.as_slice() else {
+            return Err("实现方法名称不符".into());
+        };
+        let (_, params) = owners
+            .remove(symbol)
+            .filter(|(name, _)| *name == owner)
+            .ok_or_else(|| format!("实现方法缺少对应声明：{symbol}"))?;
+        let expected = params
+            .iter()
+            .filter_map(|(name, ty, _)| Some((name, ty.as_ref()?)))
+            .collect::<Vec<_>>();
+        let bounds = params
+            .iter()
+            .flat_map(|(name, _, bounds)| bounds.iter().map(move |path| (name, path)));
+        let types = &mut tree["decls"][index]["kind"]["Routine"]["const_generics"];
+        if *types != json!(expected)
+            || !routine
+                .generics
+                .iter()
+                .eq(params.iter().map(|(name, _, _)| name))
+            || !routine
+                .bounds
+                .iter()
+                .map(|(name, path)| (name, path))
+                .eq(bounds)
+        {
+            return Err(format!("实现方法的泛型约束或常量形参类型不符：{symbol}"));
+        }
+        *types = Value::Null;
+    }
+    if let Some((symbol, _)) = owners.first_key_value() {
+        return Err(format!("实现方法缺失：{symbol}"));
+    }
+    Ok(())
+}
+
 pub(super) fn validate(file: &File) -> Check<()> {
     if !matches!(file.domain.as_str(), "sim" | "view" | "gpu" | "any") {
         return Err(format!("未知声明域：{}", file.domain));
@@ -98,6 +163,7 @@ pub(super) fn validate(file: &File) -> Check<()> {
     }
     let mut used = BTreeSet::new();
     let mut tree = serde_json::to_value(file).map_err(|e| e.to_string())?;
+    shared_method_types(file, &mut tree)?;
     nodes(&mut tree, &mut |id, path| {
         if id.0 > file.nodes || !used.insert(id) {
             return Err(format!("节点号重复或越界：{}", id.0));
