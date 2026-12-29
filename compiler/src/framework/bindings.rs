@@ -35,9 +35,11 @@ pub(super) fn local_name(file: &File, wanted: &str) -> bool {
     true
 }
 
-fn interface(file: &File, wanted: &str) -> bool {
+// 标准列契约只依靠空标记。带方法或关联类型的同名接口由普通派发检查。
+fn marker_interface(file: &File, wanted: &str) -> bool {
     local_name(file, wanted) && file.decls.iter().any(|decl|
-        matches!(&decl.kind, DeclKind::Interface { name, .. } if name == wanted))
+        matches!(&decl.kind, DeclKind::Interface { name, methods, assoc }
+            if name == wanted && methods.is_empty() && assoc.is_empty()))
 }
 
 fn handle(file: &File, wanted: &str) -> bool {
@@ -57,7 +59,7 @@ fn game_primitive(file: &File, r: &Routine, entity: bool) -> bool {
     let plain = r.generics.is_empty();
     let result = r.result.as_ref();
     let bound = |name: &str| {
-        interface(file, name)
+        marker_interface(file, name)
             && r.generics.len() == r.bounds.len()
             && r.generics.iter().all(|param| {
                 r.bounds
@@ -100,7 +102,7 @@ fn game_primitive(file: &File, r: &Routine, entity: bool) -> bool {
 pub fn column_role(file: &File, name: &str) -> Option<Record> {
     if file.module != ["std", "game"]
         || !matches!(name, "Component" | "Event")
-        || !interface(file, name)
+        || !marker_interface(file, name)
     {
         return None;
     }
@@ -165,7 +167,7 @@ impl Bindings {
                     } if entity
                         && name == "components"
                         && path == &["Map"]
-                        && interface(file, "Component")
+                        && marker_interface(file, "Component")
                         && matches!(bounds.as_slice(), [bound] if bound == &["Component"])
                         && matches!(args.as_slice(), [key, value] if named(key, "Entity") && named(value, param)) =>
                     {

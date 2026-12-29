@@ -127,6 +127,54 @@ fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
 }
 
 #[test]
+fn methods_and_associated_types_keep_replaced_markers_on_ordinary_dispatch() {
+    use faux::{SourceFile, build, code::Value, library::column_role, run::Session};
+    use faux_pipeline::release::Release;
+    use serde_json::json;
+
+    let files = [SourceFile {
+        path: "pricing.fx".into(),
+        is_mod: false,
+        text: "module std.game : sim
+            extern struct Entity
+            interface Component { fn score(self)->i32 }
+            interface Event { type Key }
+            extern fn emit<T:Event>(value:T)
+            impl Component for i32 as Price { fn score(self)->i32 { self * 3 } }
+            impl Event for i32 as Notice { type Key = bool }
+            fn apply<T:Component>(value:T)->i32 { value.score() }
+            fn sample()->i32 { let n=apply(7); emit(n); n }"
+            .into(),
+    }];
+    let built = build(&files).unwrap();
+    for name in ["Component", "Event"] {
+        assert_eq!(column_role(&built.program.files[0].1, name), None);
+    }
+    let mut source = Session::new(built.code, &[]).unwrap();
+    assert_eq!(
+        source.call("std.game.sample", vec![]).unwrap(),
+        Value::Int(21)
+    );
+    assert_eq!(source.host_requests.len(), 1);
+    assert_eq!(source.host_requests[0].name, "std.game.emit");
+    assert_eq!(source.host_requests[0].args, [Value::Int(21)]);
+    let release = Release::decode(&Release::compile(&files).unwrap().encode().unwrap()).unwrap();
+    let revised = release
+        .edit(&json!([{
+            "revise":"std.game::apply", "body":"{ value.score()+2 }"
+        }]))
+        .unwrap();
+    for (version, expected) in [(release, 21), (revised, 23)] {
+        let mut instance = version.instantiate().unwrap();
+        assert_eq!(instance.invoke("std.game::sample", &[]).unwrap(), expected);
+        let requests = instance.take_host_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].call, "std.game::emit");
+        assert_eq!(requests[0].args, [json!(expected)]);
+    }
+}
+
+#[test]
 fn a_framework_can_keep_its_own_fields_and_choose_when_to_run_a_callback() {
     use faux::{SourceFile, build, code::Value, run::Session};
     use faux_pipeline::{ExecutionLimits, release::Release};
