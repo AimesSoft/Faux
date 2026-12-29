@@ -146,14 +146,20 @@ impl Instance {
         result
     }
 
+    pub(super) fn preparation_blockers(&self, migration: &Migration) -> Vec<String> {
+        let mut blockers = self.blockers();
+        let state = self.snapshot();
+        blockers.extend(migration.stored_blockers(self.loaded(), &state.resources, &state.entities));
+        blockers
+    }
+
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
         migration.validate_origins(self.current_release(), &next)?;
         let candidate = self
             .executable()
             .prepare(next)
             .map_err(Error::Unavailable)?;
-        let mut blockers = self.blockers();
-        blockers.extend(migration.closure_blockers(self.loaded(), &self.snapshot().resources));
+        let blockers = self.preparation_blockers(&migration);
         Ok(Plan {
             owner: self.owner.clone(),
             generation: self.generation,
@@ -187,8 +193,13 @@ impl Instance {
         let old = self.loaded();
         let next = plan.candidate.loaded();
         let migration = &plan.migration;
+        let state = self.snapshot();
+        let blockers = migration.stored_blockers(old, &state.resources, &state.entities);
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
         let roots =
-            migration.migrate_with(old, next, &self.snapshot().resources, |entry, value| {
+            migration.migrate_with(old, next, &state.resources, |entry, value| {
                 // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
                 let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
                 isolated

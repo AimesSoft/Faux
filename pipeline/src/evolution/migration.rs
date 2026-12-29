@@ -218,6 +218,35 @@ impl Migration {
         blockers
     }
 
+    /// 先枚举当前可达的旧闭包，避免迁移函数故障掩盖仍在使用旧代码的位置。
+    pub fn stored_blockers(
+        &self,
+        old: &Loaded,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+    ) -> Vec<String> {
+        let config = &old.program.config;
+        if !config.layouts.keys().any(|ty| ty.starts_with("$fn:")) {
+            return vec![];
+        }
+        let mut blockers = self.closure_blockers(old, resources);
+        for (birth, components) in entities {
+            for (name, value) in components {
+                let path = format!("{birth}.{name}");
+                let Some(ty) = config.components.get(name) else {
+                    blockers.push(format!("未知组件 {path}"));
+                    continue;
+                };
+                match self.ensure_no_closure(old, ty, value, &path) {
+                    Err(Error::Blocked(reasons)) => blockers.extend(reasons),
+                    Err(other) => blockers.push(other.to_string()),
+                    Ok(()) => {}
+                }
+            }
+        }
+        blockers
+    }
+
     fn ensure_no_closure(
         &self,
         old: &Loaded,

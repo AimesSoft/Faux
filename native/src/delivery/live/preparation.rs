@@ -57,8 +57,7 @@ impl Instance {
                 Ok((next, selected))
             })
             .map_err(|e| Error::Unavailable(e.to_string()))?;
-        let mut blockers = self.blockers();
-        blockers.extend(migration.closure_blockers(self.loaded(), &self.snapshot().resources));
+        let blockers = self.preparation_blockers(&migration);
         Ok(Preparation {
             owner: self.owner.clone(),
             generation: self.generation,

@@ -407,3 +407,69 @@ fn upgrade(old:LegacyBatch)->Batch {
         },
     );
 }
+
+#[test]
+fn component_closure_masks_conversion_fault_until_its_last_binding_is_removed() {
+    profiles(
+        "entity-callbacks",
+        r#"
+module events : sim
+use std.game.*
+struct Hook { f:escaping fn(i32)->i32 }
+impl Component for Hook {}
+var owner: Entity = default
+var n:i32=2
+fn attach(bias:i32) {
+    let f:escaping fn(i32)->i32=fn(x:i32){x+bias}
+    owner=spawn(Hook { f:f })
+}
+fn clear() { owner.remove::<Hook>() }
+"#,
+        "module update : sim\nfn fail(n:i32)->i32 { 1/(n-2) }",
+        |i, base, next| {
+            let root = "events::n";
+            let migration = Migration::default().convert(root, root, "update::fail");
+            let plan = i.prepare(next.clone(), migration.clone()).unwrap();
+            assert!(plan.blockers().is_empty());
+            i.invoke("events::attach", &[json!(3)]).unwrap();
+            let birth = i.snapshot().resources["events::owner"].as_u64().unwrap();
+            let path = format!("{birth}.events::Hook.f");
+            let live = i.component_handle(birth, "events::Hook", &[]).unwrap();
+            let diagnosis = i.prepare(next.clone(), migration.clone()).unwrap();
+            assert!(diagnosis.blockers().iter().any(|s| s.contains(&path)));
+            let asynchronous = i
+                .prepare_async(next.clone(), migration.clone())
+                .unwrap()
+                .finish()
+                .unwrap();
+            assert_eq!(diagnosis.blockers(), asynchronous.blockers());
+            assert!(
+                matches!(i.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains(&path))
+            );
+            i.invoke("events::clear", &[]).unwrap();
+            assert_eq!(i.resolve(&live), Err(Error::Stale));
+            assert!(
+                matches!(i.adopt(plan),Err(Error::Failed(reason)) if reason.contains("DivideZero"))
+            );
+            assert_eq!(i.generation(), 0);
+            use faux_pipeline::evolution::{Instance as Reference, Revision};
+            let a = Revision::from_release(base).unwrap();
+            let b = Revision::from_release(next).unwrap();
+            let mut reference = Reference::new(&a).unwrap();
+            reference.invoke("events::attach", &[json!(3)]).unwrap();
+            let other = reference
+                .component_handle(birth, "events::Hook", &[])
+                .unwrap();
+            let plan = reference.prepare_with(&b, migration).unwrap();
+            assert!(plan.blockers().iter().any(|s| s.contains(&path)));
+            assert!(
+                matches!(reference.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains(&path))
+            );
+            reference.call("events::clear").unwrap();
+            assert_eq!(reference.resolve(&other), Err(Error::Stale));
+            assert!(
+                matches!(reference.adopt(&plan),Err(Error::Failed(reason)) if reason.contains("DivideZero"))
+            );
+        },
+    );
+}

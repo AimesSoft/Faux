@@ -382,9 +382,10 @@ impl<'p> Instance<'p> {
 
     fn plan<'r>(&self, next: &'r Revision, migration: Migration) -> Plan<'r> {
         let mut blockers = self.blockers();
-        blockers.extend(migration.closure_blockers(
+        blockers.extend(migration.stored_blockers(
             &self.revision.loaded,
             &self.session.world.resource_snapshot(),
+            &self.session.world.entity_snapshot(),
         ));
         Plan {
             owner: self.owner.clone(),
@@ -428,8 +429,13 @@ impl<'p> Instance<'p> {
             let ty = &event.layout;
             migration.transfer(old, next, ty, ty, &event.value, &format!("已提交事件 {ty}"))
         })?;
-        let values = migration.migrate(old, next, &world.resource_snapshot())?;
+        let resources = world.resource_snapshot();
         let mut components = world.entity_snapshot();
+        let blockers = migration.stored_blockers(old, &resources, &components);
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
+        let values = migration.migrate(old, next, &resources)?;
         for (object, parts) in &mut components {
             for (name, item) in parts {
                 let path = format!("{object}.{name}");
