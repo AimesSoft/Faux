@@ -577,7 +577,11 @@ view:1 - Return "v"
     let mut differ = SessionDiffer::new(&program, &module).unwrap();
     differ.tested.record_entries();
     differ.root("main", 0, false, meter()).unwrap().unwrap();
-    differ.views(&["view".into()], 1, meter()).unwrap();
+    assert!(differ.views(&["view".into()], 1, meter()).is_err());
+    let segments = differ.step(&[], vec![], meter()).unwrap().unwrap();
+    let views = differ.views(&["view".into()], segments, meter()).unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].is_ok());
     let recording = differ.tested.take_recording().unwrap();
     assert_eq!(recording.count("main"), 1);
     assert_eq!(recording.count("view"), 0);

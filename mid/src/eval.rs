@@ -2732,6 +2732,9 @@ impl<'a> SessionDiffer<'a> {
         segments: u64,
         meter: FrameMeter,
     ) -> Result<Vec<Result<(), ExecutionFault>>, String> {
+        if self.reference.frame == 0 || self.tested.frame == 0 {
+            return Err("表现阶段需要已提交的帧".into());
+        }
         let mut ref_view = self.reference.clone();
         let mut test_view = self.tested.clone();
         test_view.recorder = None;
