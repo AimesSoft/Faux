@@ -58,11 +58,19 @@ def check_dispatch(row, modes):
         missing = stats['regions'].keys() - plan['bytecode'].keys()
         if missing:
             raise ValueError(f'{key} 计划外解释执行 {sorted(missing)}')
+        missing = stats['jit_regions'].keys() - set(plan['jit'])
+        if missing:
+            raise ValueError(f'{key} 计划外 JIT 执行 {sorted(missing)}')
+        calls = sum(item['calls'] for item in stats['jit_regions'].values())
+        if calls < stats['aot_to_jit']:
+            raise ValueError(f'{key} JIT 进入次数少于跨界调用次数')
         if not plan['bytecode'] and (stats['native_to_vm'] or stats['vm_to_native']):
             raise ValueError(f'{key} 无解释入口却跨入或调出解释器')
         if not plan['jit'] and (stats['aot_to_jit'] or stats['jit_to_aot']):
             raise ValueError(f'{key} 无即时编译入口却跨入或调出 JIT')
     left, right = vm['counts'], jit['counts']
+    if bool(left['ops']) != bool(right['jit_regions']):
+        raise ValueError('两种策略中只有一种执行了增量')
     if (left['native_to_vm'], left['vm_to_native']) != (right['aot_to_jit'], right['jit_to_aot']):
         raise ValueError('两种增量的实际双向跨界次数不同')
 
