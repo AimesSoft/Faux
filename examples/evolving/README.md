@@ -45,3 +45,14 @@ tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
 cargo test --locked --offline --manifest-path native/Cargo.toml --test live_io
 cargo test --locked --offline --manifest-path runtime/host/Cargo.toml --test external
 ```
+
+## 从累计和改为统计中位数
+
+[第一版](totals.fx) 只保存累计和。输入 `[1,3,3]` 和 `[0,2,5]` 的累计和相同，但中位数分别是 3 和 2。自动继承和直接改名都会阻塞，旧实例仍可继续收数。[第二版](history.fx) 的迁移函数 `stream::start_window` 保留原来的累计和，明确从换版后第一笔样本开始统计中位数。空窗口返回 `none`。函数返回中位数的两倍，以便精确表示半个单位。
+
+[宿主](../../native/examples/history.rs) 在参考执行器和两种增量配置中应用同一变更，并让全量重编译的原生版本从换版后的检查点继续。逐次输入 11、−5、1、4 时，累计和依次为 18、13、14、18，新窗口的中位数依次为 11、3、1、2.5。运行示例和回归测试均需要本机 clang 和 LLVM JIT。
+
+```sh
+cargo run --locked --offline --manifest-path native/Cargo.toml --no-default-features --features faux-vm/count --example history
+cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-features --features faux-vm/count --test history
+```
