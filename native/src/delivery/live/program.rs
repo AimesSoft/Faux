@@ -10,10 +10,18 @@ use std::{
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Request {
+    id: u64,
+    change: String,
+    migration: Option<String>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Mail {
     last: u64,
-    pending: Vec<(u64, String)>,
-    deferred: Vec<(u64, String)>,
+    pending: Vec<Request>,
+    deferred: Vec<Request>,
     forget: Vec<u64>,
     results: BTreeMap<u64, Json>,
 }
@@ -87,13 +95,21 @@ pub(super) fn bind(
                     .and_then(|change| program.derive(&change))
                     .map(|next| program.impact(&next)),
             ),
-            ("request_adoption", [Text(text)]) => {
+            ("request_adoption", [Text(text)]) | ("request_migration", [Text(text), Text(_)]) => {
+                let migration = match args.get(1) {
+                    Some(Text(steps)) => Some(steps.clone()),
+                    _ => None,
+                };
                 let mut mail = mailbox.lock().unwrap();
                 let Some(id) = mail.last.checked_add(1).filter(|n| *n <= i64::MAX as u64) else {
                     return Some(Err("请求编号耗尽".into()));
                 };
                 mail.last = id;
-                mail.pending.push((id, text.clone()));
+                mail.pending.push(Request {
+                    id,
+                    change: text.clone(),
+                    migration,
+                });
                 Word(id)
             }
             ("adoption_result", [Word(id)]) => {
@@ -102,7 +118,7 @@ pub(super) fn bind(
                     .pending
                     .iter()
                     .chain(&mail.deferred)
-                    .any(|(n, _)| n == id)
+                    .any(|request| request.id == *id)
                 {
                     "Pending"
                 } else {
@@ -125,11 +141,11 @@ pub(super) fn bind(
 }
 
 impl Instance {
-    fn request(&mut self, base: u64, text: &str) -> Result<(), Error> {
+    fn request(&mut self, base: u64, request: Request) -> Result<(), Error> {
         if self.generation != base {
             return Err(Error::Stale);
         }
-        let change = decode::<Change>(text).map_err(Error::Conflict)?;
+        let change = decode::<Change>(&request.change).map_err(Error::Conflict)?;
         if change.base() != self.current_release().version() {
             return Err(Error::Stale);
         }
@@ -137,7 +153,14 @@ impl Instance {
             .current_release()
             .derive(&change)
             .map_err(Error::Conflict)?;
-        let plan = self.prepare(next, Migration::default())?;
+        let migration = request
+            .migration
+            .as_deref()
+            .map(decode::<Migration>)
+            .transpose()
+            .map_err(Error::Conflict)?
+            .unwrap_or_default();
+        let plan = self.prepare(next, migration)?;
         self.adopt(plan)
     }
 
@@ -162,8 +185,9 @@ impl Instance {
             (pending, forget)
         };
         let base = self.generation;
-        for (id, text) in requests {
-            let result = self.request(base, &text);
+        for request in requests {
+            let id = request.id;
+            let result = self.request(base, request);
             let status = match &result {
                 Ok(()) => "Adopted",
                 Err(Error::Stale) => "Stale",

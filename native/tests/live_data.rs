@@ -279,3 +279,53 @@ fn collect(n:i32) { total+=n; samples.push(n) }
         },
     );
 }
+
+#[test]
+fn faux_requests_an_explicit_migration_after_the_last_old_write() {
+    const DELTA: &str = r#"
+module units : sim
+use meter.*
+fn fail(n:i32)->i32 { 1/(n-4) }
+fn unsafe_change(n:i32)->i32 { total = 99; n }
+fn scale(n:i32)->i32 { n*100 }
+patch in_cents on meter.record { around(delta) { next(scale(delta)) } }
+"#;
+    profiles(
+        "self-migration",
+        include_str!("../../examples/evolving/units.fx"),
+        DELTA,
+        |i, base, next| {
+            let edits = json!([{"add":DELTA}]).to_string();
+            let root = "meter::total";
+            let old = i.handle(root, &[]).unwrap();
+            let steps = |entry| json!([{"convert":[root,root,entry]}]).to_string();
+            for (migration, last, outcome) in [
+                ("[{}]".to_owned(), 1, "Conflict"),
+                (steps("units::unsafe_change"), 2, "Blocked"),
+                (steps("units::fail"), 1, "Failed"),
+                (steps("units::scale"), 3, "Adopted"),
+            ] {
+                let prior = i.resolve(&old).unwrap().as_i64().unwrap();
+                let result = i
+                    .invoke(
+                        "meter::revise",
+                        &[json!(edits), json!(migration), json!(last)],
+                    )
+                    .unwrap();
+                assert_eq!(result, prior + last);
+                assert_eq!(i.invoke("meter::status", &[]).unwrap(), outcome);
+                if outcome != "Adopted" {
+                    assert_eq!(i.current_release().version(), base.version());
+                    assert_eq!(i.generation(), 0);
+                    assert_eq!(i.resolve(&old).unwrap(), result);
+                }
+            }
+            assert_eq!(i.resolve(&old), Err(Error::Stale));
+            assert_eq!(i.current_release().version(), next.version());
+            assert_eq!(i.snapshot().resources[root], 700);
+            i.invoke("meter::record", &[json!(2)]).unwrap();
+            assert_eq!(i.snapshot().resources[root], 900);
+            assert_eq!(i.generation(), 1);
+        },
+    );
+}

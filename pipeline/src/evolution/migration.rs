@@ -7,6 +7,7 @@ use faux_exec::{
     ir::{Builtin, Op},
     reference::{FrameMeter, Session},
 };
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,36 @@ pub struct Migration {
     drop_fields: BTreeSet<(String, String)>,
     initialize: BTreeSet<String>,
     transforms: Vec<(String, String, Option<String>)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Transfer {
+    Discard(String),
+    DiscardField(String, String),
+    Initialize(String),
+    Relocate(String, String),
+    Convert(String, String, String),
+}
+
+impl Transfer {
+    fn apply(migration: Migration, op: Self) -> Migration {
+        match op {
+            Self::Discard(root) => migration.discard(root),
+            Self::DiscardField(target, field) => migration.discard_field(target, field),
+            Self::Initialize(root) => migration.initialize(root),
+            Self::Relocate(old, next) => migration.relocate(&old, &next),
+            Self::Convert(old, next, function) => migration.convert(&old, &next, &function),
+        }
+    }
+}
+
+/// 命令行和程序内请求共用相同的迁移操作序列。保留全部映射以诊断重复或歧义。
+impl<'de> Deserialize<'de> for Migration {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        let ops = Vec::<Transfer>::deserialize(reader)?;
+        Ok(ops.into_iter().fold(Self::default(), Transfer::apply))
+    }
 }
 
 fn blocked(why: String) -> Error {

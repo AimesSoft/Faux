@@ -88,4 +88,28 @@ cd "$faux_root"
 - `{"op":"snapshot"}` 显示当前根、实体和阻塞者。`call` 也可以进入任务。收到 `Suspended` 后，用 `{"op":"drain"}` 推进一次，再查询状态。`Blocked` 不会自动重试，在阻塞者退出后可以再次 `adopt`。
 - 失败行带有 `status` 和 `error`。进程继续处理下一行，便于检查原版本和状态。任意一行失败都会使本次 `run` 最终以非零状态退出。
 
-端到端回归命令为 `cargo test --locked --offline --manifest-path native/Cargo.toml --test live_cli --test self_edit --test live_delivery`。
+## 程序内申请单位变更
+
+[units.fx](units.fx) 通过 `request_migration(change, migration)` 同时申请行为和状态变更。第二个参数是上面迁移数组的 JSON 文本。程序拿到票据后又按旧单位记了一笔，候选版本的纯函数必须把这笔也换算进去。
+
+```sh
+faux_live build "$work/meter" "$faux_root/examples/evolving/units.fx"
+python3 - <<'PY' > "$work/meter.jsonl"
+import json
+code = """module units : sim
+fn scale(n:i32)->i32 { n*100 }
+patch in_cents on meter.record { around(delta) { next(scale(delta)) } }
+"""
+edits = json.dumps([{"add":code}])
+steps = json.dumps([{"convert":["meter::total","meter::total","units::scale"]}])
+print(json.dumps({"op":"call","entry":"meter::revise","args":[edits,steps,7]}))
+print(json.dumps({"op":"call","entry":"meter::status"}))
+print(json.dumps({"op":"call","entry":"meter::record","args":[2]}))
+print(json.dumps({"op":"snapshot"}))
+PY
+faux_live --profile interpreter run "$work/meter" "$work/meter.jsonl"
+```
+
+首次返回 7，随后可读到状态 `Adopted`。旧累计值换算成 700，第二笔再增加 200，快照中的 `meter::total` 为 900。变换出错会保留已提交的业务写入和旧程序，票据报告失败。
+
+端到端回归命令为 `cargo test --locked --offline --manifest-path native/Cargo.toml --test live_cli --test self_edit --test live_delivery --test live_data`。

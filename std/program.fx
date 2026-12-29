@@ -7,6 +7,8 @@ extern fn build_change(edits: Text) -> Text
 extern fn patch_integer(id: Text, target: Text, site: Text, operation: Text, value: i32) -> Text
 extern fn analyze_change(change: Text) -> Text
 extern fn request_adoption(change: Text) -> i64
+// migration 为与发布工具一致的操作数组。变换函数在工作结算后对最新数据执行。
+extern fn request_migration(change: Text, migration: Text) -> i64
 extern fn adoption_result(request: i64) -> Text
 extern fn forget_result(request: i64)
 // 从结构化结果中取 JSON Pointer 指向的值；文本直接返回，其余值返回 JSON。

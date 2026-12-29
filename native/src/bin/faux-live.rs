@@ -25,28 +25,6 @@ const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命�
 run 未给文件时从标准输入逐行读取操作，详见 examples/evolving/self_edit.md";
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Transfer {
-    Discard(String),
-    DiscardField(String, String),
-    Initialize(String),
-    Relocate(String, String),
-    Convert(String, String, String),
-}
-
-impl Transfer {
-    fn apply(migration: Migration, op: Self) -> Migration {
-        match op {
-            Self::Discard(root) => migration.discard(root),
-            Self::DiscardField(target, field) => migration.discard_field(target, field),
-            Self::Initialize(root) => migration.initialize(root),
-            Self::Relocate(old, next) => migration.relocate(&old, &next),
-            Self::Convert(old, next, function) => migration.convert(&old, &next, &function),
-        }
-    }
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     Call {
@@ -62,7 +40,7 @@ enum Action {
     Prepare {
         change: Value,
         #[serde(default)]
-        migration: Vec<Transfer>,
+        migration: Migration,
     },
     Preview,
     Adopt,
@@ -123,9 +101,6 @@ impl Live {
                 }
                 .map_err(Error::Conflict)?;
                 let impact = release.impact(&next);
-                let migration = migration
-                    .into_iter()
-                    .fold(Migration::default(), Transfer::apply);
                 let plan = instance.prepare(next, migration)?;
                 let result =
                     json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
