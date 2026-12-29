@@ -808,3 +808,29 @@ fn an_imported_phase_keeps_its_ordinary_registry_entries() {
         assert!(!library::scheduled_registry(table, record));
     }
 }
+
+#[test]
+fn a_supplied_module_name_does_not_change_cli_output() {
+    let dir = std::env::temp_dir().join(format!("faux-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let evaluate = |module: &str| {
+        let library = dir.join("library.fx");
+        let app = dir.join("service.fx");
+        std::fs::write(&library, file(module, "fn sample()->i32 { 42 }").text).unwrap();
+        let code = format!("use {module}.*\nfn receive()->i32 {{ sample() }}");
+        std::fs::write(&app, file("service", &code).text).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_fauxc"))
+            .arg("run")
+            .arg(library)
+            .arg(app)
+            .args(["--call", "service.receive"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let ordinary = evaluate("std.sample");
+    assert_eq!(ordinary.lines().last(), Some("42"));
+    assert_eq!(evaluate("std.tide"), ordinary);
+    std::fs::remove_dir_all(dir).unwrap();
+}

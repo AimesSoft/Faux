@@ -132,9 +132,6 @@ fn main() -> ExitCode {
         }
     };
     report(&built);
-    if built.program.files.iter().any(|(_, file)| file.uses.iter().any(|u| u.path == ["std", "tide"])) {
-        println!("{}", tide_almanac());
-    }
     if !running {
         return ExitCode::SUCCESS;
     }
@@ -287,17 +284,4 @@ fn report(built: &Built) {
     );
     let instructions: usize = built.code.funcs.iter().map(|func| func.code.len()).sum();
     println!("指令：{} 个函数，{instructions} 条；每帧 {} 个系统", built.code.funcs.len(), built.code.systems.len());
-}
-
-/// 引入 `std.tide` 的程序在编译时会看到一页潮汐黄历。按日期取，同一天看到的一样。
-fn tide_almanac() -> String {
-    const TIDES: &[&str] = &["涨潮", "平潮", "落潮", "停潮"];
-    const GOOD: &[&str] = &["打补丁", "删代码", "给变量改名", "写注释", "补测试", "早点睡"];
-    const BAD: &[&str] = &["trust_me", "周五上线", "在最内层循环里打补丁", "手写偏移量", "相信\"应该没问题\""];
-
-    let day = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() / 86_400) as usize;
-    let pick = |list: &[&'static str]| list[day % list.len()];
-    format!("\n    今日{}。\n    宜：{}。\n    忌：{}。\n", pick(TIDES), pick(GOOD), pick(BAD))
 }
