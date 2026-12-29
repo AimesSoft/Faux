@@ -89,6 +89,10 @@ python3 -B native/test_structured.py "$work/tools/debug/faux-live" "$work/tools/
 
 上例需要本机支持 JIT。两个策略都检查未改动时的 AOT、拒绝裸文本、应用变更与构建端派生的完整归档一致、运行中自修改、重新发布和再次编辑。第二组由运行中的 Faux 组合结构化模块，再定位新子句中的单次使用。输入 1 得到 2、4、7，单独调用 scale(2) 仍为 4。只撤回被依赖的扩展会返回 Conflict。重开后按来源再改一次子句，得到 12，同时撤回三项扩展后恢复初版身份和结果 2。
 
+最后一组由构建端核对[源码工程](../examples/evolving/project_cli.md)的初版和修订版，再删除原工程、构建缓存、仓库和草稿。接收端从初版接收一次 `"two"` 得到 5。过期的工程修订和原文不符的归档均被拒绝。采用完整修订版后再接收一次得到 12，重新打开导出的应用时从初值调用得到 7。签出的文件保留中文注释和 CRLF。
+
+接收端没有文本前端，无法自行写回工程。外部补丁与程序内的 `revise_definition` 都会报告这一错误。构建端用 `release project export 仓库 输出.json --structured` 显式另存后，两种修改分别在独立实例中生效，各得到 9。
+
 静态受限宿主可运行 `sh runtime/host/test-native.sh static`，其中还检查静态库符号并链接独立 C 客户端。
 
 ### 交付物逐帧差分

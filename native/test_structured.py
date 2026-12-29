@@ -1,6 +1,7 @@
 """用完整构建工具制备变更，移到不带源码解析器的运行器检查和采用。"""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,92 @@ def check(full, pipeline, receiver, root):
     (root / "tip.json").write_text(json.dumps(tip))
     run(pipeline, "release", "change", "notes.json", "also", "tip.json")
     wrap, bump = [(root / path).read_text() for path in ("ready", "also")]
+
+    # 工具端核对两版完整工程。单独导出一份明确舍弃源码的同版本定义图。
+    def project(op, *args):
+        return json.loads(run(pipeline, "release", "project", op, "repository", *args))
+
+    seed = root / "seed"
+    seed.mkdir()
+    for name in ("service.fx", "source_project.fx", "rule.fx", "correction.fx"):
+        shutil.copyfile(examples / name, seed / name)
+    project("build", seed, "service.fx", "source_project.fx", "--mods", "rule.fx", "correction.fx")
+    initial = project("export", "original.json")
+    project("checkout", "workspace")
+    rule = root / "workspace" / "rule.fx"
+    revised = rule.read_bytes().replace(b"value * 2", b"value * 4").replace(b"\n", b"\r\n")
+    revised = "// 设备上收到的修订\r\n".encode() + revised
+    rule.write_bytes(revised)
+    project("publish", "workspace")
+    next_pair = project("export", "revised.json")
+    detached = project("export", "standalone.json", "--structured")
+    assert initial["version"] != next_pair["version"]
+    assert initial["projectRevision"] != next_pair["projectRevision"]
+    assert detached == dict(next_pair, projectRevision=None)
+    mismatched = json.loads((root / "revised.json").read_bytes())
+    document = next(f for f in mismatched["project"]["files"] if f["path"] == "rule.fx")
+    document["text"] += "// 归档外的修改\r\n"
+    (root / "mismatched.json").write_text(json.dumps(mismatched))
+    run(full, "--cache", "project-cache", "import", "original", "original.json")
+    run(full, "--cache", "project-cache", "import", "standalone", "standalone.json")
+    for directory in ("seed", "repository", "workspace", "project-cache"):
+        shutil.rmtree(root / directory)
+    for archive in ("original.json", "standalone.json"):
+        (root / archive).unlink()
+
+    def check_project(profile, live):
+        published = "published-" + profile
+        draft = "draft-" + profile
+        receive = call("service::receive", "two")
+        prepare = dict(initial, op="prepareArchive", generation=0, path="revised.json")
+        stale = dict(prepare, projectRevision=next_pair["projectRevision"])
+        bad = dict(prepare, path="mismatched.json")
+        report, first, old, mixed, plan, adopted, second, exported = live("original", [
+            {"op": "report"}, receive, stale, bad, prepare, {"op": "adopt"}, receive,
+            {"op": "export", "dir": published},
+        ], reject=True)
+        assert not report["result"]["compiled"] and not report["result"]["bytecode"]
+        assert "rule::weight" in report["result"]["aot"]
+        assert first["result"] == 5 and old["status"] == "Stale"
+        assert mixed["status"] == "Conflict" and "工程修订" in mixed["error"], mixed
+        assert plan["status"] == "Prepared" and adopted["status"] == "Adopted"
+        selected = plan["result"]["report"]
+        assert "service::receive" in selected["aot"]
+        if profile == "jit":
+            assert "rule::weight" in selected["compiled"] and not selected["bytecode"]
+        else:
+            assert "rule::weight" in selected["bytecode"] and not selected["compiled"]
+        assert second["result"] == 12 and exported["status"] == "Exported"
+        for response in (report, first, old, mixed, plan):
+            assert response["generation"] == 0
+            assert all(response[k] == v for k, v in initial.items()), response
+        for response in (adopted, second, exported):
+            assert response["generation"] == 1
+            assert all(response[k] == v for k, v in next_pair.items()), response
+
+        # 接收端不解析源码，仍能重开、导出原文、检查和执行。不能静默丢弃工程。
+        run(receiver, "project", published, draft, deployed=True)
+        assert (root / draft / "rule.fx").read_bytes() == revised
+        assert (root / draft / ".faux-base.json").read_bytes() == (root / "revised.json").read_bytes()
+        patch = {"patch": "later::extra", "target": "rule::weight", "key": "$entry",
+                 "op": "add", "value": 2}
+        change = {"op": "prepare", "change": [patch]}
+        self_edit = call("source_project::edit", "rule::weight", "6")
+        refused, message, reopened = live(published, [change, self_edit, receive], reject=True)
+        assert refused["status"] == "Conflict" and "文本前端" in refused["error"], refused
+        assert "文本前端" in json.loads(message["result"])["error"], message
+        assert reopened["result"] == 7 and reopened["generation"] == 0
+        assert reopened["projectRevision"] == next_pair["projectRevision"]
+
+        # 显式选择不带工程的发布物后，同一份结构化补丁可以直接在接收端采用。
+        applied = live("standalone", [change, {"op": "adopt"}, receive])
+        assert applied[0]["version"] == next_pair["version"]
+        assert all(r.get("projectRevision") is None for r in applied)
+        assert applied[2]["generation"] == 1 and applied[2]["result"] == 9, applied
+        own = live("standalone", [self_edit, call("source_project::status"), receive])
+        assert [r["result"] for r in own] == ["Pending", "Adopted", 9], own
+        assert own[-1]["generation"] == 1 and own[-1].get("projectRevision") is None
+        print(profile, "project 5 -> 12, reopened 7, detached 9")
 
     for profile in ["interpreter", "jit"]:
         def live(app, commands, reject=False):
@@ -138,6 +225,7 @@ def check(full, pipeline, receiver, root):
         assert rebuilt_results[-1]["result"] == 12
         assert rebuilt_results[-1]["version"] == after[4]["version"]
         print(profile, "2 -> 4 -> 7 -> 12 -> 2")
+        check_project(profile, live)
 
 
 if __name__ == "__main__":
