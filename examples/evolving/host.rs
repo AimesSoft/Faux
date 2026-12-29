@@ -3,6 +3,7 @@ use faux::SourceFile;
 use faux_pipeline::release::Release;
 use serde_json::{Value, json};
 use std::io::Write;
+use std::sync::Arc;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -54,20 +55,18 @@ pub trait Panel {
     fn install(&mut self, edit: SourceFile) -> Result<()>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     generation: u64,
     request: u64,
 }
 
 struct Frame {
-    stamp: Stamp,
+    stamp: Arc<Stamp>,
     view: Value,
 }
 
-#[derive(Clone, Copy)]
 struct Click {
-    stamp: Stamp,
+    stamp: Arc<Stamp>,
     target: i64,
 }
 
@@ -75,40 +74,53 @@ impl Frame {
     // 直接用画面中的行作为命中表。点击产生时就确定目标，不在投递时重查行号。
     fn hit(&self, row: usize) -> Option<Click> {
         Some(Click {
-            stamp: self.stamp,
+            stamp: self.stamp.clone(),
             target: self.view["children"].get(row)?.get("id")?.as_i64()?,
         })
     }
 }
 
-#[derive(Default)]
-struct Display {
-    requested: u64,
+// 一个显示绑定一个实例。重新挂载时即使代次和序号相同，旧画面也不属于新的绘制请求。
+struct Display<'a, P> {
+    ui: &'a mut P,
+    requested: Option<Arc<Stamp>>,
     visible: Option<Frame>,
 }
 
-impl Display {
-    fn rebuild(&mut self, ui: &mut impl Panel) -> Result<Frame> {
-        self.requested = self.requested.checked_add(1).ok_or("重建序号耗尽")?;
-        let generation = ui.generation();
-        ui.invoke("panel::rebuild", &[json!(generation)])?;
-        let view = ui.state();
+impl<'a, P: Panel> Display<'a, P> {
+    fn new(ui: &'a mut P) -> Self {
+        Self {
+            ui,
+            requested: None,
+            visible: None,
+        }
+    }
+
+    fn rebuild(&mut self) -> Result<Frame> {
+        let generation = self.ui.generation();
+        let previous = self.requested.as_ref().map_or(0, |stamp| stamp.request);
+        let stamp = Arc::new(Stamp {
+            generation,
+            request: previous.checked_add(1).ok_or("重建序号耗尽")?,
+        });
+        // 即使重建或绘制失败，当前显示的旧画面也暂停接收输入。
+        self.requested = Some(stamp.clone());
+        self.ui.invoke("panel::rebuild", &[json!(generation)])?;
+        let view = self.ui.state();
         assert_eq!(view["generation"], generation);
-        Ok(Frame {
-            stamp: Stamp {
-                generation,
-                request: self.requested,
-            },
-            view,
-        })
+        Ok(Frame { stamp, view })
     }
 
-    fn current(&self, ui: &impl Panel, stamp: Stamp) -> bool {
-        stamp.generation == ui.generation() && stamp.request == self.requested
+    fn current(&self, stamp: &Arc<Stamp>) -> bool {
+        stamp.generation == self.ui.generation()
+            && self
+                .requested
+                .as_ref()
+                .is_some_and(|latest| Arc::ptr_eq(latest, stamp))
     }
 
-    fn present(&mut self, ui: &impl Panel, frame: Frame) -> bool {
-        if !self.current(ui, frame.stamp) {
+    fn present(&mut self, frame: Frame) -> bool {
+        if !self.current(&frame.stamp) {
             return false;
         }
         self.visible = Some(frame);
@@ -119,13 +131,16 @@ impl Display {
         self.visible.as_ref().expect("尚未呈现首个画面")
     }
 
-    fn deliver(&self, ui: &mut impl Panel, click: Click) -> Result<bool> {
-        if !self.current(ui, click.stamp)
-            || self.visible.as_ref().map(|frame| frame.stamp) != Some(click.stamp)
+    fn deliver(&mut self, click: &Click) -> Result<bool> {
+        if !self.current(&click.stamp)
+            || self
+                .visible
+                .as_ref()
+                .is_none_or(|frame| !Arc::ptr_eq(&frame.stamp, &click.stamp))
         {
             return Ok(false);
         }
-        let accepted = ui.invoke(
+        let accepted = self.ui.invoke(
             "panel::click",
             &[json!(click.stamp.generation), json!(click.target)],
         )?;
@@ -139,49 +154,70 @@ pub fn delayed_panel(
     inspector: SourceFile,
     compact: SourceFile,
 ) -> Result<()> {
-    let mut display = Display::default();
-    let initial = display.rebuild(ui)?;
-    assert!(display.present(ui, initial));
-    assert!(display.deliver(ui, display.shown().hit(0).unwrap())?);
-    ui.invoke("panel::edit", &[json!("typed")])?;
-    ui.invoke("panel::drag", &[json!(20)])?;
-    let edited = display.rebuild(ui)?;
-    assert!(display.present(ui, edited));
+    // 卸下旧显示后，其点击和随后交付的画面都不能进入新显示。
+    let (detached_click, detached_frame) = {
+        let mut detached = Display::new(ui);
+        let first = detached.rebuild()?;
+        assert!(detached.present(first));
+        (detached.shown().hit(1).unwrap(), detached.rebuild()?)
+    };
+    let mut display = Display::new(ui);
+    let initial = display.rebuild()?;
+    assert_eq!(initial.stamp.request, detached_click.stamp.request);
+    assert!(display.present(initial));
+    assert!(!display.deliver(&detached_click)?);
+    assert_eq!(display.ui.state()["selected"], 0);
+    assert!(display.deliver(&display.shown().hit(0).unwrap())?);
+    display.ui.invoke("panel::edit", &[json!("typed")])?;
+    display.ui.invoke("panel::drag", &[json!(20)])?;
+    let edited = display.rebuild()?;
+    assert_eq!(edited.stamp.request, detached_frame.stamp.request);
+    assert!(display.present(edited));
+    assert!(!display.present(detached_frame));
+    assert_eq!(display.shown().view["input"], "typed");
     let old = display.shown().hit(1).unwrap();
     assert_eq!(old.target, 20);
 
     // 程序已换版，旧画面仍在显示，此时 panel 自己还没有收到新代次。
-    ui.install(inspector)?;
-    assert_eq!((ui.generation(), display.shown().stamp.generation), (1, 0));
-    assert!(!display.deliver(ui, old)?);
-    let slow = display.rebuild(ui)?;
+    display.ui.install(inspector)?;
+    assert_eq!(
+        (display.ui.generation(), display.shown().stamp.generation),
+        (1, 0)
+    );
+    assert!(!display.deliver(&old)?);
+    let slow = display.rebuild()?;
     assert_eq!(slow.view["children"][2]["id"], 30);
-    ui.install(compact)?;
-    let fast = display.rebuild(ui)?;
-    assert!(!display.deliver(ui, fast.hit(1).unwrap())?);
-    assert!(display.present(ui, fast));
-    assert!(!display.present(ui, slow));
+    display.ui.install(compact)?;
+    let fast = display.rebuild()?;
+    assert!(!display.deliver(&fast.hit(1).unwrap())?);
+    assert!(display.present(fast));
+    assert!(!display.present(slow));
     assert_eq!(display.shown().stamp.generation, 2);
     assert_eq!(display.shown().view["children"][1]["title"], "Inspector");
     assert_eq!(display.shown().view["input"], "typed");
     assert_eq!(display.shown().view["dragging"], 0);
-    assert!(!display.deliver(ui, old)?);
+    assert!(!display.deliver(&old)?);
 
-    // 同一代次重建两次。旧点击即使指向仍然存在的组件也要拒绝。
+    // 模拟绘制失败，没有画面交付。原画面仍可见，旧输入暂停，随后可重试。
     let earlier = display.shown().hit(1).unwrap();
     assert_eq!(earlier.target, 30);
-    let slow = display.rebuild(ui)?;
-    ui.invoke("panel::edit", &[json!("typed!")])?;
-    let fast = display.rebuild(ui)?;
-    assert!(!display.deliver(ui, earlier)?);
-    assert!(display.present(ui, fast));
-    assert!(!display.present(ui, slow));
-    assert!(!display.deliver(ui, earlier)?);
+    drop(display.rebuild()?);
+    assert!(Arc::ptr_eq(&display.shown().stamp, &earlier.stamp));
+    assert!(!display.deliver(&earlier)?);
+
+    // 同一代次重建两次。旧点击即使指向仍然存在的组件也要拒绝。
+    let slow = display.rebuild()?;
+    display.ui.invoke("panel::edit", &[json!("typed!")])?;
+    let fast = display.rebuild()?;
+    assert!(!display.deliver(&earlier)?);
+    assert!(display.present(fast));
+    assert!(!display.present(slow));
+    assert!(!display.deliver(&earlier)?);
     assert_eq!(display.shown().view["input"], "typed!");
-    assert_eq!(ui.state()["selected"], 10);
-    assert!(display.deliver(ui, display.shown().hit(1).unwrap())?);
-    assert_eq!(ui.state()["selected"], 30);
-    assert_eq!(ui.state()["input"], "typed!");
+    assert_eq!(display.ui.state()["selected"], 10);
+    assert!(display.deliver(&display.shown().hit(1).unwrap())?);
+    assert_eq!(display.ui.state()["selected"], 30);
+    assert_eq!(display.ui.state()["input"], "typed!");
     println!("第 2 版已呈现，输入 typed!，点击命中 Inspector");
     Ok(())
 }
