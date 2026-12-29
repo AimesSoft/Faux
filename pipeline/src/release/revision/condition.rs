@@ -52,11 +52,7 @@ impl Release {
             .get(&id.pkg)
             .map_or(file, |intro| &intro.file);
         let mut condition = json!(binding);
-        let owner = owner(id);
-        condition["owner"] = json!(key(&owner));
-        if let Some(patch) = self.patches().find(|p| p.id == owner) {
-            condition["sites"] = json!(crate::link::guard_nodes(patch)?);
-        }
+        condition["owner"] = json!(key(&owner(id)));
         condition["editableBody"] = json!(body(file, id)?);
         condition["introducedBody"] = json!(body(initial, id)?);
         Ok(condition)

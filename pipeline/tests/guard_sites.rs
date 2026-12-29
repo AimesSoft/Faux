@@ -333,3 +333,24 @@ patch activate on sale.test at #inside { replace{true} }";
         assert_eq!(dormant.remove(&["more"]).unwrap().version(), base.version());
     }
 }
+
+#[test]
+fn the_guard_editor_lists_source_sites_and_excludes_synthetic_short_circuit_nodes() {
+    for expr in ["true or false", "false and true"] {
+        let sale = PAIR.replace("#status enabled(1)", expr);
+        let base = Release::compile(&files(&[HOST, &sale])).unwrap();
+        let doc = base.inspect("sale::pair@2").unwrap();
+        let sites = doc["condition"]["sites"].as_array().unwrap();
+        for site in sites {
+            let edit = json!([{"patch":"more::change","target":doc["condition"]["owner"],"key":site,"op":"replace","value":true}]);
+            let edited = base
+                .edit(&edit)
+                .unwrap_or_else(|why| panic!("{site}: {why}"));
+            assert_eq!(
+                edited.inspect("sale::pair").unwrap()["layers"][0]["key"],
+                *site
+            );
+        }
+        assert_eq!(sites.len(), 3);
+    }
+}

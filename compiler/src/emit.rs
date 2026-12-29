@@ -2314,6 +2314,8 @@ pub struct PatchCondition {
     pub target: Anchor,
     pub enabled: Option<bool>,
     pub references: Vec<Id>,
+    /// 条件中有源码对应的语义位置。匿名函数体另有自己的声明。
+    pub sites: std::collections::BTreeSet<String>,
 }
 
 pub type PatchConditions = BTreeMap<Id, PatchCondition>;
@@ -2520,6 +2522,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     let mut dormant = std::collections::BTreeSet::new();
     let mut folded = BTreeMap::new();
     let mut folded_closures = std::collections::BTreeSet::new();
+    let mut condition_owners = HashMap::new();
     let mut binding_layers = std::collections::BTreeSet::new();
     for binding in &checked.bindings {
         let sym = binding.patch;
@@ -2584,10 +2587,14 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                     references.insert(ctx.id(*id));
                 }
             });
-            let record = PatchCondition { target: anchor.clone(), enabled, references: references.into_iter().collect() };
+            let record = PatchCondition {
+                target: anchor.clone(), enabled, references: references.into_iter().collect(), sites: Default::default(),
+            };
+            let owners = condition_owners.entry((file, expression.id)).or_insert_with(Vec::new);
             for number in 0..patch.advice.len() {
                 let mut id = ctx.id(sym);
                 if number != 0 { id.name = format!("{}@{}", id.name, number + 1); }
+                owners.push(id.clone());
                 bindings.conditions.insert(id, record.clone());
             }
         }
@@ -2773,6 +2780,20 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                     external: None,
                 },
             })
+        }
+    }
+    if let Some(bindings) = bindings.as_deref_mut() {
+        // 取和结构化变更同一张映射表。短路分支、参数包等辅助节点
+        // 也有图内身份，但没有独立的源码位置。
+        let keys = ctx.keys.borrow();
+        for (&(file, node), &root) in &res.condition_sites {
+            let Some(owners) = condition_owners.get(&(file, root)) else { continue; };
+            for whole in [false, true] {
+                let Some((key, _)) = keys.get(&(file, node, whole)) else { continue; };
+                for owner in owners {
+                    bindings.conditions.get_mut(owner).unwrap().sites.insert(key.clone());
+                }
+            }
         }
     }
     // 保留格式 1 的平铺前驱用于旧读者。装载时按声明分组排序，所有通知
