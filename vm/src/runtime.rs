@@ -1299,7 +1299,7 @@ impl World {
     }
     pub fn component(&self, born: u64, key: &str) -> Outcome<rt::Root> {
         self.data
-            .component(self.fixed[&born], self.component_id(key))
+            .component(*self.fixed.get(&born).ok_or(Fault::InvalidLocation)?, self.component_id(key))
             .map_err(fault)
     }
     pub(crate) fn spawn_entity(&mut self) -> Outcome<u64> {
@@ -1553,7 +1553,7 @@ impl World {
     pub fn detach(&mut self, born: u64, key: &str) -> Outcome<()> {
         self.invalidate_entities();
         self.data
-            .detach(self.fixed[&born], self.component_id(key))
+            .detach(*self.fixed.get(&born).ok_or(Fault::InvalidLocation)?, self.component_id(key))
             .map_err(fault)
     }
     pub fn destroy_row(&mut self, place: &rt::Place) -> Outcome<()> {

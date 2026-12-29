@@ -21,7 +21,7 @@ fn check_bridge(module: &AotModule, extra: bool) {
     assert!(!module.hosted_entries().contains(&name));
     assert_eq!(module.hosted_entries().contains(&"t::add"), extra);
     if !extra {
-        assert!(module.hosted_entries().is_empty());
+        assert!(module.hosted_entries().iter().all(|name| !name.starts_with("t::")), "{:?}", module.hosted_entries());
     }
 
     let mut session = module.session(None).unwrap();
@@ -31,21 +31,22 @@ fn check_bridge(module: &AotModule, extra: bool) {
     assert_eq!(session.output, ["ping"]);
     assert_eq!(stats.ops, 0, "{stats:?}");
 
-    // 同一个会话中，混合桥不能保存的挂起任务应从 VM 进入并恢复。
     count::start();
     session.step(&["t::launch".into()], vec![], meter()).unwrap().unwrap();
     assert_eq!(session.task_count(), 1);
     session.step(&[], vec![], meter()).unwrap().unwrap();
-    let vm = count::take();
+    let resumed = count::take();
     assert_eq!(session.output, ["ping", "done"]);
+    assert!(module.bytecode_entries().is_empty());
+    assert!(module.interpreted_entries().is_empty());
+    assert_eq!(resumed.ops, 0);
+    if stats.native_calls > 0 {
+        assert_eq!(stats.native_calls, 1);
+        assert_eq!(resumed.native_calls, 3);
+    }
     for target in ["t::launch", "t::later"] {
-        assert!(module.interpreted_entries().contains_key(target));
         assert!(module.plan().entries.iter().any(|(key, binding)|
-            key.region == target && matches!(binding, Binding::CheckedCode(code) if code == target)));
-        if vm.ops > 0 {
-            assert!(vm.regions.contains_key(target), "{vm:?}");
-            assert_eq!(stats.native_calls, 1, "{stats:?}");
-        }
+            key.region == target && matches!(binding, Binding::Signed(_))));
     }
 }
 
@@ -78,7 +79,7 @@ system launch in p { start later() }
         assert_eq!(json!(current.backend_plan().unwrap()), json!(audit.plan));
         assert_eq!(json!(module.plan()), json!(audit.plan));
         assert_eq!(audit.report.placement["t::log"], "full");
-        assert_eq!(audit.report.placement["t::later"], "interpreter");
+        assert_eq!(audit.report.placement["t::later"], "full");
         assert_eq!(audit.checked, module.interpreted_entries().len());
         check_bridge(&module, extra);
 
@@ -90,7 +91,7 @@ system launch in p { start later() }
         assert_eq!(json!(image.interpret_bridged(plan)), json!(plan));
         assert_eq!(image.hosted_entries(), module.hosted_entries());
         assert!(image.symbols.contains_key("t::log"));
-        assert!(!image.symbols.contains_key("t::later"));
+        assert!(image.symbols.contains_key("t::later"));
 
         let path = dir.join("bundle");
         module.export_bundle(&path, &BundleMeta::default()).unwrap();
@@ -102,8 +103,7 @@ system launch in p { start later() }
 }
 
 #[test]
-fn unsupported_bridge_excludes_its_direct_caller() {
-    // Component 有 LLVM 实现，但混合字槽桥只支持动态实体的 EntityComponent。
+fn fixed_component_and_direct_caller_stay_native() {
     let program: Program = r#"{"session":"bridge","entry":"main","layouts":{"bool":"Bool","i32":"I32","pos":{"Record":{"x":"i32"}}},"resources":{"out":["i32",0]},"components":{"pos":"pos"},"installed":[[7,"pos",{"x":5}]],"budget":64,"fuel":64}
 region read {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"pos"},"xp":{"Inout":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
 r:0 ! Component ["p",7,"pos"]
@@ -119,11 +119,35 @@ m:5 - Return "n"
     let dir = std::env::temp_dir().join(format!("faux-aot-direct-{}", std::process::id()));
     let roots = ["main".into()];
     let module = AotModule::compile_program(&program, &roots, &[], &dir).unwrap();
-    assert!(native_regions(module.plan()).is_empty());
+    assert_eq!(native_regions(module.plan()).len(), 2);
+    assert!(module.bytecode_entries().is_empty());
     let mut session = module.session(None).unwrap();
     session.step(&roots, vec![], meter()).unwrap().unwrap();
     assert_eq!(session.snapshot().resources["out"], 5);
     drop(session);
     drop(module);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_calls_and_next_resume_twice_without_bytecode() {
+    let source = include_str!("../../exec/samples/default.exec")
+        .replace(r#"main:0 - Return "x""#, r#"main:0 - Resource ["out","count"]
+main:1 ! Write ["out","x"]
+main:2 - Return "x""#)
+        .replacen(r#""slots":{"#, r#""slots":{"out":{"Inout":"i32"},"#, 1);
+    let program: Program = source.parse().unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-aot-nested-{}", std::process::id()));
+    let roots = ["main".to_owned()];
+    let module = AotModule::compile_program(&program, &roots, &[], &dir).unwrap();
+    assert!(module.bytecode_entries().is_empty());
+    let mut session = module.session(None).unwrap();
+    count::start();
+    for (i, expected) in [1, 1, 6].into_iter().enumerate() {
+        session.step(if i == 0 { &roots } else { &[] }, vec![], meter()).unwrap().unwrap();
+        assert_eq!(session.snapshot().resources["count"], expected);
+        assert_eq!(session.task_count(), usize::from(i < 2));
+    }
+    assert_eq!(count::take().ops, 0);
     fs::remove_dir_all(dir).unwrap();
 }

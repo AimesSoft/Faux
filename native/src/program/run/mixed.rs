@@ -140,7 +140,9 @@ enum StepPlan {
     },
     TakeLocal(String, Operand),
     Snapshot,
-    EntityComponent(String, bool),
+    EntityComponent(String, bool, Option<u64>),
+    TryRead,
+    Adjust(Layout, Layout, Box<[Option<faux_exec::number::Coefficient>; 4]>),
     ProbeComponent(String),
     Field {
         id: u32,
@@ -247,7 +249,7 @@ fn index(layout: &Layout, word: u64) -> Option<i32> {
 
 struct Linked {
     entry: Entry,
-    saved: Option<Vec<(Operand, Option<usize>)>>,
+    saved: Option<ResumeLayout>,
     params: Vec<Operand>,
     result: Operand,
     layouts: Rc<Shapes>,
@@ -437,7 +439,6 @@ impl MixedTable<'_> {
             }
         }
         let sleeping = sleepers(self.program);
-        let leaf_tasks = interpreted_tasks(self.program);
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
         let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
         let layouts = Rc::new(Shapes::new(self.program));
@@ -460,7 +461,7 @@ impl MixedTable<'_> {
                         .get(symbol)
                         .ok_or_else(|| format!("读表镜像缺符号：{symbol}"))
                         .and_then(|(name, index)| {
-                            self.link(name, *index, ids, layouts.clone(), &sleeping, &leaf_tasks)
+                            self.link(name, *index, ids, layouts.clone(), &sleeping)
                         }) {
                         Ok(linked) => {
                             let linked = Rc::new(linked);
@@ -549,9 +550,8 @@ impl MixedTable<'_> {
         ids: &rt::RuntimeIds,
         layouts: Rc<Shapes>,
         sleeping: &BTreeSet<String>,
-        leaf_tasks: &BTreeSet<String>,
     ) -> Result<Linked, String> {
-        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping, leaf_tasks)?;
+        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping)?;
         Ok(Linked {
             entry: self.library.entry(index)?,
             saved: plan.saved,
@@ -579,15 +579,9 @@ pub(crate) fn bridge_failures<'a>(
     let ids = runtime_ids(program);
     let layouts = Shapes::new(program);
     let sleeping = sleepers(program);
-    let leaf_tasks = interpreted_tasks(program);
     let mut failures = Names::new();
     for name in names {
-        // 暂由 VM 发起可挂起任务，任务自身仍可独立使用叶任务恢复桥。
-        if program.regions[name].steps.iter().any(|step| {
-            matches!(&step.op, Op::Start(target, _) | Op::Schedule(target, ..) if sleeping.contains(target))
-        }) {
-            failures.insert(name.clone(), "启动可挂起任务".into());
-        } else if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping, &leaf_tasks) {
+        if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping) {
             failures.insert(name.clone(), reason);
         }
     }
@@ -595,7 +589,7 @@ pub(crate) fn bridge_failures<'a>(
 }
 
 struct BridgePlan {
-    saved: Option<Vec<(Operand, Option<usize>)>>,
+    saved: Option<ResumeLayout>,
     params: Vec<Operand>,
     result: Operand,
     steps: Vec<StepPlan>,
@@ -608,17 +602,10 @@ impl BridgePlan {
         ids: &rt::RuntimeIds,
         layouts: &Shapes,
         sleeping: &BTreeSet<String>,
-        leaf_tasks: &BTreeSet<String>,
     ) -> Result<Self, String> {
         let region = &program.regions[name];
-        if sleeping.contains(name) && !leaf_tasks.contains(name) {
-            return Err(format!("混合字槽桥的原生入口不可让出：{name}"));
-        }
-        let private_fields = if sleeping.contains(name) { BTreeSet::new() } else { private_slots(region).1 };
-        let saved = leaf_tasks.contains(name).then(|| saved_slots(region).into_iter().map(|(slot, ty)| {
-            let param = region.header.signature.params.iter().position(|(key, _)| key == &slot);
-            Ok((Operand::link(program, &ty)?, param))
-        }).collect::<Result<Vec<_>, String>>()).transpose()?;
+        let saved = sleeping.contains(name).then(|| ResumeLayout::new(program, region));
+        let private_fields = if saved.is_some() { BTreeSet::new() } else { private_slots(region).1 };
         let codec = layouts.codec(ids);
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
         let result = |layout: &str| Operand::link(program, &Ty::Value(layout.into()));
@@ -735,12 +722,21 @@ impl BridgePlan {
                         }
                         StepPlan::AdvanceQuery(outputs, index / (1 + usize::from(*pairs)))
                     }
+                    Op::Component(_, born, name) => StepPlan::EntityComponent(name.clone(), false, Some(*born)),
+                    Op::TryRead(..) => StepPlan::TryRead,
+                    Op::Adjust { dst, src, delta, scale, floor, cap } => {
+                        let parse = |s: &String| s.parse().map_err(|_| format!("调整系数无效：{s}"));
+                        StepPlan::Adjust(typed(src)?, typed(dst)?, Box::new([
+                            Some(parse(delta)?), Some(parse(scale)?),
+                            floor.as_ref().map(parse).transpose()?, cap.as_ref().map(parse).transpose()?,
+                        ]))
+                    }
                     Op::ProbeComponent(_, _, name) => StepPlan::ProbeComponent(name.clone()),
                     Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
                         ids.components
                             .resolve(name)
                             .ok_or_else(|| format!("未链接组件：{name}"))?;
-                        StepPlan::EntityComponent(name.clone(), matches!(step.op, Op::ProbeComponentPlace(..)))
+                        StepPlan::EntityComponent(name.clone(), matches!(step.op, Op::ProbeComponentPlace(..)), None)
                     }
                     Op::Field(dst, _, key) => StepPlan::Field {
                         id: ids
@@ -897,20 +893,53 @@ struct Call<'call, 'frame, 'code> {
     arrays: Vec<(usize, i32)>,
     failure: Option<Failure>,
     parked: Option<Vec<Parked>>,
+    child: Option<faux_vm::MixedVmContinuation>,
     meter: *mut [u64; 2],
 }
 
+// 对应 lower_plan 的参数、恢复位点、规范槽窗口。只捕获该位点实际活跃的槽。
+struct ResumeLayout {
+    slots: Vec<(Ty, Option<usize>)>,
+    points: BTreeMap<usize, (Vec<bool>, Option<usize>)>,
+}
+
+impl ResumeLayout {
+    fn new(program: &Program, region: &Region) -> Self {
+        let live = faux_exec::live::analyze(program, region);
+        let slots = saved_slots(region);
+        let points = region.steps.iter().enumerate().filter(|(pc, _)| live.suspends(*pc))
+            .map(|(pc, step)| {
+                let result = match &step.op {
+                    Op::Call(dst, ..) | Op::Next(dst, ..) => slots.keys().position(|name| name == dst),
+                    _ => None,
+                };
+                let mask = slots.keys().map(|key| live.saved(pc).contains(key)).collect();
+                (pc, (mask, result))
+            }).collect();
+        let slots = slots.into_iter().map(|(slot, ty)| {
+            let arg = region.header.signature.params.iter().position(|(name, _)| name == &slot);
+            (ty, arg)
+        }).collect();
+        Self { slots, points }
+    }
+}
+
+#[derive(Clone)]
 enum Parked {
     Word(u64),
     Value(rt::Value),
     Place(rt::Place),
+    Array(rt::Place, i32),
+    Query(MixedQuery),
+    Frozen(usize, usize),
+    Inputs(std::vec::IntoIter<rt::Value>),
 }
 
 type DispatchTable = Rc<OnceCell<BTreeMap<usize, Rc<Linked>>>>;
 
 enum Window<'a> {
     Fresh(Vec<MixedArgument>),
-    Resume(&'a [Parked]),
+    Resume(&'a [Parked], Option<(usize, Value)>),
 }
 
 impl Linked {
@@ -934,14 +963,31 @@ impl Linked {
             arrays: vec![],
             failure: None,
             parked: None,
+            child: None,
             meter: &raw mut meter,
         };
         let args: Vec<_> = match window {
-            Window::Resume(saved) => saved.iter().map(|slot| match slot {
-                Parked::Word(word) => *word,
-                Parked::Value(value) => call.value(value.clone()),
-                Parked::Place(place) => call.place(place.clone()),
-            }).collect(),
+            Window::Resume(saved, returned) => {
+                let mut args: Vec<u64> = saved.iter().map(|slot| match slot {
+                    Parked::Word(word) => *word,
+                    Parked::Value(value) => call.value(value.clone()),
+                    Parked::Place(place) => call.place(place.clone()),
+                    Parked::Query(query) => { call.queries.push(query.clone()); (call.queries.len()-1) as u64 }
+                    Parked::Inputs(input) => { call.inputs.push(input.clone()); (call.inputs.len()-1) as u64 }
+                    Parked::Frozen(origin, i) => { call.frozen.push((*origin, *i)); (call.frozen.len()-1) as u64 }
+                    Parked::Array(place, i) => {
+                        let handle = call.place(place.clone());
+                        call.arrays.push((handle as usize, *i));
+                        (call.arrays.len()-1) as u64
+                    }
+                }).collect();
+                if let Some((pc, value)) = returned {
+                    let StepPlan::Call { result, .. } = &self.steps[pc] else { unreachable!() };
+                    let dst = self.saved.as_ref().unwrap().points[&pc].1.unwrap();
+                    args[self.params.len() + 1 + dst] = call.encode(result, &value);
+                }
+                args
+            }
             Window::Fresh(args) => {
                 let mut window: Vec<_> = self.params.iter().zip(args).map(|(ty, arg)| match (ty, arg) {
                     (ty, MixedArgument::Value(value)) => call.encode(ty, &value),
@@ -950,7 +996,7 @@ impl Linked {
                 }).collect();
                 if let Some(slots) = &self.saved {
                     window.push(0);
-                    for (_, param) in slots { window.push(param.map_or(u64::MAX, |index| window[index])); }
+                    for (_, param) in &slots.slots { window.push(param.map_or(u64::MAX, |index| window[index])); }
                 }
                 window
             }
@@ -993,9 +1039,7 @@ impl Linked {
             super::super::MISSING_KEY => Fault::MissingKey,
             10 => {
                 let saved = call.parked.unwrap();
-                let linked = self.clone();
-                let dispatch = dispatch.clone();
-                return Ok(MixedNativeOutcome::Suspended(Rc::new(move |context| linked.invoke(context, Window::Resume(&saved), &dispatch))));
+                return Ok(self.suspended(saved.into(), call.child, dispatch.clone()));
             }
             11 => return Err(call.failure.unwrap()),
             _ => unreachable!("混合桥收到未知退出状态：{status}"),
@@ -1003,6 +1047,25 @@ impl Linked {
         Err(call
             .context
             .failure(kind, self.sites[site as usize].clone()))
+    }
+}
+
+impl Linked {
+    fn suspended(self: &Rc<Self>, saved: Rc<[Parked]>, child: Option<faux_vm::MixedVmContinuation>,
+                 dispatch: DispatchTable) -> MixedNativeOutcome {
+        let linked = self.clone();
+        MixedNativeOutcome::Suspended(Rc::new(move |context| {
+            let returned = if let Some(child) = &child {
+                let Parked::Word(next) = saved[linked.params.len()] else { unreachable!() };
+                match context.resume(child).expect("续体属于同一会话的前一提交")? {
+                    MixedVmOutcome::Returned(value) => Some((next as usize - 1, value)),
+                    MixedVmOutcome::Suspended(again) => {
+                        return Ok(linked.suspended(saved.clone(), Some(again), dispatch.clone()));
+                    }
+                }
+            } else { None };
+            linked.invoke(context, Window::Resume(&saved, returned), &dispatch)
+        }))
     }
 }
 
@@ -1093,7 +1156,7 @@ impl Call<'_, '_, '_> {
             let slot = self
                 .context
                 .world()
-                .entity_slot(born)
+                .component_slot(born)
                 .map_err(|_| rt::Fault::InvalidLocation)?;
             let mut data = super::super::region::FieldAccess {
                 binding: 0,
@@ -1379,7 +1442,7 @@ unsafe extern "C" fn bridge(
             };
             let roots = [&call.places[left as usize], &call.places[right as usize]];
             let slots = roots.map(|place| match place.root {
-                rt::Root::Component(born, ..) => call.context.world().entity_slot(born)
+                rt::Root::Component(born, ..) => call.context.world().component_slot(born)
                     .map_err(|_| rt::Fault::InvalidLocation),
                 _ => Err(rt::Fault::InvalidLocation),
             });
@@ -1510,7 +1573,10 @@ unsafe extern "C" fn bridge(
                     unsafe { out.write(call.encode(result, &value)) };
                     0
                 }
-                Ok(MixedVmOutcome::Suspended(_)) => unreachable!("混合字槽桥的内层不可让出"),
+                Ok(MixedVmOutcome::Suspended(child)) => {
+                    call.child = Some(child);
+                    10
+                }
                 Err(failure) => {
                     call.failure = Some(failure);
                     11
@@ -1520,20 +1586,31 @@ unsafe extern "C" fn bridge(
         _ => {}
     }
     let value = match &linked.steps[pc as usize] {
-        StepPlan::Yield => {
-            let slots = linked.saved.as_ref().unwrap();
-            let capture = |offset: usize, ty: &Operand| {
-                let word = unsafe { extra.add(offset).read() };
+        StepPlan::Yield | StepPlan::Call { .. } => {
+            let layout = linked.saved.as_ref().unwrap();
+            let (mask, _) = &layout.points[&(pc as usize)];
+            let window = linked.params.iter().enumerate().map(|(index, ty)| {
+                let word = unsafe { extra.add(layout.slots.len() + index).read() };
                 match ty {
                     Operand::Word(_) => Parked::Word(word),
-                    _ if word == u64::MAX => Parked::Word(word),
                     Operand::Composite(_) => Parked::Value(call.values[word as usize].clone()),
                     Operand::Place => Parked::Place(call.places[word as usize].clone()),
                 }
-            };
-            let window = linked.params.iter().enumerate().map(|(index, ty)| capture(slots.len() + index, ty))
-                .chain(std::iter::once(Parked::Word(pc + 1)))
-                .chain(slots.iter().enumerate().map(|(index, (ty, _))| capture(index, ty))).collect();
+            }).chain(std::iter::once(Parked::Word(pc + 1)))
+                .chain(layout.slots.iter().enumerate().map(|(index, (ty, _))| {
+                    if !mask[index] { return Parked::Word(u64::MAX); }
+                    let word = unsafe { extra.add(index).read() };
+                    let h = word as usize;
+                    match ty {
+                        Ty::Value(key) if scalar(&linked.layouts[key]) => Parked::Word(word),
+                        Ty::Value(_) | Ty::Maybe(_) => Parked::Value(call.values[h].clone()),
+                        Ty::Inout(_) | Ty::ReadOnly(_) => Parked::Place(call.places[h].clone()),
+                        Ty::InputCursor(_) => Parked::Inputs(call.inputs[h].clone()),
+                        Ty::FrozenCursor(_) => Parked::Frozen(call.frozen[h].0, call.frozen[h].1),
+                        Ty::ArrayCursor(..) => Parked::Array(call.places[call.arrays[h].0].clone(), call.arrays[h].1),
+                        Ty::EntityCursor(_) | Ty::QueryCursor(..) | Ty::Cursor(_) => Parked::Query(call.queries[h].clone()),
+                    }
+                })).collect();
             call.parked = Some(window);
             return 0;
         }
@@ -1825,9 +1902,15 @@ unsafe extern "C" fn bridge(
         StepPlan::Destroy => { call.context.world().destroy(left); return 0; }
         StepPlan::Attach(key, operand, entity) => {
             let MixedArgument::Value(value) = operand.decode(right, call) else { unreachable!() };
-            return call.context.world().attach(entity.unwrap_or(left), key, &value).err().map_or(0, bridge_fault);
+            return match entity {
+                Some(born) => call.context.world().install_fixed(*born, key, &value),
+                None => call.context.world().attach(left, key, &value),
+            }.err().map_or(0, bridge_fault);
         }
-        StepPlan::Detach(key, entity) => return call.context.world().detach(entity.unwrap_or(left), key).err().map_or(0, bridge_fault),
+        StepPlan::Detach(key, entity) => return match entity {
+            Some(born) => call.context.world().detach_fixed(*born, key),
+            None => call.context.world().detach(left, key),
+        }.err().map_or(0, bridge_fault),
         StepPlan::OpenFrozen(_) => {
             let handle = call.frozen.len();
             call.frozen.push((pc as usize, 0));
@@ -1845,7 +1928,19 @@ unsafe extern "C" fn bridge(
                 _ => unreachable!("冻结表值与执行形不符"),
             }
         }
-        StepPlan::EntityComponent(name, probe) => match call.context.world().component(left, name) {
+        StepPlan::Adjust(src, dst, terms) => {
+            let [Some(delta), Some(scale), floor, cap] = terms.as_ref() else { unreachable!() };
+            let value = decode_word(src, left);
+            match Number::of(src).unwrap().adjust_integer(&value, delta, scale, floor.clone(), cap.clone()) {
+                Ok(value) => encode_word(dst, &value),
+                Err(_) => return 1,
+            }
+        }
+        StepPlan::TryRead => {
+            let value = call.context.world().read(&call.places[left as usize]).ok();
+            call.value(value.map_or_else(|| rt::Value::Record(Default::default()), |v| rt::Value::Case(0, Box::new(v))))
+        }
+        StepPlan::EntityComponent(name, probe, fixed) => match call.context.world().component(fixed.unwrap_or(left), name) {
             Ok(place) => call.place(place),
             Err(_) => return if *probe { 8 } else { 5 },
         },

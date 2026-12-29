@@ -337,7 +337,7 @@ impl AotModule {
     /// - `roots`：所有入口区域名（含模拟系统、表现视图与开局函数）；
     /// - `views`：表现域入口区域名（用于区分 `Domain::View` 与 `Domain::Sim` 冻结路由）；
     /// - 可原生执行的函数全部走 `clang -O3` 编译的机器码（纯模拟函数自动启用 Region v2），
-    ///   不可原生降级的函数（如复杂可让出协程）自动在共享世界回退到 `faux_vm`。
+    ///   缺少原生实现时报告入口与原因，不能在执行时改选解释器。
     pub fn compile_program(
         program: &Program,
         roots: &[String],
@@ -360,12 +360,11 @@ impl AotModule {
         let unavailable = full_aot_unavailable(program, &image);
         let mut entries = BTreeMap::new();
         for name in program.regions.keys() {
-            let can_native = image.symbols.contains_key(name) && !unavailable.contains_key(name);
-            let binding = if can_native {
-                Binding::Signed(format!("region{}", image.symbols[name]))
-            } else {
-                Binding::CheckedCode(name.clone())
-            };
+            if let Some(reason) = unavailable.get(name) {
+                return Err(format!("AOT 缺少入口 {name}：{reason}"));
+            }
+            let index = image.symbols.get(name).ok_or_else(|| format!("AOT 缺少入口 {name}"))?;
+            let binding = Binding::Signed(format!("region{index}"));
             let in_view = view_reachable.contains(name);
             let in_sim = sim_reachable.contains(name) || !in_view;
             if in_sim {

@@ -28,18 +28,8 @@ fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
         let actual = native.step(&roots, vec![], meter()).unwrap();
         let stats = faux_vm::count::take();
         // 以 --features faux-vm/count 运行时还检查循环体没有反复进入 VM。
-        if hosted.contains(&name) {
-            assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
-        }
-        if name.starts_with("vm_") {
-            assert!(module.interpreted_entries().contains_key(roots[0].as_str()));
-            if stats.ops != 0 {
-                assert!(stats.native_calls > 0, "{name} 没有从解释器进入原生代码 {stats:?} {actual:?}");
-                for callee in hosted {
-                    assert!(!stats.regions.contains_key(&format!("t::{callee}")), "{:?}", stats.regions);
-                }
-            }
-        }
+        assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
+        assert!(module.bytecode_entries().is_empty());
         assert_eq!(expected.is_ok(), success, "{name}: {expected:?}");
         assert_eq!(actual.err(), expected.err(), "{name}");
         assert_eq!(native.snapshot().resources, vm.resources(), "{name}");

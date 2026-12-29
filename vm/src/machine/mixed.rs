@@ -126,6 +126,7 @@ pub struct MixedWorld<'a> {
 }
 
 /// 冻结查询的候选和安装见证；结构修改后由同一世界复核。
+#[derive(Clone)]
 pub struct MixedQuery {
     session: Rc<()>,
     rows: crate::runtime::Entities,
@@ -150,6 +151,19 @@ impl MixedWorld<'_> {
     pub fn component(&self, entity: u64, component: &str) -> Outcome<Place> {
         if !self.cfg.components.contains_key(component) { return Err(Fault::InvalidLocation); }
         self.world.entity_place(entity, self.world.component_id(component))
+    }
+    /// 已获得的位置根携带物理出生号，不能再按逻辑实体号重映射。
+    pub fn component_slot(&self, born: u64) -> faux_runtime::Result<faux_runtime::EntitySlot> {
+        self.world.native_read().entity_slot(born)
+    }
+    pub fn install_fixed(&mut self, born: u64, key: &str, value: &Value) -> Outcome<()> {
+        let layout = self.cfg.components.get(key).ok_or(Fault::InvalidLocation)?;
+        if !crate::verify::fits(value, layout, &self.cfg.layouts) { return Err(Fault::InvalidLocation); }
+        self.world.install(born, key, value, self.cfg)
+    }
+    pub fn detach_fixed(&mut self, born: u64, key: &str) -> Outcome<()> {
+        if !self.cfg.components.contains_key(key) { return Err(Fault::InvalidLocation); }
+        self.world.detach(born, key)
     }
     pub fn query(&mut self, required: &[&str], without: &[&str]) -> Outcome<MixedQuery> {
         self.open_query(required, without, false)
