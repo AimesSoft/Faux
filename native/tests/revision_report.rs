@@ -102,3 +102,121 @@ fn quote(x:i32)->i32 { price(x)+price(x+1) }"
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn independent_additions_and_retirements_keep_revision_and_code_origins_separate() {
+    use faux_native::delivery::Instance;
+    let cache = std::env::temp_dir().join(format!("faux-code-origin-{}", std::process::id()));
+    let source = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "ledger.fx".into(),
+        text: "module ledger : sim
+use std.program.*
+fn cost(n:i32)->i32 { n+2 }
+fn version_of(name:Text)->Text {
+    read_property(inspect_frames(name), \"/implementationVersion\")
+}"
+        .into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let increase = "price::increase";
+    let quote = "price::quote";
+    let one = source
+        .edit(&json!([{"add":"module price : sim
+use ledger.*
+fn increase(n:i32)->i32 { n*2 }
+fn quote(n:i32)->i32 { increase(cost(n)) }"}]))
+        .unwrap();
+    let two = one
+        .edit(&json!([{"revise":increase,"body":"{ n*3 }"}]))
+        .unwrap();
+    // 第三个版本保留增加的两个实现。它们来自不同批次。
+    let three = two
+        .edit(&json!([{"add":"module extra : sim\nfn discount()->i32 { 1 }"}]))
+        .unwrap();
+    let query = |app: &mut Instance, name: &str| {
+        let origin = app.invoke("ledger::version_of", &[json!(name)]).unwrap();
+        let view = app.executable().frames(name).unwrap();
+        assert_eq!(view["version"], app.current_release().version());
+        assert_eq!(view["implementationVersion"], origin);
+        origin
+    };
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let jit = profile == Profile::Jit;
+        let base =
+            Executable::build_program(source.clone(), Default::default(), &cache, profile).unwrap();
+        let mut app = Instance::new(base).unwrap();
+        for (next, expected) in [(&one, 12), (&two, 18), (&three, 18)] {
+            let old = app.watch();
+            let plan = app
+                .prepare_async(next.clone(), Default::default())
+                .unwrap()
+                .finish()
+                .unwrap();
+            let report = plan.report();
+            assert!(report.rejected.is_empty() && report.revision_paths.is_empty());
+            for name in [increase, quote] {
+                let revision = &report.revisions[name];
+                assert!(revision["before"].is_null());
+                assert_eq!(
+                    revision["after"]["revision"],
+                    next.inspect(name).unwrap()["revision"]
+                );
+            }
+            assert!(report.reused_jit.iter().eq(report.reused_from.keys()));
+            if jit && next.version() == three.version() {
+                assert_eq!(report.reused_from[quote], one.version());
+                assert_eq!(report.reused_from[increase], two.version());
+                assert_eq!(
+                    report.compiled.iter().collect::<Vec<_>>(),
+                    ["extra::discount"]
+                );
+            }
+            app.adopt(plan).unwrap();
+            assert!(!old.alive());
+            assert_eq!(app.invoke(quote, &[json!(4)]).unwrap(), expected);
+            assert_eq!(query(&mut app, "ledger::cost"), source.version());
+            assert_eq!(
+                query(&mut app, quote),
+                if jit { one.version() } else { next.version() }
+            );
+            assert_eq!(
+                query(&mut app, increase),
+                if jit && next.version() == three.version() {
+                    two.version()
+                } else {
+                    next.version()
+                }
+            );
+        }
+        // 独立重启没有原进程的 JIT 池。重发的基础原生镜像包含全部声明。
+        let dir = cache.join("delta");
+        app.executable().export(&dir).unwrap();
+        let mut reopened = Instance::new(Executable::load(&dir, profile).unwrap()).unwrap();
+        assert!(reopened.executable().report().reused_from.is_empty());
+        assert_eq!(query(&mut reopened, quote), three.version());
+        assert_eq!(query(&mut reopened, "ledger::cost"), source.version());
+        let dir = cache.join("full");
+        app.executable().republish(&dir, &cache).unwrap();
+        let mut full = Instance::new(Executable::load(&dir, profile).unwrap()).unwrap();
+        assert!(full.executable().report().revisions.is_empty());
+        assert_eq!(query(&mut full, "ledger::cost"), three.version());
+        assert_eq!(full.invoke(quote, &[json!(4)]).unwrap(), 18);
+        let removed = full.prepare(source.clone(), Default::default()).unwrap();
+        assert!(removed.report().rejected.is_empty());
+        assert_eq!(
+            removed.report().revisions[increase]["before"]["revision"],
+            three.inspect(increase).unwrap()["revision"]
+        );
+        assert!(removed.report().revisions[increase]["after"].is_null());
+        full.adopt(removed).unwrap();
+        assert!(full.invoke(quote, &[json!(4)]).is_err());
+        let active = app.watch();
+        app.adopt(app.prepare(source.clone(), Default::default()).unwrap())
+            .unwrap();
+        assert!(!active.alive());
+        assert_eq!(active.live_batches(), 0);
+        assert!(app.executable().report().revisions.is_empty());
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

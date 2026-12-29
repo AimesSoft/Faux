@@ -14,6 +14,10 @@
 
 `report` 和 `prepare` 的交付报告中，`baseline` 标识基础机器码的原始版本，`version` 标识本次选择的目标版本。落选记录的 `fact` 给出不再成立的前提，`changes` 列出装载器记录的织入与后端事实变化。
 
+即使没有旧候选落选，`revisions` 也列出相对基础版本新增、变动和撤下的定义。可以只新增一个函数，下一版再单独改它的函数体，两次报告都有当前修订号。只在原始版本和目标版本之间比较，不保留中间程序。
+
+`reused_jit` 中每个入口的生成版本可查 `reused_from`。运行中的 Faux 可经 `std.program.inspect_frames` 查询，命令行用 `frames`。交付实例的 `version` 是工作采用的语义版本，`implementationVersion` 是产生该入口实现的版本。复用 AOT 时为基础版本，复用 JIT 时为对应批次最初的版本。新增 JIT 和解释指令在本版生成。重启重建 JIT 时，来源随实际生成的批次更新。这个字段也出现在字段查询的 `selectedImplementations.entries` 中。见[三次后台准备、重开和再发布](tests/revision_report.rs)。
+
 若存在对应的声明或字段修订，用 `rejected[i].revision_source` 查 `revision_paths`。静态路径从前提涉及的声明出发，末项是 `revisions` 中的键。每项有前后两份引入来源和修订号，与 `inspect` 的口径相同。新增项没有前值，撤下项没有后值。每条路径只使用同一版本的绑定，可以包含其他相关修订。不能据此推断该路径被执行过，或其中每个修订都单独足以使候选失效。没有可确认的路径时省略该键。
 
 ## 构建和验证

@@ -48,6 +48,7 @@ impl Report {
             if !sources.is_empty() || hosted_shape {
                 entries.push(
                     json!({"region":name,"entry":key,"backend":self.backend(name),"binding":binding,
+                    "implementationVersion":self.implementation_version(name),
                     "frames":sources,"hostedShape":hosted_shape}),
                 );
             }

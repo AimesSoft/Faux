@@ -36,6 +36,10 @@ fn check_layouts(i: &mut Instance, expected: &str) {
     let entry = |name: &str| entries.iter().find(|e| e["region"] == name);
     let adjust = entry("service::adjust").unwrap_or_else(|| panic!("{selected}"));
     assert_eq!(adjust["backend"], expected);
+    assert_eq!(
+        adjust["implementationVersion"],
+        exe.frames("service::adjust").unwrap()["implementationVersion"]
+    );
     let (key, binding) = exe
         .plan()
         .entries

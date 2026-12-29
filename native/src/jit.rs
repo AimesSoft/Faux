@@ -149,6 +149,8 @@ impl Api {
 }
 
 pub(crate) struct Machine {
+    // 批次可由别的计划继续使用。记录最初生成代码的版本号，不持有旧版定义图。
+    pub(crate) version: String,
     pub(crate) entries: Names<(usize, Version)>,
     batch: Batch,
     pub(crate) sites: Rc<[Site]>,
@@ -174,8 +176,13 @@ pub(crate) struct Batch {
 unsafe impl Send for Batch {}
 
 impl Batch {
-    pub(crate) fn activate(mut self, entries: Names<(usize, Version)>) -> Rc<Machine> {
+    pub(crate) fn activate(
+        mut self,
+        version: String,
+        entries: Names<(usize, Version)>,
+    ) -> Rc<Machine> {
         Rc::new(Machine {
+            version,
             entries,
             sites: std::mem::take(&mut self.sites).into(),
             scalar_entries: std::mem::take(&mut self.scalar_entries),

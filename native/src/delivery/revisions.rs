@@ -29,7 +29,12 @@ impl Report {
         next: &Release,
         loaded: &Loaded,
     ) -> Result<(), String> {
-        if self.rejected.is_empty() || self.version == self.baseline {
+        if self.version == self.baseline {
+            return Ok(());
+        }
+        // 只新增或撤下独立声明时也要报告修订，无需为此索引两版的所有依赖。
+        if self.rejected.is_empty() {
+            self.revisions = base.changed_revisions(next)?;
             return Ok(());
         }
         let diff = base.revision_diff(next)?;

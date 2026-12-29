@@ -80,6 +80,9 @@ pub struct Report {
     hosted_layouts: Names<BTreeSet<String>>,
     pub compiled: BTreeSet<String>,
     pub reused_jit: BTreeSet<String>,
+    /// 复用入口所在的机器码批次最初为哪一个程序生成。可能不是上一代。
+    #[serde(skip_serializing_if = "Names::is_empty")]
+    pub reused_from: Names<String>,
     pub bytecode: Names<usize>,
     pub rejected: Vec<Rejection>,
     pub baseline: String,
@@ -252,7 +255,7 @@ impl Executable {
             image,
             batch,
             generated: entries,
-            report,
+            mut report,
             code,
         } = selected;
         let batch = batch.map(|b| {
@@ -261,12 +264,14 @@ impl Executable {
                 .filter(|(name, _)| report.compiled.contains(*name))
                 .map(|(name, entry)| (name.clone(), entry.clone()))
                 .collect();
-            b.activate(emitted)
+            b.activate(report.version.clone(), emitted)
         });
         let mut generated = Names::new();
         for (name, (index, version)) in entries {
             let machine = if report.reused_jit.contains(&name) {
-                retained.get(&index).ok_or("缺少复用的 JIT 批次")?
+                let machine = retained.get(&index).ok_or("缺少复用的 JIT 批次")?;
+                report.reused_from.insert(name, machine.version.clone());
+                machine
             } else {
                 batch.as_ref().ok_or("缺少新生成的 JIT 批次")?
             };
@@ -443,6 +448,7 @@ impl Selection {
             hosted_layouts: Names::new(),
             compiled: BTreeSet::new(),
             reused_jit: BTreeSet::new(),
+            reused_from: Names::new(),
             bytecode: Names::new(),
             rejected,
             compile_ns: 0,

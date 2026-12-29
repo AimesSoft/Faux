@@ -251,10 +251,11 @@ impl Release {
         self.compare_revisions(next, true)
     }
 
-    fn compare_revisions(&self, next: &Release, locations: bool) -> Check<RevisionDiff> {
-        let mut diff = RevisionDiff::default();
+    /// 只取声明和成员的变化，不收集静态依赖与源码位置。
+    pub fn changed_revisions(&self, next: &Release) -> Check<BTreeMap<String, Value>> {
+        let mut revisions = BTreeMap::new();
         if self.version() == next.version() {
-            return Ok(diff);
+            return Ok(revisions);
         }
         let items = |p: &Release| {
             let mut body = p.revision_definitions();
@@ -282,10 +283,18 @@ impl Release {
             let old = record(self, name, before.get(name))?;
             let new = record(next, name, after.get(name))?;
             if old != new {
-                diff.revisions
-                    .insert(name.clone(), json!({"before":old,"after":new}));
+                revisions.insert(name.clone(), json!({"before":old,"after":new}));
             }
         }
+        Ok(revisions)
+    }
+
+    fn compare_revisions(&self, next: &Release, locations: bool) -> Check<RevisionDiff> {
+        let mut diff = RevisionDiff::default();
+        if self.version() == next.version() {
+            return Ok(diff);
+        }
+        diff.revisions = self.changed_revisions(next)?;
         for (bindings, program) in diff.bindings.iter_mut().zip([self, next]) {
             let (users, _) = program.dependencies_at(|owner, dep, kind, anchor, site| {
                 if !locations {

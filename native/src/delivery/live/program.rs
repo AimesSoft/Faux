@@ -83,6 +83,16 @@ impl super::Report {
         }
     }
 
+    pub(in crate::delivery) fn implementation_version(&self, region: &str) -> Option<&str> {
+        if self.aot.contains(region) {
+            Some(&self.baseline)
+        } else if self.compiled.contains(region) || self.bytecode.contains_key(region) {
+            Some(&self.version)
+        } else {
+            self.reused_from.get(region).map(String::as_str)
+        }
+    }
+
     pub(in crate::delivery) fn frames(
         &self,
         base: &Release,
@@ -97,6 +107,10 @@ impl super::Report {
             &self.execution_id,
             self.frames.get(region).map(Vec::as_slice),
         )?;
+        // 形成机器码或解释指令的版本与执行语义版本分列。当前绑定仍由本次计划决定。
+        if let Some(version) = self.implementation_version(region) {
+            result["implementationVersion"] = json!(version);
+        }
         let rejected = self
             .rejected
             .iter()
