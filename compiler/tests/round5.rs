@@ -129,6 +129,24 @@ fn declaration_order_cycles_are_rejected() {
 }
 
 #[test]
+fn data_order_diagnostics_match_when_emitting_a_release() {
+    for files in [
+        sources("stage start\nstage blocked after blocked", &[]),
+        sources("stage alpha after beta\nstage beta after alpha", &[]),
+        sources("stage seed", &[
+            "module a : sim\nuse t.*\ngenerate alpha in seed after b.seed {}",
+            "module b : sim\nuse t.*\ngenerate beta in seed after a.seed {}",
+        ]),
+    ] {
+        let reference = rejection(&files);
+        assert!(reference.contains("成环") && reference.contains(".fx:"), "{reference}");
+        let syntax = faux::parse_sources(&files).unwrap();
+        let errors = faux::emit_release(syntax).err().expect("发布时也必须检查数据顺序");
+        assert_eq!(errors.join("\n"), reference);
+    }
+}
+
+#[test]
 fn unique_values_stay_with_their_owner_without_a_shell() {
     let api = "extern unique struct Permit
                extern fn acquire(n:i32)->Permit

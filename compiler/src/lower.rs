@@ -45,7 +45,9 @@ pub fn lower(
 
 /// 校验声明顺序和调度约束。生成可编辑的制品无需生成源码解释器的指令。
 pub(crate) fn validate(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked) -> Result<(), Vec<Diagnostic>> {
-    prepare(program, res, sigs, checked, &[]).map(|_| ())
+    let mut l = prepare(program, res, sigs, checked, &[])?;
+    l.data_schedule();
+    if l.diagnostics.is_empty() { Ok(()) } else { Err(l.diagnostics) }
 }
 
 fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, checked: &'a Checked, mods: &[usize]) -> Result<Lower<'a>, Vec<Diagnostic>> {
@@ -92,6 +94,14 @@ struct Exit {
     end: usize,
     ty: Ty,
     defers: usize,
+}
+
+/// 只有源码解释器需要把前驱序号变成函数号。发布时沿用同一份顺序检查。
+struct Generator<'a> {
+    file: usize,
+    sym: SymId,
+    body: &'a Block,
+    after: Vec<usize>,
 }
 
 struct Loop {
@@ -534,7 +544,6 @@ impl<'a> Lower<'a> {
     fn declarations(&mut self) {
         let program = self.program;
         let mut defines = vec![];
-        let mut generates = vec![];
         for (file, (_, ast)) in program.files.iter().enumerate() {
             for (index, decl) in ast.decls.iter().enumerate() {
                 self.pos = decl.pos;
@@ -565,7 +574,6 @@ impl<'a> Lower<'a> {
                         }
                     }
                     DeclKind::Define(define) => defines.push((file, define)),
-                    DeclKind::Generate { order, body, .. } => generates.push((file, sym.unwrap(), order, body)),
                     _ => {}
                 }
             }
@@ -590,6 +598,29 @@ impl<'a> Lower<'a> {
         self.end(func, outer, 0);
         self.out.stages.push((func, vec![]));
 
+        let mut functions = vec![];
+        for Generator { file, sym, body, after } in self.data_schedule() {
+            let after = after.into_iter().map(|index| functions[index]).collect();
+            let func = self.reserve(self.qualified(sym), file);
+            let outer = self.begin(file, 0, Ty::Unit);
+            let result = self.node(sym, None, true, vec![], None, &mut |l, _| l.block(body));
+            self.emit(Instr::Ret(result));
+            self.end(func, outer, file);
+            self.out.stages.push((func, after));
+            functions.push(func);
+        }
+    }
+
+    fn data_schedule(&mut self) -> Vec<Generator<'a>> {
+        let program = self.program;
+        let mut generates = vec![];
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                if let DeclKind::Generate { order, body, .. } = &decl.kind {
+                    generates.push((file, self.res.decl_syms[&(file, index)], order, body));
+                }
+            }
+        }
         let stage_of = |sym| self.res.phases[&sym];
         // `after m.stage`：排在模块 m 在该阶段的生成器后面。
         let module_of = |file: usize| &program.files[file].1.module;
@@ -609,30 +640,24 @@ impl<'a> Lower<'a> {
         let stage_edges = self.res.order_edges(&stages);
         let generated_stages: Vec<_> = generates.iter().map(|(_, sym, ..)| stage_of(*sym)).collect();
         let stage_order = self.order(&stages, &stage_edges);
-        if !self.diagnostics.is_empty() { return; }
+        if !self.diagnostics.is_empty() { return vec![]; }
         let ranks: Vec<_> = generated_stages.iter().map(|stage| stage_order.iter().position(|index| stages[*index] == *stage).unwrap()).collect();
         for (index, rank) in ranks.iter().enumerate() {
             for (other, later) in ranks.iter().enumerate() {
                 if rank < later { edges.push((index, other)); }
             }
         }
-        let mut frozen = Vec::<(usize, usize)>::new();
-        for index in self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges) {
-            let (file, sym, order, body) = generates[index];
-            let after = frozen.iter().filter_map(|&(prior, func)| {
+        let order = self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges);
+        order.iter().enumerate().map(|(at, &index)| {
+            let (file, sym, constraints, body) = generates[index];
+            let after = order[..at].iter().enumerate().filter_map(|(slot, &prior)| {
                 let (file, ..) = generates[prior];
-                (ranks[prior] < ranks[index] || order.iter().any(|edge| edge.after &&
+                (ranks[prior] < ranks[index] || constraints.iter().any(|edge| edge.after &&
                     edge.target.split_last().is_some_and(|(stage, module)| module_of(file) == module && self.res.symbols[generated_stages[prior].0].name == *stage)))
-                    .then_some(func)
+                    .then_some(slot)
             }).collect();
-            let func = self.reserve(self.qualified(sym), file);
-            let outer = self.begin(file, 0, Ty::Unit);
-            let result = self.node(sym, None, true, vec![], None, &mut |l, _| l.block(body));
-            self.emit(Instr::Ret(result));
-            self.end(func, outer, file);
-            self.out.stages.push((func, after));
-            frozen.push((index, func));
-        }
+            Generator { file, sym, body, after }
+        }).collect()
     }
 
     fn resource_initializers(&mut self) {
