@@ -2530,28 +2530,31 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
         let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, checked, file, when));
-        // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
-        // 时省略它们，后续编辑仍能选取其节点及局部绑定。
-        let inactive = enabled == Some(false) || disabled.contains(&binding.target);
-        if inactive {
-            disabled.insert(sym);
-            if bindings.is_none() { continue; }
-        }
-        let when = patch.when.as_ref().filter(|_| enabled.is_none() || bindings.is_some());
-        if let Some(when) = when && enabled.is_some() {
+        // 短路折叠可能仅保留通知体。条件里的匿名函数和织入其中的
+        // 子句都随条件离开执行图，即使本条通知本身仍然启用。
+        if let Some(when) = &patch.when && enabled.is_some() {
             crate::walk::expr(when, &mut |_| {}, &mut |expr| {
                 if let Some(id) = res.lambda_ids.get(&(file, expr.id)) {
                     folded_closures.insert(id.clone());
                 }
             });
         }
+        let host = &res.symbols[binding.target.0];
+        let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
+        // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
+        // 时省略它们，后续编辑仍能选取其节点及局部绑定。
+        let inactive = enabled == Some(false) || disabled.contains(&binding.target)
+            || lambda.is_some_and(|id| folded_closures.contains(&res.lambda_ids[&(host.file, *id)]));
+        if inactive {
+            disabled.insert(sym);
+            if bindings.is_none() { continue; }
+        }
+        let when = patch.when.as_ref().filter(|_| enabled.is_none() || bindings.is_some());
         if let Some(when) = when && instance_check {
             let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
             artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
         }
-        let host = &res.symbols[binding.target.0];
         let declaration = signatures.get(&ctx.id(binding.target));
-        let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
         let (key, clause) = match binding.node {
             Some(node) => ctx
                 .keys

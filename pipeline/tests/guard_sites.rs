@@ -257,3 +257,79 @@ fn a_folded_condition_keeps_a_typed_site_for_an_edit_without_source_text() {
     assert_eq!(back.inspect("sale::pair").unwrap(), original);
     assert_eq!(back.modules(), faux::emit_artifacts(&input).unwrap());
 }
+
+#[test]
+fn a_nested_closure_of_a_folded_condition_can_be_addressed_and_reactivated() {
+    for (head, lhs, expected) in [("true or", true, 404), ("false and", false, 303)] {
+        let sale = format!("module sale : sim
+fn accepted(f:fn(i32)->bool)->bool {{ f(1) }}
+patch test when {head} accepted(fn(n:i32) {{ #inside (n<0) }}) on bill.total {{ map(v) {{ v+1 }} }}");
+        check(&[HOST, &sale], expected);
+        let input = files(&[HOST, &sale]);
+        let base = Release::compile(&input).unwrap();
+        let doc = base.inspect("sale::test").unwrap();
+        let inner = doc["anonymous"][0].as_str().unwrap();
+        assert_eq!(base.inspect(inner).unwrap()["active"], false);
+        let child = "module more : sim
+patch activate on sale.test at #inside { replace{true} }";
+        check(&[HOST, &sale, child], expected);
+        let change = format!(
+            "module toggle : sim\npatch switch on sale.test at when > .. > lit {lhs} {{ replace{{{}}} }}",
+            !lhs
+        );
+        check(&[HOST, &sale, &change], 303);
+        check(&[HOST, &sale, child, &change], 404);
+        let dormant = base.edit(&json!([{"patch":"more::activate","target":inner,"key":"inside","op":"replace","value":true}])).unwrap();
+        let dormant = Release::decode(&dormant.encode().unwrap()).unwrap();
+        assert_eq!(dormant.inspect("more::activate").unwrap()["active"], false);
+        assert_eq!(
+            dormant.modules(),
+            faux::emit_artifacts(&files(&[HOST, &sale, child])).unwrap()
+        );
+        let deeper = dormant
+            .edit(&json!([
+                {"patch":"invert::again","target":"more::activate","op":"replace","value":false}
+            ]))
+            .unwrap();
+        let deeper = Release::decode(&deeper.encode().unwrap()).unwrap();
+        assert_eq!(deeper.inspect("invert::again").unwrap()["active"], false);
+        let left = doc["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|site| site["op"]["lit"]["v"] == lhs)
+            .unwrap();
+        let active = deeper.edit(&json!([
+            {"patch":"toggle::switch","target":left["owner"],"key":left["key"],"op":"replace","value":!lhs}
+        ])).unwrap();
+        let active = Release::decode(&active.encode().unwrap()).unwrap();
+        for name in [inner, "more::activate", "invert::again"] {
+            assert_eq!(active.inspect(name).unwrap()["active"], true);
+        }
+        assert_eq!(
+            active
+                .instantiate()
+                .unwrap()
+                .invoke("bill::read", &[])
+                .unwrap(),
+            303
+        );
+        assert_eq!(
+            active.remove(&["toggle"]).unwrap().version(),
+            deeper.version()
+        );
+        let back = active.remove(&["invert"]).unwrap();
+        assert_eq!(
+            back.instantiate()
+                .unwrap()
+                .invoke("bill::read", &[])
+                .unwrap(),
+            404
+        );
+        assert_eq!(
+            back.remove(&["toggle"]).unwrap().version(),
+            dormant.version()
+        );
+        assert_eq!(dormant.remove(&["more"]).unwrap().version(), base.version());
+    }
+}

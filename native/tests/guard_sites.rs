@@ -105,3 +105,105 @@ fn a_guard_call_is_edited_reopened_and_rolled_back_on_both_policies() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_change_an_unreachable_callback_before_its_guard_is_reopened() {
+    let input = faux::library::complete(vec![SourceFile {
+        path: "absent/bill.fx".into(),
+        is_mod: false,
+        text: r#"module bill : sim
+use std.program.*
+fn total()->i32 { 3 }
+const stored:i32=total()
+fn read()->i32 { stored*100+total() }
+fn amend(id:Text, amount:i32)->i32 {
+    let site=read_property(inspect_definition(id),"/uses/0")
+    let update=patch_integer("more::raise", read_property(site,"/owner"), read_property(site,"/key"),"add",amount)
+    request_adoption(update)
+    read()
+}"#.into(),
+    }]);
+    let base = Release::compile(&input)
+        .unwrap()
+        .edit(&json!([{"add":"module sale : sim
+fn level(n:i32)->i32 {n}
+fn accepted(f:fn(i32)->bool)->bool { f(1) }
+patch test when true or accepted(fn(n:i32) { n<level(0) }) on bill.total { map(v) { v+1 } }"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-guard-callback-{}", std::process::id()));
+    let app = dir.join("app");
+    Executable::build_program(
+        base.clone(),
+        Default::default(),
+        &dir.join("base"),
+        Profile::default(),
+    )
+    .unwrap()
+    .export(&app)
+    .unwrap();
+    let mut mixed = [Profile::Interpreter, Profile::Jit]
+        .map(|profile| Instance::new(Executable::load(&app, profile).unwrap()).unwrap());
+    for instance in &mut mixed {
+        assert_eq!(
+            instance
+                .invoke("bill::amend", &[json!("sale::level"), json!(2)])
+                .unwrap(),
+            404
+        );
+        assert_eq!(
+            instance.current_release().inspect("more::raise").unwrap()["active"],
+            false
+        );
+        let report = instance.executable().report();
+        assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+    }
+    let dormant = mixed[0].current_release().clone();
+    assert_eq!(dormant.version(), mixed[1].current_release().version());
+    let active = dormant
+        .edit(&json!([{"add":"module toggle : sim
+patch enable on sale.test at when > .. > lit true {replace{false}}"}]))
+        .unwrap();
+    let reverted = active.remove(&["more"]).unwrap();
+    let back = reverted.remove(&["toggle"]).unwrap();
+    assert_eq!(back.version(), base.version());
+    for (i, (release, expected)) in [(active, 404), (reverted, 303), (back, 404)]
+        .into_iter()
+        .enumerate()
+    {
+        let release = Release::decode(&release.encode().unwrap()).unwrap();
+        let mut full = Instance::new(
+            Executable::build_program(
+                release.clone(),
+                Default::default(),
+                &dir.join(format!("full-{i}")),
+                Profile::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(full.invoke("bill::read", &[]).unwrap(), expected);
+        for instance in &mut mixed {
+            let plan = instance
+                .prepare(release.clone(), Default::default())
+                .unwrap();
+            instance.adopt(plan).unwrap();
+            let report = instance.executable().report();
+            assert!(report.aot.contains("sale::level"));
+            if i == 2 {
+                assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+            } else {
+                match report.profile {
+                    Profile::Interpreter => {
+                        assert!(!report.bytecode.is_empty() && report.compiled.is_empty())
+                    }
+                    Profile::Jit => {
+                        assert!(!report.compiled.is_empty() && report.bytecode.is_empty())
+                    }
+                }
+            }
+            assert_eq!(instance.invoke("sale::level", &[json!(0)]).unwrap(), 0);
+            assert_eq!(instance.invoke("bill::read", &[]).unwrap(), expected);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
