@@ -6,6 +6,8 @@ mod diagnostics;
 pub(crate) use diagnostics::DiagnosticSources;
 mod diff;
 pub use diff::{project_diff, project_file_diff};
+mod input;
+use input::{Input, Parsed, parse};
 mod mapping;
 mod merge;
 mod positions;
@@ -39,6 +41,8 @@ struct Document {
     reconstructed: bool,
     index: Value,
     layout: rebuild::Layout,
+    #[serde(skip)]
+    parsed: Option<Parsed>,
 }
 
 impl Snapshot {
@@ -113,12 +117,6 @@ fn inventory<'a>(paths: impl Iterator<Item = &'a str>) -> Check<()> {
     Ok(())
 }
 
-fn read(file: &SourceFile) -> Check<ast::File> {
-    faux::parse_with_ranges(&file.text)
-        .map(|(f, _)| f)
-        .map_err(|e| format!("{}:{e}", file.path))
-}
-
 pub(super) fn verify_source(file: &ast::File, text: &str) -> Check<()> {
     let (parsed, _) = faux::parse_with_ranges(text)?;
     if !equivalent(&parsed, file) {
@@ -143,7 +141,12 @@ impl Release {
         }
         files.extend_from_slice(sources);
         let lineage = release.version.clone();
-        release.attach(files, None, lineage, &BTreeSet::new())
+        release.attach(
+            files.into_iter().map(Input::new).collect::<Check<_>>()?,
+            None,
+            lineage,
+            &BTreeSet::new(),
+        )
     }
 
     pub fn project_revision(&self) -> Option<&str> {
@@ -227,8 +230,19 @@ impl Release {
     ) -> Check<Release> {
         inventory(files.iter().map(|f| f.path.as_str()))?;
         let old = self.project_files()?;
-        let next = delta::derive(self, &old, files, moves, extra, &self.snapshot()?.revision)?;
-        self.reconcile(next, files, extra, true)
+        if old == files && moves.is_empty() && extra.as_array().is_some_and(Vec::is_empty) {
+            return Ok(self.clone());
+        }
+        let inputs = self.inputs(files)?;
+        let next = delta::derive_inputs(
+            self,
+            &old,
+            &inputs,
+            moves,
+            extra,
+            &self.snapshot()?.revision,
+        )?;
+        self.reconcile(next, &inputs, extra, true)
     }
 
     pub(super) fn write_project(&self, next: Release, edits: &Value) -> Check<Self> {
@@ -238,7 +252,13 @@ impl Release {
         if !faux::HAS_SOURCE_FRONTEND {
             return Err("写回工程需要文本前端，请提供已核对的候选工程或显式另存结构化版本".into());
         }
-        self.reconcile(next, &self.project_files()?, edits, false)
+        let files = self
+            .snapshot()?
+            .files
+            .iter()
+            .map(Document::input)
+            .collect::<Check<Vec<_>>>()?;
+        self.reconcile(next, &files, edits, false)
     }
 
     fn selector_positions(
@@ -254,20 +274,14 @@ impl Release {
         }
     }
 
-    fn reconcile(
-        &self,
-        next: Release,
-        files: &[SourceFile],
-        extra: &Value,
-        draft: bool,
-    ) -> Check<Self> {
+    fn reconcile(&self, next: Release, files: &[Input], extra: &Value, draft: bool) -> Check<Self> {
         let previous = self.snapshot()?;
         let mut inputs = BTreeMap::new();
         let mut selected = BTreeMap::new();
         let mut reconstructed = BTreeSet::new();
         for (i, file) in files.iter().enumerate() {
             let pkg = if draft {
-                let parsed = read(file)?;
+                let parsed = &file.parsed.0;
                 let pkg = parsed.module.join(".");
                 for decl in &parsed.decls {
                     if let ast::DeclKind::Patch(p) = &decl.kind
@@ -316,8 +330,8 @@ impl Release {
                     text: text.to_owned(),
                     is_mod: true,
                 };
-                let parsed = read(&file)?;
-                let pkg = parsed.module.join(".");
+                let file = Input::new(file)?;
+                let pkg = file.parsed.0.module.join(".");
                 if inputs.insert(pkg.clone(), file).is_some() {
                     return Err(format!("重复的工程原文：{pkg}"));
                 }
@@ -336,42 +350,44 @@ impl Release {
                 && path == format!("std/{}.fx", &pkg[4..])
                 && !self.modules().iter().any(|m| &m.pkg == pkg)
             {
-                SourceFile {
+                Input::new(SourceFile {
                     path: path.to_owned(),
                     text: text.into(),
                     is_mod: true,
-                }
+                })?
             } else {
                 reconstructed.insert(pkg.clone());
-                SourceFile {
+                Input::new(SourceFile {
                     path: path.to_owned(),
                     text: render::file(syntax).map_err(|e| format!("{path}:{e}"))?,
                     is_mod: true,
+                })?
+            };
+            file.source.is_mod = i >= next.hosts();
+            let map = match correspondence(syntax, &file.parsed.0) {
+                Ok(ids) => ids,
+                Err(_) => {
+                    file.revise(&positions::before_relocation(syntax, &file.parsed.0))?;
+                    correspondence(syntax, &file.parsed.0)
+                        .map_err(|e| format!("{}:{e}", file.path))?
                 }
             };
-            file.is_mod = i >= next.hosts();
-            let mut parsed = read(&file)?;
-            if correspondence(syntax, &parsed).is_err() {
-                file.text = writeback::revise(&file.path, &file.text, &parsed, syntax)?;
-                parsed = read(&file)?;
-            }
-            let map = correspondence(syntax, &parsed).map_err(|e| format!("{}:{e}", file.path))?;
-            positions.push(next.selector_positions(i, &parsed, &map));
+            positions.push(next.selector_positions(i, &file.parsed.0, &map));
             ids.insert(pkg.clone(), map);
             result.push(file);
         }
-        positions::supplement_generated(&next, None, &result, &mut ids, &mut positions)?;
-        for (file, (_, syntax)) in result.iter_mut().zip(next.syntax()) {
-            let relocated = relocate(&next, syntax, &ids, &positions)?;
-            if draft && !selected.is_empty() {
-                self.check_site_edits(&relocated, &selected, extra)?;
-            }
-            let parsed = read(file)?;
-            if !equivalent(&parsed, &relocated) {
-                file.text = writeback::revise(&file.path, &file.text, &parsed, &relocated)?;
+        positions::write_sites(&next, &mut result, &mut ids, &mut positions)?;
+        if !selected.is_empty() {
+            for file in &result {
+                self.check_site_edits(&file.parsed.0, &selected, extra)?;
             }
         }
-        if next.version() == self.version() && result == previous.sources() {
+        if next.version() == self.version()
+            && result
+                .iter()
+                .map(|i| &i.source)
+                .eq(previous.sources().iter())
+        {
             return Ok(self.clone());
         }
         let lineage = previous.successor(next.version());
@@ -411,8 +427,8 @@ impl Release {
             }
             if let Some(at) = self.modules().iter().position(|m| m.pkg == pkg) {
                 let old = &self.snapshot()?.files[at];
-                let (file, _) = faux::parse_with_ranges(&old.text)?;
-                if file.decls.iter().any(|decl| {
+                let file = old.input()?;
+                if file.parsed.0.decls.iter().any(|decl| {
                     matches!(&decl.kind,ast::DeclKind::Patch(q)
                     if q.name==p.name && *request==json!([q.target,q.site]))
                 }) {
@@ -428,7 +444,7 @@ impl Release {
 
     fn attach(
         mut self,
-        sources: Vec<SourceFile>,
+        sources: Vec<Input>,
         parent: Option<(String, String)>,
         lineage: String,
         reconstructed: &BTreeSet<String>,
@@ -437,24 +453,21 @@ impl Release {
         if sources.len() != self.syntax().len() {
             return Err("源码工程与定义文件数不符".into());
         }
-        let mut parsed = vec![];
         let mut ids = BTreeMap::new();
         let mut positions = vec![];
         for (i, source) in sources.iter().enumerate() {
             if source.is_mod != (i >= self.hosts()) {
                 return Err(format!("{} 的模块角色不符", source.path));
             }
-            let (file, ranges) = faux::parse_with_ranges(&source.text)
+            let file = &source.parsed.0;
+            let map = correspondence(&self.syntax()[i].1, file)
                 .map_err(|e| format!("{}:{e}", source.path))?;
-            let map = correspondence(&self.syntax()[i].1, &file)
-                .map_err(|e| format!("{}:{e}", source.path))?;
-            positions.push(self.selector_positions(i, &file, &map));
+            positions.push(self.selector_positions(i, file, &map));
             ids.insert(self.modules()[i].pkg.clone(), map);
-            parsed.push((file, ranges));
         }
         let (expanded, resolution) = faux::resolve_explicit_syntax(self.syntax().to_vec())
             .map_err(|errors| errors.join("\n"))?;
-        let mut lexical = mapping::lexical(&self, &resolution, &ids, &parsed);
+        let mut lexical = mapping::lexical(&self, &resolution, &ids, &sources);
         positions::supplement_generated(
             &self,
             Some(&expanded),
@@ -464,14 +477,15 @@ impl Release {
         )?;
         let origins = self.source_identities()?;
         let mut files = vec![];
-        for (i, (source, (file, ranges))) in sources.into_iter().zip(parsed).enumerate() {
+        for (i, Input { source, parsed }) in sources.into_iter().enumerate() {
+            let (file, ranges) = parsed.as_ref();
             let (logical, syntax) = &self.syntax()[i];
             let module = &self.modules()[i];
             let pkg = &module.pkg;
-            if !equivalent(&relocate(&self, syntax, &ids, &positions)?, &file) {
+            if !equivalent(&relocate(&self, syntax, &ids, &positions)?, file) {
                 return Err(format!("{}:补丁指向的源码位置与定义不符", source.path));
             }
-            let mut index = mapping::index(&self, i, &file, &ranges, &ids[pkg])?;
+            let mut index = mapping::index(&self, i, file, ranges, &ids[pkg])?;
             index["lexical"] = std::mem::take(&mut lexical[i]);
             index["module"] = json!(pkg);
             index["origin"] = json!(origins[i]);
@@ -480,10 +494,11 @@ impl Release {
             index["nodes"] = json!(ids[pkg]);
             index["content"] = json!(digest(source.text.as_bytes()));
             files.push(Document {
-                layout: rebuild::Layout::record(syntax, &file, &ids[pkg])
+                layout: rebuild::Layout::record(syntax, file, &ids[pkg])
                     .map_err(|e| format!("{}:{e}", source.path))?,
                 path: source.path,
                 text: source.text,
+                parsed: Some(parsed),
                 is_mod: source.is_mod,
                 reconstructed: reconstructed.contains(pkg),
                 index,
@@ -527,13 +542,21 @@ impl Release {
         }
         if faux::HAS_SOURCE_FRONTEND {
             self = self.attach(
-                snapshot.sources(),
+                snapshot
+                    .files
+                    .iter()
+                    .map(Document::input)
+                    .collect::<Check<_>>()?,
                 snapshot.parent.clone(),
                 snapshot.lineage.clone(),
                 &reconstructed,
             )?;
             if self.project_revision() != Some(&snapshot.revision) {
-                return Err("工程重建结果与发布记录不符".into());
+                let legacy = mapping::legacy_snapshot(&self)?;
+                if legacy.revision != snapshot.revision {
+                    return Err("工程重建结果与发布记录不符".into());
+                }
+                Arc::make_mut(&mut self.archive).project = Some(legacy);
             }
         } else {
             Arc::make_mut(&mut self.archive).project = Some(snapshot);

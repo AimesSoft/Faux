@@ -1,7 +1,7 @@
 //! 将完整草稿对应到当前模块。先得到一批日常修订、撤销、重交和重绑，
 //! 再统一解析依赖、类型和组合，不在文件之间产生可采用的中间版。
-use super::equivalent;
-use crate::release::{Release, parsed, syntax};
+use super::{Input, equivalent};
+use crate::release::{Release, syntax};
 use faux::{
     SourceFile,
     ast::{self, File},
@@ -18,20 +18,24 @@ mod tests;
 
 /// 行列号和 `at node` 号属于当前宿主原文。重开后继续改通知体时，
 /// 没有编辑过的选择器沿用归档内的目标，不能拿物理位置重绑。
-fn preserve_sites(old: &File, source: &SourceFile, file: &mut File) -> Result<(), String> {
+fn preserve_sites(
+    base: &Release,
+    at: usize,
+    source: &SourceFile,
+    file: &mut File,
+) -> Result<(), String> {
     use ast::{DeclKind::Patch, Site};
     if !file.decls.iter().any(
         |d| matches!(&d.kind, Patch(p) if matches!(p.site, Site::Node{..} | Site::Position(_))),
     ) {
         return Ok(());
     }
-    let (_, text) = parsed(std::slice::from_ref(source))?
-        .pop()
-        .ok_or_else(|| format!("{} 缺少原模块", source.path))?;
+    let old = &base.syntax()[at].1;
+    let text = base.original(at, source)?;
     let originals = old
         .decls
         .iter()
-        .zip(&text.decls)
+        .zip(&text.0.decls)
         .filter_map(|(a, b)| match (&a.kind, &b.kind) {
             (Patch(logical), Patch(physical)) => Some((&physical.name, (logical, physical))),
             _ => None,
@@ -55,7 +59,7 @@ fn preserve_sites(old: &File, source: &SourceFile, file: &mut File) -> Result<()
 fn read<'a>(
     base: &'a Release,
     old_files: &[SourceFile],
-    files: &[SourceFile],
+    files: &[Input],
     moves: &BTreeMap<String, String>,
 ) -> Result<Vec<Cow<'a, File>>, String> {
     let before = old_files
@@ -90,10 +94,7 @@ fn read<'a>(
         let file = if let Some(&index) = previous.filter(|&&i| old_files[i].text == source.text) {
             Cow::Borrowed(&base.syntax()[index].1)
         } else {
-            let (_, file) = parsed(std::slice::from_ref(source))?
-                .pop()
-                .ok_or_else(|| format!("{path} 没有可编辑的模块"))?;
-            Cow::Owned(file)
+            Cow::Owned(source.parsed.0.clone())
         };
         let name = file.module.join(".");
         if let Some(first) = modules.insert(name.clone(), path) {
@@ -144,6 +145,24 @@ pub(super) fn derive(
     extra: &Value,
     revision: &str,
 ) -> Result<Release, String> {
+    derive_inputs(
+        base,
+        old_files,
+        &base.inputs(files)?,
+        moves,
+        extra,
+        revision,
+    )
+}
+
+pub(super) fn derive_inputs(
+    base: &Release,
+    old_files: &[SourceFile],
+    files: &[Input],
+    moves: &BTreeMap<String, String>,
+    extra: &Value,
+    revision: &str,
+) -> Result<Release, String> {
     let hosts = files.iter().take_while(|file| !file.is_mod).count();
     if hosts == 0 || files[hosts..].iter().any(|file| !file.is_mod) {
         return Err("先给出基础模块，再按顺序给出扩展".into());
@@ -172,7 +191,7 @@ pub(super) fn derive(
         if let Some(i) = previous
             && let Cow::Owned(parsed) = &mut file
         {
-            preserve_sites(&base.syntax()[i].1, &old_files[i], parsed)?;
+            preserve_sites(base, i, &old_files[i], parsed)?;
         }
         if let Some(i) = previous
             && !removed.contains(name.as_str())

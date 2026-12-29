@@ -164,7 +164,7 @@ impl Release {
         if source.format != FORMAT || source.language != LANGUAGE {
             return Err("工程格式或语言版本不匹配".into());
         }
-        let snapshot = source.project;
+        let mut snapshot = source.project;
         if snapshot.revision != snapshot.identity()? {
             return Err("工程修订与源码记录不符".into());
         }
@@ -173,17 +173,17 @@ impl Release {
             return Err("需要先给出基础模块，再给出扩展".into());
         }
         let mut files = vec![];
-        for doc in &snapshot.files {
-            let (parsed, _) =
-                faux::parse_with_ranges(&doc.text).map_err(|e| format!("{}:{e}", doc.path))?;
+        for doc in &mut Arc::make_mut(&mut snapshot).files {
+            let parsed = parse(&doc.path, &doc.text)?;
             let path = doc.index["sourcePath"].as_str().ok_or("缺少模块引入路径")?;
             let ids =
                 serde_json::from_value(doc.index["nodes"].clone()).map_err(|e| e.to_string())?;
             let file = doc
                 .layout
-                .restore(&parsed, &ids)
+                .restore(&parsed.0, &ids)
                 .map_err(|e| format!("{}:{e}", doc.path))?;
             files.push((path.to_owned(), file));
+            doc.parsed = Some(parsed);
         }
         Self::checked(files, hosts, source.introductions)?.open_project(snapshot)
     }

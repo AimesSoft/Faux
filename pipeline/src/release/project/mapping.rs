@@ -1,13 +1,14 @@
 //! 区间只属于本次重解析的文件。身份、修订和使用关系取自复核过的发布物，
 //! 包括被静态条件关闭的子句以及折叠前的初值。执行图里的行列号不能反推字节位置。
 use super::super::{Release, fields, key, query, revision, syntax};
+use super::{Check, Snapshot};
 use faux::{
     SourceRanges,
     ast::{DeclKind, ExprKind, File, NodeId},
     core::{Id, Kind, Node},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 type Span = Range<usize>;
 
@@ -17,7 +18,7 @@ pub(super) fn lexical(
     release: &Release,
     resolution: &faux::resolve::Resolution,
     ids: &BTreeMap<String, super::positions::Ids>,
-    parsed: &[(File, SourceRanges)],
+    parsed: &[super::Input],
 ) -> Vec<Value> {
     use faux::resolve::{SymId, Target};
     let symbol = |id: SymId| {
@@ -26,7 +27,7 @@ pub(super) fn lexical(
     };
     let span = |at: usize, node: NodeId| {
         let parsed_id = ids.get(&release.modules().get(at)?.pkg)?.get(&node)?;
-        parsed.get(at)?.1.nodes.get(parsed_id)
+        parsed.get(at)?.parsed.1.nodes.get(parsed_id)
     };
     let locals = resolution
         .binders
@@ -91,6 +92,7 @@ struct Locations<'a> {
     ids: &'a BTreeMap<NodeId, NodeId>,
     ranges: &'a SourceRanges,
     unmapped: Vec<Value>,
+    legacy: bool,
 }
 
 impl Locations<'_> {
@@ -116,8 +118,13 @@ impl Locations<'_> {
         if let Some(block) = self.release.body(self.file, owner) {
             faux::walk::scope(block, &mut statement, &mut visit);
         }
-        let mut expr =
-            |e| faux::walk::expression_scope_with_statements(e, &mut statement, &mut visit);
+        let mut expr = |e| {
+            if self.legacy {
+                faux::walk::expression_scope(e, &mut visit);
+            } else {
+                faux::walk::expression_scope_with_statements(e, &mut statement, &mut visit);
+            }
+        };
         if owner.derivation().is_none() {
             if let Some(routine) = syntax::routine(self.file, owner) {
                 routine
@@ -208,6 +215,33 @@ pub(super) fn index(
     ranges: &SourceRanges,
     ids: &BTreeMap<NodeId, NodeId>,
 ) -> Result<Value, String> {
+    build_index(release, at, parsed, ranges, ids, false)
+}
+
+// 早期工程缺少排序边的区间，独立表达式内的语句标签也没有单独定位。
+// 仅在新表与归档不符时，按当时规则整份重建。不能直接忽略收到的索引差异。
+pub(super) fn legacy_snapshot(release: &Release) -> Check<Arc<Snapshot>> {
+    let mut legacy = release.snapshot()?.clone();
+    for (at, doc) in legacy.files.iter_mut().enumerate() {
+        let (file, ranges) = doc.parsed.as_deref().ok_or("工程未核对原文区间")?;
+        let ids = serde_json::from_value(doc.index["nodes"].clone()).map_err(|e| e.to_string())?;
+        let mut old = build_index(release, at, file, ranges, &ids, true)?;
+        for field in ["definitions", "unmapped"] {
+            doc.index[field] = old[field].take();
+        }
+    }
+    legacy.revision = legacy.identity()?;
+    Ok(Arc::new(legacy))
+}
+
+fn build_index(
+    release: &Release,
+    at: usize,
+    parsed: &File,
+    ranges: &SourceRanges,
+    ids: &BTreeMap<NodeId, NodeId>,
+    legacy: bool,
+) -> Result<Value, String> {
     let module = release.complete(&release.modules()[at]);
     let file = &release.syntax()[at].1;
     if file.module != parsed.module
@@ -225,6 +259,7 @@ pub(super) fn index(
         ids,
         ranges,
         unmapped: vec![],
+        legacy,
     };
     let mut names = BTreeMap::new();
     let mut extensions = Vec::new();
@@ -415,12 +450,14 @@ pub(super) fn index(
             && !group.order.is_empty()
         {
             def["order"] = json!(group.order);
-            let spans = ranges
-                .orders
-                .get(&index)
-                .filter(|spans| spans.len() == group.order.len())
-                .ok_or_else(|| format!("子句 {name} 的先后约束缺少源码区间"))?;
-            def["orderRanges"] = json!(spans);
+            if !legacy {
+                let spans = ranges
+                    .orders
+                    .get(&index)
+                    .filter(|spans| spans.len() == group.order.len())
+                    .ok_or_else(|| format!("子句 {name} 的先后约束缺少源码区间"))?;
+                def["orderRanges"] = json!(spans);
+            }
         }
         if let Some(condition) = release.conditions.get(id) {
             def["conditionRange"] = json!(ranges.patch_conditions.get(&index));
@@ -499,6 +536,55 @@ mod tests {
             })
             .map(|s| snippet(text, &s["range"]))
             .collect()
+    }
+
+    #[test]
+    fn older_index_must_match_in_full_and_only_changes_on_an_actual_edit() {
+        let files = [
+            ("base.fx", "module b : sim\nfn f(x:i32=if true { #pick: let k=2; k } else { 3 })->i32 { x }"),
+            ("extra.fx", "module m : sim\npatch first on b.f { map(v) { v*3 } }\npatch second on b.f { order after first\n map(v) { v+2 } }"),
+        ].map(|(path, text)| SourceFile {
+            path: path.into(), text: text.into(), is_mod: path == "extra.fx",
+        });
+        let current = Release::compile_project(&files).unwrap();
+        let legacy = legacy_snapshot(&current).unwrap();
+        let mut old = current.clone();
+        Arc::make_mut(&mut old.archive).project = Some(legacy.clone());
+        assert_ne!(old.project_revision(), current.project_revision());
+        for reopened in [
+            Release::decode(&old.encode().unwrap()).unwrap(),
+            Release::decode_project(&old.encode_project().unwrap()).unwrap(),
+        ] {
+            assert_eq!(reopened.encode().unwrap(), old.encode().unwrap());
+            let same = reopened
+                .with_project_files(&files, &BTreeMap::new(), &json!([]))
+                .unwrap();
+            assert_eq!(same.project_revision(), old.project_revision());
+            let mut moved = files.clone();
+            moved[1].text.insert_str(0, "// 新修订\n");
+            let next = reopened
+                .with_project_files(&moved, &BTreeMap::new(), &json!([]))
+                .unwrap();
+            assert_eq!(next.version(), current.version());
+            assert_ne!(next.project_revision(), old.project_revision());
+            let order = &next.inspect("m::second").unwrap()["order"][0];
+            assert_eq!(order["projectSource"]["path"], "extra.fx");
+            let sites = &next.inspect("b::f").unwrap()["sites"];
+            assert!(
+                sites
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["key"] == "pick" && s["projectSource"]["path"] == "base.fx")
+            );
+        }
+        // 旧表、新表各取一部分，即便重新计算 S，仍不符合任何一版规则。
+        let mut hybrid = (*legacy).clone();
+        hybrid.files[0].index = current.snapshot().unwrap().files[0].index.clone();
+        hybrid.revision = hybrid.identity().unwrap();
+        Arc::make_mut(&mut old.archive).project = Some(Arc::new(hybrid));
+        assert!(Release::decode(&old.encode().unwrap()).is_err());
+        assert!(Release::decode_project(&old.encode_project().unwrap()).is_err());
     }
 
     #[test]

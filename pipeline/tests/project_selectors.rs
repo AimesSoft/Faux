@@ -256,15 +256,17 @@ fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }",
     );
 }
 
-#[test]
-fn position_selectors_follow_the_bound_call_when_only_comments_move_it() {
-    let host = "module quote : sim
+const TWO_CALLS: &str = "module quote : sim
 fn inc(n:i32)->i32 { n+1 }
 fn read()->i32 {
     let a=inc(1)
     let b=inc(2)
     10*a+b
 }";
+
+#[test]
+fn position_selectors_follow_the_bound_call_when_only_comments_move_it() {
+    let host = TWO_CALLS;
     let fee =
         "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} } // 仅第二处\n";
     let base = reopen(project(&[("quote.fx", host), ("fee.fx", fee)]), 29);
@@ -293,6 +295,71 @@ fn read()->i32 {
         text(&next.project_files().unwrap(), "fee.fx"),
         fee.replace("@5:11", "@6:11")
     );
+}
+
+fn move_call(base: &Release, host: &str, expected: i32) -> Release {
+    let mut draft = base.project_files().unwrap();
+    draft
+        .iter_mut()
+        .find(|f| f.path == "quote.fx")
+        .unwrap()
+        .text = host.into();
+    let next = base
+        .with_project_files(&draft, &Default::default(), &json!([]))
+        .unwrap();
+    assert_eq!(next.version(), base.version());
+    assert_ne!(next.project_revision(), base.project_revision());
+    reopen(next, expected)
+}
+
+#[test]
+fn a_wider_position_moves_the_literal_selected_by_another_patch() {
+    let fee =
+        "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} } // 仅第二处\n";
+    let plus = "module plus : sim\npatch more on fee.change at @2:50 { map(n){n+1} }\n";
+    let base = reopen(
+        project(&[("quote.fx", TWO_CALLS), ("fee.fx", fee), ("plus.fx", plus)]),
+        30,
+    );
+    // 只移动宿主中的调用。补丁坐标多一位会把同一行的 9 推到下一列。
+    let host = format!("{}{TWO_CALLS}", "// 说明\n".repeat(5));
+    let moved = move_call(&base, &host, 30);
+    let files = moved.project_files().unwrap();
+    assert_eq!(text(&files, "quote.fx"), host);
+    assert_eq!(text(&files, "fee.fx"), fee.replace("@5:11", "@10:11"));
+    assert_eq!(text(&files, "plus.fx"), plus.replace("@2:50", "@2:51"));
+    for patch in ["fee::change", "plus::more"] {
+        assert_eq!(
+            moved.inspect(patch).unwrap()["editableTarget"],
+            base.inspect(patch).unwrap()["editableTarget"]
+        );
+    }
+    let restored = move_call(&moved, TWO_CALLS, 30);
+    assert_eq!(
+        restored.project_files().unwrap(),
+        base.project_files().unwrap()
+    );
+}
+
+#[test]
+fn relocating_one_coordinate_keeps_the_other_spelling_and_trivia() {
+    for (old, new, host) in [
+        ("5\t : 0011", "6\t : 0011", format!("// 一行\n{TWO_CALLS}")),
+        (
+            "0005  :\t11",
+            "0005  :\t12",
+            TWO_CALLS.replace("let b=", "let b= "),
+        ),
+    ] {
+        let fee = format!(
+            "module fee : sim\r\npatch change on quote.read at\t @ {old} {{ replace(n){{9}} }} // 保留 @ {old}\r\n"
+        );
+        let base = reopen(project(&[("quote.fx", TWO_CALLS), ("fee.fx", &fee)]), 29);
+        let moved = move_call(&base, &host, 29);
+        let files = moved.project_files().unwrap();
+        assert_eq!(text(&files, "quote.fx"), host);
+        assert_eq!(text(&files, "fee.fx"), fee.replacen(old, new, 1));
+    }
 }
 
 #[test]

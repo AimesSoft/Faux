@@ -9,30 +9,37 @@ use std::ops::Range;
 
 type Check<T> = Result<T, String>;
 
-pub(super) fn revise(path: &str, source: &str, old: &File, new: &File) -> Check<String> {
-    write(source, old, new).map_err(|why| format!("{path}:{why}"))
-}
-
-fn write(source: &str, old: &File, new: &File) -> Check<String> {
-    let (parsed, ranges) = faux::parse_with_ranges(source)?;
-    if !equivalent(&parsed, old) {
+#[cfg(test)]
+fn revise(path: &str, source: &str, old: &File, new: &File) -> Check<String> {
+    let parsed = faux::parse_with_ranges(source)?;
+    if !equivalent(&parsed.0, old) {
         return Err("原文与基础定义不符，无法定位修订".into());
     }
     if equivalent(old, new) {
         return Ok(source.to_owned());
     }
+    write(source, &parsed, new)
+        .map(|(text, _)| text)
+        .map_err(|why| format!("{path}:{why}"))
+}
+
+pub(super) fn write(
+    source: &str,
+    (old, ranges): &(File, SourceRanges),
+    new: &File,
+) -> Check<(String, (File, SourceRanges))> {
     let mut plan = Plan {
         source,
-        old: &parsed,
+        old,
         new,
-        ranges: &ranges,
+        ranges,
         edits: vec![],
         index: 0,
     };
     plan.collect()?;
     let result = splice(source, &mut plan.edits)?;
-    let (reparsed, _) = faux::parse_with_ranges(&result)?;
-    if !equivalent(&reparsed, new) {
+    let reparsed = faux::parse_with_ranges(&result)?;
+    if !equivalent(&reparsed.0, new) {
         let locations = plan
             .edits
             .iter()
@@ -46,7 +53,7 @@ fn write(source: &str, old: &File, new: &File) -> Check<String> {
         };
         return Err(format!("{location} 写回后重新解析的定义与候选不符"));
     }
-    Ok(result)
+    Ok((result, reparsed))
 }
 
 struct Edit {
@@ -351,7 +358,7 @@ impl Plan<'_> {
         for (key, x) in a.as_object().unwrap() {
             let y = &b[key];
             match key.as_str() {
-                // 选择器整体处理。Site::Position 和 Site::Node 中的位置与编号有语义。
+                // Site::Position 和 Site::Node 中的位置与编号有语义。
                 "pos" | "name_pos" | "id" => (),
                 "linear" if x.is_null() == y.is_null() => (),
                 "site" if x != y => self.selector(y)?,
@@ -393,20 +400,62 @@ impl Plan<'_> {
     }
 
     fn selector(&mut self, value: &Value) -> Check<()> {
+        use faux::ast::Site;
+
         let range = self.ranges.patch_sites.get(&self.index);
         let prefix = if range.is_some_and(Range::is_empty) {
             " "
         } else {
             ""
         };
-        let site = render::site(&read(value)?).map(|s| {
+        let target = read(value)?;
+        let site = render::site(&target).map(|s| {
             if s.is_empty() {
                 s
             } else {
                 format!("{prefix}at {s}")
             }
         });
+        if let (Some(range), Ok(text)) = (range, &site)
+            && matches!(
+                target,
+                Site::Position(_) | Site::Node { .. } | Site::Clause(_) | Site::Call { .. }
+            )
+            && self.selector_numbers(range, text)?
+        {
+            return Ok(());
+        }
         self.edit(range, site)
+    }
+
+    // 重定位数字地址时只写有变化的数字。保留制表符及另一坐标的前导零。
+    // 选择器种类、路径或结构变化时，仍由调用方替换整个选择器。
+    fn selector_numbers(&mut self, range: &Range<usize>, text: &str) -> Check<bool> {
+        let source = &self.source[range.clone()];
+        let old = faux::token_ranges(source)?;
+        let new = faux::token_ranges(text)?;
+        if old.len() != new.len() {
+            return Ok(false);
+        }
+        let mut changes = vec![];
+        for (a, b) in old.into_iter().zip(new) {
+            let left = &source[a.clone()];
+            let right = &text[b];
+            if left == right {
+                continue;
+            }
+            let (Ok(before), Ok(after)) = (left.parse::<u32>(), right.parse::<u32>()) else {
+                return Ok(false);
+            };
+            if before != after {
+                changes.push(Edit {
+                    range: range.start + a.start..range.start + a.end,
+                    text: right.into(),
+                });
+            }
+        }
+        self.edits.extend(changes);
+        Ok(true)
     }
 
     fn condition(&mut self, value: &Value) -> Check<()> {
@@ -597,6 +646,26 @@ mod tests {
         assert_eq!(rewrite(source, &wanted), wanted);
         let moved = wanted.replace("node 12", "node 9");
         assert_eq!(rewrite(&wanted, &moved), moved);
+    }
+
+    #[test]
+    fn moving_coordinates_and_ordinals_keeps_the_rest_of_the_selector() {
+        for (before, after) in [
+            ("at\t @ 5 \t: 0011", "at\t @ 16 \t: 0011"),
+            ("at @0005 :\t11", "at @0005 :\t7"),
+            ("at @16 : 7", "at @3 : 129"),
+            ("at\t expr  node\t11", "at\t expr  node\t124"),
+            ("at  clause\t2", "at  clause\t3"),
+            ("at  call  a.b [ 3 ]", "at  call  a.b [ 11 ]"),
+            ("at\t node 2", "at expr node 2"),
+            ("at @5 : 11", "at node 10"),
+        ] {
+            let source = format!(
+                "module fee : sim\r\npatch p on app.read {before} {{ add 5 }} // {before}\r\n"
+            );
+            let wanted = source.replacen(before, after, 1);
+            assert_eq!(rewrite(&source, &wanted), wanted);
+        }
     }
 
     #[test]

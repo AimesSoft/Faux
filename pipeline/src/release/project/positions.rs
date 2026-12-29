@@ -108,7 +108,7 @@ pub(super) fn physical_positions(parsed: &ast::File, ids: &Ids) -> BTreeMap<Node
 pub(super) fn supplement_generated(
     release: &Release,
     expanded: Option<&faux::resolve::Program>,
-    sources: &[SourceFile],
+    sources: &[Input],
     ids: &mut BTreeMap<String, Ids>,
     positions: &mut [BTreeMap<NodeId, Pos>],
 ) -> Check<()> {
@@ -135,7 +135,10 @@ pub(super) fn supplement_generated(
             &logical
         }
     };
-    let parsed = faux::parse_sources(sources).map_err(|errors| errors.join("\n"))?;
+    let parsed = sources
+        .iter()
+        .map(|input| (input.path.clone(), input.parsed.0.clone()))
+        .collect::<Vec<_>>();
     let limits = parsed
         .iter()
         .map(|(_, file)| file.nodes)
@@ -163,6 +166,83 @@ pub(super) fn supplement_generated(
         }
     }
     Ok(())
+}
+
+// 同一批还修订了补丁正文时，先保留物理地址。用逻辑节点号临时覆盖原文，
+// 再改回物理号，会破坏本无需编辑的数字的拼写。
+pub(super) fn before_relocation(logical: &ast::File, source: &ast::File) -> ast::File {
+    use ast::{DeclKind::Patch, Site};
+    let sites = source
+        .decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            Patch(p) => Some((&p.name, &p.site)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut file = logical.clone();
+    for d in &mut file.decls {
+        if let Patch(p) = &mut d.kind
+            && let Some(&old) = sites.get(&p.name)
+        {
+            match (old, &mut p.site) {
+                (Site::Position(before), Site::Position(now)) => *now = *before,
+                (Site::Node { id: before, .. }, Site::Node { id: now, .. }) => *now = *before,
+                _ => (),
+            }
+        }
+    }
+    file
+}
+
+// 补丁本身也可以被选择。一个位置从一位数变成两位数时，同一行后续
+// 表达式的列号会移动。只在实际坐标发生变化时继续向引用方传播。
+pub(super) fn write_sites(
+    release: &Release,
+    inputs: &mut [Input],
+    ids: &mut BTreeMap<String, Ids>,
+    positions: &mut [BTreeMap<NodeId, Pos>],
+) -> Check<()> {
+    if release.position_sites.is_empty() {
+        return Ok(());
+    }
+    let references = release
+        .syntax()
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, file))| {
+            file.decls.iter().any(|d| {
+                matches!(&d.kind, ast::DeclKind::Patch(p)
+            if matches!(p.site, ast::Site::Position(_) | ast::Site::Node { .. }))
+            })
+        })
+        .collect::<Vec<_>>();
+    // 每个坐标的十进制宽度最多十位。循环引用若不能稳定，拒绝写回。
+    let limit = release.position_sites.len().saturating_mul(10);
+    for _ in 0..=limit {
+        supplement_generated(release, None, inputs, ids, positions)?;
+        let mut moved = vec![];
+        for &(at, (_, syntax)) in &references {
+            let relocated = relocate(release, syntax, ids, positions)?;
+            let file = &mut inputs[at];
+            if equivalent(&file.parsed.0, &relocated) {
+                continue;
+            }
+            file.revise(&relocated)?;
+            let pkg = &release.modules()[at].pkg;
+            let updated = release.selector_positions(at, &file.parsed.0, &ids[pkg]);
+            if updated != positions[at] {
+                moved.push((at, updated));
+            }
+        }
+        if moved.is_empty() {
+            return Ok(());
+        }
+        for (at, updated) in moved {
+            positions[at] = updated;
+        }
+    }
+    Err("补丁相互引用的源码坐标无法稳定，需要明确重绑".into())
 }
 
 pub(super) fn relocate(
