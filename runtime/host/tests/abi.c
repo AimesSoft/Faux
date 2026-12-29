@@ -152,6 +152,13 @@ static uint64_t branch(FauxBuffer request) {
     snprintf(query, sizeof(query), "{\"trial_work\":{\"id\":%" PRIu64 ",\"entry\":\"service::external\",\"args\":[]}}", id);
     expect(query, FAUX_OK, "{\"output\":[],\"status\":\"Completed\",\"value\":23}", bonus);
     position("trial_status", id, FAUX_OK, NULL);
+    position("trial_report", id, FAUX_OK, NULL);
+    position("trial_inspect", id, FAUX_OK, NULL);
+    snprintf(query, sizeof(query), "{\"trial_inspect\":{\"id\":%" PRIu64 ",\"name\":\"service::step\"}}", id);
+    contains(query, "adjust::more", 1);
+    snprintf(query, sizeof(query), "{\"trial_frames\":{\"id\":%" PRIu64 ",\"region\":\"service::step\"}}", id);
+    contains(query, "adjust::more", 1);
+    contains("{\"frames\":{\"region\":\"service::step\"}}", "adjust::more", 0);
     position("trial_roots", id, FAUX_OK, NULL);
     position("trial_snapshot", id, FAUX_OK, NULL);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[0]}}", FAUX_OK, "10", NULL);
@@ -317,6 +324,8 @@ int main(int argc, char **argv) {
     position("promote", trial, FAUX_STALE, NULL);
     position("release", trial, FAUX_OK, "null");
     position("trial_status", trial, FAUX_STALE, NULL);
+    position("trial_report", trial, FAUX_STALE, NULL);
+    position("trial_inspect", trial, FAUX_STALE, NULL);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE

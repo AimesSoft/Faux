@@ -134,19 +134,27 @@ pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {
     bind_with_frames(program, mailbox, Release::inline_map)
 }
 
+pub(crate) fn reference_frames(
+    program: &Release,
+    loaded: &crate::Loaded,
+    region: &str,
+) -> Result<Json, String> {
+    program.selected_frames(
+        loaded,
+        region,
+        "reference",
+        &loaded.program.config.session,
+        None,
+    )
+}
+
 pub fn bind_reference(
     program: &Release,
     mailbox: &Inbox,
     loaded: Arc<crate::Loaded>,
 ) -> Option<ExternHandler> {
     bind_with_frames(program, mailbox, move |program, region| {
-        program.selected_frames(
-            &loaded,
-            region,
-            "reference",
-            &loaded.program.config.session,
-            None,
-        )
+        reference_frames(program, &loaded, region)
     })
 }
 

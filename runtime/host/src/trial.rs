@@ -55,6 +55,32 @@ impl Branch {
         }
     }
 
+    pub fn report(&self) -> Value {
+        match &self.engine {
+            Engine::Reference(t) => t.report(),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => json!(t.report()),
+        }
+    }
+
+    pub fn inspect(&self, name: &str) -> Result<Value, Error> {
+        match &self.engine {
+            Engine::Reference(t) => t.inspect(name),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => t.inspect(name),
+        }
+        .map_err(Error::Failed)
+    }
+
+    pub fn frames(&self, region: &str) -> Result<Value, Error> {
+        match &self.engine {
+            Engine::Reference(t) => t.frames(region),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => t.frames(region),
+        }
+        .map_err(Error::Failed)
+    }
+
     pub fn status(&self) -> Value {
         let migration = Migration::default();
         let (program, generation, blockers, stored) = match &self.engine {

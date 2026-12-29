@@ -44,6 +44,15 @@ pub struct Trial {
 }
 
 impl Trial {
+    pub fn report(&self) -> Value {
+        self.instance.report()
+    }
+    pub fn inspect(&self, id: &str) -> Result<Value, String> {
+        self.instance.inspect(id)
+    }
+    pub fn frames(&self, region: &str) -> Result<Value, String> {
+        self.instance.frames(region)
+    }
     pub fn current_release(&self) -> Option<&Release> {
         self.instance.current_release()
     }

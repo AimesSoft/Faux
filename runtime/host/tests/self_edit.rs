@@ -807,6 +807,37 @@ fn a_branch_that_updated_itself_is_not_the_original_candidate() {
         assert_eq!(revised["base_generation"], 0);
         assert_eq!(revised["candidate_version"], planned["version"]);
         assert_eq!(revised["generation"], 1);
+        let entry = "notebook::score";
+        let command = |input| serde_json::from_value(input).unwrap();
+        let online = run(host, Command::Report);
+        let branch = run(host, command(json!({"trial_report":{"id":id}})));
+        assert_eq!(online["version"], base.version());
+        assert_eq!(branch["version"], revised["version"]);
+        let frames = json!({"trial_frames":{"id":id,"region":entry}});
+        let selection = run(host, command(frames.clone()));
+        assert_eq!(selection["executionId"], branch["execution_id"]);
+        assert_eq!(selection["version"], branch["version"]);
+        let root = run(host, command(json!({"frames":{"region":entry}})));
+        assert_eq!(root["executionId"], online["execution_id"]);
+        assert_ne!(selection["executionId"], root["executionId"]);
+        let inspect = command(json!({"trial_inspect":{"id":id,"name":entry}}));
+        let info = run(host, inspect);
+        assert_eq!(info["layers"][0]["id"], "extra::bonus");
+        let query = Command::TrialWork {
+            id,
+            entry: "notebook::describe".into(),
+            args: vec![json!(entry)],
+        };
+        let own = run(host, query);
+        assert_eq!(
+            serde_json::from_str::<Value>(own["value"].as_str().unwrap()).unwrap(),
+            info
+        );
+        assert_eq!(
+            run(host, command(json!({"trial_inspect":{"id":id}})))["version"],
+            branch["version"]
+        );
+        assert_eq!(run(host, Command::TrialStatus { id }), revised);
         assert_eq!(run(host, call_branch("score"))["value"], 6);
         assert_eq!(
             host.dispatch(Command::Promote { id }, None),
@@ -815,6 +846,7 @@ fn a_branch_that_updated_itself_is_not_the_original_candidate() {
         assert_eq!(call(host, "notebook::score", &[json!(1)]), 2);
         assert_eq!(run(host, Command::Status)["generation"], 0);
         run(host, Command::Release { id });
+        assert_eq!(host.dispatch(command(frames), None), Err(Error::Stale));
     });
 }
 

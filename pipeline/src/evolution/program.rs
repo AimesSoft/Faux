@@ -83,6 +83,17 @@ impl Instance<'_> {
         program::observe_field(self, field, limit)
     }
 
+    pub fn report(&self) -> Value {
+        let (execution, profile) = self.execution();
+        json!({"profile":profile, "execution_id":execution,
+            "version":self.current_release().map(Release::version)})
+    }
+
+    pub fn frames(&self, region: &str) -> Result<Value, String> {
+        let program = self.current_release().ok_or("没有完整发布物")?;
+        program::reference_frames(program, self.revision.loaded(), region)
+    }
+
     pub fn inspect(&self, id: &str) -> Result<Value, String> {
         program::inspect(self, id)
     }

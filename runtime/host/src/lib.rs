@@ -39,7 +39,11 @@ pub enum Command {
     Report,
     Requests,
     Inspect {
+        #[serde(default)]
         name: String,
+    },
+    Frames {
+        region: String,
     },
     Track {
         entity: Option<u64>,
@@ -102,6 +106,18 @@ pub enum Command {
     },
     TrialStatus {
         id: u64,
+    },
+    TrialReport {
+        id: u64,
+    },
+    TrialInspect {
+        id: u64,
+        #[serde(default)]
+        name: String,
+    },
+    TrialFrames {
+        id: u64,
+        region: String,
     },
     TrialRoots {
         id: u64,
@@ -326,6 +342,7 @@ impl Host {
             Command::Report => Ok(self.instance.report()),
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
             Command::Inspect { name } => self.instance.inspect(&name),
+            Command::Frames { region } => self.instance.frames(&region),
             Command::Track { entity, name, path } => {
                 let handle = self.instance.track(entity, &name, &path)?;
                 let id = reference_id()?;
@@ -449,6 +466,13 @@ impl Host {
                 Ok(json!(id))
             }
             Command::TrialStatus { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.status()),
+            Command::TrialReport { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.report()),
+            Command::TrialInspect { id, name } => {
+                self.trials.get(&id).ok_or(Error::Stale)?.inspect(&name)
+            }
+            Command::TrialFrames { id, region } => {
+                self.trials.get(&id).ok_or(Error::Stale)?.frames(&region)
+            }
             Command::TrialRoots { id } => {
                 Ok(self.trials.get(&id).ok_or(Error::Stale)?.root_index())
             }

@@ -1,5 +1,5 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
-use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value, json};
+use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value};
 use faux::core::Kind;
 use faux_exec::{model::Projection, operation::Operation, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
@@ -182,6 +182,15 @@ impl Backend {
         }
     }
 
+    pub fn frames(&self, region: &str) -> Result<Value, Error> {
+        match self {
+            Self::Reference(i, _) => i.frames(region),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.executable().frames(region),
+        }
+        .map_err(Error::Failed)
+    }
+
     pub fn inspect(&self, name: &str) -> Result<Value, Error> {
         match self {
             Self::Reference(i, _) => i.inspect(name),
@@ -217,9 +226,9 @@ impl Backend {
 
     pub fn report(&self) -> Value {
         match self {
-            Self::Reference(..) => json!({"profile":"Reference"}),
+            Self::Reference(i, _) => i.report(),
             #[cfg(feature = "native")]
-            Self::Native(i, _) => json!(i.executable().report()),
+            Self::Native(i, _) => serde_json::json!(i.executable().report()),
         }
     }
 

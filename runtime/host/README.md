@@ -40,7 +40,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 | 请求 | 含义 |
 | --- | --- |
-| `"report"` | 查看执行配置、基础入口和实际编译的增量 |
+| `"report"` | 查看当前程序版本、执行身份和配置。原生宿主另列基础入口和实际编译的增量 |
 | `"requests"` | 取走未注册同步处理器的已提交无返回值请求 |
 | `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、注册、闭包、句柄和借用 |
 | `"roots"` | 按版本和代次枚举持久根、实体出生号和实际安装的组件，返回布局名 |
@@ -60,7 +60,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"submit":{"entry":"service::delivered","request":{"read":{"path":"data.bin"}}}}` | 提交异步请求，返回操作号 |
 | `{"poll":{"id":2}}` | 未到达时返回 `{"ready":false}`，到达时投递一次并返回 `ready` 和 `result` |
 | `"drain"` | 推进当前版本的挂起工作和延迟队列一次，返回当前状态 |
-| `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置 |
+| `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置。省略 `name` 时查看程序目录 |
+| `{"frames":{"region":"service::step"}}` | 查询当前执行计划中这个区域的展开帧、来源与实际实现 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
@@ -112,6 +113,9 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"trial_work":{"id":4,"entry":"service::external","args":[]}}` | 在分支接纳工作，按 `work` 的格式返回，另附 `output` |
 | `{"trial_drain":{"id":4}}` | 推进分支一次，返回分支状态及本次输出 |
 | `{"trial_status":{"id":4}}` | 取分支程序、分支代次、剩余记录数 `remaining`、阻塞者和闭包号 |
+| `{"trial_report":{"id":4}}` | 查询分支当前的执行计划 |
+| `{"trial_inspect":{"id":4,"name":"service::step"}}` | 在分支的当前版本查询定义。省略 `name` 时查看分支的程序目录 |
+| `{"trial_frames":{"id":4,"region":"service::step"}}` | 按分支当前执行计划查展开帧。返回的 `executionId` 与该分支报告的 `execution_id` 一致 |
 | `{"trial_roots":{"id":4}}` | 取分支当前根和组件的布局名，不登记闭包号 |
 | `{"trial_snapshot":{"id":4}}` | 复制分支的持久根和实体，函数值转为分支内的闭包号 |
 | `{"trial_release":{"id":4,"closure":8}}` | 释放分支中的闭包 |
