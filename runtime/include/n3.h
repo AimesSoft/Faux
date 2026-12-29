@@ -11,6 +11,8 @@ typedef struct N3Reference N3Reference;
 typedef struct N3Query N3Query;
 typedef struct N3Cursor N3Cursor;
 typedef struct N3Snapshot N3Snapshot;
+/* 所有 JSON 输入在长度为零时允许空指针，空输入返回 N3_INVALID_JSON。
+   失败时不写输出。 */
 uint32_t n3_v1_snapshot(const N3World *,const uint8_t *place,size_t,N3Snapshot **);
 uint32_t n3_v1_assign(N3World *, const uint8_t *place,size_t,const N3Snapshot *);
 void n3_v1_snapshot_free(N3Snapshot *);
@@ -160,6 +162,8 @@ void n3_v1_finish(N3World *, uint32_t rollback);
 uint32_t n3_v1_command(N3World *, const uint8_t *, size_t, N3Bytes *);
 void n3_v1_bytes_free(N3Bytes);
 uint32_t n3_v1_words(N3World *, N3Root, uint32_t has_side, uint32_t side, uint64_t **out);
+/* array 只借出单字标量数组，key 只读取单字标量值。
+   根种类、容器布局或位置见证不匹配时返回 N3_INVALID_LOCATION。 */
 uint32_t n3_v1_array(N3World *, N3Root, uint32_t has_side, uint32_t side, uint64_t **out,size_t *len);
 uint32_t n3_v1_key(const N3World *, N3Root, int32_t key, uint64_t *out);
 static inline uint64_t n3_load(const uint64_t *base,size_t offset){return base[offset];}

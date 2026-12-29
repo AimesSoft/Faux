@@ -58,10 +58,7 @@ pub unsafe extern "C" fn n3_v1_bind_root(
     root: NativeRoot,
     out: *mut LogicalPlace,
 ) -> u32 {
-    if root.kind > 2 {
-        return 1;
-    }
-    let root = root.root();
+    let Some(root) = root.root() else { return 1 };
     let world = unsafe { &*world };
     if let Err(err) = world.check_root(root) {
         return status(err);

@@ -2647,6 +2647,14 @@ impl Fast {
         }
         self.cell(place.root, side)?.snapshot(path)
     }
+    /// 在可写借用触发页备份之前检查宿主指定列的容器布局。
+    pub(crate) fn column_plan(&self, root: Root, side: Option<Id>) -> Option<&Plan> {
+        let columns = self.columns.get(&root.address().0)?;
+        Some(match side {
+            None => &columns.base.plan,
+            Some(id) => &columns.sides.get(&id)?.0.plan,
+        })
+    }
     pub fn direct(&mut self, root: Root, side: Option<Id>) -> Result<Direct<'_>> {
         self.checked_cell(root, side)?;
         let (page, index) = self.page_mut(root, side);

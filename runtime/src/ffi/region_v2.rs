@@ -141,6 +141,6 @@ pub extern "C" fn n3_v2_destroy(world: &mut Fast, born: u64) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn n3_v2_destroy_root(world: &mut Fast, root: NativeRoot) -> u32 {
-    if root.kind != 2 { return 1; }
-    world.destroy_root(root.root()).map_or_else(status, |()| 0)
+    let Some(root @ Root::Component(..)) = root.root() else { return 1 };
+    world.destroy_root(root).map_or_else(status, |()| 0)
 }
