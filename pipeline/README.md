@@ -117,6 +117,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 首次通过 `use` 引入新的标准库模块时，`change` 会递归解析依赖，把模块的结构化语法连同新增模块一起写入变更。已安装或本批显式提供的同名模块优先。`change` 把文本 `add` 转为带来源路径的 `module`，把文本 `revise` 转为带相对节点号和状态类型参数的结构化块。旧工具留下的文本变更仍需带文本前端的工具重放。`derive` 不会从接收方工具链补入另一版标准库。可移植性用例见 [release_dependencies](tests/release_dependencies.rs)。
 
+几份独立变更首次引入同一个库时，`compose_changes` 及 `preview_batch` 按第一次出现的位置共享随附依赖。各份的 `module` 必须都带 `"dependency":true`，且结构化内容与来源路径逐项相同。自动随附的库由 `change` 加上这项标记。自行分发的库也可按此方式随变更提供。变更还须包含至少一项实际编辑。未标记的同名声明、内容或路径不一致的依赖、重复变更都按冲突处理。见[组合依赖和反例](tests/release_dependencies.rs)和[程序内合并](../native/tests/self_edit.rs)。
+
 同一编辑数组可包含 `{"add":"模块源码"}`、`{"module":语法树}` 和 `{"remove":"模块名"}`。扩展模块可单独撤回。基础模块只能在同批用同名 `module` 或 `add` 整体替换，保留基础模块顺序。新包的来源按新定义计算，仍引用被撤回模块的下游也须显式重交。只修改定义体并延续原身份时使用 `revise`。见 [base_replacement](tests/base_replacement.rs)。
 
 修订当前体并移除原依赖可以同时进行。旧引用还在使用时，撤销并同名重建该包会发生冲突。最初的绑定以来源摘要保存，已经不再使用的包无需随发布物分发。Rust 接口见 `faux_pipeline::release`。发布格式目前使用项目内部 AST 编码，读取时会重新检查完整语法图，不读取来源路径。仅使用普通格式 1 模块目录时不包含上述语法图。
