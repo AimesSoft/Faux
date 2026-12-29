@@ -54,17 +54,17 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
         },
         SourceFile {
             path: "std/shell.fx".into(),
-            text: include_str!("../../std/shell.fx").into(),
+            text: support::fixture("std/shell.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/input.fx".into(),
-            text: include_str!("../../shell/wgpu/api/input.fx").into(),
+            text: support::fixture("shell/wgpu/api/input.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/gfx.fx".into(),
-            text: include_str!("../../shell/wgpu/api/gfx.fx").into(),
+            text: support::fixture("shell/wgpu/api/gfx.fx"),
             is_mod: false,
         },
     ]
@@ -309,12 +309,12 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
     let mut base_sources = base_wgpu_sources();
     base_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     base_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
     let hosts = base_sources.len();
@@ -322,7 +322,7 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
     let mut modded_sources = base_sources.clone();
     modded_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/mods/sunset_retro.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/mods/sunset_retro.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fx"),
         is_mod: true,
     });
 
@@ -933,12 +933,12 @@ fn voxel_render_trees_enter_hosted() {
     let mut voxel_sources = base_wgpu_sources();
     voxel_sources.push(SourceFile {
         path: "examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     voxel_sources.push(SourceFile {
         path: "examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
     let voxel_hosts = voxel_sources.len();

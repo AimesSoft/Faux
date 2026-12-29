@@ -78,7 +78,7 @@ fn std_sources() -> Vec<SourceFile> {
         },
         SourceFile {
             path: "std/shell.fx".into(),
-            text: include_str!("../../std/shell.fx").into(),
+            text: support::fixture("std/shell.fx"),
             is_mod: false,
         },
     ]
@@ -203,12 +203,9 @@ fn normalize_save_json(mut value: Value) -> Value {
 // 1. 遗漏语言特性三端一致：Oracle / VM / AOT（含跨模块 extend 模组）
 // ============================================================================
 
-#[test]
-fn lang_features_three_way_consistency() {
-    let base_game = r#"
-module game : sim; use std.game.*
-phase tick
-
+// 同一个程序体分别由普通入口和兼容的系统入口执行。
+fn language_program(module: &str, imports: &str, entry: &str) -> SourceFile {
+    let definitions = r#"
 struct Item {
     name: Text = ""
 }
@@ -303,7 +300,8 @@ fn classify_mode(m: Mode) -> i32 {
     }
 }
 
-system run in tick {
+"#;
+    let body = r#" {
     // while & while let & 组合条件
     var n = 5
     var s = 0
@@ -385,26 +383,75 @@ system run in tick {
 }
 "#;
 
-    let addon_mod = r#"
-module addon : sim
-use game.*
-extend Point {
-    z: i32 = 99
-}
-"#;
-
-    let mut base_sources = std_sources();
-    base_sources.push(SourceFile {
-        path: "game.fx".into(),
-        text: base_game.into(),
+    SourceFile {
+        path: format!("{module}.fx"),
+        text: format!("module {module} : sim{imports}{definitions}{entry}{body}"),
         is_mod: false,
-    });
-    let mut mod_sources = base_sources.clone();
-    mod_sources.push(SourceFile {
+    }
+}
+
+fn extend_point(module: &str) -> SourceFile {
+    SourceFile {
         path: "addon.fx".into(),
-        text: addon_mod.into(),
+        text: format!("module addon : sim\nuse {module}.*\nextend Point {{ z:i32=99 }}"),
         is_mod: true,
-    });
+    }
+}
+
+#[test]
+fn ordinary_root_and_reopened_bundle_match_reference_and_vm() {
+    let mut files = faux::library::complete(vec![language_program("inventory", "", "fn run()")]);
+    let hosts = files.len();
+    assert_eq!(
+        files.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+        ["std/core.fx", "inventory.fx"]
+    );
+    files.push(extend_point("inventory"));
+    let loaded = faux_pipeline::load_program(
+        faux::emit_artifacts(&files).unwrap(),
+        hosts,
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(loaded.systems().is_empty() && loaded.views().is_empty());
+    let program = &loaded.program;
+    let entry = "inventory::run";
+    let mut oracle = Oracle::new(program).unwrap();
+    oracle
+        .root(entry, 0, false, default_meter())
+        .unwrap()
+        .unwrap();
+    let expected = oracle_resources(&mut oracle, program);
+    assert_eq!(expected["inventory::state"]["pt_copy"]["z"], 99);
+    assert_eq!(expected["inventory::state"]["match_enum"], 33);
+    let code = faux_vm::compile(program).unwrap();
+    let mut vm = code.simulation();
+    vm.root::<true>(entry, default_meter()).unwrap().unwrap();
+    assert_eq!(vm_resources(&vm), expected);
+
+    let cache = TempDir::new("ordinary");
+    let module = AotModule::compile_program(program, &[entry.into()], &[], cache.path()).unwrap();
+    let dir = TempDir::new("ordinary-bundle");
+    module
+        .export_bundle(dir.path(), &BundleMeta::default())
+        .unwrap();
+    let (reopened, _) = AotModule::load_bundle(dir.path()).unwrap();
+    for app in [&module, &reopened] {
+        assert!(app.bytecode_entries().is_empty());
+        let mut session = app.session(None).unwrap();
+        session.root(entry, default_meter()).unwrap().unwrap();
+        assert_eq!(aot_resources(&session), expected);
+    }
+}
+
+#[test]
+fn lang_features_three_way_consistency() {
+    let mut base_sources = std_sources();
+    base_sources.push(language_program("game", "; use std.game.*\nphase tick", "system run in tick"));
+    let mut mod_sources = base_sources.clone();
+    mod_sources.push(extend_point("game"));
 
     let script = default_script(1, None);
     let base_artifacts = faux::emit_artifacts(&base_sources).unwrap();
@@ -887,22 +934,22 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
     let mut sources = std_sources();
     sources.push(SourceFile {
         path: "shell/wgpu/api/input.fx".into(),
-        text: include_str!("../../shell/wgpu/api/input.fx").into(),
+        text: support::fixture("shell/wgpu/api/input.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/api/gfx.fx".into(),
-        text: include_str!("../../shell/wgpu/api/gfx.fx").into(),
+        text: support::fixture("shell/wgpu/api/gfx.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
 
