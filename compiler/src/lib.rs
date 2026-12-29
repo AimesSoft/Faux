@@ -245,10 +245,16 @@ pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections
     }).collect())
 }
 
-fn infer_syntax(
+/// 取得显式文件集在声明展开后的词法绑定，不再自动添加本机的库。
+/// 不返回类型推断才决定的成员调用或关联位置。交付工程需另查这些使用点的类型图。
+pub fn resolve_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution), Vec<String>> {
+    resolve_files(files, None)
+}
+
+fn resolve_files(
     files: Vec<(String, ast::File)>,
     forms: Option<&mut emit::FormBindings>,
-) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+) -> Result<(resolve::Program, resolve::Resolution), Vec<String>> {
     let mut program = resolve::Program { files };
     forms::expand(&mut program, forms)?;
     framework::registrations(&mut program)?;
@@ -258,6 +264,14 @@ fn infer_syntax(
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
     }
+    Ok((program, resolution))
+}
+
+fn infer_syntax(
+    files: Vec<(String, ast::File)>,
+    forms: Option<&mut emit::FormBindings>,
+) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+    let (mut program, resolution) = resolve_files(files, forms)?;
     framework::columns(&mut program, &resolution)?;
     let (signatures, diagnostics) = types::signatures(&program, &resolution);
     if !diagnostics.is_empty() {

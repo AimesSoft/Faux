@@ -11,6 +11,68 @@ use std::{collections::BTreeMap, ops::Range};
 
 type Span = Range<usize>;
 
+// 参数和返回类型等名字可能没有执行节点。词法引用单列，不能把它们当成
+// 可织入的调用，也不能用行号或展开后分配的局部变量号充当绑定身份。
+pub(super) fn lexical(
+    release: &Release,
+    resolution: &faux::resolve::Resolution,
+    ids: &BTreeMap<String, super::positions::Ids>,
+    parsed: &[(File, SourceRanges)],
+) -> Vec<Value> {
+    use faux::resolve::{SymId, Target};
+    let symbol = |id: SymId| {
+        let sym = &resolution.symbols[id.0];
+        key(&Id::named(sym.module.clone(), sym.name.clone()))
+    };
+    let span = |at: usize, node: NodeId| {
+        let parsed_id = ids.get(&release.modules().get(at)?.pkg)?.get(&node)?;
+        parsed.get(at)?.1.nodes.get(parsed_id)
+    };
+    let locals = resolution
+        .binders
+        .iter()
+        .map(|(&(at, node), &local)| ((at, local.0), node))
+        .collect::<BTreeMap<_, _>>();
+    let mut result = vec![BTreeMap::new(); parsed.len()];
+    for (&(at, node), target) in &resolution.refs {
+        let Some(range) = span(at, node) else {
+            continue;
+        };
+        let mut item = match target {
+            Target::Sym(id) | Target::Method(id) => json!({"target":symbol(*id)}),
+            Target::Variant(id, member) => {
+                json!({"target":release.member_key(&symbol(*id), member)})
+            }
+            Target::Entry(id, name) => json!({"target":symbol(*id),"entry":name}),
+            Target::MissingEntry(id) => json!({"target":symbol(*id),"missing":true}),
+            Target::Associated(id, parameter) => {
+                json!({"target":symbol(*id),"parameter":parameter})
+            }
+            Target::ImplSelf(id) | Target::ImplAssociated(id) => json!({"target":symbol(*id)}),
+            Target::Module(name) => json!({"module":name}),
+            Target::Local(local) => {
+                let binder = locals.get(&(at, local.0));
+                match binder.and_then(|&id| span(at, id)) {
+                    Some(range) => json!({"binder":binder,"binderRange":range}),
+                    None => json!({"binder":binder,"generatedBinder":true}),
+                }
+            }
+            Target::Host(name) => json!({"host":name}),
+            Target::Intrinsic => json!({"kind":"intrinsic"}),
+            Target::Generic => json!({"kind":"generic"}),
+            Target::ConstGeneric => json!({"kind":"constGeneric"}),
+            Target::Next => json!({"kind":"next"}),
+        };
+        item["node"] = json!(node);
+        item["range"] = json!(range);
+        result[at].insert(node, item);
+    }
+    result
+        .into_iter()
+        .map(|refs| Value::Array(refs.into_values().collect()))
+        .collect()
+}
+
 fn numbered(key: &str) -> Option<NodeId> {
     let (base, suffix) = key.split_once('$').unwrap_or((key, ""));
     let (kind, number) = base.split_at_checked(1)?;

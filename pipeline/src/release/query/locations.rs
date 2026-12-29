@@ -72,6 +72,19 @@ impl Release {
             }
         }
         result["projectSource"] = source;
+        // 词法索引包括没有独立执行节点的签名和标注。它们不进入供补丁使用的 uses。
+        let mut references = Vec::new();
+        for i in 0..self.modules().len() {
+            if let Some((path, index)) = self.source_mapping(i)
+                && let Some(items) = index["lexical"].as_array()
+            {
+                for item in items.iter().filter(|item| item["target"] == name) {
+                    references
+                        .push(json!({"path":path, "range":item["range"],"node":item["node"]}));
+                }
+            }
+        }
+        result["lexicalUses"] = Value::Array(references);
         if let Some(choice) = def.get("explicitlyRetargeted") {
             result["explicitlyRetargeted"] = choice.clone();
         }

@@ -176,3 +176,58 @@ fn preview_selectors_and_dependency_traces_are_bound_to_each_snapshot() {
         );
     }
 }
+
+#[test]
+fn lexical_bindings_include_type_uses_and_shadowed_local_names() {
+    let text = "module calc : sim
+struct Amount { n:i32 }
+fn read(a:Amount)->i32 { a.n }
+fn call(a:Amount)->i32 {
+    let val = read(a)
+    let f = fn(a:Amount) { read(a)+val }
+    f(a)
+}";
+    let release = Release::compile_project(&[SourceFile {
+        path: "calc.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let restored = Release::decode_project(&release.encode_project().unwrap()).unwrap();
+    let amount = restored.inspect("calc::Amount").unwrap();
+    let names = amount["lexicalUses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|use_site| snippet(&restored, use_site))
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Amount"; 3]);
+    let read = restored.inspect("calc::read").unwrap();
+    for call in read["uses"].as_array().unwrap() {
+        assert_eq!(snippet(&restored, &call["projectSource"]), "read(a)");
+    }
+    let refs = &restored.project_info().unwrap()["files"][0]["lexical"];
+    let location = |v: &Value| snippet(&restored, &json!({"path":"calc.fx","range":v}));
+    let mut bindings = refs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| {
+            if item["binder"].is_null() || location(&item["range"]) != "a" {
+                return None;
+            }
+            assert_eq!(location(&item["binderRange"]), "a");
+            Some((
+                item["range"]["start"].as_u64().unwrap(),
+                item["binderRange"]["start"].as_u64().unwrap(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    bindings.sort();
+    assert_eq!(bindings.len(), 4);
+    let param = text.find("call(a:").unwrap() + 5;
+    let local = text.find("fn(a:").unwrap() + 3;
+    assert_eq!(bindings[1].1, param as u64);
+    assert_eq!(bindings[2].1, local as u64);
+    assert_eq!(bindings[3].1, param as u64);
+}
