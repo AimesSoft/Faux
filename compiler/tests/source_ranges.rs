@@ -1,6 +1,7 @@
 #[cfg(faux_structured_only)]
 #[test]
 fn source_ranges_require_the_text_frontend() {
+    assert!(!faux::HAS_SOURCE_FRONTEND);
     let message = faux::parse_with_ranges("module a: sim").unwrap_err();
     assert!(message.contains("没有文本前端"));
     assert_eq!(message, faux::token_ranges("a").unwrap_err());
@@ -11,6 +12,7 @@ mod text {
     use faux::ast::*;
 
     fn parse(source: &str) -> (File, faux::SourceRanges) {
+        assert!(faux::HAS_SOURCE_FRONTEND);
         let (file, ranges) = faux::parse_with_ranges(source).unwrap();
         let plain = faux::parser::parse(faux::lexer::lex(source).unwrap()).unwrap();
         assert_eq!(

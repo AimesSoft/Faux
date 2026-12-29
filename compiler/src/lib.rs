@@ -137,6 +137,9 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     check_syntax(parse_sources(sources)?)
 }
 
+/// 当前构建是否提供源码的词法和语法分析。
+pub const HAS_SOURCE_FRONTEND: bool = !cfg!(faux_structured_only);
+
 #[cfg(faux_structured_only)]
 const NO_SOURCE: &str = "此运行器没有文本前端，请提供完整发布物或结构化编辑";
 
