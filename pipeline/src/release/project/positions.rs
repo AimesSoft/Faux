@@ -102,6 +102,69 @@ pub(super) fn physical_positions(parsed: &ast::File, ids: &Ids) -> BTreeMap<Node
         .collect()
 }
 
+// 顶层登记值的求值函数和声明形式展开的构造式也能被选中，但原文没有这些
+// 节点。只有遇到这类绑定时才在两侧执行同一套声明展开，按展开后的树核对。
+// 不能把旧号直接加到当前文件尾，也不能只按同名登记猜测目标。
+pub(super) fn supplement_generated(
+    release: &Release,
+    expanded: Option<&faux::resolve::Program>,
+    sources: &[SourceFile],
+    ids: &mut BTreeMap<String, Ids>,
+    positions: &mut [BTreeMap<NodeId, Pos>],
+) -> Check<()> {
+    let mut missing = BTreeMap::<usize, BTreeSet<NodeId>>::new();
+    for &(host, node) in release.position_sites.values() {
+        let file = &release.syntax()[host].1;
+        if node.0 > file.nodes {
+            missing.entry(host).or_default().insert(node);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let resolve = |files| {
+        faux::resolve_explicit_syntax(files)
+            .map(|(program, _)| program)
+            .map_err(|errors| errors.join("\n"))
+    };
+    let logical;
+    let expanded = match expanded {
+        Some(program) => program,
+        None => {
+            logical = resolve(release.syntax().to_vec())?;
+            &logical
+        }
+    };
+    let parsed = faux::parse_sources(sources).map_err(|errors| errors.join("\n"))?;
+    let limits = parsed
+        .iter()
+        .map(|(_, file)| file.nodes)
+        .collect::<Vec<_>>();
+    let physical = resolve(parsed)?;
+    for (host, selected) in missing {
+        let pkg = &release.modules()[host].pkg;
+        let before = &expanded.files[host].1;
+        let after = &physical.files[host].1;
+        let map =
+            correspondence(before, after).map_err(|why| format!("{pkg} 的声明展开不符：{why}"))?;
+        let located = faux::selector_positions(after);
+        let entries = ids
+            .get_mut(pkg)
+            .ok_or_else(|| format!("缺少模块 {pkg} 的节点记录"))?;
+        for old in selected {
+            let new = map
+                .get(&old)
+                .filter(|new| new.0 > limits[host])
+                .ok_or_else(|| format!("{pkg} 的生成节点 {} 没有对应原文", old.0))?;
+            entries.insert(old, *new);
+            if let Some(&pos) = located.get(new) {
+                positions[host].insert(old, pos);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn relocate(
     release: &Release,
     file: &ast::File,
@@ -127,15 +190,11 @@ pub(super) fn relocate(
                     .ok_or_else(|| format!("{} 的目标节点 {} 缺少原文坐标", key(&owner), node.0))?;
             }
             ast::Site::Node { id, .. } => {
-                let (_, target) = release
-                    .selectors()
-                    .find(|(p, _)| **p == owner)
+                let &(host, _) = release
+                    .position_sites
+                    .get(&owner)
                     .ok_or_else(|| format!("缺少补丁 {} 的目标", key(&owner)))?;
-                let fields = release.fields();
-                let module = fields
-                    .get(&key(&target.decl))
-                    .map(|field| &release.modules()[field.package].pkg)
-                    .unwrap_or(&target.decl.pkg);
+                let module = &release.modules()[host].pkg;
                 *id = *ids.get(module).and_then(|map| map.get(id)).ok_or_else(|| {
                     format!("{} 的目标 {} 节点 {} 无对应原文", key(&owner), module, id.0)
                 })?;

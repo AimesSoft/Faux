@@ -7,6 +7,7 @@ mod choices;
 mod closures;
 mod condition;
 mod forms;
+mod generated;
 mod members;
 mod parameters;
 mod retarget;
@@ -477,6 +478,7 @@ impl Release {
         }
         let fields = self.fields();
         let mut prepared = vec![];
+        let mut changed_files = BTreeSet::new();
         for edit in &edits {
             let id = batch::target(&edit.revise)?;
             let field = fields.get(&edit.revise);
@@ -504,6 +506,7 @@ impl Release {
                 return Err(format!("目标重复：{}", edit.revise));
             }
             let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
+            changed_files.insert(package.clone());
             let index = remember(package)?;
             prepared.push((index, id.clone(), field, edit));
             let owner = field.and_then(fields::Field::body_owner).cloned()
@@ -539,6 +542,15 @@ impl Release {
                         ));
                     }
                 }
+            }
+        }
+        // 生成节点会随文件中的其他修订移动。保留补丁的原始选择器，供重开核对。
+        for (id, &(host, node)) in self.position_sites.iter() {
+            if node.0 > self.syntax()[host].1.nodes
+                && changed_files.contains(&self.modules()[host].pkg)
+                && !removed.contains(&id.pkg)
+            {
+                remember(&id.pkg)?;
             }
         }
         self.remember_closures(
@@ -604,6 +616,16 @@ impl Release {
         include: impl Fn(&Id) -> bool,
         targets: &Targets,
     ) -> Check<()> {
+        self.check_generated_targets(next, include, targets, &Targets::new())
+    }
+
+    pub(super) fn check_generated_targets(
+        &self,
+        next: &Release,
+        include: impl Fn(&Id) -> bool,
+        targets: &Targets,
+        generated: &Targets,
+    ) -> Check<()> {
         for (id, old) in self
             .selectors()
             .filter(|(id, _)| include(id))
@@ -612,7 +634,8 @@ impl Release {
                 .selectors()
                 .find(|(other, _)| *other == id)
                 .ok_or_else(|| format!("子句丢失：{}", key(id)))?;
-            let expected = targets.get(id).unwrap_or(&old.key);
+            // 自动迁移只更新预期节点号。仍须复查操作、类型、效果与捕获。
+            let expected = targets.get(id).or_else(|| generated.get(id)).unwrap_or(&old.key);
             let same_captures = || {
                 let Some(before) = self.patches().find(|p| &p.id == id) else { return false };
                 let Some(after) = next.patches().find(|p| &p.id == id) else { return false };

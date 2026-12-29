@@ -294,3 +294,98 @@ fn read()->i32 {
         fee.replace("@5:11", "@6:11")
     );
 }
+
+#[test]
+fn a_generated_entry_block_follows_its_registration_across_source_edits() {
+    let host = "module quote : sim
+fn cost()->i32 { 2 }
+registry Stock:i32
+define Stock.item=cost()
+fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }";
+    let base = project(&[("quote.fx", host)]);
+    let value = &base.inspect("quote::Stock").unwrap()["registrations"][0]["valueOwner"];
+    let key = base.inspect(value.as_str().unwrap()).unwrap()["definition"]["body"]["root"].clone();
+    let numbered = base
+        .edit(&json!([{"patch":"fee::raise","target":value,"key":key,"op":"add","value":3}]))
+        .unwrap();
+    // 编辑生成输入本身时，不能沿用按未变输入确认的对应。作者可明确重绑。
+    let replace_value = json!({"revise":value,"body":"{5}"});
+    assert!(numbered.edit(&json!([replace_value])).is_err());
+    let changed = base.edit(&json!([replace_value])).unwrap();
+    let current = changed.inspect(value.as_str().unwrap()).unwrap();
+    let next = numbered
+        .edit(&json!([
+            replace_value,
+            {"retarget":"fee::raise","target":value,"key":current["definition"]["body"]["root"]}
+        ]))
+        .unwrap();
+    reopen(next, 8);
+
+    let positioned = project(&[
+        ("quote.fx", host),
+        (
+            "fee.fx",
+            r#"module fee : sim
+patch raise on quote.#generated."$Stock.item" at @4:1 { map(n){ n+3 } }"#,
+        ),
+    ]);
+    let structural = project(&[
+        ("quote.fx", host),
+        (
+            "fee.fx",
+            r#"module fee : sim
+patch raise on quote.#generated."$Stock.item" at body { map(n){ n+3 } }"#,
+        ),
+    ]);
+    for (base, selector) in [
+        (numbered, "at expr node "),
+        (positioned, "at @5:1"),
+        (structural, "at body"),
+    ] {
+        let base = reopen(base, 5);
+        let mut files = base.project_files().unwrap();
+        let file = files.iter_mut().find(|f| f.path == "quote.fx").unwrap();
+        file.text = host.replace("{ 2 }", "{ 1+3 }\n// 新原文");
+        let next = reopen(
+            base.with_project_files(&files, &Default::default(), &json!([]))
+                .unwrap(),
+            7,
+        );
+        let patch = text(&next.project_files().unwrap(), "fee.fx");
+        assert!(patch.contains(selector), "{patch}");
+    }
+}
+
+#[test]
+fn generated_form_values_remain_bound_to_their_own_declaration() {
+    let source = "module quote : sim
+struct Rule { value:i32 }
+registry Rules:Rule
+form rule for Rules { weight:value }
+fn cost()->i32 { 3 }
+rule first weight 2
+rule second weight cost()
+fn read()->i32 { var n=0; for (_,item) in Rules { n+=item.value }; n }";
+    let base = project(&[("quote.fx", source)]);
+    let owner = "quote::$Rules.second";
+    let root = base.inspect(owner).unwrap()["definition"]["body"]["root"].clone();
+    let patch = format!(
+        r#"module fee : sim
+patch raise on quote.#generated."$Rules.second" at expr node {} {{ map(v){{ quote.Rule{{ value:v.value+5 }} }} }}"#,
+        root.as_str().unwrap().strip_prefix('b').unwrap(),
+    );
+    let base = base.edit(&json!([{"add": patch}])).unwrap();
+    let before = reopen(base, 10);
+    let next = before
+        .edit(&json!([{"revise":"quote::cost","body":"{6+1}"}]))
+        .unwrap();
+    let after = reopen(next, 14);
+    assert_eq!(
+        after.inspect("fee::raise").unwrap()["editableTarget"]["owner"],
+        owner
+    );
+    assert_eq!(
+        before.inspect("fee::raise").unwrap()["origin"],
+        after.inspect("fee::raise").unwrap()["origin"]
+    );
+}

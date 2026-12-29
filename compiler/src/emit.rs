@@ -2421,7 +2421,7 @@ pub struct FormRegistration {
 
 #[derive(Default)]
 pub struct ReleaseBindings {
-    /// 行列选择器实际选中的宿主文件和节点，供工程重排原文时更新坐标。
+    /// 行列、编号选择器及登记求值函数内部的实际绑定，供原文重排与重新展开时核对。
     pub position_sites: BTreeMap<Id, (usize, ast::NodeId)>,
     /// 只因泛型状态实参而新增引入的模块下标及其旧表长度。由类型图重新计算。
     pub state_type_imports: Vec<(usize, usize)>,
@@ -2703,9 +2703,11 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             });
         }
         let host = &res.symbols[binding.target.0];
-        if matches!(patch.site, ast::Site::Position(_))
+        if let Some(bindings) = &mut bindings
             && let Some(node) = binding.node
-            && let Some(bindings) = &mut bindings
+            && (matches!(patch.site, ast::Site::Position(_) | ast::Site::Node { .. })
+                || matches!(&program.files[host.file].1.decls[host.decl].kind, DeclKind::Routine(r)
+                    if matches!(r.result, Some(ast::Type::EntryOf { .. }))))
         {
             bindings.position_sites.insert(ctx.id(sym), (host.file, node));
         }
