@@ -171,11 +171,14 @@ mod imp {
         });
     }
 
-    pub fn native_call() {
+    /// 在交给原生入口前结清调用者的指令。原生代码可通过宿主进入另一个驱动器。
+    pub fn enter_native(count: u64) -> Owner {
         STATE.with_borrow_mut(|state| {
-            if state.on {
-                state.native_calls += 1;
-            }
+            if !state.on { return Owner::Native; }
+            settle(state, count);
+            state.last = None;
+            state.native_calls += 1;
+            switch_in(state, Owner::Native)
         })
     }
 }
@@ -206,10 +209,10 @@ mod imp {
     #[inline(always)]
     pub fn machine_edge(_: bool) {}
     #[inline(always)]
-    pub fn native_call() {}
+    pub fn enter_native(_: u64) -> Owner { Owner::Native }
 }
 
-pub(crate) use imp::{Owner, crossing, flush, native_call, seen, switch};
+pub(crate) use imp::{Owner, crossing, enter_native, flush, seen, switch};
 pub use imp::{machine_edge, start, take};
 
 #[cfg(all(feature = "count", test))]

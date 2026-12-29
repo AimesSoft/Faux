@@ -1526,8 +1526,7 @@ impl Driver<'_> {
                     mixed::NativeState::Resume(..) => None,
                 };
                 let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func, suspended: None };
-                crate::count::native_call();
-                let previous = crate::count::switch(crate::count::Owner::Native);
+                let previous = crate::count::enter_native(context.driver.count);
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
                     mixed::NativeState::Resume(resume, _) => resume(&mut context),
@@ -2079,10 +2078,11 @@ impl Driver<'_> {
                             };
                             arg_values.push(val);
                         }
-                        let handled = self
-                            .extern_handler
-                            .as_ref()
-                            .and_then(|handler| handler(name, &arg_values));
+                        let handled = self.extern_handler.as_ref().and_then(|handler| {
+                            // 外调期间宿主可以同步启动另一实例，其累计指令数独立。
+                            crate::count::flush(self.count);
+                            handler(name, &arg_values)
+                        });
                         let dst_layout = layout(*dst);
                         match handled {
                             Some(Ok(value)) => {

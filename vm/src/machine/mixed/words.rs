@@ -188,8 +188,7 @@ impl Driver<'_> {
         self.copied += call.width as u64 * 8;
         let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited, owner: if call.owned { Some(call.target) } else { frame.owner } };
         crate::count::crossing(true);
-        crate::count::native_call();
-        let previous = crate::count::switch(crate::count::Owner::Native);
+        let previous = crate::count::enter_native(context.driver.count);
         let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
         crate::count::switch(previous);
         result?;
