@@ -2099,9 +2099,9 @@ impl Driver<'_> {
                             };
                             arg_values.push(val);
                         }
-                        let params: Arc<[String]> = args.iter().map(|&r| layout(r).to_owned()).collect();
+                        let params = &self.hot.external_params[self.hot.symbols[frame.func][pc] as usize];
                         let dst_layout = layout(*dst);
-                        let site = ExternalCall { name, params: &params, result: dst_layout };
+                        let site = ExternalCall { name, params, result: dst_layout };
                         let handled = self.extern_handler.as_ref().and_then(|handler| {
                             // 外调期间宿主可以同步启动另一实例，其累计指令数独立。
                             crate::count::flush(self.count);
@@ -2155,7 +2155,7 @@ impl Driver<'_> {
                                     self.effects.push(Effect::HostRequest(HostRequest {
                                         call: name.clone(),
                                         args: arg_values,
-                                        params,
+                                        params: params.clone(),
                                     }));
                                     store!(dst, Slot::object(Value::Object(Default::default())));
                                 } else {

@@ -150,6 +150,16 @@ task later() { yield; send_text(\"queued\"); publish(8) }"}]))
         let mut live = Instance::new(app).unwrap();
         live.adopt(live.prepare(after.clone(), Default::default()).unwrap())
             .unwrap();
+        for _ in 0..2 {
+            live.invoke("queue::send", &[json!(1)]).unwrap();
+            live.invoke("update::send_text", &[json!("ok")]).unwrap();
+        }
+        let calls = live.take_host_requests();
+        assert_eq!(calls.len(), 4);
+        assert_ne!(calls[0].params, calls[1].params);
+        for i in 0..2 {
+            assert!(std::sync::Arc::ptr_eq(&calls[i].params, &calls[i + 2].params));
+        }
         assert!(matches!(
             live.work("update::fail", &[json!(0)]),
             Err(Error::Fault(_))
