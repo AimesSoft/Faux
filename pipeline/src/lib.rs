@@ -571,7 +571,8 @@ impl Loaded {
         self.changes.extend(current.changes_from(previous, cause));
     }
 
-    fn fault(&self, failure: ExecutionFault) -> Check<Value> {
+    /// 按同一程序的定义和语义位置还原执行故障。
+    pub fn dump_fault(&self, failure: ExecutionFault) -> Check<Value> {
         let ExecutionFault {
             kind,
             frame,
@@ -663,7 +664,7 @@ impl Loaded {
             if let Err(failure) =
                 session.root(&format!("{module}::{name}"), 0, false, fresh_meter())?
             {
-                return Err(format!("开局调用失败：{}", self.fault(failure)?));
+                return Err(format!("开局调用失败：{}", self.dump_fault(failure)?));
             }
         }
         let mut view_errors = vec![];
@@ -684,7 +685,7 @@ impl Loaded {
                 let frame = script.inputs.get(session.frame as usize).map_or(&[][..], Vec::as_slice);
                 let inputs = self.frame_inputs(frame)?;
                 match session.step(&self.systems, inputs, fresh_meter())? {
-                    Err(failure) => fault = self.fault(failure)?,
+                    Err(failure) => fault = self.dump_fault(failure)?,
                     Ok(segments) => {
                         view_errors.clear();
                         let mut view = session.clone();
@@ -693,7 +694,7 @@ impl Loaded {
                             if let Err(error) =
                                 view.root(id, segments + index as u64, true, fresh_meter())?
                             {
-                                view_errors.push(self.fault(error)?);
+                                view_errors.push(self.dump_fault(error)?);
                             }
                         }
                         session.output = view.output;
@@ -703,53 +704,15 @@ impl Loaded {
                 }
                 suspended = session.save_suspended(save)?;
             }
-            let mut resources = serde_json::Map::new();
-            for (id, d) in &self.linked.decls {
-                if d.kind == Kind::Resource && d.generics.is_empty() {
-                    resources.insert(
-                        d.id.name.clone(),
-                        lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &d.api.result,
-                            &session
-                                .world
-                                .read(&Place {
-                                    root: Root::Resource(id.clone()),
-                                    path: vec![],
-                                })
-                                .map_err(|_| "资源根失效")?,
-                            Some(self.program.config.keys()),
-                        )?,
-                    );
-                }
-            }
-            let events = session.events.iter().map(|event| {
-                let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
-                Ok(json!({"type":decl.id.name,"data":lower::transform(&self.linked,&self.tables,&decl.api.result,&event.value,Some(self.program.config.keys()))?}))
-            }).collect::<Check<Vec<_>>>()?;
-            let entities = session
-                .world
-                .entity_snapshot()
-                .into_iter()
-                .map(|(entity, components)| {
-                    let mut fields = serde_json::Map::from_iter([("id".into(), json!(entity))]);
-                    for (component, value) in components {
-                        let decl = &self.linked.decls[&component];
-                        fields.insert(
-                            decl.id.name.clone(),
-                            lower::transform(
-                                &self.linked,
-                                &self.tables,
-                                &decl.api.result,
-                                &value,
-                                Some(self.program.config.keys()),
-                            )?,
-                        );
-                    }
-                    Ok(Value::Object(fields))
-                })
-                .collect::<Check<Vec<_>>>()?;
+            let entities = session.world.entity_snapshot();
+            let state = self.dump_world(
+                |id| session.world.read(&Place {
+                    root: Root::Resource(id.into()),
+                    path: vec![],
+                }).map_err(|_| "资源根失效".to_string()),
+                entities,
+                &session.events,
+            )?;
             // 内部链接名使用 ::，导出快照与源码运行器都用点分全名。
             let mut overlay = session.overlay.clone();
             for request in &mut overlay {
@@ -758,7 +721,7 @@ impl Loaded {
                 }
             }
             output(
-                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
+                json!({"frame":session.frame,"fault":fault,"resources":state["resources"],"registries":registries,"entities":state["entities"],"events":state["events"],"overlay":overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
             );
             if initial && session.frame < script.frames && fault.is_null() {
                 continue;

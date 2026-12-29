@@ -49,6 +49,42 @@ pub(super) fn schedule(linked: &Linked, stages: Vec<String>) -> Check<(Vec<Strin
 }
 
 impl Loaded {
+    /// 用已装载程序的类型和登记表恢复源码快照。只读取声明的资源，
+    /// 不复制执行后端另存的常量池和临时根。
+    pub fn dump_world(
+        &self,
+        mut read: impl FnMut(&str) -> Check<Value>,
+        entities: BTreeMap<u64, Names<Value>>,
+        events: &[Event],
+    ) -> Check<Value> {
+        let mut resources = serde_json::Map::new();
+        for (id, decl) in &self.linked.decls {
+            if decl.kind == Kind::Resource && decl.generics.is_empty() {
+                resources.insert(decl.id.name.clone(), self.dump_value(id, &read(id)?)?);
+            }
+        }
+        let events = events
+            .iter()
+            .map(|event| {
+                let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
+                let data = self.dump_value(&event.layout, &event.value)?;
+                Ok(json!({"type":decl.id.name,"data":data}))
+            })
+            .collect::<Check<Vec<_>>>()?;
+        let entities = entities
+            .into_iter()
+            .map(|(id, components)| {
+                let mut fields = serde_json::Map::from_iter([("id".into(), json!(id))]);
+                for (component, value) in components {
+                    let decl = self.linked.decls.get(&component).ok_or("组件缺声明")?;
+                    fields.insert(decl.id.name.clone(), self.dump_value(&component, &value)?);
+                }
+                Ok(Value::Object(fields))
+            })
+            .collect::<Check<Vec<_>>>()?;
+        Ok(json!({"resources":resources,"events":events,"entities":entities}))
+    }
+
     /// 参考、全量原生和两种增量配置从同一份已装载程序解释宿主输入。
     pub fn script_inputs(&self, script: &Script) -> Check<Vec<Vec<Event>>> {
         script
