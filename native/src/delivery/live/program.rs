@@ -157,6 +157,7 @@ impl Instance {
                 Err(Error::Conflict(_)) => "Conflict",
                 Err(Error::Invalid) => "Invalid",
                 Err(Error::Blocked(_)) => "Blocked",
+                Err(Error::Unavailable(_)) => "Unavailable",
                 Err(_) => "Failed",
             };
             let value = json!({"id":id,"status":status,"generation":self.generation,

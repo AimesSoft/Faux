@@ -139,7 +139,7 @@ impl Instance {
 
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
         migration.validate_origins(self.current_release(), &next)?;
-        let candidate = self.executable().prepare(next).map_err(Error::Conflict)?;
+        let candidate = self.executable().prepare(next).map_err(Error::Unavailable)?;
         let mut blockers = self.blockers();
         blockers.extend(migration.closure_blockers(self.loaded(), &self.snapshot().resources));
         Ok(Plan {
