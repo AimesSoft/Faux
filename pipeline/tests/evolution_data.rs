@@ -160,10 +160,14 @@ fn only_an_explicit_preview_depends_on_the_observed_state_revision() {
     let (p, q) = pair(COUNTER, CONVERSION);
     let mut i = Instance::new(&p).unwrap();
     let mut other = Instance::new(&p).unwrap();
-    let mut plan = i.prepare(&q).unwrap();
-    let fresh = i.prepare(&q).unwrap();
-    i.preview(&mut plan).unwrap();
+    let mut plan = i.prepare(&q).unwrap().into_owned();
+    let fresh = i.prepare(&q).unwrap().into_owned();
+    drop(q);
+    let preview = i.json_preview(&mut plan).unwrap();
+    assert_eq!(preview["resources"]["storage::total"], 4);
+    assert_eq!(i.check_plan(&plan), Ok(()));
     i.call("storage::one").unwrap();
+    assert_eq!(i.check_plan(&plan), Err(Error::Stale));
     let operation = i.hold(Hold::Callback, "store completion");
     assert_eq!(other.adopt(&plan), Err(Error::Invalid));
     assert_eq!(i.adopt(&plan), Err(Error::Stale));

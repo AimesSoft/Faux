@@ -9,6 +9,19 @@ use faux_exec::{abi::Names, ir::Config, reference::ExternHandler};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+impl super::Plan<'_> {
+    pub fn report(&self) -> Value {
+        self.next.report()
+    }
+}
+
+impl Revision {
+    fn report(&self) -> Value {
+        json!({"profile":"Reference", "execution_id":self.loaded().program.config.session,
+            "version":self.release.as_deref().map(Release::version)})
+    }
+}
+
 impl LiveProgram for Instance<'_> {
     fn program(&self) -> Option<&Release> {
         self.current_release()
@@ -85,9 +98,7 @@ impl Instance<'_> {
     }
 
     pub fn report(&self) -> Value {
-        let (execution, profile) = self.execution();
-        json!({"profile":profile, "execution_id":execution,
-            "version":self.current_release().map(Release::version)})
+        self.revision.report()
     }
 
     pub fn frames(&self, region: &str) -> Result<Value, String> {

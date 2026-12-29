@@ -50,6 +50,36 @@ impl Instance {
         self.resume_work(work.clone(), entry, args)
     }
 
+    /// 供串行宿主轮询。返回 false 时尚未采用，由宿主在轮询之间暂停接纳新工作，
+    /// 仍可交付旧回调、解除借用或取消。所有轮询应传入同一个截止时间。
+    pub fn poll_drain(&mut self, plan: &Plan, deadline: Instant) -> Result<bool, Error> {
+        self.check_plan(plan)?;
+        let mut blockers = self.blockers();
+        let events = plan.migration.event_blockers(
+            self.loaded(),
+            plan.candidate.loaded(),
+            Some((self.current_release(), plan.candidate.release())),
+            &self.bound.session.scheduler.session().committed_events(),
+        );
+        let expire = !events.is_empty();
+        blockers.extend(events);
+        if Instant::now() >= deadline {
+            let mut reasons = vec!["排空超时".to_owned()];
+            reasons.extend(blockers);
+            return Err(Error::Blocked(reasons));
+        }
+        if blockers.is_empty() {
+            return match self.adopt_cancellable(plan, || Instant::now() >= deadline) {
+                Err(Error::Cancelled) => Err(Error::Blocked(vec!["排空超时".into()])),
+                result => result.map(|()| true),
+            };
+        }
+        if expire || self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
+            self.advance()?;
+        }
+        Ok(false)
+    }
+
     /// progress 投递已接纳的回调或处理取消。带截止时间的等待由宿主控制。
     pub fn drain_and_adopt(
         &mut self,
@@ -60,32 +90,11 @@ impl Instance {
         self.accepting()?;
         self.check_plan(plan)?;
         self.draining = true;
-        let result = (|| loop {
-            self.check_plan(plan)?;
-            let mut blockers = self.blockers();
-            let events = plan.migration.event_blockers(
-                self.loaded(),
-                plan.candidate.loaded(),
-                Some((self.current_release(), plan.candidate.release())),
-                &self.bound.session.scheduler.session().committed_events(),
-            );
-            let expire = !events.is_empty();
-            blockers.extend(events);
-            if Instant::now() >= deadline {
-                let mut reasons = vec!["排空超时".to_owned()];
-                reasons.extend(blockers);
-                return Err(Error::Blocked(reasons));
+        let result = (|| {
+            while !self.poll_drain(plan, deadline)? {
+                progress(self)?;
             }
-            if blockers.is_empty() {
-                return match self.adopt_cancellable(plan, || Instant::now() >= deadline) {
-                    Err(Error::Cancelled) => Err(Error::Blocked(vec!["排空超时".into()])),
-                    result => result,
-                };
-            }
-            if expire || self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
-                self.advance()?;
-            }
-            progress(self)?;
+            Ok(())
         })();
         self.draining = false;
         result

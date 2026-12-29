@@ -148,7 +148,7 @@ impl Instance<'_> {
     /// 在当前采用条件下建立一个独立试验。函数表、输出和排队动作不从宿主复制。
     pub fn trial(&self, plan: &Plan<'_>, mock: Option<ExternHandler>) -> Result<Trial, Error> {
         let state = self.candidate(plan)?;
-        let mut instance = Instance::new(plan.next)?;
+        let mut instance = Instance::new(&plan.next)?;
         // 业务根可能持有旧票据。分支保留其结果和序号，之后独立结算和释放。
         instance.mail.restore(self.mail.checkpoint()?)?;
         instance.tasks.restore(self.tasks.snapshot()?)?;

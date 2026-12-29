@@ -247,7 +247,7 @@ impl Revision {
 pub struct Plan<'p> {
     owner: Arc<()>,
     generation: u64,
-    next: &'p Revision,
+    next: Cow<'p, Revision>,
     blockers: Vec<String>,
     migration: Migration,
     preview: Option<(u64, Candidate)>,
@@ -266,6 +266,18 @@ enum EntryMode {
 }
 
 impl Plan<'_> {
+    /// 在宿主回合之间保留候选。版本的定义和装载结果继续按引用共享。
+    pub fn into_owned(self) -> Plan<'static> {
+        Plan {
+            owner: self.owner,
+            generation: self.generation,
+            next: Cow::Owned(self.next.into_owned()),
+            migration: self.migration,
+            blockers: self.blockers,
+            preview: self.preview,
+        }
+    }
+
     /// 准备时的观察值。采用时再次检查。
     pub fn blockers(&self) -> &[String] {
         &self.blockers
@@ -522,14 +534,14 @@ impl<'p> Instance<'p> {
         Plan {
             owner: self.owner.clone(),
             generation: self.generation,
-            next,
+            next: Cow::Borrowed(next),
             blockers,
             migration,
             preview: None,
         }
     }
 
-    fn check_plan(&self, plan: &Plan<'_>) -> Result<(), Error> {
+    pub fn check_plan(&self, plan: &Plan<'_>) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.owner, &plan.owner) {
             return Err(Error::Invalid);
         }
@@ -602,6 +614,18 @@ impl<'p> Instance<'p> {
         Ok(())
     }
 
+    /// 和交付端使用相同的根视图。候选中的闭包不签发为活实例的引用。
+    pub fn json_preview(&self, plan: &mut Plan<'_>) -> Result<Value, Error> {
+        let state = self.candidate(plan)?;
+        let snapshot = Closures::preview_snapshot(
+            plan.next.loaded(),
+            state.world.resource_snapshot(),
+            state.world.entity_snapshot(),
+        )?;
+        plan.preview = Some((self.state_revision, state));
+        Ok(snapshot)
+    }
+
     /// 一次尝试。阻塞可在排空旧工作后重试，过期计划必须重新准备。
     pub fn adopt(&mut self, plan: &Plan<'_>) -> Result<(), Error> {
         self.adopt_cancellable(plan, || false)
@@ -626,7 +650,7 @@ impl<'p> Instance<'p> {
         self.session
             .publish_migrated_with_events(plan.next.loaded.clone(), world, events)
             .map_err(Error::Failed)?;
-        self.revision = plan.next.clone();
+        self.revision = plan.next.as_ref().clone();
         self.closures = closures;
         self.generation = next_generation;
         drop(publication);
