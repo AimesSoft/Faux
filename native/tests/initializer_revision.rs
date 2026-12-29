@@ -1,0 +1,119 @@
+//! 取回被折叠的常量和子句，分别修改条件及数值，再次发布后和全量原生比较。
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::release::Release;
+use serde_json::{Value, json};
+use std::fs;
+
+const BILL: &str = r#"module bill : sim
+use std.program.*
+const step:i32 = 2
+const switch_on:bool = true
+fn leaf(n:i32)->i32 { n*step }
+fn total(n:i32)->i32 { #sum leaf(n)+1 }
+fn sibling()->i32 { 11 }
+var ticket:i64 = 0
+fn enable()->i32 {
+    let body=read_property(inspect_definition("bill::switch_on"),"/editableBody")
+    ticket=request_adoption(revise_definition("sale::active", body))
+    total(3)
+}
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+"#;
+const SALE: &str = "module sale : sim
+const active:bool = false
+patch tweak when active on bill.total at #sum { around(n) { next(n)+4 } }
+patch raise on bill.step { add 3 }";
+
+fn adopt(instance: &mut Instance, edit: Value) {
+    let next = instance.current_release().edit(&edit).unwrap();
+    let plan = instance.prepare(next, Default::default()).unwrap();
+    instance.adopt(plan).unwrap();
+}
+
+#[test]
+fn folded_conditions_and_values_are_rechecked_after_a_request_from_the_distributed_program() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/bill.fx".into(),
+        text: BILL.into(),
+        is_mod: false,
+    }]);
+    let initial = Release::compile(&files)
+        .unwrap()
+        .edit(&json!([{"add":SALE}]))
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-constant-revision-{}", std::process::id()));
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    let app = root.join("app");
+    let code = root.join("code");
+    Executable::build(initial.clone(), script(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(code).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let exe = Executable::load(&app, profile).unwrap();
+        assert!(exe.report().compiled.is_empty() && exe.report().bytecode.is_empty());
+        let mut instance = Instance::new(exe).unwrap();
+        assert_eq!(instance.invoke("bill::enable", &[]).unwrap(), 16);
+        assert_eq!(instance.invoke("bill::status", &[]).unwrap(), "Adopted");
+        assert_eq!(instance.invoke("bill::total", &[json!(3)]).unwrap(), 20);
+        assert!(instance.executable().report().aot.contains("bill::leaf"));
+        adopt(
+            &mut instance,
+            json!([
+                {"revise":"bill::step","body":"{ 5 }"},
+                {"revise":"sale::raise","body":"{ 7 }"}
+            ]),
+        );
+        let selected = instance.executable().report();
+        assert!(selected.aot.contains("bill::sibling"));
+        // 内嵌旧值 5 的版本失效，按表读取该常量的预编译入口仍然有效。
+        assert!(selected.aot.contains("bill::leaf"));
+        assert!(
+            selected
+                .rejected
+                .iter()
+                .any(|r| r.entry.region == "bill::leaf"
+                    && r.fact == faux_exec::abi::Fact::Constant("bill::step".into())
+                    && r.changes.iter().any(|change| change.patch == "sale::raise"))
+        );
+        match profile {
+            Profile::Jit => assert!(selected.reused_jit.contains("bill::total")),
+            Profile::Interpreter => assert!(selected.bytecode.contains_key("bill::total")),
+        }
+        let current = instance.current_release().clone();
+        let full = fresh.get_or_insert_with(|| {
+            Instance::new(
+                Executable::build(
+                    Release::decode(&current.encode().unwrap()).unwrap(),
+                    script(),
+                    &root.join("fresh"),
+                    Profile::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        for n in [-2, 0, 3, 11] {
+            let args = [json!(n)];
+            let answer = instance.invoke("bill::total", &args).unwrap();
+            assert_eq!(answer, 12 * n + 5);
+            assert_eq!(answer, full.invoke("bill::total", &args).unwrap());
+        }
+        let undo = ["bill::step", "sale::raise", "sale::active"].map(|name| {
+            json!({"revise":name,
+            "body":current.inspect(name).unwrap()["introducedBody"]})
+        });
+        adopt(&mut instance, json!(undo));
+        assert_eq!(instance.invoke("bill::total", &[json!(3)]).unwrap(), 16);
+        let report = instance.executable().report();
+        assert!(
+            report.bytecode.is_empty()
+                && report.compiled.is_empty()
+                && report.reused_jit.is_empty()
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1,7 +1,7 @@
 //! 结构化块的节点号只在该块内有效。移入另一个声明时先分配新号，
 //! 再在目标的参数、局部变量、控制流和类型环境中重新解析绑定。
 use super::*;
-use ast::{Block, DeclKind, File, NodeId, Type};
+use ast::{Advice, Block, DeclKind, Expr, ExprKind, File, NodeId, Stmt, StmtKind, Type};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -143,14 +143,53 @@ pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
             DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
                 routine.body.as_ref()
             }
+            DeclKind::Generate { name, body, .. } if name == &id.name => Some(body),
             DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
             _ => None,
         })
         .or_else(|| application(file, id)?.routine.body.as_ref())
 }
 
-pub(super) fn editable_body(file: &File, id: &Id) -> Option<EditableBody> {
-    Some(extract(file, body(file, id)?))
+pub(super) fn expression_block(file: &File, expr: &Expr) -> Check<Block> {
+    if let ExprKind::Block(body) = &expr.kind {
+        return Ok(body.clone());
+    }
+    let pos = expr.pos;
+    let id = |i| file.nodes.checked_add(i).map(NodeId).ok_or("节点号耗尽");
+    Ok(Block {
+        id: id(1)?,
+        pos,
+        stmts: vec![Stmt {
+            id: id(2)?,
+            pos,
+            label: None,
+            kind: StmtKind::Expr(expr.clone()),
+        }],
+    })
+}
+
+pub(super) fn expression<'a>(file: &'a File, id: &Id) -> Option<&'a Expr> {
+    if id.derivation().is_some() {
+        return None;
+    }
+    let (name, number) = revision::clause(&id.name);
+    file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Const { name, value, .. } if name == &id.name => Some(value),
+        DeclKind::Patch(patch) if patch.name == name => match patch.advice.get(number)? {
+            Advice::Adjust { amount, .. } => Some(amount),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+pub(super) fn editable_body(file: &File, id: &Id) -> Check<Option<EditableBody>> {
+    if let Some(body) = body(file, id) {
+        return Ok(Some(extract(file, body)));
+    }
+    expression(file, id)
+        .map(|expr| expression_block(file, expr).map(|b| extract(file, &b)))
+        .transpose()
 }
 
 impl Input {

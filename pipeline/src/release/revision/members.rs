@@ -71,21 +71,7 @@ impl Field<'_> {
         let Some(expr) = self.expression(file) else {
             return Ok(None);
         };
-        if let ExprKind::Block(body) = &expr.kind {
-            return Ok(Some(body.clone()));
-        }
-        let pos = expr.pos;
-        let id = |i| file.nodes.checked_add(i).map(NodeId).ok_or("节点号耗尽");
-        Ok(Some(Block {
-            id: id(1)?,
-            pos,
-            stmts: vec![Stmt {
-                id: id(2)?,
-                pos,
-                label: None,
-                kind: StmtKind::Expr(expr.clone()),
-            }],
-        }))
+        syntax::expression_block(file, expr).map(Some)
     }
 
     pub(in crate::release) fn editable_body(
@@ -98,31 +84,7 @@ impl Field<'_> {
     pub(super) fn replace(&self, file: &mut File, edit: &BodyEdit) -> Check<()> {
         let missing = || format!("成员没有可修订的默认值或回退：{}", edit.revise);
         let previous = self.block(file)?.ok_or_else(missing)?;
-        let mut body = edit.body.insert(file, &edit.revise)?;
-        if same_body(&previous, &body, &file.state_args)? {
-            return Err(format!("重复修订：{}", edit.revise));
-        }
-        discard_args(&previous, &mut file.state_args);
-        let expr = if matches!(
-            body.stmts.as_slice(),
-            [Stmt {
-                label: None,
-                kind: StmtKind::Expr(_),
-                ..
-            }]
-        ) {
-            let StmtKind::Expr(expr) = body.stmts.remove(0).kind else {
-                unreachable!()
-            };
-            expr
-        } else {
-            file.nodes = file.nodes.checked_add(1).ok_or("节点号耗尽")?;
-            Expr {
-                id: NodeId(file.nodes),
-                pos: body.pos,
-                kind: ExprKind::Block(body),
-            }
-        };
+        let expr = replacement(file, edit, &previous)?;
         match self.slot(file).ok_or_else(missing)? {
             Slot::Field(index, at) => match &mut file.decls[index].kind {
                 DeclKind::Extend { fields, .. } | DeclKind::Record { fields, .. } => {
@@ -141,6 +103,35 @@ impl Field<'_> {
     }
 }
 
+pub(super) fn replacement(file: &mut File, edit: &BodyEdit, previous: &Block) -> Check<Expr> {
+    let mut body = edit.body.insert(file, &edit.revise)?;
+    if same_body(previous, &body, &file.state_args)? {
+        return Err(format!("重复修订：{}", edit.revise));
+    }
+    discard_args(previous, &mut file.state_args);
+    let expr = if matches!(
+        body.stmts.as_slice(),
+        [Stmt {
+            label: None,
+            kind: StmtKind::Expr(_),
+            ..
+        }]
+    ) {
+        let StmtKind::Expr(expr) = body.stmts.remove(0).kind else {
+            unreachable!()
+        };
+        expr
+    } else {
+        file.nodes = file.nodes.checked_add(1).ok_or("节点号耗尽")?;
+        Expr {
+            id: NodeId(file.nodes),
+            pos: body.pos,
+            kind: ExprKind::Block(body),
+        }
+    };
+    Ok(expr)
+}
+
 pub(super) fn erase(file: &mut File) {
     let mut clear = |e: &mut Expr| {
         faux::walk::expr(e, &mut |_| {}, &mut |expr| {
@@ -153,6 +144,17 @@ pub(super) fn erase(file: &mut File) {
         };
     };
     for decl in &mut file.decls {
+        match &mut decl.kind {
+            DeclKind::Const { value, .. } => clear(value),
+            DeclKind::Patch(patch) => {
+                for advice in &mut patch.advice {
+                    if let Advice::Adjust { amount, .. } = advice {
+                        clear(amount)
+                    }
+                }
+            }
+            _ => {}
+        }
         if let DeclKind::Record { fields, .. } | DeclKind::Extend { fields, .. } = &mut decl.kind {
             fields
                 .iter_mut()

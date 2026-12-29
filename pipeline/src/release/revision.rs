@@ -27,7 +27,7 @@ pub(super) struct Introduction {
 pub(super) type Introductions = BTreeMap<String, Introduction>;
 type Targets = BTreeMap<Id, String>;
 
-pub(super) fn dependencies(module: &Artifact) -> BTreeSet<String> {
+pub(super) fn dependencies(release: &Release, module: &Artifact) -> BTreeSet<String> {
     module
         .imports
         .iter()
@@ -38,6 +38,15 @@ pub(super) fn dependencies(module: &Artifact) -> BTreeSet<String> {
                 .patches
                 .iter()
                 .flat_map(|p| std::iter::once(&p.target.decl).chain(&p.after)),
+        )
+        .chain(
+            release
+                .conditions
+                .iter()
+                .filter(|(id, _)| id.pkg == module.pkg)
+                .flat_map(|(_, condition)| {
+                    std::iter::once(&condition.target.decl).chain(&condition.references)
+                }),
         )
         .filter(|id| id.pkg != module.pkg)
         .map(|id| id.pkg.clone())
@@ -85,6 +94,7 @@ fn signature(file: &File) -> Check<Vec<u8>> {
                     erase(body);
                 }
             }
+            DeclKind::Generate { body, .. } => erase(body),
             DeclKind::Patch(patch) => {
                 patch.site = Site::Boundary;
                 for body in patch.advice.iter_mut().filter_map(advice_body) {
@@ -162,8 +172,28 @@ fn same_body(
 }
 
 fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
-    let body = edit.body.insert(file, &edit.revise)?;
     let (name, number) = clause(&id.name);
+    if let Some(expr) = syntax::expression(file, id) {
+        let previous = syntax::expression_block(file, expr)?;
+        let expr = members::replacement(file, edit, &previous)?;
+        let destination = file
+            .decls
+            .iter_mut()
+            .find_map(|decl| match &mut decl.kind {
+                DeclKind::Const { name, value, .. } if name == &id.name => Some(value),
+                DeclKind::Patch(patch) if patch.name == name => {
+                    match patch.advice.get_mut(number)? {
+                        Advice::Adjust { amount, .. } => Some(amount),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .ok_or_else(|| format!("表达式目标丢失：{}", edit.revise))?;
+        *destination = expr;
+        return Ok(());
+    }
+    let body = edit.body.insert(file, &edit.revise)?;
     let previous = file
         .decls
         .iter_mut()
@@ -171,6 +201,7 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
             DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
                 routine.body.as_mut()
             }
+            DeclKind::Generate { name, body, .. } if name == &id.name => Some(body),
             DeclKind::Patch(patch) if patch.name == name => {
                 patch.advice.get_mut(number).and_then(advice_body)
             }
@@ -234,7 +265,7 @@ impl Release {
                         .1;
                     Introduction {
                         file: file.clone(),
-                        dependencies: dependencies(module),
+                        dependencies: dependencies(self, module),
                         group: None,
                     }
                 });
@@ -247,7 +278,7 @@ impl Release {
         for edit in &edits {
             let id = qualified(&edit.revise)?;
             let field = fields.get(&edit.revise);
-            if field.is_none() && self.nodes(&id).is_empty() {
+            if field.is_none() && !self.origins.contains_key(&edit.revise) {
                 return Err(format!("目标没有可修订的体：{}", edit.revise));
             }
             if field.is_some() && !edit.targets.is_empty() {
@@ -261,21 +292,21 @@ impl Release {
             prepared.push((index, id.clone(), field, edit));
             for (dependent, anchor) in &edit.targets {
                 let dependent = qualified(dependent)?;
-                let old = self
-                    .patches()
-                    .find(|p| p.id == dependent && p.target.decl == id)
+                let (_, old) = self
+                    .selectors()
+                    .find(|(p, target)| **p == dependent && target.decl == id)
                     .ok_or_else(|| format!("{} 没有作用于 {}", key(&dependent), edit.revise))?;
-                if old.target.key == "$entry" || anchor.is_empty() || anchor == "$entry" {
+                if old.key == "$entry" || anchor.is_empty() || anchor == "$entry" {
                     return Err("内部位置的对应不能改变为声明边界".into());
                 }
                 remember(&dependent.pkg)?;
                 // 一个 patch 中的多个通知共用同一个选择器，必须共同转移。
                 let (name, _) = clause(&dependent.name);
-                for peer in self
-                    .patches()
-                    .filter(|p| p.id.pkg == dependent.pkg && clause(&p.id.name).0 == name)
+                for (peer, _) in self
+                    .selectors()
+                    .filter(|(p, _)| p.pkg == dependent.pkg && clause(&p.name).0 == name)
                 {
-                    if let Some(existing) = targets.insert(peer.id.clone(), anchor.clone())
+                    if let Some(existing) = targets.insert(peer.clone(), anchor.clone())
                         && existing != *anchor
                     {
                         return Err(format!(
@@ -325,17 +356,20 @@ impl Release {
         removed: &BTreeSet<String>,
         targets: &Targets,
     ) -> Check<()> {
-        for old in self.patches().filter(|p| !removed.contains(&p.id.pkg)) {
-            let now = next
-                .patches()
-                .find(|p| p.id == old.id)
-                .ok_or_else(|| format!("子句丢失：{}", key(&old.id)))?;
-            let expected = targets.get(&old.id).unwrap_or(&old.target.key);
+        for (id, old) in self
+            .selectors()
+            .filter(|(id, _)| !removed.contains(&id.pkg))
+        {
+            let (_, now) = next
+                .selectors()
+                .find(|(other, _)| *other == id)
+                .ok_or_else(|| format!("子句丢失：{}", key(id)))?;
+            let expected = targets.get(id).unwrap_or(&old.key);
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
-                fn operation<'a>(release: &'a Release, patch: &Patch) -> Option<&'a Node> {
-                    let nodes = release.nodes(&patch.target.decl);
-                    let node = nodes.iter().copied().find(|n| n.key == patch.target.key)?;
+                fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
+                    let nodes = release.nodes(&patch.decl);
+                    let node = nodes.iter().copied().find(|n| n.key == patch.key)?;
                     // 整个调用的外层是一个合成块，真正的目标仍在其内部。
                     if matches!(node.op, Op::Block) && node.key.ends_with("$expr") {
                         let edge = node.edges.first()?;
@@ -347,8 +381,8 @@ impl Release {
                 let new_node = operation(next, now);
                 old_node.zip(new_node).is_some_and(|(a, b)| {
                     let same_target = match (
-                        self.registry_lookup(&old.target.decl, a),
-                        next.registry_lookup(&now.target.decl, b),
+                        self.registry_lookup(&old.decl, a),
+                        next.registry_lookup(&now.decl, b),
                     ) {
                         // 同一可选条目的有无可以变化，改查另一个条目需要显式对应。
                         (Some((left, lkey, _)), Some((right, rkey, _))) => {
@@ -360,18 +394,18 @@ impl Release {
                     same_target && a.ty == b.ty && a.access == b.access && a.tick == b.tick
                 })
             };
-            if now.target.decl != old.target.decl
-                || now.target.key != *expected
-                || old.target.key != "$entry" && !targets.contains_key(&old.id) && !same_operation()
+            if now.decl != old.decl
+                || now.key != *expected
+                || old.key != "$entry" && !targets.contains_key(id) && !same_operation()
             {
                 return Err(format!(
                     "{} 的对应未确认：原位置 {} @ {}，预期 {}，候选 {} @ {}",
-                    key(&old.id),
-                    key(&old.target.decl),
-                    old.target.key,
+                    key(id),
+                    key(&old.decl),
+                    old.key,
                     expected,
-                    key(&now.target.decl),
-                    now.target.key
+                    key(&now.decl),
+                    now.key
                 ));
             }
         }
@@ -380,12 +414,34 @@ impl Release {
 }
 
 // 修改函数体可以增删匿名函数。源声明和子句排在派生体前面，序号不因此移动。
-pub(super) fn definition_order(module: &Artifact) -> impl Iterator<Item = &Id> {
+pub(super) fn definition_order<'a>(
+    module: &'a Artifact,
+    file: &'a File,
+) -> impl Iterator<Item = Id> + 'a {
     let decls = module.decls.iter().map(|decl| &decl.id);
     let generated = |id: &&Id| id.derivation().is_some() || id.name.starts_with("$default.");
+    // 静态条件开关不改变同包后续子句的局部序号。
+    let patches = file
+        .decls
+        .iter()
+        .filter_map(|decl| match &decl.kind {
+            DeclKind::Patch(patch) => Some(patch),
+            _ => None,
+        })
+        .flat_map(move |patch| {
+            (0..patch.advice.len()).map(move |n| {
+                let name = if n == 0 {
+                    patch.name.clone()
+                } else {
+                    format!("{}@{}", patch.name, n + 1)
+                };
+                Id::named(module.pkg.clone(), name)
+            })
+        });
     decls
         .clone()
         .filter(move |id| !generated(id))
-        .chain(module.patches.iter().map(|patch| &patch.id))
-        .chain(decls.filter(generated))
+        .cloned()
+        .chain(patches)
+        .chain(decls.filter(generated).cloned())
 }

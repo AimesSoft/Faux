@@ -90,8 +90,10 @@ impl Release {
                 indices.insert(pkg.as_str(), i);
                 imports.insert(
                     i,
-                    initial
-                        .map_or_else(|| dependencies(module), |intro| intro.dependencies.clone()),
+                    initial.map_or_else(
+                        || dependencies(self, module),
+                        |intro| intro.dependencies.clone(),
+                    ),
                 );
             }
         }

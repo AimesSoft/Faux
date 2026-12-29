@@ -107,7 +107,7 @@ fn derived_bodies<'a>(
     owners
         .into_iter()
         .map(|(name, (owner, bindings))| {
-            let body = syntax::editable_body(file, owner);
+            let body = syntax::editable_body(file, owner)?;
             let bytes =
                 serde_json::to_vec(&(change, owner, body, bindings)).map_err(|e| e.to_string())?;
             Ok((name, digest(&bytes)))
@@ -131,26 +131,26 @@ impl Release {
             let change = &changes[at];
             let (path, file) = &self.syntax()[at];
             let bodies = derived_bodies(module, file, &packages)?;
-            for (ordinal, id) in revision::definition_order(module).enumerate() {
+            for (ordinal, id) in revision::definition_order(module, file).enumerate() {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
                 if let Some(derived) = id.derivation() {
                     origin["change"] = json!(bodies[id.name.as_str()]);
                     origin["ordinal"] = json!(derived.node);
                     origin["owner"] = json!(key(&derived.owner));
                 }
-                origins.insert(key(id), origin);
+                origins.insert(key(&id), origin);
             }
         }
         // 子句若指向后来引入的派生体，宿主包的来源不足以区分不同分支。
-        for patch in self
-            .patches()
-            .filter(|p| p.target.decl.derivation().is_some())
+        for (id, anchor) in self
+            .selectors()
+            .filter(|(_, a)| a.decl.derivation().is_some())
         {
             let target = origins
-                .get(&key(&patch.target.decl))
+                .get(&key(&anchor.decl))
                 .cloned()
-                .ok_or_else(|| format!("子句目标缺少来源：{}", key(&patch.id)))?;
-            let origin = origins.get_mut(&key(&patch.id)).unwrap();
+                .ok_or_else(|| format!("子句目标缺少来源：{}", key(id)))?;
+            let origin = origins.get_mut(&key(id)).unwrap();
             origin["change"] = json!(digest(
                 &serde_json::to_vec(&(&origin["change"], target)).map_err(|e| e.to_string())?
             ));
@@ -182,6 +182,30 @@ impl Release {
                 definitions.insert(key(&patch.id), (&patch.id, json!(patch)));
             }
         }
+        for (id, c) in self
+            .conditions
+            .iter()
+            .filter(|(_, c)| c.enabled == Some(false))
+        {
+            let (name, number) = revision::clause(&id.name);
+            let advice = self
+                .syntax()
+                .iter()
+                .find(|(_, f)| f.module.join(".") == id.pkg)
+                .and_then(|(_, file)| {
+                    file.decls.iter().find_map(|decl| match &decl.kind {
+                        ast::DeclKind::Patch(p) if p.name == name => p.advice.get(number),
+                        _ => None,
+                    })
+                });
+            definitions.insert(
+                key(id),
+                (
+                    id,
+                    json!({"id":id, "target":c.target, "enabled":false,"sourceAdvice":advice}),
+                ),
+            );
+        }
         definitions
     }
 
@@ -212,6 +236,11 @@ impl Release {
                         users.entry(dep).or_default().insert(name.clone());
                     }
                 }
+            }
+        }
+        for (id, c) in self.conditions.iter() {
+            for reference in &c.references {
+                users.entry(key(reference)).or_default().insert(key(id));
             }
         }
         for choice in &self.dispatch {
@@ -274,6 +303,11 @@ impl Release {
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
         let mut uses = self.member_uses(name);
+        for (owner, c) in self.conditions.iter() {
+            if c.references.contains(id) {
+                uses.push(json!({"owner":key(owner),"key":"$when","kind":"condition"}));
+            }
+        }
         let mut sites = Vec::new();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
@@ -329,9 +363,10 @@ impl Release {
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id),
-            "introducedBody":syntax::editable_body(introduced,id),
+            "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id)?,
+            "introducedBody":syntax::editable_body(introduced,id)?,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
+            "condition":self.conditions.get(id),
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )

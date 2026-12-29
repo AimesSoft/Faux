@@ -9,7 +9,7 @@ use crate::{
 };
 use faux::{
     SourceFile, ast,
-    core::{Artifact, Id, Node, Op, Patch},
+    core::{Anchor, Artifact, Id, Node, Op, Patch},
     lexer::Pos,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ pub struct Release {
     archive: Arc<Archive>,
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
+    conditions: Arc<faux::emit::PatchConditions>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
 }
@@ -150,7 +151,8 @@ impl Release {
             syntax::validate(file).map_err(|why| format!("{path}: {why}"))?;
         }
         revision::validate(&files, &introductions)?;
-        let modules = faux::emit_syntax(files.clone()).map_err(|errors| errors.join("\n"))?;
+        let (modules, conditions) =
+            faux::emit_release(files.clone()).map_err(|errors| errors.join("\n"))?;
         if files.len() != modules.len() {
             return Err("模块与语法图不对应".into());
         }
@@ -169,6 +171,7 @@ impl Release {
             archive: Arc::new(archive),
             order,
             dispatch: linked.dispatch,
+            conditions: Arc::new(conditions),
             version,
             origins: Arc::default(),
         };
@@ -388,8 +391,8 @@ impl Release {
             let Some(now) = result.modules().iter().find(|m| m.pkg == old.pkg) else {
                 continue;
             };
-            let imports = revision::dependencies(now);
-            if let Some(name) = revision::dependencies(old)
+            let imports = revision::dependencies(&result, now);
+            if let Some(name) = revision::dependencies(self, old)
                 .intersection(&removed)
                 .find(|name| imports.contains(*name))
             {
@@ -406,6 +409,17 @@ impl Release {
 
     fn patches(&self) -> impl Iterator<Item = &Patch> {
         self.modules().iter().flat_map(|a| &a.patches)
+    }
+
+    fn selectors(&self) -> impl Iterator<Item = (&Id, &Anchor)> {
+        self.patches()
+            .map(|patch| (&patch.id, &patch.target))
+            .chain(
+                self.conditions
+                    .iter()
+                    .filter(|(_, c)| c.enabled == Some(false))
+                    .map(|(id, c)| (id, &c.target)),
+            )
     }
 
     fn nodes(&self, id: &Id) -> Vec<&Node> {
