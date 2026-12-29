@@ -246,7 +246,7 @@ fn resource_name(code: &Program, id: SymId) -> String {
         .unwrap_or_else(|| format!("{id:?}"))
 }
 
-fn find_record(code: &Program, name: &str) -> Result<Option<SymId>, String> {
+pub(crate) fn find_record(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     let mut qualified_hits = code
         .records
         .keys()
@@ -333,7 +333,7 @@ fn find_registry(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     Ok(None)
 }
 
-fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
+pub(crate) fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     let mut qualified_hits = code
         .resources
         .iter()
@@ -345,9 +345,7 @@ fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
         }
         return Ok(Some(id));
     }
-    if name.contains('.') {
-        return Ok(None);
-    }
+    // 泛型状态的短名本身可能含有点分类型参数，只按完整短名匹配。
     let mut short_hits = code
         .resources
         .iter()

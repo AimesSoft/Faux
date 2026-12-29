@@ -77,6 +77,52 @@ fn compile_session(host: &str, mods: &[(&str, &str)]) -> Session {
     Session::new(built.code, &[]).unwrap_or_else(|err| panic!("装载失败：{}", err.message))
 }
 
+#[test]
+fn snapshots_distinguish_module_names_and_preserve_save_identities() {
+    use serde_json::json;
+    let mut files = std_sources();
+    for (name, n) in [("shop.stock", 7), ("ledger", 11)] {
+        files.push(SourceFile {
+            path: format!("{name}.fx"),
+            is_mod: false,
+            text: format!("module {name} : sim
+                var count: i32 = {n}
+                struct Entry {{ value: i32 }}
+                registry Prices: Entry
+                define Prices.item = Entry {{ value: {n} }}"),
+        });
+    }
+    files.push(SourceFile {
+        path: "panel.fx".into(),
+        is_mod: false,
+        text: "module panel : sim
+               var width: i32 = 15".into(),
+    });
+    let create = || Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let session = create();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"], json!({"shop.stock.count":7,"ledger.count":11,"width":15}));
+    assert_eq!(snapshot["registries"], json!({
+        "shop.stock.Prices":{"item":{"value":7}},
+        "ledger.Prices":{"item":{"value":11}}
+    }));
+    assert_eq!(session.resource("count"), None);
+    assert_eq!(session.resource("shop.stock.count"), Some(&Value::Int(7)));
+    assert_eq!(session.resource("ledger::count"), Some(&Value::Int(11)));
+    assert_eq!(session.resource("width"), Some(&Value::Int(15)));
+
+    let save = session.export_save().unwrap();
+    assert!(save.resources.iter().any(|entry| entry.name == "panel.width"));
+    let mut legacy = save.clone();
+    legacy.resources.iter_mut().find(|entry| entry.name == "panel.width").unwrap().name = "width".into();
+    let mut restored = create();
+    restored.import_save(&legacy).unwrap();
+    assert_eq!(restored.export_save().unwrap(), save);
+    legacy.resources.iter_mut().find(|entry| entry.name == "ledger.count").unwrap().name = "count".into();
+    assert!(restored.import_save(&legacy).unwrap_err().contains("歧义"));
+    assert_eq!(restored.export_save().unwrap(), save);
+}
+
 fn strip_log(snapshot_json: &str) -> serde_json::Value {
     let mut v: serde_json::Value = serde_json::from_str(snapshot_json).unwrap();
     v.as_object_mut().unwrap().remove("log");

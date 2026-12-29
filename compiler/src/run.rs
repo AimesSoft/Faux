@@ -11,7 +11,8 @@ use crate::resolve::SymId;
 use crate::save::{LoadReport, SaveData};
 use crate::types::Ty;
 use crate::vm::{Fault, Machine, Native, Outcome, Request, State, Task, Trouble, fix_to_f64};
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -35,6 +36,20 @@ pub fn resolve_input<'a, T>(
         return Err(format!("输入类型 `{ty}` 不唯一，请指定模块名"));
     }
     Ok(first)
+}
+
+/// JSON 快照沿用唯一短名。冲突按整组声明判定，不能随当帧实体或事件的有无改变。
+pub fn snapshot_conflicts<'a, K: Copy + Eq + std::hash::Hash>(
+    names: impl IntoIterator<Item = (K, &'a str)>,
+) -> HashSet<K> {
+    let mut seen = HashMap::new();
+    let mut conflicts = HashSet::new();
+    for (id, name) in names {
+        if let Some(previous) = seen.insert(name, id) {
+            conflicts.extend([previous, id]);
+        }
+    }
+    conflicts
 }
 
 /// 一次故障的记录。
@@ -70,6 +85,7 @@ pub struct Session {
     limits: (u64, u64),
     segment_index: usize,
     machine: Machine,
+    snapshot_keys: OnceCell<HashMap<SymId, String>>,
     transient_defaults: BTreeMap<SymId, Value>,
     initial_tags: u64,
     status: Status,
@@ -107,6 +123,7 @@ impl Session {
         let mut session = Session {
             limits: (budget, fuel),
             machine,
+            snapshot_keys: OnceCell::new(),
             transient_defaults: BTreeMap::new(),
             initial_tags: 0,
             segment_index: 0,
@@ -537,6 +554,22 @@ impl Session {
     /// 当前状态写成 JSON，给表现层。
     pub fn snapshot(&self) -> String {
         let code = &self.machine.code;
+        let keys = self.snapshot_keys.get_or_init(|| {
+            let resources = code.resources.iter().map(|(id, name, _)| (*id, name.as_str()));
+            let registries = code.registries.iter().map(|(id, name)| (*id, name.as_str()));
+            let records = code.records.iter().map(|(id, record)| (*id, record.name.as_str()));
+            let mut ids = snapshot_conflicts(resources.clone());
+            ids.extend(snapshot_conflicts(registries.clone()));
+            ids.extend(snapshot_conflicts(
+                records.clone().chain(code.enums.iter().map(|(id, (name, _))| (*id, name.as_str()))),
+            ));
+            // 实体中 id 已用于出生编号。
+            ids.extend(code.records.iter().filter(|(_, record)| record.component && record.name == "id").map(|(id, _)| *id));
+            resources.chain(registries).chain(records).map(|(id, short)| {
+                let name = if ids.contains(&id) { &code.qualified_names[&id] } else { short };
+                (id, quote(name))
+            }).collect()
+        });
         let state: &State = &self.machine.state;
         let mut out = String::new();
         let _ = write!(out, "{{\"frame\":{}", state.frame);
@@ -546,22 +579,22 @@ impl Session {
             None => out.push_str("null"),
         }
         out.push_str(",\"resources\":{");
-        for (index, (id, name, _)) in code.resources.iter().enumerate() {
-            let _ = write!(out, "{}\"{name}\":", if index > 0 { "," } else { "" });
+        for (index, (id, ..)) in code.resources.iter().enumerate() {
+            let _ = write!(out, "{}{}:", if index > 0 { "," } else { "" }, keys[id]);
             self.write(&mut out, &state.world.resources[id]);
         }
         out.push_str("},\"entities\":[");
         for (index, (id, components)) in state.world.entities.iter().enumerate() {
             let _ = write!(out, "{}{{\"id\":{id}", if index > 0 { "," } else { "" });
             for (component, (_, value)) in components {
-                let _ = write!(out, ",\"{}\":", code.records[component].name);
+                let _ = write!(out, ",{}:", keys[component]);
                 self.write(&mut out, value);
             }
             out.push('}');
         }
         out.push_str("],\"registries\":{");
-        for (index, (id, name)) in code.registries.iter().enumerate() {
-            let _ = write!(out, "{}\"{name}\":{{", if index > 0 { "," } else { "" });
+        for (index, (id, _)) in code.registries.iter().enumerate() {
+            let _ = write!(out, "{}{}:{{", if index > 0 { "," } else { "" }, keys[id]);
             for (at, (entry, value)) in self.machine.registries.get(id).into_iter().flatten().enumerate() {
                 let _ = write!(out, "{}{}:", if at > 0 { "," } else { "" }, quote(entry));
                 self.write(&mut out, value);
@@ -574,7 +607,7 @@ impl Session {
                 out.push(',');
             }
             if let Value::Record(id, _) = event {
-                let _ = write!(out, "{{\"type\":\"{}\",\"data\":", code.records[id].name);
+                let _ = write!(out, "{{\"type\":{},\"data\":", keys[id]);
                 self.write(&mut out, event);
                 out.push('}');
             }
@@ -809,15 +842,14 @@ impl Session {
         })
     }
 
-    /// 按名字读一个资源，测试用。
+    /// 全名或唯一短名，重名时不能按声明次序选中其一。
     pub fn resource(&self, name: &str) -> Option<&Value> {
-        let (id, ..) = self.machine.code.resources.iter().find(|(_, n, _)| n == name)?;
-        self.machine.state.world.resources.get(id)
+        let id = crate::save::find_resource(self.code(), &name.replacen("::", ".", 1)).ok()??;
+        self.machine.state.world.resources.get(&id)
     }
 
     pub fn entity_count(&self, component: &str) -> usize {
-        let code = &self.machine.code;
-        let id: Option<SymId> = code.records.iter().find(|(_, info)| info.name == component).map(|(id, _)| *id);
+        let id = crate::save::find_record(self.code(), &component.replacen("::", ".", 1)).ok().flatten();
         self.machine.state.world.entities.values().filter(|e| id.is_some_and(|id| e.contains_key(&id))).count()
     }
 }
