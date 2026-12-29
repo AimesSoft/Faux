@@ -7,13 +7,31 @@ use faux_pipeline::{
 };
 use serde_json::json;
 
+fn components() -> SourceFile {
+    SourceFile {
+        path: "std/game.fx".into(),
+        text: include_str!("../../std/game.fx").into(),
+        is_mod: false,
+    }
+}
+
 fn profiles(name: &str, base: &str, edit: &str, run: impl Fn(&mut Instance, &Release, &Release)) {
-    let source = faux::library::complete(vec![SourceFile {
+    run_profiles(name, vec![], base, edit, run)
+}
+
+fn run_profiles(
+    name: &str,
+    mut source: Vec<SourceFile>,
+    base: &str,
+    edit: &str,
+    run: impl Fn(&mut Instance, &Release, &Release),
+) {
+    source.push(SourceFile {
         path: "base.fx".into(),
         text: base.into(),
         is_mod: false,
-    }]);
-    let base = Release::compile(&source).unwrap();
+    });
+    let base = Release::compile(&faux::library::complete(source)).unwrap();
     let next = base.edit(&json!([{"add":edit}])).unwrap();
     let dir = std::env::temp_dir().join(format!("faux-data-{name}-{}", std::process::id()));
     for mode in [Profile::Interpreter, Profile::Jit] {
@@ -110,8 +128,9 @@ fn rate() { data.live.confidence += 1 }
 
 #[test]
 fn component_aliases_preserve_birth_and_installation_until_replaced() {
-    profiles(
+    run_profiles(
         "entities",
+        vec![components()],
         r#"
 module links : sim
 use std.game.*
@@ -411,8 +430,9 @@ fn upgrade(old:LegacyBatch)->Batch {
 
 #[test]
 fn component_closure_masks_conversion_fault_until_its_last_binding_is_removed() {
-    profiles(
+    run_profiles(
         "entity-callbacks",
+        vec![components()],
         r#"
 module events : sim
 use std.game.*
@@ -478,6 +498,7 @@ fn clear() { owner.remove::<Hook>() }
 #[test]
 fn removing_base_roots_keeps_old_and_new_access_plans_at_their_own_ids() {
     let source = faux::library::complete(vec![
+        components(),
         SourceFile {
             path: "shared.fx".into(),
             text: r#"
@@ -560,8 +581,9 @@ fn compute() {
 
 #[test]
 fn cyclic_graph_keeps_sparse_birth_ids_aliases_and_shared_updates_after_restart() {
-    profiles(
+    run_profiles(
         "cycle",
+        vec![components()],
         r#"
 module graph : sim
 use std.game.*
@@ -822,8 +844,9 @@ fn scale(n:i32)->i32 { n*10 }
 
 #[test]
 fn the_last_live_component_can_block_an_earlier_root_conversion() {
-    profiles(
+    run_profiles(
         "component-check",
+        vec![components()],
         r#"
 module goods : sim
 use std.game.*
