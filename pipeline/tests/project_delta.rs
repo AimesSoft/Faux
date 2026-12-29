@@ -210,3 +210,68 @@ fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
         5
     );
 }
+
+#[test]
+fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
+    let mut files = vec![
+        source(
+            "invoice.fx",
+            "module reader : sim\nfn scale(n:i32)->i32 { n*2 }\nfn bill()->i32 { scale(1) }",
+            false,
+        ),
+        source(
+            "tax.fx",
+            "module tax : sim\npatch add_tax on reader.bill at call scale { around(x){next(x)+3} }",
+            true,
+        ),
+    ];
+    let old = Release::compile_project(&files).unwrap();
+    files[0].path = "local/账目.fx".into();
+    files[0].text = format!(
+        "// 新费率\r\n{}",
+        files[0]
+            .text
+            .replace("scale(1)", "10 * (#first scale(1)) + (#second scale(2))")
+            .replace('\n', "\r\n")
+    );
+    for additional in [false, true] {
+        if additional {
+            files.push(source(
+                "audit.fx",
+                "module audit : sim\nfn active()->bool { true }",
+                true,
+            ));
+        }
+        let propose = |extra: Value| old.with_project_files(&files, &Default::default(), &extra);
+        let conflict: Value = serde_json::from_str(&propose(json!([])).err().unwrap()).unwrap();
+        assert_eq!(conflict["projectRevision"], old.project_revision().unwrap());
+        let options = conflict["selectors"][0]["candidates"].as_array().unwrap();
+        assert_eq!(options.len(), 2);
+        for option in options {
+            assert_eq!(option["valid"], true, "{option}");
+            let key = &option["key"];
+            let next = reopened(
+                propose(json!([{"retarget":"tax::add_tax","target":"reader::bill","key":key}]))
+                    .unwrap(),
+            );
+            assert_eq!(option["version"], next.version());
+            assert_eq!(option["projectRevision"], next.project_revision().unwrap());
+            let location = &option["projectSource"];
+            assert_eq!(location["path"], files[0].path);
+            assert_eq!(
+                *location,
+                next.inspect("tax::add_tax").unwrap()["targetSource"]
+            );
+            let range: std::ops::Range<usize> =
+                serde_json::from_value(location["range"].clone()).unwrap();
+            if key == "first" {
+                assert!(files[0].text[range].contains("scale(1)"));
+                assert_eq!(bill(&next), 54);
+            } else {
+                assert_eq!(key, "second");
+                assert!(files[0].text[range].contains("scale(2)"));
+                assert_eq!(bill(&next), 27);
+            }
+        }
+    }
+}

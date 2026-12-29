@@ -157,14 +157,13 @@ impl Release {
         &self,
         edits: &Value,
         error: String,
-        layout: Option<(&[String], usize)>,
+        draft: Option<&dyn Fn(&Value) -> Check<Release>>,
     ) -> Value {
         // 文件草稿中的模块顺序和角色也参与核对。缺少该清单的独立 Change
         // 不能重现这种候选，因此只列出可在原草稿上提交的对应。
         let check = |batch: &Value| -> Check<_> {
-            let (change, next) = if layout.is_some() {
-                let pinned = self.pinned_edits(batch)?;
-                (None, self.apply_edits_with_layout(&pinned, layout)?)
+            let (change, next) = if let Some(verify) = draft {
+                (None, verify(batch)?)
             } else {
                 let (change, next) = self.preview(batch)?;
                 (Some(change), next)

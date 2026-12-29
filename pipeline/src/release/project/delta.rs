@@ -2,7 +2,6 @@
 //! 再统一解析依赖、类型和组合，不在文件之间产生可采用的中间版。
 use super::equivalent;
 use crate::release::{Release, parsed, syntax};
-use crate::resume::digest;
 use faux::{
     SourceFile,
     ast::{self, File},
@@ -17,8 +16,8 @@ mod bodies;
 #[cfg(test)]
 mod tests;
 
-/// 工程的 `at node` 号属于当前宿主原文。重开后继续改通知体时，
-/// 没有编辑过的选择器沿用归档内的目标号，不能拿物理号重绑。
+/// 行列号和 `at node` 号属于当前宿主原文。重开后继续改通知体时，
+/// 没有编辑过的选择器沿用归档内的目标，不能拿物理位置重绑。
 fn preserve_sites(old: &File, source: &SourceFile, file: &mut File) -> Result<(), String> {
     use ast::{DeclKind::Patch, Site};
     if !file.decls.iter().any(
@@ -170,13 +169,14 @@ pub(super) fn derive(
             }
             edits.push(json!({"remove":name}));
         }
-        // 引入记录带上基础版本和本次编辑的来源，避免同路径、同字节
-        // 删除重建时把旧绑定交给新声明。后续单纯移动只更新工程路径。
-        let origin = digest(
-            &serde_json::to_vec(&(base.version(), revision, &source.path))
-                .map_err(|e| e.to_string())?,
-        );
-        edits.push(json!({"module":file.as_ref(),"path":format!("project/{origin}.fx")}));
+        // compose 在附带工程时把基础修订记入引入路径。只用定义和
+        // 单独提供的源码清单进行核对时，也要按同一规则确定新来源。
+        let path = if base.project_revision().is_some() {
+            source.path.clone()
+        } else {
+            format!("project/{revision}/{}", source.path)
+        };
+        edits.push(json!({"module":file.as_ref(),"path":path}));
         layout = true;
     }
     for name in old.into_keys() {
@@ -189,8 +189,23 @@ pub(super) fn derive(
         return Ok(base.clone());
     }
     let edits = Value::Array(edits);
-    let pinned = base.pinned_edits(&edits)?;
     let layout = layout.then_some((order.as_slice(), hosts));
-    base.apply_edits_with_layout(&pinned, layout)
-        .map_err(|error| base.conflict_report(&edits, error, layout).to_string())
+    let apply = |batch: &Value| {
+        let pinned = base.pinned_edits(batch)?;
+        base.apply_edits_with_layout(&pinned, layout)
+    };
+    apply(&edits).map_err(|error| {
+        // 候选位置也必须落在本次草稿上。沿用旧工程写回会丢失移动、
+        // 注释和缩进，还可能把旧的字节区间作为作者的选择交回。
+        let verify = |batch: &Value| {
+            let next = apply(batch)?;
+            if base.project_revision().is_some() {
+                base.reconcile(next, files, batch, true)
+            } else {
+                Ok(next)
+            }
+        };
+        base.conflict_report(&edits, error, Some(&verify))
+            .to_string()
+    })
 }
