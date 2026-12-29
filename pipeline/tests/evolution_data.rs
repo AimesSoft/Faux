@@ -254,6 +254,7 @@ fn branch_uses_mock_and_promotion_rechecks_the_live_state() {
         no_io.invoke("io::read", &[]),
         Err(Error::Unavailable(_))
     ));
+    assert!(matches!(i.promote(&no_io), Err(Error::Unavailable(_))));
     let mut trial = i
         .trial(&plan, Some(Arc::new(|_, _| Some(Ok(json!(100))))))
         .unwrap();

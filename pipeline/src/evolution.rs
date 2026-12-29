@@ -16,7 +16,7 @@ use faux::{
 };
 use faux_exec::{
     model::{Place, Projection, Root, World},
-    reference::{ExecutionFault, FrameMeter, Session},
+    reference::{Event, EventWindow, ExecutionFault, FrameMeter, Session},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -213,7 +213,13 @@ pub struct Plan<'p> {
     next: &'p Revision,
     blockers: Vec<String>,
     migration: Migration,
-    preview: Option<(u64, World)>,
+    preview: Option<(u64, Candidate)>,
+}
+
+#[derive(Clone)]
+struct Candidate {
+    world: World,
+    events: EventWindow,
 }
 
 impl Plan<'_> {
@@ -271,9 +277,13 @@ impl<'p> Instance<'p> {
     }
 
     pub fn blockers(&self) -> Vec<String> {
-        let mut blockers = self.session.rebind_blockers();
+        let mut blockers = self.session.migration_blockers();
         blockers.extend(self.activity.blockers());
         blockers
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.session.events
     }
 
     pub fn handle(&mut self, name: &str, path: &[Projection]) -> Result<Handle, Error> {
@@ -401,7 +411,7 @@ impl<'p> Instance<'p> {
         Ok(())
     }
 
-    fn candidate(&self, plan: &Plan<'_>) -> Result<World, Error> {
+    fn candidate(&self, plan: &Plan<'_>) -> Result<Candidate, Error> {
         self.check_plan(plan)?;
         let blockers = self.blockers();
         if !blockers.is_empty() {
@@ -414,6 +424,10 @@ impl<'p> Instance<'p> {
         let old = &self.revision.loaded;
         let next = &plan.next.loaded;
         let migration = &plan.migration;
+        let events = self.session.map_events(|event| {
+            let ty = &event.layout;
+            migration.transfer(old, next, ty, ty, &event.value, &format!("已提交事件 {ty}"))
+        })?;
         let values = migration.migrate(old, next, &world.resource_snapshot())?;
         let mut components = world.entity_snapshot();
         for (object, parts) in &mut components {
@@ -446,9 +460,10 @@ impl<'p> Instance<'p> {
                     .map(|target| (target.to_owned(), source.clone()))
             })
             .collect();
-        world
+        let world = world
             .migrated(&next.program.config, &values, &components, &sources)
-            .map_err(Error::Failed)
+            .map_err(Error::Failed)?;
+        Ok(Candidate { world, events })
     }
 
     /// 显式预演读取完整托管图。其后发生的工作会使预演失效。
@@ -460,13 +475,13 @@ impl<'p> Instance<'p> {
 
     /// 一次尝试。阻塞可在排空旧工作后重试，过期计划必须重新准备。
     pub fn adopt(&mut self, plan: &Plan<'_>) -> Result<(), Error> {
-        let world = self.candidate(plan)?;
+        let Candidate { world, events } = self.candidate(plan)?;
         let next_generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
         self.session
-            .publish_migrated(plan.next.loaded.clone(), world)
+            .publish_migrated_with_events(plan.next.loaded.clone(), world, events)
             .map_err(Error::Failed)?;
         self.revision = plan.next.clone();
         self.generation = next_generation;

@@ -54,7 +54,7 @@ impl Trial<'_> {
     }
 
     fn check<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
-        if let Some(name) = self.unhandled.lock().unwrap().take() {
+        if let Some(name) = self.unhandled.lock().unwrap().as_ref() {
             return Err(Error::Unavailable(format!(
                 "分支缺少外部操作 {name} 的模拟或重放"
             )));
@@ -89,9 +89,12 @@ impl Instance<'_> {
         plan: &Plan<'r>,
         mock: Option<ExternHandler>,
     ) -> Result<Trial<'r>, Error> {
-        let world = self.candidate(plan)?;
+        let state = self.candidate(plan)?;
         let mut instance = Instance::new(plan.next)?;
-        instance.session.world = world;
+        instance
+            .session
+            .publish_migrated_with_events(plan.next.loaded.clone(), state.world, state.events)
+            .map_err(Error::Failed)?;
         instance.session.frame = self.session.frame;
         let unhandled = Arc::new(Mutex::new(None));
         let missing = unhandled.clone();
@@ -114,6 +117,8 @@ impl Instance<'_> {
 
     /// 即使试验时曾预演迁移，这里也会基于线上最新数据重新迁移。
     pub fn promote(&mut self, trial: &Trial<'_>) -> Result<(), Error> {
+        self.check_plan(&trial.publish)?;
+        trial.check(Ok(()))?;
         self.adopt(&trial.publish)
     }
 }

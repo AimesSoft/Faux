@@ -420,6 +420,26 @@ use log.*
 extend Mark { code:i32 = 4 }
 "}]))
         .unwrap();
+    use faux_pipeline::evolution::{Instance, Revision};
+    let current = Revision::from_release(&release).unwrap();
+    let next = Revision::from_release(&after).unwrap();
+    let mut reference = Instance::new(&current).unwrap();
+    reference.call("log::fire").unwrap();
+    reference.drain_once().unwrap();
+    reference.call("log::between").unwrap();
+    let mut plan = reference.prepare(&next).unwrap();
+    reference.preview(&mut plan).unwrap();
+    let mut trial = reference.trial(&plan, None).unwrap();
+    trial.invoke("log::poll", &[]).unwrap();
+    trial.drain_once().unwrap();
+    assert_eq!(trial.value("log::total"), Some(json!(17)));
+    assert_eq!(reference.value("log::total"), Some(json!(0)));
+    reference.adopt(&plan).unwrap();
+    let events = reference.events().to_vec();
+    reference.call("log::poll").unwrap();
+    reference.drain_once().unwrap();
+    assert_eq!(reference.value("log::total"), Some(json!(17)));
+    assert!(reference.events().is_empty());
     let dir = std::env::temp_dir().join(format!("faux-migrate-events-{}", std::process::id()));
     for profile in [Profile::Interpreter, Profile::Jit] {
         let base = Executable::build(release.clone(), script(), &dir, profile).unwrap();
@@ -429,6 +449,7 @@ extend Mark { code:i32 = 4 }
         instance.invoke("log::between", &[]).unwrap();
         let plan = instance.prepare(after.clone(), Default::default()).unwrap();
         instance.adopt(plan).unwrap();
+        assert_eq!(instance.snapshot().events, events);
         assert_eq!(
             instance
                 .snapshot()

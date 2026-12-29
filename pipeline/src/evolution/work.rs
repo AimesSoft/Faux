@@ -202,6 +202,7 @@ impl Instance<'_> {
         self.draining = true;
         let result = (|| {
             loop {
+                self.check_plan(plan)?;
                 let blockers = self.blockers();
                 if Instant::now() >= deadline {
                     let mut reasons = vec!["排空超时".to_string()];
@@ -211,7 +212,7 @@ impl Instance<'_> {
                 if blockers.is_empty() {
                     return self.adopt(plan);
                 }
-                if !self.session.rebind_blockers().is_empty() {
+                if !self.session.migration_blockers().is_empty() {
                     self.drain_once()?;
                 }
                 progress(self)?;

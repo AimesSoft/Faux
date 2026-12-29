@@ -190,6 +190,13 @@ impl std::ops::Deref for ProgramRef<'_> {
     }
 }
 
+/// 帧内按段发布的事件保留段号。根调用随后产生的事件只对视图可见。
+#[derive(Clone, Default)]
+pub struct EventWindow {
+    events: Vec<Event>,
+    segments: Vec<u64>,
+}
+
 #[derive(Clone)]
 pub struct Session<'a> {
     program: ProgramRef<'a>,
@@ -248,6 +255,15 @@ impl<'a> Session<'a> {
 
     /// 列出仍能让后续执行观察到旧版工作上下文的项。到期但尚未执行的定时器也须排空。
     pub fn rebind_blockers(&self) -> Vec<String> {
+        let mut blockers = self.migration_blockers();
+        if !self.events.is_empty() || !self.published.is_empty() {
+            blockers.push("旧版事件仍可见".into());
+        }
+        blockers
+    }
+
+    /// 完整迁移允许连同事件窗口一起换版。没有事件映射的低层重绑仍须等待事件过期。
+    pub fn migration_blockers(&self) -> Vec<String> {
         let mut blockers = Vec::new();
         for task in &self.queue {
             let path = task.segments.iter()
@@ -261,9 +277,6 @@ impl<'a> Session<'a> {
         // root 可读取上次输入和事件，step 还会按段次序读取 published。
         if !self.inputs.is_empty() {
             blockers.push("旧版输入仍可见".into());
-        }
-        if !self.events.is_empty() || !self.published.is_empty() {
-            blockers.push("旧版事件仍可见".into());
         }
         if !self.snapshots.is_empty() {
             blockers.push("仍有帧内快照".into());
@@ -300,6 +313,25 @@ impl<'a> Session<'a> {
     ) -> Result<(), String> {
         let blockers = self.rebind_blockers();
         if !blockers.is_empty() { return Err(blockers.join("、")); }
+        self.publish_migrated_with_events(program, world, EventWindow::default())
+    }
+
+    pub fn map_events<E>(&self, mut convert: impl FnMut(&Event) -> Result<Value, E>) -> Result<EventWindow, E> {
+        let events = self.events.iter().map(|event| {
+            Ok(Event { layout: event.layout.clone(), value: convert(event)? })
+        }).collect::<Result<Vec<_>, E>>()?;
+        let segments = self.published.iter().map(|(position, _)| *position).collect();
+        Ok(EventWindow { events, segments })
+    }
+
+    pub fn publish_migrated_with_events(
+        &mut self,
+        program: Arc<dyn AsRef<Program> + Send + Sync>,
+        world: World,
+        window: EventWindow,
+    ) -> Result<(), String> {
+        let blockers = self.migration_blockers();
+        if !blockers.is_empty() { return Err(blockers.join("、")); }
         let program = ProgramRef::Shared(program);
         program.check()?;
         let cfg = &program.config;
@@ -311,7 +343,16 @@ impl<'a> Session<'a> {
         })) || world.roots().any(|(root,_)| matches!(root, Root::Local(..))) {
             return Err("迁移结果和目标执行布局不符".into());
         }
+        if window.segments.len() > window.events.len() || window.events.iter().any(|event| {
+            !cfg.layouts.contains_key(&event.layout)
+                || !crate::check::fits(&event.value, &event.layout, &cfg.layouts)
+        }) {
+            return Err("迁移后的事件与目标布局不符".into());
+        }
         let next_addresses = Arc::new(addresses(&program));
+        let published = window.segments.into_iter().zip(window.events.iter().cloned()).collect();
+        self.published = published;
+        self.events = window.events;
         self.program = program;
         self.addresses = next_addresses;
         self.world = world;
