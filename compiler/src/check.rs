@@ -2923,6 +2923,10 @@ pub(crate) fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core
                 add(res, left, out)?; add(res, right, out)?;
             }
             Ty::Tuple(items) => for item in items { add(res, item, out)?; },
+            Ty::Function { params, result, .. } => {
+                for (_, param) in params { add(res, param, out)?; }
+                add(res, result, out)?;
+            }
             _ => (),
         }
         out.push((crate::emit::core_type(res, ty), ty.clone()));

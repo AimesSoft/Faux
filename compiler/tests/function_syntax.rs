@@ -174,3 +174,26 @@ fn outer() -> i32 {
     let mut session = faux::run::Session::new(built.code, &[]).unwrap();
     assert_eq!(session.call("t.outer", vec![]).unwrap(), faux::code::Value::Int(30));
 }
+
+#[test]
+fn generic_receiver_matches_the_entire_callback_contract() {
+    let check = |rule: &str, receiver: &str| checked(&format!("module scoring : sim
+interface Score {{ fn score(self) -> i32 }}
+impl<T> Score for {rule} as Generic {{ fn score(self) -> i32 {{ 3 }} }}
+fn read(cb: {receiver}) -> i32 {{ cb.score() }}"));
+    for receiver in ["escaping fn(i32)->i32", "escaping fn([bool])->[bool]"] {
+        let result = check("escaping fn(T)->T", receiver);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    }
+    for receiver in [
+        "escaping sim fn(i32)->i32", "escaping fn(ref i32)->i32",
+        "escaping fn(i32)->bool", "escaping fn(i32,i32)->i32",
+    ] {
+        let result = check("escaping fn(T)->T", receiver);
+        assert!(result.diagnostics.iter().any(|e| e.message.contains("上没有函数 `score`")),
+            "{receiver}: {:?}", result.diagnostics);
+    }
+    let result = check("fn(T)->T", "escaping fn(i32)->i32");
+    assert!(result.diagnostics.iter().any(|e| e.message.contains("上没有函数 `score`")),
+        "{:?}", result.diagnostics);
+}

@@ -325,6 +325,7 @@ fn might_match(pattern: &Ty, receiver: &Ty) -> bool {
         (Ty::App { head, arg }, Ty::App { head: other_head, arg: other_arg }) => {
             might_match(head, other_head) && might_match(arg, other_arg)
         }
+        (Ty::Fn(pattern), Ty::Fn(receiver)) => instances::match_function(pattern, receiver, might_match),
         _ => pattern == receiver,
     }
 }

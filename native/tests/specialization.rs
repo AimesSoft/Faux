@@ -200,3 +200,55 @@ patch add on scoring.read { around(n) { #change offset(next(n)) } }";
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn exact_callback_receiver_replaces_only_the_matching_generic_signature() {
+    let base = "module scoring : sim
+interface Score { fn score(self) -> i32 }
+impl<T> Score for escaping fn(T) -> T as Generic { fn score(self) -> i32 { 3 } }
+fn read<T: Score>(value: T) -> i32 { value.score() }
+fn inc(n:i32)->i32 { n+1 }
+fn invert(b:bool)->bool { b == false }
+fn sample() -> i32 { read(inc) }
+fn other() -> i32 { read(invert) }
+fn direct() -> i32 { let cb: escaping fn(i32)->i32 = inc; cb.score() }";
+    let special = "module fine : sim
+use scoring.*
+impl Score for escaping fn(i32)->i32 as Exact { fn score(self) -> i32 { self(4) } }";
+    let initial = Release::compile(&[source(base, false)]).unwrap();
+    let next = initial.append(&[source(special, true)]).unwrap();
+    let next = Release::decode(&next.encode().unwrap()).unwrap();
+    for (program, generic) in [(&initial, true), (&next, false)] {
+        let choices = program.inspect("scoring::direct").unwrap();
+        assert_eq!(choices["dispatch"][0]["requiresNoExact"], generic);
+    }
+    let root = std::env::temp_dir().join(format!("faux-callback-rule-{}", std::process::id()));
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    let fresh = Executable::build(next.clone(), script(), &root, Profile::Jit).unwrap();
+    let mut session = faux::run::Session::new(
+        faux::build(&[source(base, false), source(special, true)])
+            .unwrap()
+            .code,
+        &[],
+    )
+    .unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let original = Executable::build(initial.clone(), script(), &root, profile).unwrap();
+        let selected = original.prepare(next.clone()).unwrap();
+        let reverted = selected.prepare(next.remove(&["fine"]).unwrap()).unwrap();
+        for (name, expected) in [("direct", 5), ("sample", 5), ("other", 3)] {
+            assert_eq!(call(&original, name), 3);
+            assert_eq!(call(&selected, name), expected);
+            assert_eq!(call(&fresh, name), expected);
+            assert_eq!(call(&reverted, name), 3);
+            assert_eq!(
+                session.call(&format!("scoring.{name}"), vec![]).unwrap(),
+                faux::code::Value::Int(expected.into())
+            );
+        }
+        assert!(selected.report().aot.contains("scoring::other"));
+        assert!(!selected.report().aot.contains("scoring::direct"));
+        assert!(reverted.report().compiled.is_empty() && reverted.report().bytecode.is_empty());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
