@@ -75,7 +75,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "base::leaf": "table",
     "base::middle": "table",
     "base::other": "full",

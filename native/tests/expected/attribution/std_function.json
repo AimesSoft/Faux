@@ -33,7 +33,9 @@
       "version": "table"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::s": "interpreter"
   }
 }

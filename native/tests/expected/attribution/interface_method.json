@@ -50,7 +50,8 @@
       "function": "t::less#[{\"prim\":{\"name\":\"i32\"}}]",
       "patches": [
         "m::reverse",
-        "m::reverse_call"
+        "m::reverse_call",
+        "t::IntOrder"
       ],
       "through": [
         "t::IntOrder.less"
@@ -67,7 +68,8 @@
       "function": "t::less#[{\"prim\":{\"name\":\"i32\"}}]",
       "patches": [
         "m::reverse",
-        "m::reverse_call"
+        "m::reverse_call",
+        "t::IntOrder"
       ],
       "through": [
         "t::IntOrder.less"
@@ -105,7 +107,8 @@
       "function": "t::s",
       "patches": [
         "m::reverse",
-        "m::reverse_call"
+        "m::reverse_call",
+        "t::IntOrder"
       ],
       "through": [
         "t::IntOrder.less",
@@ -114,7 +117,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::IntOrder.less": "interpreter",
     "t::less#[{\"prim\":{\"name\":\"i32\"}}]": "interpreter",
     "t::s": "table"

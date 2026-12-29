@@ -57,7 +57,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::f": "interpreter",
     "t::s": "table"
   }

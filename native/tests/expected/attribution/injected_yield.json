@@ -114,7 +114,9 @@
       "version": "table"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::change": "interpreter",
     "t::s": "interpreter",
     "t::worker": "interpreter"

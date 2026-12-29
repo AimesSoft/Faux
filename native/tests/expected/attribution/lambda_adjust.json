@@ -80,7 +80,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}": "interpreter",
     "t::damage": "table",
     "t::s": "table"
