@@ -177,6 +177,8 @@ impl Release {
                     origin["owner"] = json!(owner);
                     if let Some((parameter, _)) = syntax::argument_lambda(file, &id) {
                         origin["parameter"] = json!(parameter);
+                    } else if let Some((index, _)) = self.form_lambda(file, &id) {
+                        origin["formArgument"] = json!(index);
                     } else if syntax::condition_lambda(file, &id).is_some() {
                         origin["condition"] = json!(true);
                     }

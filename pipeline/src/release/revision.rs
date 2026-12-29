@@ -6,6 +6,7 @@ use ast::{Advice, Block, DeclKind, File, Site};
 mod choices;
 mod closures;
 mod condition;
+mod forms;
 mod members;
 mod parameters;
 mod retarget;

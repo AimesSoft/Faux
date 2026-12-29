@@ -598,3 +598,44 @@ fn a_registry_key_does_not_hide_a_callback_body_or_its_defaults() {
     assert_eq!(run(&updated, "bookings::read", &[]), 16);
     assert_eq!(run(&updated, "bookings::sample", &[]), 13);
 }
+
+#[test]
+fn anonymous_functions_in_separate_form_arguments_keep_their_source_when_revised() {
+    let base = restore(Release::compile(&[SourceFile {
+        path: "flow.fx".into(),
+        is_mod: false,
+        text: "module flow : sim
+            struct Pipeline { step:sim fn(i32)->i32, plus:sim fn(i32)->i32 }
+            registry Pipelines:Pipeline
+            form plan for Pipelines { using:step, add:plus }
+            plan square add fn(n:i32){ n + 2 } using fn(n:i32){ n*n }
+            fn read(n:i32)->i32 {
+                let active=Pipelines[Pipelines.square]
+                active.plus(active.step(n))
+            }".into(),
+    }]).unwrap());
+    let owner = base.inspect("flow::Pipelines").unwrap()["registrations"][0]["valueOwner"].clone();
+    let values = base.inspect(owner.as_str().unwrap()).unwrap();
+    let mut ids = [String::new(),String::new()];
+    for name in values["anonymous"].as_array().unwrap() {
+        let id = name.as_str().unwrap();
+        let source = base.inspect(id).unwrap();
+        let index = source["origin"]["formArgument"].as_u64().unwrap() as usize;
+        assert_eq!(source["origin"]["owner"], owner);
+        assert!(source["editableBody"]["block"].is_object());
+        ids[index]=id.to_owned();
+    }
+    let [plus, step] = ids;
+    let revised = restore(base.edit(&json!([{"revise":step,"body":"{ n+7 }"}])).unwrap());
+    let updated = restore(revised.edit(&json!([{"revise":plus,"body":"{ n*5 }"}])).unwrap());
+    for id in [&plus, &step] {
+        let before = base.inspect(id).unwrap();
+        let after = updated.inspect(id).unwrap();
+        assert_eq!(before["origin"], after["origin"]);
+        assert_eq!(before["editableBody"], after["introducedBody"]);
+        assert_ne!(after["editableBody"], after["introducedBody"]);
+    }
+    for (program, expected) in [(&base, 11), (&revised, 12), (&updated, 50)] {
+        assert_eq!(run(program, "flow::read", &[json!(3)]), expected);
+    }
+}

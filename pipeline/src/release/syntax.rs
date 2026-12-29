@@ -300,7 +300,7 @@ impl EditableBody {
     }
 }
 
-fn expression_lambda<'a>(expr: &'a Expr, id: &Id) -> Option<&'a Block> {
+pub(super) fn expression_lambda<'a>(expr: &'a Expr, id: &Id) -> Option<&'a Block> {
     let node = id
         .derivation()?
         .node
@@ -376,6 +376,7 @@ impl Release {
                 .or_else(|| argument_lambda(file, id).map(|(_, block)| block))
                 .or_else(|| condition_lambda(file, id))
                 .or_else(|| self.member_lambda(file, id).map(|(_, block)| block))
+                .or_else(|| self.form_lambda(file, id).map(|(_, block)| block))
                 .or_else(|| expression_lambda(self.value_expression(file, &root)?, id));
         }
         let (name, number) = revision::clause(&id.name);

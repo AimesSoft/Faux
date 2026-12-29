@@ -178,6 +178,8 @@ pub(super) fn erase(file: &mut File) {
         };
     };
     for (_, app) in &mut file.applications {
+        app.clauses.iter_mut().flat_map(|(_, args)| args)
+            .for_each(|(_, expr)| clear(expr));
         app.routine
             .params
             .iter_mut()

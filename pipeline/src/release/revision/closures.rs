@@ -10,6 +10,8 @@ pub(in crate::release) struct Source {
     parameter: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     condition: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    form_argument: Option<usize>,
     body: Option<syntax::EditableBody>,
     bindings: BTreeMap<String, String>,
     retained: BTreeSet<Id>,
@@ -21,6 +23,7 @@ impl Source {
         let bytes = match &self.parameter {
             Some(parameter) => serde_json::to_vec(&(input, parameter)),
             None if self.condition => serde_json::to_vec(&("when", input)),
+            None if self.form_argument.is_some() => serde_json::to_vec(&("form", self.form_argument, input)),
             None => serde_json::to_vec(&input),
         }
         .map_err(|e| e.to_string())?;
@@ -48,6 +51,7 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
                 || release.closure_owner(file, id) != source.owner
                 || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
                 || syntax::condition_lambda(file, id).is_some() != source.condition
+                || release.form_lambda(file, id).map(|(i, _)| i) != source.form_argument
                 || release.body(file, id).is_none()
                 || source.introduced_body(id).is_none()
             {
@@ -63,6 +67,7 @@ struct Owner {
     id: Id,
     parameter: Option<String>,
     condition: bool,
+    form_argument: Option<usize>,
 }
 
 fn enclosing(release: &Release, file: &File, id: &Id) -> Owner {
@@ -70,6 +75,7 @@ fn enclosing(release: &Release, file: &File, id: &Id) -> Owner {
         id: release.closure_owner(file, id),
         parameter: syntax::argument_lambda(file, id).map(|(p, _)| p.to_owned()),
         condition: syntax::condition_lambda(file, id).is_some(),
+        form_argument: release.form_lambda(file, id).map(|(i, _)| i),
     }
 }
 
@@ -97,12 +103,14 @@ fn current(
             id: owner,
             parameter,
             condition,
+            form_argument,
         } = outer.clone();
         let entry = match owners.entry(outer) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
                 body: match parameter.as_deref() {
                     Some(name) => Some(parameters::body(file, &owner, name)?),
                     None if condition => Some(condition::body(file, &owner)?),
+                    None if let Some(index) = form_argument => Some(release.form_body(file, &owner, index)?),
                     None => match fields
                         .get_or_insert_with(|| release.fields())
                         .get(&key(&owner))
@@ -114,6 +122,7 @@ fn current(
                 owner,
                 parameter,
                 condition,
+                form_argument,
                 bindings: BTreeMap::new(),
                 retained: BTreeSet::new(),
             }),
@@ -154,6 +163,7 @@ fn current(
                         id: decl.id.clone(),
                         parameter: Some(parameter.to_string()),
                         condition: false,
+                        form_argument: None,
                     },
                     node,
                 );
@@ -168,6 +178,7 @@ fn current(
             id: field.id(),
             parameter: None,
             condition: false,
+            form_argument: None,
         };
         for node in release.member_nodes(field) {
             record(&owner, node);
