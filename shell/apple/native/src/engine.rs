@@ -1,6 +1,6 @@
 use crate::content::{self, BUDGET, FUEL};
 use faux::core::Artifact;
-use faux_exec::{abi::Binding, reference::FrameMeter};
+use faux_exec::reference::FrameMeter;
 #[cfg(not(feature = "gpu"))]
 use faux_exec::{
     abi::Layout,
@@ -11,7 +11,7 @@ use faux_native::{
     aot::AotSession,
     bundle::StaticBundle,
     program::{
-        Image,
+        Image, native_regions,
         run::{Library, MixedTable},
     },
 };
@@ -144,35 +144,38 @@ impl Module {
         let select = Instant::now();
         let image = bundle.publish(&mut loaded, &domains)?;
         let plan = loaded.backend_plan().unwrap();
-        let mut native = BTreeSet::new();
-        let mut interpreted = BTreeSet::new();
-        for (key, binding) in &plan.entries {
-            match binding {
-                Binding::CheckedCode(name) => {
-                    interpreted.extend([key.region.clone(), name.clone()])
-                }
-                _ => {
-                    native.insert(key.region.clone());
-                }
-            }
-        }
-        native.retain(|name| !interpreted.contains(name));
+        let native = native_regions(plan);
+        let interpreted: BTreeSet<_> = loaded.program.regions.keys()
+            .filter(|name| !native.contains(*name))
+            .map(String::as_str)
+            .collect();
         if enabled.is_empty() && !interpreted.is_empty() {
             return Err(format!("基础包缺少原生入口 {interpreted:?}"));
         }
-        let optimize = Instant::now();
-        let (mut code, report, hit) = faux_vm::compile_cached_beside(
-            &loaded.program,
-            Passes::ALL,
-            Budget::default(),
-            &native,
-            &paths.cache,
-        )?;
+        let prepare = Instant::now();
+        let (mut code, report, hit, bytecode_ms) = if interpreted.is_empty() {
+            let metadata = faux_vm::prepare_entries(&loaded.program, &native)?;
+            (metadata, faux_vm::Report::default(), false, 0.0)
+        } else {
+            let (code, report, hit) = faux_vm::compile_cached_beside(
+                &loaded.program,
+                Passes::ALL,
+                Budget::default(),
+                &native,
+                &paths.cache,
+            )?;
+            (code, report, hit, prepare.elapsed().as_secs_f64() * 1000.0)
+        };
         code.set_base_ids(image.base_ids().ok_or("缺少本体编号")?.clone());
+        let entries = code.bytecode_entries().map(|(name, _)| name).collect::<BTreeSet<_>>();
+        if entries != interpreted {
+            return Err("字节码入口与静态选版结果不一致".into());
+        }
         let metrics = json!({
             "decode_link_ms": (select - start).as_secs_f64() * 1000.0,
-            "select_ms": (optimize - select).as_secs_f64() * 1000.0,
-            "bytecode_ms": optimize.elapsed().as_secs_f64() * 1000.0,
+            "select_ms": (prepare - select).as_secs_f64() * 1000.0,
+            "prepare_ms": prepare.elapsed().as_secs_f64() * 1000.0,
+            "bytecode_ms": bytecode_ms,
             "cache_hit": hit, "optimized": report.optimized, "kept": report.kept,
             "native": native, "hosted": image.hosted_entries(), "interpreted": interpreted,
         });

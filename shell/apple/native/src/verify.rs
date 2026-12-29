@@ -159,6 +159,13 @@ fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Strin
 fn scenario(paths: &Paths, mods: &[&str], fault_case: bool) -> Result<(), String> {
     let names: Vec<_> = mods.iter().map(|s| s.to_string()).collect();
     let module = Module::load(paths, &names)?;
+    if (mods.is_empty() || mods == ["derive"] || mods == ["source"])
+        && (module.metrics["interpreted"] != json!([])
+            || module.metrics["bytecode_ms"] != 0.0
+            || module.metrics["cache_hit"] != false)
+    {
+        return Err(format!("基础包或数据扩展触发了字节码准备：{}", module.metrics));
+    }
     let loaded = &module.loaded;
     let mut game = module.start()?;
     game.session

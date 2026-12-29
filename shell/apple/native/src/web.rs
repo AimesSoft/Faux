@@ -83,7 +83,8 @@ fn worker() -> Sender<Request> {
                                     session.session.set_save_dir(Some(paths.data.join("Saves")));
                                     let ms = start.elapsed().as_secs_f64() * 1000.0;
                                     eprintln!("FAUX_LOAD {}", json!({"ms":ms, "mods":module.loaded.mods(),
-                                        "select_ms":module.metrics["select_ms"], "bytecode_ms":module.metrics["bytecode_ms"],
+                                        "select_ms":module.metrics["select_ms"], "prepare_ms":module.metrics["prepare_ms"],
+                                        "bytecode_ms":module.metrics["bytecode_ms"],
                                         "cache_hit":module.metrics["cache_hit"]}));
                                     game = Some(session);
                                     game.as_ref().unwrap().snapshot().map(|mut state| {

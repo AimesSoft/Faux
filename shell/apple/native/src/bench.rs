@@ -39,7 +39,7 @@ fn measure(paths: &Paths, enabled: &[&str]) -> Result<Value, String> {
     let reopened = cached.start()?;
     let reload_ms = reload.elapsed().as_secs_f64() * 1000.0;
     drop(reopened);
-    if !enabled.is_empty() && cached.metrics["cache_hit"] != true {
+    if cached.metrics["interpreted"] != json!([]) && cached.metrics["cache_hit"] != true {
         return Err("相同制品再次装载没有命中字节码缓存".into());
     }
     drop(cached);
@@ -69,7 +69,8 @@ fn measure(paths: &Paths, enabled: &[&str]) -> Result<Value, String> {
     let native = symbols::take(&module.image);
     replayed?;
     let interpreted = counts.regions.keys().collect::<Vec<_>>();
-    if native.is_empty() || enabled.is_empty() != interpreted.is_empty() {
+    let all_native = module.metrics["interpreted"] == json!([]);
+    if native.is_empty() || all_native != interpreted.is_empty() {
         return Err("重放未进入预期的执行引擎".into());
     }
     Ok(json!({
