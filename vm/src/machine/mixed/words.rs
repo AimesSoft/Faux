@@ -35,11 +35,18 @@ impl MixedRegionContext<'_, '_> {
 pub struct MixedWords<'a> {
     regs: &'a mut Registers,
     call: &'a Call,
+    state: &'a Cell<WindowState>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowState { Open, Invalid, Returned }
 
 impl MixedWords<'_> {
     pub fn params(&self, out: &mut [u64]) {
-        assert_eq!(out.len(), self.call.width);
+        if out.len() != self.call.width {
+            self.state.set(WindowState::Invalid);
+            return;
+        }
         let mut rest = out;
         for param in &self.call.params {
             let (here, after) = rest.split_at_mut(param.width());
@@ -61,6 +68,7 @@ impl MixedWords<'_> {
     }
 
     pub fn finish(self, result: &[u64]) {
+        if self.state.get() != WindowState::Open || result.len() != self.call.result_width { return; }
         match &self.call.result {
             Output::Word(index) => self.regs.active().write_word(*index, result[0]),
             Output::Unit(reg, empty) => self.regs.set(*reg, Slot::Shared(empty.clone())),
@@ -68,6 +76,7 @@ impl MixedWords<'_> {
                 words: result.into(), shape: shape.clone(), value: Default::default(),
             }))),
         }
+        self.state.set(WindowState::Returned);
     }
 }
 
@@ -91,6 +100,16 @@ enum Output {
     Record(Reg, Rc<Shape>),
 }
 
+impl Output {
+    fn width(&self) -> usize {
+        match self {
+            Self::Word(_) => 1,
+            Self::Unit(..) => 0,
+            Self::Record(_, shape) => shape.width(),
+        }
+    }
+}
+
 struct Call {
     target: usize,
     owned: bool,
@@ -102,6 +121,7 @@ struct Call {
     /// 全部参数的字数。
     width: usize,
     result: Output,
+    result_width: usize,
     bridge: crate::count::Bridge,
 }
 
@@ -147,19 +167,15 @@ impl Call {
                 Output::Record(dst, Rc::new(Shape::record(&callee.result, &code.cfg)?)),
             _ => return None,
         };
-        let result_width = match &result {
-            Output::Word(_) => 1,
-            Output::Unit(..) => 0,
-            Output::Record(_, shape) => shape.width(),
-        };
         use crate::count::{Bridge, Direction};
+        let result_width = result.width();
         let words = Some((width, result_width));
         let bridge = if charge {
             Bridge::link_call(&func.name, func.sites.get(pc)?, &callee.name, Direction::VmToNative, words)
         } else {
             Bridge::link(&func.name, func.sites.get(pc), &callee.name, Direction::VmToNative, words)
         };
-        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result, bridge })
+        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result, result_width, bridge })
     }
 }
 
@@ -203,9 +219,16 @@ impl Driver<'_> {
         let _bridge = call.bridge.enter();
         crate::count::crossing(true);
         let previous = crate::count::enter_native(context.driver.count);
-        let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
+        let state = Cell::new(WindowState::Open);
+        let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call, state: &state });
         crate::count::switch(previous);
         result?;
+        // 结果可能与调用前的参数共用寄存器。缺失或错宽不能读回旧字。
+        if state.get() != WindowState::Returned {
+            let callee = &context.driver.code.funcs[call.target];
+            let site = callee.sites.first().cloned().unwrap_or_else(|| Site { node: callee.name.clone(), ordinal: 0 });
+            return Err(context.failure(Fault::HostError, site));
+        }
         frame.pc += 1;
         Ok(true)
     }

@@ -6,6 +6,8 @@ use crate::{code::{Register, WordLayout, word_layout}, opt::Shape};
 
 /// 可从区域里进入的解释函数。参数和返回值能平铺成字的直接按字传，其余按执行形的值传。
 pub struct MixedCode {
+    session: Rc<()>,
+    site: Site,
     target: usize,
     transfer: Rc<Transfer>,
     contiguous: bool,
@@ -140,21 +142,25 @@ impl MixedSession<'_> {
                 transfer.prefix(&self.driver.code.funcs[index])
             })
         });
-        Ok(MixedCode { target, transfer, contiguous })
+        let site = func.sites.first().cloned().unwrap_or_else(|| Site { node: region.into(), ordinal: 0 });
+        Ok(MixedCode { session: self.identity.clone(), site, target, transfer, contiguous })
     }
 }
 
 impl MixedRegionContext<'_, '_> {
     /// 仅在调用时检查实际域的路由。同一通用桩也可能转入另一个原生入口。
     pub fn calls_vm(&self, code: &MixedCode, metered: bool) -> bool {
-        self.driver.resolve_call(code.target, metered.then_some(code.target)).1.is_none()
+        Rc::ptr_eq(&code.session, self.driver.mixed_identity.as_ref().unwrap())
+            && self.driver.resolve_call(code.target, metered.then_some(code.target)).1.is_none()
     }
 
     /// 同步调用期间借用原生标量窗口。寄存器顺序不同时仍按各自的槽号接收。
     pub fn interpret_words(&mut self, code: &MixedCode, metered: bool, words: &[u64],
         result: &mut [u64]) -> Result<MixedReturn, Failure>
     {
-        assert_eq!(code.word_arity(), Some(words.len()));
+        if code.word_arity() != Some(words.len()) {
+            return Err(self.failure(Fault::HostError, code.site.clone()));
+        }
         let owner = metered.then(|| self.owner.unwrap_or(code.target));
         let (prefix, rest) = if code.contiguous { (Some(words), &[][..]) } else { (None, words) };
         self.driver.run_code(code, owner, prefix, rest.chunks_exact(1).map(MixedCodeArg::Words), result)
@@ -170,41 +176,60 @@ impl MixedRegionContext<'_, '_> {
 }
 
 impl Driver<'_> {
-    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, args: impl Iterator<Item = MixedCodeArg<'a>>,
+    fn run_code<'a>(&mut self, code: &MixedCode, owner: Option<usize>, prefix: Option<&[u64]>, mut args: impl Iterator<Item = MixedCodeArg<'a>>,
         result: &mut [u64]) -> Result<MixedReturn, Failure>
     {
+        let (frame, segment) = (self.frame - 1, self.segment);
+        let invalid = || Failure { kind: Fault::HostError, frame, segment, site: code.site.clone() };
+        // 传参描述可以跨版本共享。目标编号、路由与寄存器顺序只属于签发时的会话。
+        if !Rc::ptr_eq(&code.session, self.mixed_identity.as_ref().unwrap())
+            || match &code.transfer.result {
+                Carry::Word(_) => result.len() != 1,
+                Carry::Record(shape) => result.len() != shape.width(),
+                _ => false,
+            }
+        {
+            return Err(invalid());
+        }
         let (target, native) = self.resolve_call(code.target, owner);
-        if native.is_none() { crate::count::crossing(false); }
         self.serial += 1;
         let mut frame = self.reuse_frame(target, self.serial, owner, false);
         let func = &self.code.funcs[target];
         if let Some(words) = prefix { code.transfer.load_prefix(&mut frame, words); }
         let mut locals = Vec::new();
-        for (reg, (arg, carry)) in args.zip(&code.transfer.params).enumerate() {
+        let remaining = if prefix.is_some() { &[][..] } else { &code.transfer.params[..] };
+        for (reg, carry) in remaining.iter().enumerate() {
+            let arg = args.next().ok_or_else(invalid)?;
             let slot = match (arg, carry) {
-                (MixedCodeArg::Words(words), Carry::Word(layout)) => {
+                (MixedCodeArg::Words(words), Carry::Word(layout)) if words.len() == 1 => {
                     if frame.window.is_none() && matches!(func.registers.entries[reg], Register::Word(_, own) if own == *layout) {
                         frame.regs.set_word(reg, words[0]);
                         continue;
                     }
                     layout.decode(words[0])
                 }
-                (MixedCodeArg::Words(words), Carry::Record(shape)) =>
+                (MixedCodeArg::Words(words), Carry::Record(shape)) if words.len() == shape.width() =>
                     Slot::Flat(Rc::new(Flat { words: words.into(), shape: shape.clone(), value: Default::default() })),
-                (MixedCodeArg::Value(value), Carry::Value) => Slot::data(value, &func.types[reg]),
+                (MixedCodeArg::Value(value), Carry::Value) => {
+                    let Ty::Value(layout) = &func.types[reg] else { return Err(invalid()) };
+                    if !self.fits.value(&value, layout) { return Err(invalid()); }
+                    Slot::data(value, &func.types[reg])
+                }
                 (MixedCodeArg::Place(place), Carry::Place(_)) => Slot::Location(place),
                 (MixedCodeArg::Local(value), Carry::Place(layout)) => {
                     if locals.is_empty() { self.serial += 1; }
                     let activation = self.serial;
-                    let place = native_local(self, activation, layout, &value).expect("区域交来的局部值不合布局");
+                    let place = native_local(self, activation, layout, &value).map_err(|_| invalid())?;
                     locals.push((activation, place.clone(), layout));
                     Slot::Location(place)
                 }
-                _ => unreachable!("实参的传法与链接不符"),
+                _ => return Err(invalid()),
             };
             if let Some(window) = &mut frame.window { Rc::make_mut(window)[reg] = slot.clone(); }
             frame.regs.set(reg, slot);
         }
+        if args.next().is_some() { return Err(invalid()); }
+        if native.is_none() { crate::count::crossing(false); }
         frame.native = native;
         let mut stack = self.stack_with(frame);
         let exit = self.execute::<false, true>(&mut stack)?;

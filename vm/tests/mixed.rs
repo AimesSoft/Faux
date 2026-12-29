@@ -839,3 +839,73 @@ fn a_broken_native_return_contract_faults_and_rolls_back_before_publishing() {
         assert_eq!(session.snapshot().resources["count"], 0);
     }
 }
+
+#[test]
+fn a_native_region_cannot_reuse_the_call_target_of_another_session() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let stale = Rc::new(code.mixed_session().link_code("echo").unwrap());
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("main", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for words in [true, false] {
+        let mut session = code.mixed_session_with_backend(&plan, |_| {
+            let stale = stale.clone();
+            Some(Rc::new(move |ctx, _| {
+                let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+                ctx.world().store_place_word(&count, 19).unwrap();
+                let mut result = [0];
+                if words {
+                    ctx.region().interpret_words(&stale, false, &[5], &mut result)?;
+                } else {
+                    let input = faux_vm::MixedCodeArg::Words(&[5]);
+                    ctx.region().interpret(&stale, false, std::iter::once(input), &mut result)?;
+                }
+                Ok(MixedNativeOutcome::Returned(json!(result[0])))
+            }))
+        }).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        faux_vm::count::start();
+        let Err(fault) = frame.enter(&entry, vec![], None).unwrap() else { panic!("失效入口仍能进入新会话") };
+        let stats = faux_vm::count::take();
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("echo:0")));
+        assert_eq!((stats.native_to_vm, stats.ops), (0, 0));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}
+
+#[test]
+fn a_successful_native_word_call_must_fill_exactly_the_linked_output_window() {
+    let program = include_str!("../../exec/samples/default.exec")
+        .replace("body:0 - Yield\n", "")
+        .replace("body.pause:0 - Yield\n", "");
+    let code = compile_text(&program).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for output in [None, Some(&[8, 9][..]), Some(&[][..]), Some(&[8][..])] {
+        let mut session = code.mixed_session_with_words(&plan, |_, _| {
+            Some((Rc::new(|_, _| panic!("调用应走字入口")), Some(Rc::new(move |ctx, words| {
+                let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+                ctx.world().store_place_word(&count, 19).unwrap();
+                if let Some(bits) = output {
+                    // 最后一例写了正确的返回值，但先读了错误宽度的参数。
+                    if bits.len() == 1 { words.params(&mut [0]); }
+                    words.finish(bits);
+                }
+                Ok(())
+            }))))
+        }).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        let Err(fault) = frame.enter_root(&entry).unwrap() else { panic!("错误返回窗口没有中止工作") };
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("effect:0")));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}

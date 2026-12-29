@@ -155,3 +155,43 @@ fn the_actual_domain_and_meter_determine_if_a_stub_enters_the_vm() {
         frame.rollback();
     }
 }
+
+#[test]
+fn malformed_reentry_windows_fail_before_dispatch_and_leave_the_next_call_intact() {
+    let code = compile_text(include_str!("../../../../../exec/samples/default.exec")).unwrap();
+    let mut session = code.mixed_session();
+    let echo = session.link_code("echo").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 4 };
+    for case in 0..7 {
+        let frame = session.begin(6, vec![], &mut meter).unwrap();
+        let mut ctx = MixedRegionContext {
+            driver: &mut frame.session.driver,
+            metered: false,
+            owner: None,
+        };
+        let mut output = [99];
+        let words = || MixedCodeArg::Words(&[17]);
+        crate::count::start();
+        let call = match case {
+            0 => ctx.interpret_words(&echo, false, &[], &mut output),
+            1 => ctx.interpret_words(&echo, false, &[17], &mut []),
+            2 => ctx.interpret(&echo, false, std::iter::empty(), &mut output),
+            3 => ctx.interpret(&echo, false, [words(), words()].into_iter(), &mut output),
+            4 => ctx.interpret(&echo, false, std::iter::once(MixedCodeArg::Words(&[])), &mut output),
+            5 => ctx.interpret(&echo, false, std::iter::once(MixedCodeArg::Value(json!(17))), &mut output),
+            _ => ctx.interpret_words(&echo, false, &[17], &mut output),
+        };
+        let stats = crate::count::take();
+        if case == 6 {
+            assert!(call.is_ok());
+            assert_eq!(output, [17]);
+            assert_eq!(stats.native_to_vm, u64::from(crate::count::ENABLED));
+        } else {
+            let Err(fault) = call else { panic!("bad window {case} was accepted") };
+            assert_eq!((fault.kind, fault.frame, fault.site.to_string()), (Fault::HostError, 6, "echo:0".into()));
+            assert_eq!(output, [99]);
+            assert_eq!((stats.ops, stats.native_to_vm), (0, 0));
+        }
+        frame.rollback();
+    }
+}
