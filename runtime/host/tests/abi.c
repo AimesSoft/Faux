@@ -242,8 +242,21 @@ static void *finish_on_another_thread(void *context) {
 /* Each poll returns to the caller so the old continuation can still enter. */
 static void drain_plan(FauxBuffer prepare) {
     const char *step = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[3]}}";
-    uint64_t preview = request_bytes(view(prepare));
     uint64_t chosen = request_bytes(view(prepare));
+    char command[128];
+    snprintf(command, sizeof(command), "{\"drain_plan\":{\"id\":%" PRIu64 ",\"timeout_ms\":30000}}", chosen);
+    /* A fault delivered outside drain_plan also ends this wait. The plan
+       survives, the callback was consumed and its writes were rolled back. */
+    uint64_t failed = request_id("{\"begin\":{\"entry\":\"service::external\"}}");
+    expect(command, FAUX_OK, NULL, NULL);
+    expect(step, FAUX_BLOCKED, NULL, NULL);
+    char complete[128];
+    snprintf(complete, sizeof(complete), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[]}}", failed);
+    expect(complete, FAUX_FAULT, NULL, NULL);
+    expect(complete, FAUX_STALE, NULL, NULL);
+    contains("\"status\"", "\"draining\":null", 1);
+    position("drain_plan", chosen, FAUX_STALE, NULL);
+    uint64_t preview = request_bytes(view(prepare));
     position("plan", chosen, FAUX_OK, NULL);
     position("preview", preview, FAUX_OK, NULL);
     expect(step, FAUX_OK, "3", NULL);
@@ -253,8 +266,6 @@ static void drain_plan(FauxBuffer prepare) {
     uint64_t resource = request_id(acquire);
     contains("\"status\"", "Resource → serializer", 1);
     position("adopt_plan", chosen, FAUX_BLOCKED, NULL);
-    char command[128];
-    snprintf(command, sizeof(command), "{\"drain_plan\":{\"id\":%" PRIu64 ",\"timeout_ms\":30000}}", chosen);
     expect(command, FAUX_OK, NULL, NULL);
     expect(step, FAUX_BLOCKED, NULL, NULL);
     pthread_t thread;

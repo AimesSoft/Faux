@@ -1195,6 +1195,76 @@ fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbac
 }
 
 #[test]
+fn faults_in_old_work_reopen_admission_without_losing_the_plan_or_replaying_callbacks() {
+    use std::time::{Duration, Instant};
+    let base = Release::compile(&[SourceFile {
+        path: "service.fx".into(),
+        text: r#"module service : sim
+var divisor:i32=0
+var total:i32=0
+fn finish()->i32 { total+=1; total+=12/divisor; total }
+fn callback(bytes:[i32],error:Text)->i32 { finish() }
+task delayed() { yield; yield; let _=finish() }
+fn repair(n:i32)->i32 { divisor=n; total }
+"#
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"service::repair","body":"{ divisor=n; total+10 }"}]))
+        .unwrap();
+    profiles(&base, |host| {
+        let plan = call(host, json!({"prepare":{"generation":0,"change":change}})).unwrap();
+        let start = json!({"drain_plan":{"id":plan,"timeout_ms":30000}});
+        let poll = json!({"drain_plan":{"id":plan}});
+        let repair = |n| json!({"invoke":{"entry":"service::repair","args":[n]}});
+        for old in ["begin", "submit", "work"] {
+            let (resume, consumed) = match old {
+                "begin" => {
+                    let id = call(host, json!({"begin":{"entry":"service::finish"}})).unwrap();
+                    (json!({"complete":{"id":id,"args":[]}}), true)
+                }
+                "submit" => {
+                    let id = call(host, json!({"submit":{"entry":"service::callback","request":"clock"}})).unwrap();
+                    (json!({"poll":{"id":id}}), true)
+                }
+                _ => {
+                    call(host, json!({"work":{"entry":"service::delayed","args":[]}})).unwrap();
+                    (json!("drain"), false)
+                }
+            };
+            assert_eq!(call(host, start.clone()).unwrap()["draining"], plan);
+            assert!(matches!(call(host, repair(2)), Err(Error::Blocked(_))));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let result = call(host, resume.clone());
+                if result == Ok(json!({"ready":false})) {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                    continue;
+                }
+                assert!(matches!(result, Err(Error::Fault(_))), "{old} {result:?}");
+                break;
+            }
+            let status = call(host, json!("status")).unwrap();
+            assert!(status["draining"].is_null(), "{old} {status}");
+            assert_eq!(status["generation"], 0);
+            assert_eq!(status["plans"], json!([plan]));
+            assert_eq!(call(host, poll.clone()), Err(Error::Stale));
+            if consumed {
+                assert_eq!(call(host, resume), Err(Error::Stale));
+            }
+            assert_eq!(call(host, repair(0)).unwrap(), 0);
+        }
+        assert_eq!(call(host, repair(2)).unwrap(), 0);
+        assert_eq!(call(host, start).unwrap()["draining"], plan);
+        assert_eq!(call(host, poll).unwrap()["generation"], 1);
+        assert_eq!(call(host, repair(1)).unwrap(), 17);
+    });
+}
+
+#[test]
 fn trial_records_cannot_duplicate_unique_resources_including_values_and_map_keys() {
     let base = Release::compile(&[SourceFile {
         path: "claims.fx".into(),

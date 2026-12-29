@@ -579,7 +579,7 @@ impl Host {
                 }
                 let callback = item.op.complete(id).ok_or(Error::Stale)?;
                 self.operations.remove(&id);
-                callback.resume(&mut self.instance, &args)
+                self.plans.resumed(callback.resume(&mut self.instance, &args))
             }
             Command::Cancel { id } => {
                 let item = self.operations.get(&id).ok_or(Error::Stale)?;
@@ -596,14 +596,17 @@ impl Host {
                     return Ok(json!({"ready":false}));
                 }
                 self.operations.remove(&id);
-                let (callback, reply) =
-                    completion.map_err(|_| Error::Failed("宿主完成事件丢失".into()))?;
-                let result = callback
-                    .resume(&mut self.instance, &[json!(reply.data), json!(reply.error)])?;
+                let result = self.plans.resumed(
+                    completion
+                        .map_err(|_| Error::Failed("宿主完成事件丢失".into()))
+                        .and_then(|(callback, reply)| {
+                            callback.resume(&mut self.instance, &[json!(reply.data), json!(reply.error)])
+                        }),
+                )?;
                 Ok(json!({"ready":true,"result":result}))
             }
             Command::Drain => {
-                self.instance.drain_once()?;
+                self.plans.resumed(self.instance.drain_once())?;
                 Ok(Value::Null)
             }
             Command::Trial { change, migration, replay, .. } => {

@@ -104,6 +104,12 @@ impl Plans {
         self.draining.map(|(id, _)| id)
     }
 
+    // 已接纳的工作可以在两次 drain_plan 之间恢复。与 poll_drain 内恢复一样，
+    // 旧工作失败就恢复接单，保留仍有效的计划，允许修正数据后重新排空。
+    pub fn resumed<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        result.inspect_err(|_| self.draining = None)
+    }
+
     pub fn release(&mut self, id: u64) -> bool {
         if self.draining() == Some(id) {
             self.draining = None;
