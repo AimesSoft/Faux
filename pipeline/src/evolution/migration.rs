@@ -142,15 +142,20 @@ impl Migration {
             .collect()
     }
 
-    pub(super) fn closure_blockers(&self, old: &Loaded, resources: &Names<Value>) -> Vec<String> {
+    pub fn closure_blockers(&self, old: &Loaded, resources: &Names<Value>) -> Vec<String> {
         let mut blockers = Vec::new();
         for (name, value) in resources {
             if self.initialize.contains(name) || self.discard.contains(name) {
                 continue;
             }
-            let ty = &old.program.config.resources[name].0;
-            if let Err(Error::Blocked(reasons)) = self.ensure_no_closure(old, ty, value, name) {
-                blockers.extend(reasons);
+            let Some((ty, _)) = old.program.config.resources.get(name) else {
+                blockers.push(format!("未知根 {name}"));
+                continue;
+            };
+            match self.ensure_no_closure(old, ty, value, name) {
+                Err(Error::Blocked(reasons)) => blockers.extend(reasons),
+                Err(other) => blockers.push(other.to_string()),
+                Ok(()) => {}
             }
         }
         blockers
@@ -166,8 +171,33 @@ impl Migration {
         self.transfer(old, old, ty, ty, value, path).map(drop)
     }
 
+    /// 迁移已匹配身份的一个对象，输入与输出均核对执行布局。
+    pub fn transfer(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        from: &str,
+        to: &str,
+        value: &Value,
+        path: &str,
+    ) -> Result<Value, Error> {
+        let before = &old.program.config.layouts;
+        let after = &next.program.config.layouts;
+        if !before.contains_key(from) || !fits(value, from, before) {
+            return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {from}")));
+        }
+        if !after.contains_key(to) {
+            return Err(blocked(format!("位置 {path} 缺少目标布局 {to}")));
+        }
+        let result = self.transfer_inner(old, next, from, to, value, path)?;
+        if !fits(&result, to, after) {
+            return Err(Error::Failed(format!("新位置 {path} 的值不合布局 {to}")));
+        }
+        Ok(result)
+    }
+
     /// 只沿实际存在的分支递归。None 和空集合不会因为元素类型含函数而阻塞。
-    pub(super) fn transfer(
+    fn transfer_inner(
         &self,
         old: &Loaded,
         next: &Loaded,
@@ -191,7 +221,7 @@ impl Migration {
         let before = &old.program.config;
         let after = &next.program.config;
         let child = |a: &str, b: &str, key: &str, item: &Value| {
-            self.transfer(old, next, a, b, item, &format!("{path}.{key}"))
+            self.transfer_inner(old, next, a, b, item, &format!("{path}.{key}"))
         };
         match (&before.layouts[from], &after.layouts[to]) {
             (Layout::Record(a), Layout::Record(b)) => {
