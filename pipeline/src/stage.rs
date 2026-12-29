@@ -86,6 +86,7 @@ struct Locals {
     slots: Names<Slot>,
     values: Vec<Value>,
     rows: Tables,
+    registrations: Vec<(String, String, String)>,
     /// 已按实参写出的泛型函数。
     generic: Names<std::rc::Rc<StageInstance>>,
     steps: usize,
@@ -808,13 +809,14 @@ fn evaluate_node(scope: Scope<'_>, n: &Node, locals: &mut Locals) -> Flow<Value>
             }
             if tables.get(&reg).is_some_and(|t| t.get(entry).is_some())
                 || locals.rows
-                    .entry(reg)
+                    .entry(reg.clone())
                     .or_default()
                     .insert(entry.clone(), value.clone())
                     .is_some()
             {
                 return Err(format!("重复登记：{entry}").into());
             }
+            locals.registrations.push((reg, entry.clone(), key(scope.owner)));
             Ok(result)
         }
         (Op::Block | Op::Mark { .. }, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
@@ -994,6 +996,7 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
 pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
     let stages = graph(linked, Kind::Stage);
     let mut frozen = Tables::new();
+    let mut sources = EntrySources::new();
     for d in linked.decls.values() {
         if d.kind == Kind::Registry {
             frozen.insert(key(&d.id), Rows::default());
@@ -1050,6 +1053,11 @@ pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
                 Err(Stop::Error(error)) => return Err(error),
                 Err(_) => return Err("数据阶段里的跳转没有落点".into()),
             }
+            // 动态生成的键、条件分支和通知都以实际执行的登记为准。
+            for (reg, entry, owner) in locals.registrations {
+                sources.entry(format!("Id<{reg}>")).or_default()
+                    .insert(entry, [reg, id.clone(), owner]);
+            }
             let rows = locals.rows;
             batch.push((id, rows));
         }
@@ -1090,5 +1098,6 @@ pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
     }
     // 链接时尚无完整登记表，部分初值只能延后求出。发布物检查和装载都须完成这一步。
     initials(linked, &frozen, true)?;
+    linked.entry_sources = sources;
     Ok((frozen, order))
 }

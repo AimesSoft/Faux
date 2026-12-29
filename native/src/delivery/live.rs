@@ -296,7 +296,7 @@ impl Instance {
     }
 
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
-        migration.validate_origins(self.current_release(), &next)?;
+        let migration = migration.bind_origins(self.current_release(), &next)?;
         let candidate = self
             .executable()
             .prepare(next)

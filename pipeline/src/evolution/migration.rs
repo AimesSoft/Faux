@@ -19,6 +19,7 @@ pub struct Migration {
     drop_fields: BTreeMap<String, BTreeSet<String>>,
     initialize: BTreeSet<String>,
     transforms: Vec<(String, String, Option<String>)>,
+    reintroduced: std::sync::Arc<BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +65,14 @@ fn closure_reason(path: &dyn std::fmt::Display, value: &Value) -> String {
 }
 
 impl Migration {
+    /// 根与声明的来源在准备时核验。登记则只核验边界时实际留存的键，
+    /// 为此保留同名重建的定义集合，无需继续持有旧发布物。
+    pub fn bind_origins(mut self, old: &super::Release, next: &super::Release) -> Result<Self, Error> {
+        self.validate_origins(old, next)?;
+        self.reintroduced = std::sync::Arc::new(old.reintroduced(next).cloned().collect());
+        Ok(self)
+    }
+
     /// 确认丢弃一个即将卸载的持久根。
     pub fn discard(mut self, root: impl Into<String>) -> Self {
         self.discard.insert(root.into());
@@ -636,18 +645,49 @@ impl Migration {
                 .map(|(i, item)| child(a, b, &i.to_string(), item))
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array),
-            (Layout::Map(key, a), Layout::Map(target_key, b))
-                // 键的编码与遍历顺序取决于每一层的成员和分支次序。
-                if key == target_key && crate::premises::members(&old.program, key).iter().all(|ty| {
-                    before.layouts.get(ty) == after.layouts.get(ty)
-                        && before.order.get(ty) == after.order.get(ty)
-                }) =>
-            {
+            (Layout::RegistryId(_), Layout::RegistryId(entries)) => {
+                // 稠密序号只属于一个执行会话。持久值用规范键，键本身不能证明登记同源。
+                let entry = value.as_str().unwrap();
+                if !entries.iter().any(|name| name == entry) {
+                    return Err(blocked(format!("{path} 的登记 {from}.{entry} 已移除")));
+                }
+                let prior = old.linked.entry_sources.get(from).and_then(|s| s.get(entry));
+                let current = next.linked.entry_sources.get(to).and_then(|s| s.get(entry));
+                if prior != current
+                    || prior.is_some_and(|sources| sources.iter().any(|id| self.reintroduced.contains(id)))
+                {
+                    return Err(blocked(format!("{path} 的登记 {from}.{entry} 同名异源，需要显式迁移")));
+                }
+                Ok(value.clone())
+            }
+            (Layout::Map(key, a), Layout::Map(target_key, b)) if key == target_key => {
+                // 遍历顺序和编码取决于键的所有子布局。仅从登记表末尾增减条目时，
+                // 共存编号的顺序不变，仍须逐个检查实际键及其来源。
+                let mut registrations = false;
+                for ty in crate::premises::members(&old.program, key) {
+                    let same = match (before.layouts.get(&ty), after.layouts.get(&ty)) {
+                        (Some(Layout::RegistryId(prior)), Some(Layout::RegistryId(current))) => {
+                            registrations = true;
+                            current.starts_with(prior) || prior.starts_with(current)
+                        }
+                        (prior, current) => prior == current,
+                    };
+                    if !same || before.order.get(&ty) != after.order.get(&ty) {
+                        return Err(blocked(format!("{path} 的键布局已变更：{ty}")));
+                    }
+                }
                 value
                     .as_object()
                     .unwrap()
                     .iter()
-                    .map(|(k, item)| Ok((k.clone(), child(a, b, k, item)?)))
+                    .map(|(k, item)| {
+                        if registrations {
+                            let parsed = before.keys().parse(key, k)
+                                .ok_or_else(|| Error::Failed(format!("旧位置 {path} 的键无效：{k}")))?;
+                            child(key, target_key, k, &parsed)?;
+                        }
+                        Ok((k.clone(), child(a, b, k, item)?))
+                    })
                     .collect::<Result<serde_json::Map<_, _>, Error>>()
                     .map(Value::Object)
             }

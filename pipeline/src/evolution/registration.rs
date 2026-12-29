@@ -27,6 +27,7 @@ struct Contract {
     layouts: Names<Layout>,
     order: Names<Vec<String>>,
     members: Names<Value>,
+    registrations: crate::link::EntrySources,
 }
 
 impl Loaded {
@@ -105,6 +106,7 @@ impl Contract {
             layouts: Names::new(),
             order: Names::new(),
             members: Names::new(),
+            registrations: Names::new(),
         };
         let config = &loaded.program.config;
         message_layouts(loaded, name, signature, |ty, layout| {
@@ -118,6 +120,15 @@ impl Contract {
                     }
                 };
                 record(ty);
+                // 同名登记替换后，旧消息中的编号不能再交给另一个声明。
+                if let Some(bindings) = loaded.linked.entry_sources.get(ty) {
+                    for names in bindings.values() {
+                        for id in names {
+                            record(id);
+                        }
+                    }
+                    result.registrations.insert(ty.to_owned(), bindings.clone());
+                }
                 // 记录和变体均可由独立包扩展。相同的负载布局不能代替扩展的引入身份。
                 if let Some(decl) = loaded.linked.decls.get(ty) {
                     for member in &decl.members {

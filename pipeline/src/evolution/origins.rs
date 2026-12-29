@@ -222,7 +222,7 @@ impl Instance<'_> {
         {
             return Err(Error::Conflict("目标版本与变更结果不符".into()));
         }
-        migration.validate_origins(base, &target)?;
+        let migration = migration.bind_origins(base, &target)?;
         Ok(self.plan(next, migration))
     }
 }

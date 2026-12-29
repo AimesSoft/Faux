@@ -12,11 +12,14 @@ pub fn key(id: &Id) -> String {
 pub trait IdentityLedger {
     fn translate(&self, artifact: Artifact, base: &str) -> Check<Artifact>;
 }
+/// 编号布局和规范键映到实际的注册表、生成器及执行登记的声明。
+pub(crate) type EntrySources = Names<Names<[String; 3]>>;
 pub struct Linked {
     pub decls: Names<Decl>,
     /// 有定义层的折叠初值只有在最后一个依赖已求出后才对其他初值可见。
     pub(crate) pending_literals: Names<serde_json::Value>,
     pub(crate) root_templates: Names<(Id, Ty)>,
+    pub(crate) entry_sources: EntrySources,
     pub(crate) rules: Vec<faux::instances::Rule>,
     pub(crate) closures: Names<(Id, Vec<Ty>)>,
     pub order: Vec<String>,
@@ -491,6 +494,7 @@ pub fn link_modules(
         decls,
         pending_literals: Names::new(),
         root_templates,
+        entry_sources: Names::new(),
         rules,
         dispatch: instances.dispatch,
         closures: instances.closures.into_iter()

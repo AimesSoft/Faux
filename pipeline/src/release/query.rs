@@ -447,6 +447,15 @@ impl Release {
         )
     }
 
+    pub(crate) fn reintroduced<'a>(&'a self, next: &'a Release) -> impl Iterator<Item = &'a String> {
+        next.origins.iter().filter_map(|(id, origin)| {
+            self.origins
+                .get(id)
+                .is_some_and(|old| old != origin)
+                .then_some(id)
+        })
+    }
+
     pub fn impact(&self, next: &Release) -> Value {
         let before = self.revision_definitions();
         let after = next.revision_definitions();
@@ -480,16 +489,7 @@ impl Release {
                 })
             })
             .collect::<Vec<_>>();
-        let reintroduced = next
-            .origins
-            .iter()
-            .filter_map(|(id, origin)| {
-                self.origins
-                    .get(id)
-                    .is_some_and(|old| old != origin)
-                    .then_some(id)
-            })
-            .collect::<Vec<_>>();
+        let reintroduced = self.reintroduced(next).collect::<Vec<_>>();
         let (users, _) = self.dependencies();
         let (new_users, unknown) = next.dependencies();
         let mut affected = BTreeSet::new();

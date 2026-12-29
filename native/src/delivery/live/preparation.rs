@@ -47,7 +47,7 @@ impl Instance {
     /// 固定提交者和基础版本。仅把本次事件窗口复制到后台检查目标布局。
     /// 计划不保留这份窗口，采用时按最新值迁移并重查阻塞者。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
-        migration.validate_origins(self.current_release(), &next)?;
+        let migration = migration.bind_origins(self.current_release(), &next)?;
         let (mut blockers, events) = self.preparation_blockers(&migration);
         let current = self.executable();
         let old = current.loaded.clone();
