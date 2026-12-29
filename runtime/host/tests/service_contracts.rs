@@ -196,3 +196,114 @@ fn replacing_a_service_can_reuse_the_old_name_with_a_new_result_type() {
         }
     });
 }
+
+#[test]
+fn touches_and_wrapped_pure_declarations_keep_their_host_implementations() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (claim, layers) in [
+        ("touches n", ""),
+        (
+            "pure",
+            "
+            extern fn ping()->i32
+            patch check_io on std.io.pending_io { after(result) { let _=ping() } }
+            patch check_task on std.tasks.poll_child { after(result) { let _=ping() } }
+            patch check_version on std.program.current_program { after(result) { let _=ping() } }
+            patch check_quote on std.program.quote_text { after(result) { let _=ping() } }
+            patch check_replace on std.program.replace_property { after(result) { let _=ping() } }",
+        ),
+    ] {
+        let sources: &[&str] = &[
+            &format!("module std.io : sim
+                var n:i32=0
+                extern fn pending_io()->[i64] {claim}
+                fn list()->[i64] {{ pending_io() }}"),
+            &format!("module std.tasks : sim
+                var n:i32=0
+                enum ChildResult {{ Pending(i64), Done(Text), Failed(Text), Cancelled(i64), Unknown(i64) }}
+                extern fn poll_child(id:i64)->ChildResult {claim}
+                fn poll()->ChildResult {{ poll_child(5) }}"),
+            &format!(r#"module std.program : sim
+                var n:i32=0
+                extern fn current_program()->Text {claim}
+                extern fn quote_text(content:Text)->Text {claim}
+                extern fn replace_property(document:Text,pointer:Text,value:Text)->Text {claim}
+                fn current()->Text {{ current_program() }}
+                fn quote()->Text {{ quote_text("word") }}
+                fn replace()->Text {{ replace_property("1","","7") }}"#),
+            &format!("module watch : sim\n{layers}"),
+        ];
+        exercise(sources, |host, _, _| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = calls.clone();
+            let handler: ExternHandler = Arc::new(move |name, _| {
+                Some(Ok(match name {
+                    "std.io::pending_io" => json!([71]),
+                    "std.tasks::poll_child" => json!({"Done":"host"}),
+                    "std.program::current_program" => json!("host"),
+                    "std.program::quote_text" => json!("quoted"),
+                    "std.program::replace_property" => json!("replaced"),
+                    "watch::ping" => {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                        json!(1)
+                    }
+                    _ => panic!("意外调用 {name}"),
+                }))
+            });
+            for (entry, expected) in [
+                ("std.io::list", json!([71])),
+                ("std.tasks::poll", json!({"Done":"host"})),
+                ("std.program::current", json!("host")),
+                ("std.program::quote", json!("quoted")),
+                ("std.program::replace", json!("replaced")),
+            ] {
+                let value = host
+                    .dispatch(call(entry, &[]), Some(handler.clone()))
+                    .unwrap();
+                assert_eq!(value, expected, "{entry} {claim}");
+            }
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                if claim == "pure" { 5 } else { 0 }
+            );
+            assert_eq!(
+                host.dispatch(Command::Status, None).unwrap()["blockers"],
+                json!([])
+            );
+        });
+    }
+}
+
+#[test]
+fn changing_only_a_file_service_effect_cannot_issue_a_write() {
+    let sources = &["module std.io : sim
+        var ledger:i32=0
+        enum Submission { Ok(i64), Error(Text) }
+        extern fn write_file(path:Text, data:[i32])->Submission touches ledger
+        extern fn pending_io()->[i64]
+        fn save(path:Text)->Submission { write_file(path,[42]) }
+        fn pending()->[i64] { pending_io() }"];
+    exercise(sources, |host, _, dir| {
+        let path = dir.join("custom.bin");
+        let handler: ExternHandler = Arc::new(|name, args| {
+            assert_eq!(name, "std.io::write_file");
+            assert_eq!(args[1], json!([42]));
+            Some(Ok(json!({"Error":"custom"})))
+        });
+        let save = || call("std.io::save", &[json!(path)]);
+        assert!(host.dispatch(save(), None).is_err());
+        assert_eq!(
+            host.dispatch(save(), Some(handler)).unwrap(),
+            json!({"Error":"custom"})
+        );
+        assert_eq!(
+            host.dispatch(call("std.io::pending", &[]), None).unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            host.dispatch(Command::Status, None).unwrap()["blockers"],
+            json!([])
+        );
+        assert!(!path.exists());
+    });
+}

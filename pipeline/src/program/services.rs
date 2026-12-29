@@ -1,7 +1,7 @@
 //! 标准服务只接管满足协议的外部声明。签名或返回枚举被改写时，先交回普通
 //! 外调派发，避免把文件写入、子任务接纳等不可撤销的操作做完才发现结果不匹配。
 use crate::{Loaded, lower};
-use faux::core::{Decl, Kind, Mode};
+use faux::core::{Decl, Mode};
 use faux_exec::abi::Layout;
 use std::collections::BTreeSet;
 
@@ -61,9 +61,7 @@ fn result_layout(loaded: &Loaded, result: &str) -> bool {
 
 pub(super) fn result_type(decl: &Decl) -> Option<&'static str> {
     let (params, result) = contract(decl)?;
-    (decl.kind == Kind::Function
-        && decl.body.is_none()
-        && decl.external_effect()
+    (faux::standard::compatible_effects(decl)
         && decl.generics.is_empty()
         && decl.api.params.len() == params.len()
         && decl.api.params.iter().zip(params).all(|(slot, expected)| {
@@ -96,6 +94,7 @@ pub(crate) fn task_methods(loaded: &Loaded) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use faux::core::Kind;
 
     #[test]
     fn installed_standard_libraries_match_the_service_contracts() {

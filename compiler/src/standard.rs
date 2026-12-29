@@ -11,6 +11,7 @@ fn pure(module: &str, name: &str) -> Option<bool> {
             Some(false)
         }
         "std.core" => Some(name != "print"),
+        "std.io" | "std.tasks" | "std.program" => Some(false),
         "std.bits" | "std.text" => Some(true),
         _ => None,
     }
