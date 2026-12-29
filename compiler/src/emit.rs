@@ -2468,12 +2468,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         tree.result = unit();
                         (Advice::Before, body)
                     }
-                    ast::Advice::After { result: None, body } => {
-                        tree.result = unit();
-                        (Advice::After, body)
-                    }
-                    ast::Advice::After { result: Some(binder), body } if instance_check => {
-                        tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
+                    ast::Advice::After { result, body } => {
+                        if let Some(binder) = result {
+                            tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
+                        }
                         tree.result = unit();
                         (Advice::After, body)
                     }

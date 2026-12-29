@@ -27,9 +27,23 @@ fn valid_type(ty: &Ty) -> Check<()> {
 fn slot(item: &Slot) -> Check<()> { binding(&item.key)?; valid_type(&item.ty) }
 
 pub(crate) fn interface(api: &Interface) -> Check<()> {
+    patch_interface(api, None)
+}
+
+fn patch_interface(api: &Interface, owner: Option<&Patch>) -> Check<()> {
     valid_type(&api.result)?;
     api.params.iter().try_for_each(slot)?;
-    api.captures.iter().try_for_each(slot)?;
+    for capture in &api.captures {
+        // 后置通知和映射的结果是其体内唯一可捕获的合成槽。
+        if capture.key == "$result" && owner.is_some_and(|patch| {
+            matches!(patch.advice, Advice::After | Advice::Map) && capture.ty == patch.api.result
+                && capture.mode == Mode::Ref && capture.default_root.is_none()
+        }) {
+            valid_type(&capture.ty)?;
+        } else {
+            slot(capture)?;
+        }
+    }
     Ok(())
 }
 
@@ -266,7 +280,10 @@ fn linear_binding(body: &Body) -> Check<bool> {
 }
 
 pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
-    for import in artifacts.iter().flat_map(|artifact| &artifact.imports) { interface(&import.api)?; }
+    for import in artifacts.iter().flat_map(|artifact| &artifact.imports) {
+        let owner = linked.patches.iter().find(|patch| patch.id == import.target);
+        patch_interface(&import.api, owner)?;
+    }
     for decl in linked.decls.values() {
         interface(&decl.api)?;
         tree(linked, &decl.default_nodes)?;
@@ -281,7 +298,8 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         }
     }
     for patch in &linked.patches {
-        interface(&patch.api)?;
+        let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
+        patch_interface(&patch.api, clause)?;
         if matches!(patch.advice, Advice::Add { .. } | Advice::Scale { .. } | Advice::AtLeast { .. } | Advice::AtMost { .. }) {
             if patch.body.is_some() { return Err("调整通知不能带函数体".into()); }
             crate::lower::adjustments(&[patch]).map_err(|error| format!("{}：{error}", key(&patch.id)))?;
@@ -312,7 +330,6 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         }
         if patch.target.key == "$entry" { continue; }
         let host = linked.decls.get(&key(&patch.target.decl));
-        let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
         let (nodes, anchor) = host.into_iter().flat_map(|decl| {
                 std::iter::once(decl.default_nodes.as_slice())
                     .chain(decl.body.iter().map(|body| body.nodes.as_slice()))

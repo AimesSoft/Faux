@@ -282,3 +282,40 @@ patch whole on math.calculate at expr #site { replace { 30 } }";
         Product::Int(30)
     );
 }
+
+#[test]
+fn read_only_results_are_available_to_both_boundary_and_call_site_advice() {
+    let host = "module bill : sim
+var seen:i32 = 0
+fn full(n:i32)->i32 { n+1 }
+fn charge(n:i32)->i32 { #sum full(n) }
+fn tracked(n:i32)->i32 {
+    seen=0
+    let total=charge(n)
+    100*total+seen
+}";
+    let notes = "module notes : sim
+fn offset(n:i32)->i32 { n*2 }
+patch line on bill.charge at #sum { after(value) { bill.seen += #cost offset(value) } }
+patch total on bill.charge { after(value) { bill.seen += value } }";
+    let adjust = "module extra : sim
+patch adjust on notes.line at #cost { around(n) { next(n)+host.value } }";
+    for (texts, expected) in [(&[host, notes][..], 412), (&[host, notes, adjust][..], 416)] {
+        assert_eq!(run(compiled(texts), "bill::tracked", 3), expected);
+        let mut legacy =
+            faux::run::Session::new(faux::build(&sources(texts)).unwrap().code, &[]).unwrap();
+        assert_eq!(
+            legacy.call("bill.tracked", vec![Product::Int(3)]).unwrap(),
+            Product::Int(expected.into())
+        );
+    }
+    for invalid in ["value += 1", "next()", "return value"] {
+        let illegal = format!(
+            "module wrong : sim\npatch bad on bill.charge {{ after(value) {{ {invalid} }} }}"
+        );
+        assert!(
+            faux::emit_artifacts(&sources(&[host, &illegal])).is_err(),
+            "{invalid}"
+        );
+    }
+}
