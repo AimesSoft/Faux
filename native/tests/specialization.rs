@@ -155,3 +155,48 @@ fn sample() -> i32 { if convert(true) { convert(42) } else { 0 } }";
         .unwrap();
     assert_eq!(result, Some(json!(42)));
 }
+
+#[test]
+fn generic_clauses_and_their_children_survive_specialization_and_republication() {
+    let wrap = "module adjust : sim
+fn offset(x:i32)->i32 { x+2 }
+patch add on scoring.read { around(n) { #change offset(next(n)) } }";
+    let initial = Release::compile(&[source(BASE, false), source(wrap, true)]).unwrap();
+    let adjusted = initial.edit(&json!([{"patch":"bonus::tip","target":"adjust::add","key":"change","op":"add","value":10}])).unwrap();
+    let next = adjusted.append(&[source(EXT, true)]).unwrap();
+    let restored = Release::decode(&next.encode().unwrap()).unwrap();
+    let reverted = restored.remove(&["fine"]).unwrap();
+    assert_eq!(reverted.version(), adjusted.version());
+    for name in [
+        "scoring::read",
+        "scoring::sample",
+        "adjust::add",
+        "bonus::tip",
+    ] {
+        let original = adjusted.inspect(name).unwrap();
+        assert_eq!(
+            restored.inspect(name).unwrap()["origin"],
+            original["origin"],
+            "{name}"
+        );
+        assert_eq!(
+            reverted.inspect(name).unwrap()["origin"],
+            original["origin"],
+            "{name}"
+        );
+    }
+    let cache = std::env::temp_dir().join(format!("faux-generic-clauses-{}", std::process::id()));
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let script = serde_json::from_value(json!({"frames":0})).unwrap();
+        let base = Executable::build(initial.clone(), script, &cache, profile).unwrap();
+        let first = base.prepare(adjusted.clone()).unwrap();
+        let second = first.prepare(restored.clone()).unwrap();
+        let back = second.prepare(reverted.clone()).unwrap();
+        for (exe, expected) in [(&base, 5), (&first, 15), (&second, 17), (&back, 15)] {
+            assert_eq!(call(exe, "sample"), expected);
+        }
+        assert_eq!(call(&second, "other"), 15);
+        assert_eq!(call(&second, "direct"), 5);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
