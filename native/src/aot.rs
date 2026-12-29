@@ -709,9 +709,7 @@ impl<'a> AotSession<'a> {
         let frame = self.scheduler.frame();
         let result = self.scheduler.work(linked, args, &mut meter)?;
         Ok(result.map(|(value, effects)| {
-            self.last_segments = 1;
-            self.overlay.clear();
-            self.host_requests.clear();
+            // 同步根不建立新帧，尚未交给宿主的请求依序累积。
             self.commit_effects(effects, frame, false);
             value
         }))

@@ -1,0 +1,452 @@
+//! 同一份修改后的程序，分别走参考执行、完整 AOT、两种增量配置。
+//! 逐次检查调用结果、故障位点、托管根、挂起及外部操作，不比较日志措辞。
+use faux::SourceFile;
+use faux_exec::{
+    abi::Names,
+    model::Fault,
+    reference::{Event, ExecutionFault, ExternHandler, FrameMeter, HostRequest, Session},
+};
+use faux_native::delivery::{Executable, Profile};
+use faux_pipeline::{Script, release::Release};
+use faux_vm::extern_json::JsonExtern;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+const BASE: &str = r#"
+module stream : sim
+use std.game.*
+struct Reading { n:i32 }
+impl Event for Reading {}
+fn observe() { for e in events::<Reading>() { total += e.n } }
+fn send() { emit(Reading { n: 10 }) }
+var total: i32 = 0
+extern fn sample(x: i32) -> i32
+extern fn publish(x: i32)
+fn step(x: i32) -> i32 { x + 1 }
+fn walk(n: i32) -> i32 {
+    if n == 0 { return 0 }
+    step(n) + walk(n - 1)
+}
+fn apply(n: i32, f: fn(i32) -> i32) -> i32 { f(n) }
+fn make(bias: i32) -> escaping fn(i32) -> i32 {
+    fn(x: i32) { step(x) + bias }
+}
+fn mapped(n: i32) -> i32 { apply(n, make(5)) + apply(n, step) }
+fn record(n: i32) -> i32 {
+    let data = sample(n)
+    publish(n)
+    emit(Reading { n:n })
+    total += step(data)
+    publish(total)
+    total
+}
+task later(n: i32) {
+    let f = make(n)
+    let saved = record(n)
+    yield
+    let value = f(saved)
+    yield
+    record(value)
+}
+fn queue(n: i32) { start later(n) }
+action alarm() { record(25) }
+fn schedule_alarm() { schedule(alarm(), frames: 1) }
+fn fail(n: i32) -> i32 {
+    let current = record(n)
+    queue(n)
+    current / (n - n)
+}
+fn overflow(n: i32) { record(n); total += 2147483647 }
+task retry(n: i32) { record(n); yield; fail(n) }
+"#;
+
+const DELTA: &str = r#"
+module update : sim
+use stream.*
+patch double on step { around(x) { next(x) * 2 } }
+task inserted(n: i32) {
+    let saved = walk(n)
+    yield
+    record(saved)
+}
+fn launch(n: i32) { start inserted(n) }
+fn request(n: i32) -> i32 { record(n) + record(n+1) }
+"#;
+
+#[derive(Clone, Copy, Debug)]
+enum Work {
+    Invoke(&'static str, Option<i32>),
+    Run(&'static [&'static str]),
+}
+
+#[derive(Debug, PartialEq)]
+struct Observation {
+    outcome: Result<Option<Value>, ExecutionFault>,
+    frame: u64,
+    roots: Names<Value>,
+    events: Vec<Event>,
+    pending: usize,
+    issued: Vec<Value>,
+    committed: Vec<HostRequest>,
+}
+
+fn handler() -> (Arc<Mutex<Vec<Value>>>, ExternHandler) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let trace = events.clone();
+    let handler = Arc::new(move |name: &str, args: &[Value]| {
+        if name == "stream::sample" {
+            trace.lock().unwrap().push(args[0].clone());
+            Some(Ok(json!(args[0].as_i64().unwrap() + 2)))
+        } else {
+            None
+        }
+    });
+    (events, handler)
+}
+
+fn script() -> Script {
+    serde_json::from_value(json!({"frames":0})).unwrap()
+}
+
+fn meter() -> FrameMeter {
+    let s = script();
+    FrameMeter {
+        budget: s.budget,
+        fuel: s.fuel,
+    }
+}
+
+fn reference(program: &Release, work: &[Work]) -> Vec<Observation> {
+    let loaded = program.load(&script()).unwrap();
+    let mut session = Session::new(&loaded.program).unwrap();
+    let (trace, handler) = handler();
+    session.set_extern_handler(Some(handler));
+    work.iter()
+        .map(|job| {
+            let outcome = match *job {
+                Work::Invoke(name, n) => session
+                    .root_values(
+                        name,
+                        &n.into_iter().map(Value::from).collect::<Vec<_>>(),
+                        0,
+                        false,
+                        meter(),
+                    )
+                    .unwrap(),
+                Work::Run(entries) => session
+                    .step(
+                        &entries
+                            .iter()
+                            .map(|&name| name.to_owned())
+                            .collect::<Vec<_>>(),
+                        vec![],
+                        meter(),
+                    )
+                    .unwrap()
+                    .map(|segments| Some(json!(segments))),
+            };
+            Observation {
+                outcome,
+                frame: session.frame,
+                events: session.events.clone(),
+                roots: session.world.resource_snapshot(),
+                pending: session.task_count(),
+                issued: std::mem::take(&mut *trace.lock().unwrap()),
+                committed: session.host_requests.clone(),
+            }
+        })
+        .collect()
+}
+
+fn native(exe: &Executable, work: &[Work]) -> Vec<Observation> {
+    let mut session = exe.session(None).unwrap();
+    let codec = Arc::new(JsonExtern::new(
+        &exe.loaded().program,
+        session.runtime_ids(),
+    ));
+    let (trace, handler) = handler();
+    session.set_extern_handler(Some(codec.handler(handler)));
+    work.iter()
+        .map(|job| {
+            let outcome = match *job {
+                Work::Invoke(name, n) => session
+                    .invoke(
+                        name,
+                        &n.into_iter().map(Value::from).collect::<Vec<_>>(),
+                        meter(),
+                    )
+                    .unwrap(),
+                Work::Run(entries) => session
+                    .step(
+                        &entries
+                            .iter()
+                            .map(|&name| name.to_owned())
+                            .collect::<Vec<_>>(),
+                        vec![],
+                        meter(),
+                    )
+                    .unwrap()
+                    .map(|segments| Some(json!(segments))),
+            }
+            .map_err(|f| ExecutionFault {
+                kind: f.kind,
+                frame: f.frame,
+                segment: f.segment,
+                site: f.site,
+            });
+            let snapshot = session.snapshot();
+            Observation {
+                outcome,
+                frame: session.frame(),
+                events: snapshot.events,
+                roots: snapshot.resources,
+                pending: session.task_count(),
+                issued: std::mem::take(&mut *trace.lock().unwrap()),
+                committed: session
+                    .host_requests
+                    .iter()
+                    .map(|q| codec.request(q).unwrap())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
+    use Work::Invoke as Call;
+    const STEP: Work = Work::Run(&[]);
+    let before = Release::compile(&[
+        SourceFile {
+            path: "game.fx".into(),
+            text: include_str!("../../std/game.fx").into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "stream.fx".into(),
+            text: BASE.into(),
+            is_mod: false,
+        },
+    ])
+    .unwrap();
+    let change = before.change(&json!([{"add":DELTA}])).unwrap();
+    let after = before.derive(&change).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-differential-{}", std::process::id()));
+    let full = Executable::build(after.clone(), script(), &dir, Profile::Interpreter).unwrap();
+    assert!(full.report().compiled.is_empty() && full.report().bytecode.is_empty());
+    let prepare = |profile| {
+        let base = Executable::build(before.clone(), script(), &dir, profile).unwrap();
+        assert!(base.report().bytecode.is_empty() && base.report().compiled.is_empty());
+        let delta = base.derive(&change).unwrap();
+        assert_eq!(delta.release().version(), after.version());
+        assert!(!delta.report().aot.is_empty());
+        delta
+    };
+    let interpreted = prepare(Profile::Interpreter);
+    let jit = prepare(Profile::Jit);
+    assert!(
+        interpreted
+            .report()
+            .bytecode
+            .contains_key("update::inserted")
+    );
+    assert!(jit.report().compiled.contains("update::inserted") && jit.report().bytecode.is_empty());
+    let scenarios: &[(&str, &[Work])] = &[
+        (
+            "recursive and indirect",
+            &[
+                Call("stream::walk", Some(7)),
+                Call("stream::mapped", Some(9)),
+            ],
+        ),
+        (
+            "faults",
+            &[
+                Call("update::request", Some(3)),
+                Call("stream::fail", Some(7)),
+                Call("stream::overflow", Some(11)),
+                STEP,
+            ],
+        ),
+        (
+            "resume",
+            &[Call("stream::queue", Some(3)), STEP, STEP, STEP, STEP],
+        ),
+        (
+            "new task",
+            &[Call("update::launch", Some(4)), STEP, STEP, STEP],
+        ),
+        (
+            "interleaved",
+            &[
+                Call("stream::queue", Some(2)),
+                STEP,
+                Call("stream::queue", Some(4)),
+                STEP,
+                STEP,
+                STEP,
+                STEP,
+            ],
+        ),
+        (
+            "FIFO resume before launch",
+            &[
+                Call("update::inserted", Some(3)),
+                Call("stream::queue", Some(9)),
+                STEP,
+                STEP,
+                STEP,
+            ],
+        ),
+        (
+            "retry after second continuation faults",
+            &[
+                Call("update::inserted", Some(3)),
+                Call("stream::retry", Some(9)),
+                STEP,
+                STEP,
+            ],
+        ),
+        (
+            "timers",
+            &[
+                Call("stream::schedule_alarm", None),
+                Call("stream::step", Some(5)),
+                STEP,
+                STEP,
+                STEP,
+            ],
+        ),
+        (
+            "published versus root events",
+            &[
+                Work::Run(&["stream::send", "stream::send"]),
+                Call("stream::record", Some(3)),
+                Call("stream::record", Some(5)),
+                Call("stream::observe", None),
+                Work::Run(&["stream::observe", "stream::observe", "stream::observe"]),
+                STEP,
+            ],
+        ),
+    ];
+    let mut diffs = Vec::new();
+    for &(scenario, work) in scenarios {
+        let expected = reference(&after, work);
+        if scenario == "faults" {
+            assert_eq!(
+                expected[1].outcome.as_ref().unwrap_err().kind,
+                Fault::DivideZero
+            );
+            assert_eq!(
+                expected[2].outcome.as_ref().unwrap_err().kind,
+                Fault::Overflow
+            );
+            assert_eq!(expected[0].issued, vec![json!(3), json!(4)]);
+            assert_eq!(expected[1].issued, vec![json!(7)]);
+            assert_eq!(expected[0].committed.len(), 4);
+            assert_eq!(expected[1].committed, expected[0].committed);
+            assert_eq!(expected[1].roots, expected[0].roots);
+            assert_eq!(expected[1].pending, 0);
+        }
+        if scenario == "retry after second continuation faults" {
+            assert_eq!(expected[2].outcome.as_ref().unwrap_err().segment, 1);
+            assert_eq!(expected[2].pending, 2);
+            assert_eq!(expected[2].issued, vec![json!(18), json!(9)]);
+            assert_eq!(expected[2], expected[3]);
+        }
+        if scenario == "published versus root events" {
+            assert_eq!(expected[3].events.len(), 4);
+            assert_eq!(expected[3].committed.len(), 4);
+            assert_eq!(expected[3].roots["stream::total"], 28);
+            assert_eq!(expected[4].roots["stream::total"], 58);
+        }
+        for (label, exe) in [
+            ("full", &full),
+            ("interpreted", &interpreted),
+            ("JIT", &jit),
+        ] {
+            faux_vm::count::start();
+            let actual = native(exe, work);
+            let counts = faux_vm::count::take();
+            if label != "interpreted" {
+                assert_eq!(counts.ops, 0);
+            } else if counts.native_calls != 0 {
+                assert!(counts.ops > 0, "{scenario} must run changed code");
+            }
+            for (index, (a, b)) in expected.iter().zip(actual.iter()).enumerate() {
+                if a != b {
+                    diffs.push(format!(
+                        "{label} {scenario} #{index} {:?}\nreference {a:?}\nactual {b:?}",
+                        work[index]
+                    ));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+#[test]
+fn migration_keeps_event_ordinals_and_root_effects_separate() {
+    let release = Release::compile(&[
+        SourceFile {
+            path: "game.fx".into(),
+            text: include_str!("../../std/game.fx").into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "log.fx".into(),
+            text: r#"
+module log : sim
+use std.game.*
+struct Mark { n:i32 }
+impl Event for Mark {}
+var total:i32 = 0
+task mark(n:i32) { emit(Mark { n:n }) }
+fn fire() { start mark(3); start mark(7) }
+fn between() { emit(Mark { n:10 }) }
+task read() { for e in events::<Mark>() { total += e.n } }
+fn poll() { start read(); start read() }
+"#
+            .into(),
+            is_mod: false,
+        },
+    ])
+    .unwrap();
+    let after = release
+        .edit(&json!([{"add":"module update : sim
+use log.*
+extend Mark { code:i32 = 4 }
+"}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-migrate-events-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let base = Executable::build(release.clone(), script(), &dir, profile).unwrap();
+        let mut instance = faux_native::delivery::Instance::new(base).unwrap();
+        instance.invoke("log::fire", &[]).unwrap();
+        assert_eq!(instance.drain_once().unwrap(), 2);
+        instance.invoke("log::between", &[]).unwrap();
+        let plan = instance.prepare(after.clone(), Default::default()).unwrap();
+        instance.adopt(plan).unwrap();
+        assert_eq!(
+            instance
+                .snapshot()
+                .events
+                .into_iter()
+                .map(|e| e.value)
+                .collect::<Vec<_>>(),
+            [
+                json!({"n":3,"code":4}),
+                json!({"n":7,"code":4}),
+                json!({"n":10,"code":4})
+            ]
+        );
+        instance.invoke("log::poll", &[]).unwrap();
+        assert_eq!(instance.drain_once().unwrap(), 2);
+        // 第 0 段读到 3 和 7，第 1 段仍可读到 7，两段都读不到根事件 10。
+        assert_eq!(instance.snapshot().resources["log::total"], 17);
+        assert!(instance.snapshot().events.is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

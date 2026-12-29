@@ -557,7 +557,7 @@ impl MixedNativeContext<'_, '_> {
             SegmentExit::Suspended => Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
                 session: self.driver.mixed_identity.as_ref().unwrap().clone(),
                 committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
-                frame: self.driver.frame,
+                frame: if self.driver.visible_events.is_some() { self.driver.frame - 1 } else { self.driver.frame },
                 saved: save_stack(self.driver.code, stack, &self.driver.world),
             })),
         }
@@ -932,10 +932,16 @@ impl<'code> MixedSession<'code> {
     /// 仅供发布到尚未接纳工作的候选会话。任务必须由旧调度器排空。
     pub fn inherit(
         &mut self, old: &MixedSession<'_>, values: &BTreeMap<String, Value>,
-        convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
+        mut convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
     ) -> Result<(), String> {
         let driver = &mut self.driver;
-        driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, values, convert)?;
+        driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, values, &mut convert)?;
+        self.kickoff_events = old.kickoff_events.iter().map(|event| {
+            let ty = &event.layout;
+            let value = convert(ty, ty, &event.value, &format!("根调用事件 {ty}"))?;
+            if !crate::verify::fits(&value, ty, &driver.code.cfg.layouts) { return Err(format!("根事件 {ty} 布局不符")); }
+            Ok(Event { layout: ty.clone(), value })
+        }).collect::<Result<_, _>>()?;
         driver.hot.refresh_after_restore(driver.code, &driver.world);
         driver.frame = old.driver.frame;
         driver.serial = old.driver.serial;
@@ -960,8 +966,9 @@ impl<'code> MixedSession<'code> {
         }
     }
     pub fn committed_events(&self) -> Vec<Event> {
-        self.kickoff_events.iter().cloned()
-            .chain(self.driver.world.frame_events(&self.driver.code.cfg)).collect()
+        let mut events = self.driver.world.frame_events(&self.driver.code.cfg);
+        events.extend_from_slice(&self.kickoff_events);
+        events
     }
     /// 原生入口链接时借用和 VM 相同的编号表；编号只在当前会话内有效。
     pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds { self.driver.world.runtime_ids() }
@@ -1207,11 +1214,11 @@ impl MixedFrame<'_, '_> {
         }
         let driver = &mut self.session.driver;
         if driver.visible_events.take().is_some() {
-            self.session.kickoff_events.extend(driver.world.pending_events(&driver.code.cfg));
+            self.session.kickoff_events.extend(driver.world.commit_root(driver.dropped_tasks != 0, &driver.code.cfg));
         } else {
             self.session.kickoff_events.clear();
+            driver.world.commit(driver.dropped_tasks != 0);
         }
-        driver.world.commit(driver.dropped_tasks != 0);
         driver.event_pending = false;
         driver.snapshots.clear();
         driver.active_timers.clear();

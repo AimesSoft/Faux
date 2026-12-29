@@ -6,6 +6,12 @@ use faux_vm::{
 };
 use std::collections::VecDeque;
 
+// 根调用可能与已挂起工作交错，按接纳顺序保存在同一队列。
+enum Queued {
+    Resume(MixedContinuation),
+    Start(MixedLaunch),
+}
+
 enum Ready<'a> {
     Resume(&'a MixedContinuation),
     Kickoff(&'a MixedLaunch),
@@ -17,10 +23,10 @@ pub struct MixedScheduler<'code> {
     session: MixedSession<'code>,
     frame: u64,
     timers: Vec<(u64, MixedLaunch)>,
-    sleeping: Vec<MixedContinuation>,
-    kickoff_ready: Vec<MixedLaunch>,
+    queued: Vec<Queued>,
 }
 
+type WorkResult = Result<Result<(Option<serde_json::Value>, Vec<MixedEffect>), Failure>, String>;
 type FrameResult = Result<Result<(u64, Vec<MixedEffect>), Failure>, String>;
 
 fn publish<'a>(
@@ -28,12 +34,12 @@ fn publish<'a>(
     current_frame: u64,
     outcome: Result<MixedOutcome, Failure>,
     ready: &mut VecDeque<Ready<'a>>,
-    sleeping: &mut Vec<MixedContinuation>,
+    sleeping: &mut Vec<Queued>,
     timers: &mut Vec<(u64, MixedLaunch)>,
     active_timers: &mut Vec<SavedTimer>,
 ) -> Result<(), Failure> {
     if let MixedOutcome::Suspended(continuation) = outcome? {
-        sleeping.push(continuation);
+        sleeping.push(Queued::Resume(continuation));
     }
     frame.publish_segment();
     for launch in frame.take_launches() {
@@ -58,8 +64,7 @@ impl<'code> MixedScheduler<'code> {
             session,
             frame: 0,
             timers: Vec::new(),
-            sleeping: Vec::new(),
-            kickoff_ready: Vec::new(),
+            queued: Vec::new(),
         }
     }
 
@@ -76,25 +81,27 @@ impl<'code> MixedScheduler<'code> {
     }
 
     pub fn task_count(&self) -> usize {
-        self.sleeping.len() + self.kickoff_ready.len()
+        self.queued.len()
     }
 
     pub fn blockers(&self) -> Vec<String> {
-        let mut paths = Vec::new();
-        for (i, _) in self.sleeping.iter().enumerate() {
-            paths.push(format!("工作 {} → 挂起续体 {i}", self.frame));
-        }
-        for launch in self
-            .kickoff_ready
-            .iter()
-            .chain(self.timers.iter().map(|(_, task)| task))
-        {
-            paths.push(format!(
+        let describe = |launch: &MixedLaunch| {
+            format!(
                 "队列 {:?} → {}",
                 launch.due,
                 self.session.launch_name(launch).unwrap()
-            ));
-        }
+            )
+        };
+        let mut paths: Vec<_> = self
+            .queued
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match item {
+                Queued::Resume(_) => format!("工作 {} → 挂起续体 {i}", self.frame),
+                Queued::Start(task) => describe(task),
+            })
+            .collect();
+        paths.extend(self.timers.iter().map(|(_, task)| describe(task)));
         paths
     }
 
@@ -118,33 +125,46 @@ impl<'code> MixedScheduler<'code> {
         entry: &MixedEntry,
         args: &[serde_json::Value],
         meter: &mut FrameMeter,
-    ) -> Result<Result<(Option<serde_json::Value>, Vec<MixedEffect>), Failure>, String> {
+    ) -> WorkResult {
+        self.root(entry, Some(args), meter)
+    }
+
+    fn root(
+        &mut self,
+        entry: &MixedEntry,
+        args: Option<&[serde_json::Value]>,
+        meter: &mut FrameMeter,
+    ) -> WorkResult {
         let active = self
             .timers
             .iter()
             .filter_map(|(due, launch)| self.session.encode_timer(*due, launch).ok())
             .collect();
         self.session.set_save_context(active, self.task_count());
-        let mut frame = self.session.begin(self.frame, vec![], meter)?;
-        let result = match frame.enter_values(entry, args, None)? {
+        let mut frame = self
+            .session
+            .begin_segment(self.frame, 0, vec![], meter, Some(vec![]))?;
+        let outcome = match args {
+            Some(values) => frame.enter_values(entry, values, None),
+            None => frame.enter_root(entry),
+        }?;
+        let result = match outcome {
             Ok(outcome) => outcome,
             Err(failure) => return Ok(Err(failure)),
         };
-        frame.publish_segment();
         let launches = frame.take_launches();
         let effects = frame.commit()?;
         for launch in launches {
             if let Some(due) = launch.due {
                 self.timers.push((due, launch));
             } else {
-                self.kickoff_ready.push(launch);
+                self.queued.push(Queued::Start(launch));
             }
         }
-        self.frame += 1;
         let value = match result {
             MixedOutcome::Returned(v) => Some(v),
             MixedOutcome::Suspended(cont) => {
-                self.sleeping.push(cont);
+                self.queued.push(Queued::Resume(cont));
                 None
             }
         };
@@ -157,11 +177,8 @@ impl<'code> MixedScheduler<'code> {
         for (due, launch) in &self.timers {
             encoded_timers.push(self.session.encode_timer(*due, launch)?);
         }
-        self.session.export_save_with_dropped(
-            self.frame,
-            &encoded_timers,
-            self.sleeping.len() + self.kickoff_ready.len(),
-        )
+        self.session
+            .export_save_with_dropped(self.frame, &encoded_timers, self.queued.len())
     }
 
     /// 原子读档（R-6）：先由 `MixedSession` 校验并恢复世界，再重建定时器队列并清空挂起状态。
@@ -174,8 +191,7 @@ impl<'code> MixedScheduler<'code> {
         }
         self.frame = report.frame;
         self.timers = restored_timers;
-        self.sleeping.clear();
-        self.kickoff_ready.clear();
+        self.queued.clear();
         Ok(report)
     }
 
@@ -187,34 +203,7 @@ impl<'code> MixedScheduler<'code> {
         if self.frame != 0 {
             return Err("开局根必须先于模拟帧".into());
         }
-        let mut active_timers = Vec::new();
-        for (due, launch) in &self.timers {
-            if let Ok(encoded) = self.session.encode_timer(*due, launch) {
-                active_timers.push(encoded);
-            }
-        }
-        let dropped = self.sleeping.len() + self.kickoff_ready.len();
-        self.session.set_save_context(active_timers, dropped);
-        let mut frame = self
-            .session
-            .begin_segment(0, 0, vec![], meter, Some(vec![]))?;
-        let outcome = match frame.enter_root(entry)? {
-            Ok(outcome) => outcome,
-            Err(failure) => return Ok(Err(failure)),
-        };
-        let launches = frame.take_launches();
-        let effects = frame.commit()?;
-        for launch in launches {
-            if let Some(due) = launch.due {
-                self.timers.push((due, launch));
-            } else {
-                self.kickoff_ready.push(launch);
-            }
-        }
-        if let MixedOutcome::Suspended(continuation) = outcome {
-            self.sleeping.push(continuation);
-        }
-        Ok(Ok(effects))
+        Ok(self.root(entry, None, meter)?.map(|(_, effects)| effects))
     }
 
     pub fn present(
@@ -269,16 +258,18 @@ impl<'code> MixedScheduler<'code> {
                 active_timers.push(encoded);
             }
         }
-        let initial_dropped = self.sleeping.len() + self.kickoff_ready.len();
+        let initial_dropped = self.queued.len();
         self.session
             .set_save_context(active_timers.clone(), initial_dropped);
 
         let mut frame = self.session.begin(current_frame, inputs, meter)?;
         let mut ready: VecDeque<_> = self
-            .kickoff_ready
+            .queued
             .iter()
-            .map(Ready::Kickoff)
-            .chain(self.sleeping.iter().map(Ready::Resume))
+            .map(|item| match item {
+                Queued::Resume(continuation) => Ready::Resume(continuation),
+                Queued::Start(task) => Ready::Kickoff(task),
+            })
             .collect();
         let mut sleeping = Vec::new();
         let mut timers = Vec::new();
@@ -335,8 +326,7 @@ impl<'code> MixedScheduler<'code> {
         let effects = frame.commit()?;
         self.timers.retain(|(due, _)| *due > current_frame);
         self.timers.extend(timers);
-        self.sleeping = sleeping;
-        self.kickoff_ready.clear();
+        self.queued = sleeping;
         self.frame += 1;
         Ok(Ok((segments, effects)))
     }

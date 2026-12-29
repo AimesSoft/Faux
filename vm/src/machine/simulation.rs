@@ -356,11 +356,11 @@ impl<'a> Simulation<'a> {
         self.driver.visible_events = None;
         match result {
             Ok(sleeping) => {
-                if std::mem::take(&mut self.driver.event_pending) {
-                    events.extend(self.driver.world.pending_events(&self.driver.code.cfg));
-                }
+                self.driver.event_pending = false;
+                events.extend(self.driver.world.commit_root(
+                    sleeping.is_some() || !self.sleeping.is_empty(), &self.driver.code.cfg
+                ));
                 self.root_events = Some(events);
-                self.driver.world.commit(sleeping.is_some() || !self.sleeping.is_empty());
                 let mut launches = std::mem::take(&mut self.driver.launches);
                 for (due, launch) in launches.drain(..) {
                     if let Some(due) = due {

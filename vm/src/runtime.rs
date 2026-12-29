@@ -1131,21 +1131,31 @@ impl World {
             .collect()
     }
     pub(crate) fn frame_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
-        self.collect_events(cfg, |packet| {
+        self.frame_packets(cfg).map(|(_, _, event)| event).collect()
+    }
+    pub(crate) fn pending_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
+        self.pending_packets(cfg).map(|(_, _, event)| event).collect()
+    }
+    fn frame_packets<'a>(&'a self, cfg: &'a Config)
+        -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a
+    {
+        self.event_packets(cfg, |packet| {
             packet.published && packet.frame.checked_add(1) == Some(self.data.frame())
         })
     }
-    pub(crate) fn pending_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
-        self.collect_events(cfg, |packet| !packet.published && packet.frame == self.data.frame())
+    fn pending_packets<'a>(&'a self, cfg: &'a Config)
+        -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a
+    {
+        self.event_packets(cfg, |packet| !packet.published && packet.frame == self.data.frame())
     }
-    fn collect_events(
-        &self,
-        cfg: &Config,
-        visible: impl Fn(&rt::Envelope) -> bool,
-    ) -> Vec<faux_exec::reference::Event> {
+    fn event_packets<'a>(
+        &'a self,
+        cfg: &'a Config,
+        visible: impl Fn(&rt::Envelope) -> bool + 'a,
+    ) -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a {
         self.data
             .packets()
-            .filter_map(|(_, packet)| {
+            .filter_map(move |(serial, packet)| {
                 let rt::Packet::Event(id, item) = &packet.packet else {
                     return None;
                 };
@@ -1157,12 +1167,11 @@ impl World {
                     .iter()
                     .find(|(layout, _)| self.id(layout) == *id)
                     .unwrap();
-                Some(faux_exec::reference::Event {
+                Some((serial, packet.segment, faux_exec::reference::Event {
                     layout: layout.clone(),
                     value: self.symbols.unpack(item, cfg, layout),
-                })
+                }))
             })
-            .collect()
     }
     pub(crate) fn resource_snapshot(&self, cfg: &Config) -> Names<Value> {
         cfg.resources
@@ -1179,6 +1188,18 @@ impl World {
     }
     pub fn commit(&mut self, suspended: bool) {
         self.data.finish(false);
+        self.finish_commit(suspended);
+    }
+    /// 根调用的事件只交给宿主，不混入后续模拟段。提交根不推进模拟时钟。
+    pub(crate) fn commit_root(&mut self, suspended: bool, cfg: &Config) -> Vec<faux_exec::reference::Event> {
+        let (ids, events): (Vec<_>, Vec<_>) = self.pending_packets(cfg)
+            .map(|(serial, _, event)| (serial, event)).unzip();
+        for id in ids { self.data.take(id); }
+        self.data.commit_root();
+        self.finish_commit(suspended);
+        events
+    }
+    fn finish_commit(&mut self, suspended: bool) {
         // 挂起帧中的旧位置仍须能按原逻辑编号编解码。无挂起帧后再丢弃异号映射。
         if suspended {
             self.pending_retired.append(&mut self.retired);
@@ -2105,12 +2126,13 @@ impl World {
             }
             entities.push((id, parts));
         }
-        let events = old.frame_events(before);
-        let events = events.iter().map(|event| {
-            let ty = event.layout.as_str();
-            convert(ty, ty, &event.value, &format!("已提交事件 {ty}")).map(|data| (ty, data))
-        }).collect::<Result<Vec<_>, _>>()?;
-        // 先还原上一段的事件，再推进到同一提交边界。
+        let events = old.frame_packets(before).map(|(_, segment, event)| {
+            let ty = event.layout;
+            let data = convert(&ty, &ty, &event.value, &format!("已提交事件 {ty}"))?;
+            if !crate::verify::fits(&data, &ty, &after.layouts) { return Err(format!("事件 {ty} 布局不符")); }
+            Ok((segment, ty, data))
+        }).collect::<Result<Vec<_>, String>>()?;
+        // 恢复上一帧每个事件的发布段。下一帧各段只能看到尚未过期的事件。
         self.data.restore_snapshot(frame.saturating_sub(1), born, installs, witness, resources, entities)
             .map_err(|e| format!("候选状态布局不匹配：{e:?}"))?;
         self.born = old.born;
@@ -2132,8 +2154,13 @@ impl World {
         self.invalidate_entities();
         if frame > 0 {
             self.data.begin();
-            for (ty, data) in events { self.emit(0, ty, &data, after); }
-            self.publish(0);
+            let mut previous = None;
+            for (segment, ty, data) in events {
+                if let Some(prior) = previous && prior != segment { self.publish(prior); }
+                self.emit(segment, &ty, &data, after);
+                previous = Some(segment);
+            }
+            if let Some(last) = previous { self.publish(last); }
             self.data.finish(false);
         }
         Ok(())

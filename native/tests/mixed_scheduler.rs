@@ -33,8 +33,10 @@ view.return:0 - Return "n"
     let view = session.link("view").unwrap();
     let mut scheduler = MixedScheduler::new(session);
     let meter = || FrameMeter { budget: 8, fuel: 8 };
+    let initial = scheduler.session().native_world().frame();
     scheduler.kickoff(&setup, &mut meter()).unwrap().unwrap();
     assert_eq!(scheduler.frame(), 0);
+    assert_eq!(scheduler.session().native_world().frame(), initial);
     assert_eq!(scheduler.task_count(), 1);
     assert_eq!(scheduler.session().snapshot().events.len(), 1);
     let (segments, _) = scheduler.step(vec![], &mut meter(), 0, |_, _| unreachable!()).unwrap().unwrap();
@@ -42,9 +44,11 @@ view.return:0 - Return "n"
     assert_eq!(scheduler.task_count(), 1);
     assert!(scheduler.session().snapshot().events.is_empty());
     assert!(scheduler.present(&[view], segments, &[], meter).unwrap().1.is_empty());
+    assert_eq!(scheduler.session().native_world().frame(), initial + 1);
     assert_eq!(scheduler.session().snapshot().resources["total"], 0);
     scheduler.step(vec![], &mut meter(), 0, |_, _| unreachable!()).unwrap().unwrap();
     assert_eq!(scheduler.task_count(), 0);
+    assert_eq!(scheduler.session().native_world().frame(), initial + 2);
     assert_eq!(scheduler.session().snapshot().resources["total"], 1);
 }
 
