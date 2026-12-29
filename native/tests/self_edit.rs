@@ -134,3 +134,68 @@ fn program_changes_itself_from_the_distributed_graph() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn trials_inherit_settled_tickets_but_have_their_own_releases_and_new_requests() {
+    use faux_pipeline::evolution::{Error, Migration, Revision};
+
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "notebook.fx".into(),
+        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let change = |old: &Release| {
+        old.change(&json!([{"add":"module trial : sim\nfn two()->i32 { 2 }"}]))
+            .unwrap()
+    };
+    let exercise = |prior: &Value, call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+        assert_eq!(call("notebook::outcome", &[]), *prior);
+        call("notebook::release_ticket", &[]);
+        assert_eq!(call("notebook::status", &[]), "Unknown");
+        let extra = json!([{"add":"module branch : sim\nfn one()->i32 { 1 }"}]);
+        assert_eq!(call("notebook::compose", &[json!(extra.to_string())]), 5);
+        let issued: Value =
+            serde_json::from_str(call("notebook::outcome", &[]).as_str().unwrap()).unwrap();
+        let committed: Value = serde_json::from_str(prior.as_str().unwrap()).unwrap();
+        assert!(issued["id"].as_u64().unwrap() > committed["id"].as_u64().unwrap());
+        assert_eq!(issued["status"], "Adopted");
+        assert_eq!(call("branch::one", &[]), 1);
+    };
+    let mut reference = base.instantiate().unwrap();
+    reference.invoke("notebook::revise", &[json!(3)]).unwrap();
+    let receipt = reference.invoke("notebook::outcome", &[]).unwrap();
+    let old = reference.current_release().unwrap();
+    let amendment = change(old);
+    let next = old.derive(&amendment).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let plan = reference
+        .prepare_change(old, &amendment, &revision, Migration::default())
+        .unwrap();
+    let mut trial = reference.trial(&plan, None).unwrap();
+    exercise(&receipt, &mut |entry, args| {
+        trial.invoke(entry, args).unwrap()
+    });
+    assert_eq!(reference.promote(&trial), Err(Error::Stale));
+    assert_eq!(reference.invoke("notebook::outcome", &[]).unwrap(), receipt);
+    assert_eq!(reference.generation(), 1);
+    let root = std::env::temp_dir().join(format!("faux-branch-mail-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &root, profile).unwrap();
+        let mut instance = Instance::new(executable).unwrap();
+        instance.invoke("notebook::revise", &[json!(3)]).unwrap();
+        assert_eq!(instance.invoke("notebook::outcome", &[]).unwrap(), receipt);
+        let plan = instance
+            .prepare(next.clone(), Migration::default())
+            .unwrap();
+        let mut trial = instance.trial(&plan, None).unwrap();
+        exercise(&receipt, &mut |entry, args| {
+            trial.work(entry, args).unwrap().unwrap()
+        });
+        assert_eq!(instance.promote(&trial), Err(Error::Stale));
+        assert_eq!(instance.invoke("notebook::outcome", &[]).unwrap(), receipt);
+        assert_eq!(instance.generation(), 1);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

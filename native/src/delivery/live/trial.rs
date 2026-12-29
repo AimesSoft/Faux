@@ -96,6 +96,8 @@ impl Instance {
     pub fn trial(&self, plan: &Plan, mock: Option<ExternHandler>) -> Result<Trial, Error> {
         let bound = self.stage(plan)?;
         let mut instance = Self::shared(plan.candidate.clone())?;
+        // 只复制已结算的变更结果。分支的领取、释放和新请求与线上互不影响。
+        instance.mail.restore(self.mail.checkpoint()?)?;
         instance.bound = bound;
         // 包括 std.io 的所有真实外调都须交给模拟器。
         instance.io = None;
