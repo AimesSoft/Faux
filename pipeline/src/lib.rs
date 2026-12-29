@@ -17,7 +17,7 @@ use faux_exec::{
     abi::{self, BackendFacts, Change, Fact, Names, SessionPlan},
     ir::Program,
     model::{Place, Root},
-    reference::{Event, ExecutionFault, FrameMeter, Session},
+    reference::{ExecutionFault, FrameMeter, Session},
 };
 use link::*;
 use serde::{Deserialize, Serialize};
@@ -349,6 +349,19 @@ impl Loaded {
         premises::backend_values(self, versions)
     }
 
+    /// 发布表的域来自模块声明。普通函数所在的模块可以没有任何系统。
+    pub fn execution_domains(&self) -> Names<abi::Domain> {
+        self.linked.domains.iter().filter_map(|(pkg, domain)| {
+            let domain = match domain {
+                faux::core::Domain::Sim => abi::Domain::Sim,
+                faux::core::Domain::View => abi::Domain::View,
+                faux::core::Domain::Gpu => abi::Domain::Gpu,
+                faux::core::Domain::Any => return None,
+            };
+            Some((pkg.clone(), domain))
+        }).collect()
+    }
+
     pub fn systems(&self) -> &[String] {
         &self.systems
     }
@@ -668,33 +681,8 @@ impl Loaded {
                 }).collect::<Check<_>>()?;
                 session.restore_suspended(queue)?;
                 fault = Value::Null;
-                let inputs = script
-                    .inputs
-                    .get(session.frame as usize)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| {
-                        let name = item.get("type")?.as_str()?;
-                        let data = item.get("data")?;
-                        let (layout, decl) = self
-                            .linked
-                            .decls
-                            .iter()
-                            .find(|(id, decl)| id.as_str() == name || decl.id.name == name)?;
-                        let value = lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &decl.api.result,
-                            data,
-                            None,
-                        )
-                        .ok()?;
-                        Some(Event {
-                            layout: layout.clone(),
-                            value,
-                        })
-                    })
-                    .collect();
+                let frame = script.inputs.get(session.frame as usize).map_or(&[][..], Vec::as_slice);
+                let inputs = self.frame_inputs(frame)?;
                 match session.step(&self.systems, inputs, fresh_meter())? {
                     Err(failure) => fault = self.fault(failure)?,
                     Ok(segments) => {

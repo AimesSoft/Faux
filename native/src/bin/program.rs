@@ -2,10 +2,8 @@
 mod delivery;
 
 use faux_exec::{
-    abi::Layout,
     ir::{Op, Program},
     model::{Place, Root},
-    number::Number,
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
@@ -15,7 +13,6 @@ use faux_native::program::{
 };
 use faux_pipeline::{
     Control, Script,
-    link::{key, link_modules, topo},
     load_modules,
 };
 use serde_json::{Value, json};
@@ -290,173 +287,6 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     }
     Ok(json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}))
 }
-fn input_value(
-    program: &Program,
-    linked: &faux_pipeline::link::Linked,
-    layout: &str,
-    value: &Value,
-) -> Result<Option<Value>, String> {
-    let shape = &program.config.layouts[layout];
-    Ok(match shape {
-        Layout::Record(fields) if fields.contains_key("$tag") => {
-            let ordinal = linked.decls[layout]
-                .members
-                .iter()
-                .position(|member| Some(member.name.as_str()) == value["tag"].as_str());
-            ordinal.map(|index| json!({"$tag":index}))
-        }
-        Layout::Record(fields) if layout.starts_with("tuple<") => {
-            let Some(items) = value.as_array().filter(|items| items.len() == fields.len()) else {
-                return Ok(None);
-            };
-            let mut record = serde_json::Map::new();
-            for (index, item) in items.iter().enumerate() {
-                let name = index.to_string();
-                let Some(field) = input_value(program, linked, &fields[&name], item)? else {
-                    return Ok(None);
-                };
-                record.insert(name, field);
-            }
-            Some(Value::Object(record))
-        }
-        Layout::Record(fields) => {
-            let Some(record) = value.as_object() else {
-                return Ok(None);
-            };
-            if record.len() != fields.len() {
-                return Ok(None);
-            }
-            let mut normalized = serde_json::Map::new();
-            for (name, layout) in fields {
-                let Some(value) = record.get(name) else {
-                    return Ok(None);
-                };
-                let Some(value) = input_value(program, linked, layout, value)? else {
-                    return Ok(None);
-                };
-                normalized.insert(name.clone(), value);
-            }
-            Some(Value::Object(normalized))
-        }
-        Layout::Array(item) | Layout::FixedArray(item, _) => {
-            let Some(items) = value.as_array() else {
-                return Ok(None);
-            };
-            if matches!(shape,Layout::FixedArray(_,size) if items.len()!=*size) {
-                return Ok(None);
-            }
-            let mut normalized = vec![];
-            for value in items {
-                let Some(value) = input_value(program, linked, item, value)? else {
-                    return Ok(None);
-                };
-                normalized.push(value);
-            }
-            Some(Value::Array(normalized))
-        }
-        Layout::Entity => value.as_u64().map(|_| value.clone()),
-        Layout::RegistryId(names) => value
-            .as_str()
-            .filter(|name| names.iter().any(|item| item == name))
-            .map(|_| value.clone()),
-        Layout::Sum(tags) if layout.starts_with("optional<") => {
-            if value.is_null() {
-                Some(json!({"none":{}}))
-            } else if let Some(inner) = value.get("some") {
-                input_value(program, linked, &tags["some"], inner)?.map(|data| json!({"some":data}))
-            } else {
-                None
-            }
-        }
-        Layout::Sum(tags) => {
-            let (tag, payload) = if let Some(tag) = value["tag"].as_str() {
-                (tag, &value["args"])
-            } else if let Some(object) = value.as_object().filter(|object| object.len() == 1) {
-                let (tag, payload) = object.iter().next().unwrap();
-                (tag.as_str(), payload)
-            } else {
-                return Ok(None);
-            };
-            let Some(args) = payload.as_array() else {
-                return Ok(None);
-            };
-            let Some(ty) = tags.get(tag) else {
-                return Ok(None);
-            };
-            if ty == "unit" && args.is_empty() {
-                Some(json!({tag:{}}))
-            } else if ty.starts_with("tuple<") {
-                input_value(program, linked, ty, payload)?.map(|data| json!({tag:data}))
-            } else if let [inner] = args.as_slice() {
-                input_value(program, linked, ty, inner)?.map(|data| json!({tag:data}))
-            } else {
-                None
-            }
-        }
-        Layout::Map(key_ty, item) => {
-            let Some(rows) = value.as_array() else {
-                return Ok(None);
-            };
-            let mut output = serde_json::Map::new();
-            for row in rows {
-                let Some([key, data]) = row.as_array().map(Vec::as_slice) else {
-                    return Ok(None);
-                };
-                let Some(key) = input_value(program, linked, key_ty, key)? else {
-                    return Ok(None);
-                };
-                let Some(data) = input_value(program, linked, item, data)? else {
-                    return Ok(None);
-                };
-                if output.insert(faux_exec::key::name(&key), data).is_some() {
-                    return Ok(None);
-                }
-            }
-            Some(Value::Object(output))
-        }
-        Layout::Snapshot | Layout::SaveTicket => None,
-        Layout::Bool => value.as_bool().map(|_| value.clone()),
-        Layout::Text => value.as_str().map(|_| value.clone()),
-        _ => Number::of(shape)
-            .ok_or_else(|| format!("未支持外部输入布局：{layout}"))?
-            .from_literal(value),
-    })
-}
-fn script_inputs(
-    script: &Script, program: &Program, linked: &faux_pipeline::link::Linked,
-) -> Result<Vec<Vec<Event>>, String> {
-    script
-        .inputs
-        .iter()
-        .map(|frame| {
-            let mut events = vec![];
-            for item in frame {
-                let (Some(name), Some(value)) =
-                    (item.get("type").and_then(Value::as_str), item.get("data"))
-                else {
-                    continue;
-                };
-                let Some((layout, _)) = linked
-                    .decls
-                    .iter()
-                    .find(|(id, decl)| id.as_str() == name || decl.id.name == name)
-                else {
-                    continue;
-                };
-                if program.config.layouts.contains_key(layout)
-                    && let Some(value) = input_value(program, linked, layout, value)?
-                {
-                    events.push(Event {
-                        layout: layout.clone(),
-                        value,
-                    });
-                }
-            }
-            Ok::<_, String>(events)
-        })
-        .collect()
-}
-
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
@@ -533,7 +363,6 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
-    let linked = link_modules(artifacts.clone(), hosts, None)?;
     let mut loaded = load_modules(artifacts, hosts, &script)?;
     // 共享世界镜像导出全速版和读表版的全部入口，动态库与会话选了哪些无关。
     let mut exports = BTreeSet::new();
@@ -548,34 +377,13 @@ fn run() -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let base_hosts = base.len();
-        let base_link = link_modules(base.clone(), base_hosts, None)?;
         let baseline = load_modules(base, base_hosts, &script)?;
-        let mut roots: Vec<_> = base_link
-            .decls
-            .iter()
-            .filter(|(_, decl)| format!("{:?}", decl.kind) == "System")
-            .map(|(name, _)| name.clone())
-            .collect();
+        let mut roots: Vec<_> = baseline.systems().iter().chain(baseline.views()).cloned().collect();
         if let Some(call) = &script.call {
             let (pkg, name) = call.rsplit_once('.').ok_or("开局函数缺模块名")?;
             roots.push(format!("{pkg}::{name}"));
         }
-        let domains = linked
-            .domains
-            .clone()
-            .into_iter()
-            .filter_map(|(pkg, domain)| {
-                use faux_exec::abi::Domain;
-                let domain = match serde_json::to_value(domain).unwrap().as_str()? {
-                    "sim" => Domain::Sim,
-                    "view" => Domain::View,
-                    "gpu" => Domain::Gpu,
-                    "any" => return None,
-                    _ => unreachable!("未知模块域"),
-                };
-                Some((pkg, domain))
-            })
-            .collect();
+        let domains = loaded.execution_domains();
         // 镜像只从本体程序构建，区域入口代码也在这里一次编好；N6_HOSTED_ENTRY=none 时不带区域入口。
         let mut image = if std::env::var("N6_HOSTED_ENTRY").as_deref() == Ok("none") {
             lower_shared(&baseline.program, &roots, hosts != modules.len())?
@@ -648,34 +456,8 @@ fn run() -> Result<(), String> {
         None
     };
     let program = &loaded.program;
-    let graph = |kind: &str| {
-        linked
-            .order
-            .iter()
-            .filter(|id| format!("{:?}", linked.decls[*id].kind) == kind)
-            .map(|id| {
-                (
-                    id.clone(),
-                    linked.decls[id].after.iter().map(key).collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let stages = topo(&graph("Stage"), &BTreeSet::new())?;
-    let mut order = vec![];
-    let mut prior = BTreeSet::new();
-    for stage in std::iter::once(None).chain(stages.into_iter().map(Some)) {
-        let group = graph("System")
-            .into_iter()
-            .filter(|(id, _)| linked.decls[id].stage.as_ref().map(key) == stage)
-            .collect::<Vec<_>>();
-        let sorted = topo(&group, &prior)?;
-        prior.extend(sorted.iter().cloned());
-        order.extend(sorted);
-    }
-    let (views, systems): (Vec<_>, Vec<_>) = order
-        .into_iter()
-        .partition(|id| format!("{:?}", linked.domains[&linked.decls[id].id.pkg]) == "View");
+    let systems = loaded.systems();
+    let views = loaded.views();
     let kickoff = script
         .call
         .as_ref()
@@ -687,7 +469,7 @@ fn run() -> Result<(), String> {
         .transpose()?;
     let roots = systems
         .iter()
-        .chain(&views)
+        .chain(views)
         .chain(&kickoff)
         .cloned()
         .collect::<Vec<_>>();
@@ -698,7 +480,7 @@ fn run() -> Result<(), String> {
         println!("符合封闭筛选");
         return Ok(());
     }
-    let inputs = script_inputs(&script, program, &linked)?;
+    let inputs = loaded.script_inputs(&script)?;
     let image = if let Some(image) = mixed_image {
         image
     } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
@@ -815,8 +597,8 @@ fn run() -> Result<(), String> {
             for index in 0..script.frames {
                 if index == warmup { start = Instant::now(); }
                 let input = frames.get(index as usize).unwrap_or(empty);
-                native.step_prepared(&systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
-                if let Some(failure) = native.views(&views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
+                native.step_prepared(systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
+                if let Some(failure) = native.views(views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
             }
             rounds.push(start.elapsed().as_nanos());
             if native.interpreted_segments != 0 { return Err("封闭计时进入了解释段".into()); }
@@ -851,11 +633,11 @@ fn run() -> Result<(), String> {
         }
         let table = MixedTable { program, image: &image, library: Rc::new(library), sites: image.sites.clone().into() };
         if mode == "bench-shared" {
-            return bench_shared(&code, &table, plan, &script, &systems, &views, kickoff.as_deref(), &inputs);
+            return bench_shared(&code, &table, plan, &script, systems, views, kickoff.as_deref(), &inputs);
         }
         let session = unsafe { table.session(&code, plan) }?;
         if matches!(mode.as_str(), "compare-shared" | "compare-mixed") {
-            println!("{}", compare_shared(session, program, &script, &systems, &views, kickoff.as_deref(), &inputs, &controls)?);
+            println!("{}", compare_shared(session, program, &script, systems, views, kickoff.as_deref(), &inputs, &controls)?);
             return Ok(());
         }
         println!("共享世界冻结入口链接通过：{}", plan.entries.len());
@@ -906,10 +688,10 @@ fn run() -> Result<(), String> {
             let oracle_input = input.to_vec();
             let start = Instant::now();
             let frame = prepared.get(native.frame() as usize).unwrap_or(&empty);
-            let actual = native.step_prepared(&systems, frame, script.budget, script.fuel);
+            let actual = native.step_prepared(systems, frame, script.budget, script.fuel);
             let native_elapsed = start.elapsed().as_nanos();
             let start = Instant::now();
-            let expected = oracle.step(&systems, oracle_input, meter())?;
+            let expected = oracle.step(systems, oracle_input, meter())?;
             let oracle_elapsed = start.elapsed().as_nanos();
             if attempt > warmup {
                 native_ns += native_elapsed;
@@ -944,7 +726,7 @@ fn run() -> Result<(), String> {
                     oracle_view_ns += start.elapsed().as_nanos();
                 }
                 let start = Instant::now();
-                let actual = native.views(&views, script.budget, script.fuel);
+                let actual = native.views(views, script.budget, script.fuel);
                 if attempt > warmup {
                     native_view_ns += start.elapsed().as_nanos();
                 }

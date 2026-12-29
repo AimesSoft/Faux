@@ -1,7 +1,5 @@
 //! 以同一份修改后的定义图作参考。先从初版构建交付物，再从磁盘独立装入两个实例。
-use super::{
-    Control, Path, Script, Value, compare_shared, json, link_modules, read, script_inputs,
-};
+use super::{Control, Path, Script, Value, compare_shared, json, read};
 use faux::SourceFile;
 use faux_native::delivery::{Executable, Profile};
 use faux_pipeline::release::Release;
@@ -46,8 +44,7 @@ pub(super) fn compare(
     };
     let target = Release::decode(&final_program.encode()?)?;
     let oracle = target.load(script)?;
-    let linked = link_modules(target.modules().to_vec(), target.hosts(), None)?;
-    let inputs = script_inputs(script, &oracle.program, &linked)?;
+    let inputs = oracle.script_inputs(script)?;
     let kickoff = script
         .call
         .as_deref()
