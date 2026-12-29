@@ -3,7 +3,7 @@ use super::{Error, Loaded};
 use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
-    ir::{Builtin, Op},
+    ir::{Builtin, Config, Op},
     model::MigratedState,
     reference::{FrameMeter, Session},
 };
@@ -660,41 +660,42 @@ impl Migration {
 
 /// 允许显式声明一份与旧模式同形的参数记录。仅比较布局名会漏掉嵌套的同名修订，
 /// 仅校验当前值又会把空集合、非活跃分支误认作可以直接传入。
-fn compatible_input(
-    before: &Names<Layout>,
-    after: &Names<Layout>,
-    from: &str,
-    input: &str,
-) -> bool {
-    let mut pending = vec![(from, input)];
+fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) -> bool {
+    // 有序表按旧键序遍历。一个记录可能既是普通值又在复合键内，须分别核对。
+    let mut pending = vec![(from, input, false)];
     let mut seen = BTreeSet::new();
-    while let Some((a, b)) = pending.pop() {
-        if !seen.insert((a, b)) {
+    while let Some((a, b, in_key)) = pending.pop() {
+        if !seen.insert((a, b, in_key)) {
             continue;
         }
-        match (&before[a], &after[b]) {
+        match (&before.layouts[a], &after.layouts[b]) {
             (Layout::Record(old), Layout::Record(new))
-                if old.len() == new.len() && old.variants() == new.variants() =>
+                if old.len() == new.len()
+                    && old.variants() == new.variants()
+                    && (!in_key || old.keys().eq(new.keys())) =>
             {
                 for (name, ty) in old {
                     let Some(target) = new.get(name) else {
                         return false;
                     };
-                    pending.push((ty, target));
+                    pending.push((ty, target, in_key));
                 }
             }
-            (Layout::Sum(old), Layout::Sum(new)) if old.keys().eq(new.keys()) => {
+            (Layout::Sum(old), Layout::Sum(new))
+                if old.keys().eq(new.keys())
+                    && (!in_key || before.order.get(a) == after.order.get(b)) =>
+            {
                 for (name, ty) in old {
-                    pending.push((ty, &new[name]));
+                    pending.push((ty, &new[name], in_key));
                 }
             }
             (Layout::Map(k, v), Layout::Map(key, value)) => {
-                pending.push((k, key));
-                pending.push((v, value));
+                pending.push((k, key, true));
+                pending.push((v, value, in_key));
             }
-            (Layout::Array(old), Layout::Array(new)) => pending.push((old, new)),
+            (Layout::Array(old), Layout::Array(new)) => pending.push((old, new, in_key)),
             (Layout::FixedArray(old, n), Layout::FixedArray(new, m)) if n == m => {
-                pending.push((old, new))
+                pending.push((old, new, in_key))
             }
             (old, new) if a == b && old == new => {}
             _ => return false,
@@ -719,12 +720,7 @@ fn validate_converter<'a>(
         return Err(blocked(format!("迁移函数 {entry} 需要一个按值参数")));
     };
     if signature.result != to
-        || !compatible_input(
-            &old.program.config.layouts,
-            &program.config.layouts,
-            from,
-            input,
-        )
+        || !compatible_input(&old.program.config, &program.config, from, input)
     {
         return Err(blocked(format!(
             "迁移函数 {entry} 需要旧布局 {from} → 新布局 {to}"

@@ -786,3 +786,69 @@ fn moving_a_root_and_initializing_its_old_name_preserves_only_the_moved_identity
         }
     });
 }
+
+#[test]
+fn migration_converters_read_ordered_keys_in_the_old_field_and_variant_order() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "pricing.fx".into(),
+        is_mod: false,
+        text: r#"
+module pricing : sim
+enum Grade { Plus(i32), Base }
+struct Key { grade:Grade, extra:i32 }
+var prices:OrderedMap<Key,i32> = OrderedMap()
+fn seed() {
+    prices[Key { grade:Grade.Plus(1), extra:9 }] = 3
+    prices[Key { grade:Grade.Base, extra:1 }] = 7
+}
+"#
+        .into(),
+    }]))
+    .unwrap();
+    let change = base
+        .change(&json!([{"add":r#"
+module audit : sim
+var combined:i32=0
+enum Rank { Plus(i32), Base }
+enum Reversed { Base, Plus(i32) }
+struct Original { grade:Rank, extra:i32 }
+struct Fields { extra:i32, grade:Rank }
+struct Tags { grade:Reversed, extra:i32 }
+fn sum<K>(rows: OrderedMap<K,i32>)->i32 {
+    var result = 0
+    for (_, n) in rows { result=result*10+n }
+    result
+}
+fn wrong_fields(rows:OrderedMap<Fields,i32>)->i32 { sum(rows) }
+fn wrong_tags(rows:OrderedMap<Tags,i32>)->i32 { sum(rows) }
+fn collect(rows:OrderedMap<Original,i32>)->i32 { sum(rows) }
+"#}]))
+        .unwrap();
+    let migrate = |entry: &str| {
+        json!({"migrate":{
+            "generation":0,"change":change,
+            "migration":[{"convert":["pricing::prices","audit::combined",entry]},{"initialize":"pricing::prices"}]
+        }})
+    };
+    profiles(&base, |host| {
+        for seeded in [false, true] {
+            if seeded {
+                call(host, json!({"invoke":{"entry":"pricing::seed","args":[]}})).unwrap();
+            }
+            let snapshot = call(host, json!("snapshot")).unwrap();
+            for invalid in ["audit::wrong_fields", "audit::wrong_tags"] {
+                let result = call(host, migrate(invalid));
+                assert!(
+                    matches!(&result,Err(Error::Blocked(paths)) if paths[0].contains("旧布局")),
+                    "{invalid} → {result:?}"
+                );
+                assert_eq!(call(host, json!("snapshot")).unwrap(), snapshot);
+                assert_eq!(call(host, json!("status")).unwrap()["generation"], 0);
+            }
+        }
+        call(host, migrate("audit::collect")).unwrap();
+        let after = call(host, json!("snapshot")).unwrap();
+        assert_eq!(after["resources"]["audit::combined"], 37);
+        assert_eq!(after["resources"]["pricing::prices"], json!({}));
+    });
+}
