@@ -44,7 +44,7 @@ fn add_grams(w: inout Weight, delta: i32) {
 fn demo() -> i32 {
     let k = 7
     k[Weight] = Weight { grams: 40 }
-    k[Label] = Label { text: "矿石" }
+    k[Label] = Label { text: "信封" }
     guard alias w = k[Weight]? else { return 0 }
     add_grams(&w, 15)
     // k[Weight] 与 table<Weight>[k] 指向同一个表项槽位
@@ -60,18 +60,18 @@ fn demo() -> i32 {
 module demo.field_index : sim
 
 struct Grid { cells: Map<Text, i32> }
-struct Score {}
+struct Amount {}
 var grid: Grid = default
 
-impl TypeIndex<Score> for Text {
+impl TypeIndex<Amount> for Text {
     type Store = Map<Text, i32>
     alias store = grid.cells
 }
 
 fn demo() -> i32 {
     let cell = "A1"
-    cell[Score] = 9
-    cell[Score]? ?? 0
+    cell[Amount] = 9
+    cell[Amount]? ?? 0
 }
 ```
 
@@ -84,7 +84,7 @@ fn demo() -> i32 {
 - 不写 `body` 时，声明不带参数表和块，只展开成一条注册表登记 `define 注册表.名字 = 记录 { ... }`。
 - 写 `body: 字段名`（对应字段必须为函数类型）时，声明带函数体块（可按字段的函数类型带参数与返回类型），展开为一个同名函数 `fn 名字(...) { ... }` 加上一条 `define` 登记，函数的名字、节点身份和补丁寻址方式与直接写 `fn` 完全相同。
 - 子句的值是数据阶段表达式，类型与对应字段一致。当字段类型是 `Id<R>` 或 `[Id<R>]` 时，裸名字 `x` 自动指代 `R.x`。
-- 当字段类型是列表 `[Id<R>]` 时，子句里可以写 `optional x`：若条目 `x` 未登记（例如所属模组未安装），该项被忽略，不放进列表；不写 `optional` 时条目缺失会报装载错误。
+- 当字段类型是列表 `[Id<R>]` 时，子句里可以写 `optional x`：若条目 `x` 未登记（例如所属扩展未加载），该项被忽略，不放进列表；不写 `optional` 时条目缺失会报装载错误。
 
 下面的例子包含两个模块：接口模块 `ops.api` 声明分组与命令两个注册表和对应的声明形式，应用模块 `ops.app` 引入并使用它们：
 
@@ -139,20 +139,20 @@ fn demo() -> i32 {
 
 其中 `group edit rank 10` 等价于 `define ops.api.Groups.edit = ops.api.Group { priority: 10 }`；`command double_after(...) ...` 等价于声明函数 `fn double_after(x: i32) -> i32 { x * 2 }` 并登记 `ops.api.Commands.double_after`，由于 `missing` 未登记，其 `deps` 字段只保留 `[Commands.inc]`。运行 `fauxc run ops_api.fx ops_app.fx --call ops.app.demo --frames 0` 返回 `12`。
 
-其他模块（包括模组）引入 `ops.api.command` 后，可以直接用 `command` 登记新条目，也可以用普通的 `patch ... on double_after` 改写既有命令的函数体。
+其他模块引入 `ops.api.command` 后，可以直接用 `command` 登记新条目，也可以用普通的 `patch ... on double_after` 改写既有命令的函数体。
 
 ## 可缺席的注册表引用：`R.x?`
 
 在任意表达式里都可以写 `R.x?`（如上面 `ops.app` 中的 `Commands.double_after?` 和 `Commands.missing?`）：
 
 - 条目 `x` 在注册表 `R` 中存在时，得到它的编号（`Id<R>`）；
-- 条目不存在（例如所属模组未装载）时，得到 `none`；
+- 条目不存在（例如所属扩展未装载）时，得到 `none`；
 - 整体类型为 `Id<R>?`。
 
-不加 `?` 直接写 `R.x` 时，条目必须存在，否则是装载错误。需要留意的是，知道某个键存在并不允许数据阶段生成器绕过因果可见性提前读取该项的内容（见 [数据阶段](../game/data-stages.md)）。
+不加 `?` 直接写 `R.x` 时，条目必须存在，否则是装载错误。在数据阶段，检查到某个键存在，并不代表生成器可以提前读取该条目的内容。
 
 ## 与宏的区别
 
 声明形式只能按语言固定的规则展开为“一条注册表条目”或“一个同名函数加一条注册表条目”，导出模块只负责给出子句与字段的映射。它不能生成任意代码，因此不会破坏语法节点身份、词法卫生性或补丁的选择器定位。
 
-接下来读什么：[故障与可选值](faults.md)。
+下一节为[故障与可选值](faults.md)。

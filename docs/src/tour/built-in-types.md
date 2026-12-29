@@ -11,7 +11,7 @@ Faux 的整数一律显式写出符号与位宽，没有随平台字长变化的
 
 普通整数的算术运算默认带溢出检查：溢出和整数除零都会直接触发运行时故障，不会静默回绕出负数。这样能避免“类型合法但数值已经错乱”的数据继续污染程序状态。
 
-需要回绕或饱和语义时（例如伪随机数生成器或计分上限），使用包装类型 `Wrap<T>` 与 `Sat<T>`；它们不与普通整数静默混算，需要取回普通整数时访问 `.value`：
+需要回绕或饱和语义时（例如伪随机数生成器或计数器上限），使用包装类型 `Wrap<T>` 与 `Sat<T>`；它们不与普通整数静默混算，需要取回普通整数时访问 `.value`：
 
 ```fx
 module demo.types : sim
@@ -30,11 +30,11 @@ fn next_rand(limit: u32) -> u32 {
 
 ## 定点数与浮点数
 
-- `fix`：32.32 定点数，适合坐标步进、物理速率这类既要小数又要跨平台逐位一致的计算。
+- `fix`：32.32 定点数，适合采样间隔、换算比例这类既要小数又要跨平台逐位一致的计算。
 - `f32`、`f64`：IEEE 浮点数。在模拟域（`sim`）中，浮点运算和三角函数按严格数值与软件数学库求值，NaN 统一化，浮点除零遵循 IEEE 规则而不触发整数式故障；在表现域（`view`）中允许宽松数值。
 
 ```fx
-const walk_speed: fix = 0.25
+const sample_period: fix = 0.25
 
 fn wave(turns: fix) -> fix {
     1.0 + 0.5 * sin_turns(turns)
@@ -46,8 +46,8 @@ fn wave(turns: fix) -> fix {
 ## 布尔、文本与元组
 
 - 布尔类型 `bool`，字面量 `true`、`false`，逻辑运算写作 `and`、`or`、`not`。比较运算符不能链式连写（不能写 `0 <= x < 32`）。
-- 文本类型 `Text`，字面量用双引号包裹，支持 `\n`、`\t`、`\\`、`\"` 转义，可用 `+` 拼接，如 `"物品：" + name`。引入 `std.text.*` 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 `codes()`、`len()`、`slice`、`find`、`split`、`replace`、`trim`、`upper`、`lower`、`width`、`pad_left`、`pad_right`、`to_int` 与 `to_fix`（以及数组上的 `join` 和 `text_from_codes`）。
-- 元组写作 `(A, B)`，适合打包少量相关值（如坐标对、物品名与数量 `(Text, i32)` 或一次返回多个结果的函数）。
+- 文本类型 `Text`，字面量用双引号包裹，支持 `\n`、`\t`、`\\`、`\"` 转义，可用 `+` 拼接，如 `"文件名 " + name`。引入 `std.text.*` 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 `codes()`、`len()`、`slice`、`find`、`split`、`replace`、`trim`、`upper`、`lower`、`width`、`pad_left`、`pad_right`、`to_int` 与 `to_fix`（以及数组上的 `join` 和 `text_from_codes`）。
+- 元组写作 `(A, B)`，适合打包少量相关值（如坐标对、文件名与长度 `(Text, i32)` 或一次返回多个结果的函数）。
 
 ## 可选类型
 
@@ -56,13 +56,13 @@ Faux 没有 `null`。可能缺失的值写作 `T?`，空值写作 `none`。需�
 在映射查找、类型下标等可能缺失的操作后加 `?` 会得到可选值，用 `??` 提供默认值，用 `!` 表示断言目标必然存在（缺失则触发故障）：
 
 ```fx
-struct Bag { items: Map<Text, i32>, equipped: Text? }
+struct FileIndex { counts: Map<Text, i32>, latest: Text? }
 
-fn add_item(items: inout Map<Text, i32>, name: Text, count: i32) {
-    items[name] = (items[name]? ?? 0) + count
+fn add_count(counts: inout Map<Text, i32>, name: Text, count: i32) {
+    counts[name] = (counts[name]? ?? 0) + count
 }
 ```
 
 如何用 `if let` 和 `guard let` 拆开可选值见 [控制流](control-flow.md)；可选值与故障的边界见 [故障与可选值](faults.md)。
 
-接下来读什么：[函数与传递方式](functions.md)。
+下一节为[函数与传递方式](functions.md)。

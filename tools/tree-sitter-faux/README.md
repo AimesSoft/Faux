@@ -21,10 +21,10 @@ cargo install tree-sitter-cli --version '0.25.10' --locked
 ```sh
 tree-sitter generate
 tree-sitter test
-find ../../std ../../demo ../../conformance ../../shell -name '*.fx' -exec tree-sitter parse --quiet {} +
-tree-sitter query queries/highlights.scm ../../demo/src/mods/symbiosis.fx
-tree-sitter tags ../../demo/src/mods/symbiosis.fx
-tree-sitter query queries/indents.scm ../../demo/src/mods/symbiosis.fx
+find ../../std ../../examples ../../conformance ../../shell -name '*.fx' -exec tree-sitter parse --quiet {} +
+tree-sitter query queries/highlights.scm ../../examples/checkout/free_shipping.fx
+tree-sitter tags ../../examples/checkout/free_shipping.fx
+tree-sitter query queries/indents.scm ../../examples/checkout/free_shipping.fx
 ```
 
 ## 范围与局限

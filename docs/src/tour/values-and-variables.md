@@ -9,15 +9,15 @@ Faux 用三种关键字引入名字：`const` 定义模块级常量，`let` 绑�
 ```fx
 module demo.values : sim
 
-const max_hp: i32 = 100
-const step_cost: i32 = 5
+const quota: i32 = 100
+const unit_cost: i32 = 5
 
-fn remaining_hp(hits: i32) -> i32 {
-    var hp = max_hp
-    for _ in 0..hits {
-        hp = max(0, hp - step_cost)
+fn remaining_quota(requests: i32) -> i32 {
+    var left = quota
+    for _ in 0..requests {
+        left = max(0, left - unit_cost)
     }
-    hp
+    left
 }
 ```
 
@@ -60,4 +60,4 @@ fn shift(p: Point, dx: i32, dy: i32) -> Point {
 
 词法上标识符允许任何字母字符；本文档中的示例约定标识符用英文，注释与示例文本用中文。`next` 和 `host` 只在补丁体内部有特殊含义，在普通代码里是一般标识符。
 
-接下来读什么：[内建类型](built-in-types.md)。
+下一节为[内建类型](built-in-types.md)。

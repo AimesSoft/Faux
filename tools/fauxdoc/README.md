@@ -15,7 +15,7 @@ cargo run --locked --manifest-path tools/fauxdoc/Cargo.toml -- std tools/fauxdoc
 命令行支持传入 **1 个或多个**输入路径（单个 `.fx` 文件或递归扫描的源目录），最后一个位置参数为输出目录（完全兼容原有的 `<输入> <输出>` 两参数用法）：
 
 ```sh
-cargo run --locked --manifest-path tools/fauxdoc/Cargo.toml -- std shell/wgpu/api demo/src /tmp/fauxdoc-out
+cargo run --locked --manifest-path tools/fauxdoc/Cargo.toml -- std shell/wgpu/api /tmp/fauxdoc-out
 ```
 
 ## 输出与解析规则

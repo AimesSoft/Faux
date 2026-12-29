@@ -1,6 +1,6 @@
 # 标准库
 
-标准库放在 `std/` 里，每个文件是一个模块。`std.core` 自动引入到所有模块，其余模块写一行 `use` 即可使用（例如 `use std.random.*`）。`fauxc` 等工具会按源码里的 `use` 自动补上用到的标准库模块及其依赖，命令行不必列出 `std/` 下的文件；没有用到的模块不会装载，也不参与编译。如果命令行显式传入了某个标准库模块文件，则以传入的文件为准。
+标准库源码在 `std/` 目录中，每个文件定义一个模块。所有模块都自动引入 `std.core`。其余模块按需导入，例如 `use std.random.*`。`fauxc` 自动加载导入的模块及其依赖。显式传入同名模块时，以传入的文件为准。
 
 `std.assets`、`std.channel` 和 `std.shell` 声明宿主接口。是否能使用这些接口取决于宿主提供的服务。`shell/wgpu` 的窗口输入、绘制和声音接口在 [api 目录](https://github.com/AimesSoft/Faux/tree/main/shell/wgpu/api) 中声明。
 
@@ -39,28 +39,26 @@ extern fn cos_turns(turns: fix) -> fix
 
 ```fx
 extern fn format<T>(value: T, digits: i32 = 0) -> Text
+extern fn text_len(text: Text) -> i32
+extern fn text_take(text: Text, count: i32) -> Text
+extern fn text_drop(text: Text, count: i32) -> Text
+extern fn text_contains(text: Text, part: Text) -> bool
 extern fn print(line: Text)
 ```
 
-- `format`：将数值转为文本；可选参数 `digits` 指定小数位数，默认为 `0`。
-- `print`：发出一条文本输出请求。`print` 遵循外部请求的提交时机：
-  - 在 `sim` 帧内调用时，不会立刻打印，而在当前帧成功提交之后交给外壳；若本帧触发故障回滚，该帧的 `print` 全部作废。
-  - 在装载期（数据阶段和常量求值）调用时，在装载成功后交给外壳。
-  - 在 `view` 系统内调用时，在该表现系统无故障完成后进入输出；若该表现系统出错，当帧输出丢弃。
-  - 状态快照（`--dump`）和浏览器入口以 `output` 数组给出已提交的输出；`fauxc run` 会直接逐行打印这些输出（带 `--call f` 时也会打印 `f` 的返回值）。
+`format` 将数值转为文本，`digits` 指定小数位数。`text_len`、`text_take` 和 `text_drop` 按 Unicode 码点计数，分别返回长度、前缀和去掉前缀后的文本。`text_contains` 检查子串，区分大小写。
+
+`print` 的输出随当前操作提交。操作因故障回滚时，未提交的输出会被丢弃。`fauxc run` 逐行打印已提交的文本，`--dump` 将这些行保存在 `output` 数组中。
 
 ```fx
-module demo.print_ex : sim
-use std.game.*
+module print_ex : any
 
-phase logic
-
-system greet in logic {
-    print("第 0 帧已提交：" + format(42))
+fn main() {
+    print("n = " + format(42))
 }
 ```
 
-运行 `fauxc run print_ex.fx --frames 1` 会在帧提交后打印 `第 0 帧已提交：42`。
+运行 `fauxc run print_ex.fx --call print_ex.main --frames 0` 可看到输出行 `n = 42`。
 
 ### 数组操作
 
@@ -110,84 +108,6 @@ extern fn Set.len<T>(self: ref Set<T>) -> i32
 - `Set.has`：检查元素是否在集合中。
 - `Set.len`：返回当前元素数量（`i32`）。
 
-## `std.game`
-
-`std.game` 提供游戏框架的实体、组件、事件、查询以及 `phase` / `system` 声明形式（`module std.game : sim`），由标准运行器连接底层列存储、调度与出箱投递。使用它的模块需显式引入 `use std.game.*`（表现域模块也可以引入 `std.game` 以声明表现阶段与系统并只读查询状态与事件）。
-
-### 实体、组件与事件
-
-```fx
-extern struct Entity
-interface Component {}
-interface Event {}
-
-var components<T: Component>: Map<Entity, T> = Map()
-impl<T: Component> TypeIndex<T> for Entity {
-    type Store = Map<Entity, T>
-    alias store = components<T>
-}
-```
-
-- `Entity`：带逻辑出生身份的实体句柄。
-- `Component`：组件标记接口。声明组件时写 `struct C { ... }` 与 `impl Component for C {}`。
-- `Event`：事件标记接口。声明事件时写 `struct E { ... }` 与 `impl Event for E {}`。
-- `components<T>` 与 `TypeIndex<T> for Entity`：每种组件对应一份独立存储，使 `id[C]`、`id[C]?`、`id[C] = value`、`alias` 与 `&` 直接映射到 `components<C>[id]`。
-- 实体上还提供 `id.has::<C>()`（检查是否装有组件 `C`）与 `id.remove::<C>()`（移除组件 `C`）。
-
-### 阶段与系统声明形式
-
-```fx
-struct Phase {
-    after: [Id<Phases>]
-    before: [Id<Phases>]
-}
-registry Phases: Phase
-form phase for Phases {
-    after: after
-    before: before
-}
-
-struct System {
-    run: sim fn()
-    phase: Id<Phases>
-    after: [Id<Systems>]
-    before: [Id<Systems>]
-}
-registry Systems: System
-form system for Systems {
-    body: run
-    in: phase
-    after: after
-    before: before
-}
-```
-
-- `phase`：向 `Phases` 注册表登记帧阶段，支持 `after` 与 `before` 子句（列表项可加 `optional`）。
-- `system`：生成同名函数并向 `Systems` 注册表登记每帧运行的系统，支持 `in`、`after` 与 `before` 子句（列表项可加 `optional`）。详见 [系统与阶段](../game/systems-and-phases.md)。
-
-### 实体、事件、输入与查询操作
-
-```fx
-extern fn spawn() -> Entity
-extern fn destroy(entity: Entity)
-extern fn emit<T: Event>(value: T)
-extern fn events<T: Event>() -> [T]
-extern fn inputs<T>() -> [T]
-extern fn query1<A: Component>()
-extern fn query2<A: Component, B: Component>()
-extern fn query3<A: Component, B: Component, C: Component>()
-extern fn query4<A: Component, B: Component, C: Component, D: Component>()
-extern fn pairs()
-```
-
-- `spawn(...)`：创建一个带零个或多个初始组件的实体并返回其 `Entity` 句柄。
-- `destroy(entity)`：销毁指定实体。
-- `emit(value)`：发出事件值并暂存到当前执行段的私有出箱，段结束或挂起后公开。
-- `events::<T>()`：在 `for` 循环中读取当前可见的 `T` 类型事件只读副本。
-- `inputs::<T>()`：在 `for` 循环中读取本帧外壳送入的 `T` 类型有序输入。
-- `query1`～`query4`：按列数筛选并迭代实体与组件，类型参数支持 `C`（只读）、`&C`（可写位置）、`C?`（可选列）与 `not C`（排除列，计入列数但不占元组项）。详见 [查询](../game/queries.md)。
-- `pairs(queryN::<...>())`：遍历查询结果中所有互异的实体对。
-
 ## `std.assets`
 
 `shell/wgpu` 用 `--pack base=./data --pack extra=./overrides` 挂载两个只读目录。`--call` 指定的初始化函数可以读取固定内容。宿主按参数顺序分配从 0 开始的包号，同名路径分别保留。应用决定如何合并数据。
@@ -216,11 +136,11 @@ if channel_available(2, 7) {
 
 `ChannelTicket` 只能在 `with` 块中持有。整步成功提交后，宿主才按请求顺序发送。单条载荷上限为 65,536 字节。
 
-用 `inputs::<ChannelEvent>()` 接收输入。每个事件包含对端 `peer`、频道 `channel`、接收序号 `sequence`、状态 `status` 和字节数组 `data`。序号在接收端从 1 递增。状态 0 表示收到消息，1 表示消息过长，2 表示未授权，3 表示对端队列已满，4 表示断开。
+宿主用 `ChannelEvent` 传递输入。每个事件包含对端 `peer`、频道 `channel`、接收序号 `sequence`、状态 `status` 和字节数组 `data`。序号在接收端从 1 递增。状态 0 表示收到消息，1 表示消息过长，2 表示未授权，3 表示对端队列已满，4 表示断开。
 
 ## `std.shell`
 
-`std.shell` 声明外壳向模拟域（`sim`）提供的系统服务。模组拿不到这里没有声明的外部系统能力。
+`std.shell` 声明宿主向 `sim` 域提供的状态快照和持久化接口。
 
 ### 类型
 
@@ -230,11 +150,11 @@ extern unique struct SaveTicket
 extern struct WorldSnapshot
 ```
 
-- `SaveSlot`：存档槽位标识。
-- `SaveTicket`：外壳针对某一个存档槽签发的不可复制权限票据（`unique struct`），只能在 `with` 块内持有并通过 `own` / `move` 向下传递。
-- `WorldSnapshot`：用于写入存档的会话状态快照。
+- `SaveSlot` 标识保存槽。
+- `SaveTicket` 是宿主签发的不可复制票据（`unique struct`），每张绑定一个保存槽。只能在 `with` 块内持有，通过 `own` 和 `move` 传递。
+- `WorldSnapshot` 表示会话状态快照。
 
-### 快照与存档操作
+### 保存快照
 
 ```fx
 extern fn SaveSlot.custom(path: Text) -> SaveSlot
@@ -243,14 +163,14 @@ extern fn save_ticket(slot: SaveSlot) -> SaveTicket
 extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapshot)
 ```
 
-- `SaveSlot.custom`：构造指向自定义路径的存档槽位值。
-- `snapshot` 返回可写入存档的 `WorldSnapshot`，跳过 [`transient var`](../tour/module-state.md#临时状态)。
-- `save_ticket`：向外壳申请绑定到指定槽位的存档票据，需配合 `with` 语句使用。
-- `write_save`：发出存档请求。请求在当前帧成功提交后由外壳履行；若槽位与票据绑定的授权不符，外壳拒绝履行。
+- `SaveSlot.custom` 用自定义路径构造保存槽。
+- `snapshot` 返回 `WorldSnapshot`，跳过 [`transient var`](../tour/module-state.md)。
+- `save_ticket` 在 `with` 语句中向宿主申请票据。
+- `write_save` 请求保存快照。宿主在提交后处理请求。指定的槽位必须与票据绑定的槽位一致。
 
 ## 用 Faux 写的模块
 
-下面二十二个模块都声明在 `: any` 域，可以在所有计算域里使用。涉及小数的计算一律用定点数（`fix`），结果在各平台上逐位相同。每节只列出最常用的类型与函数，完整实现和逐项注释请直接查看 `std/` 下对应的 `.fx` 源文件。
+以下模块声明在 `any` 域，可以在各个计算域使用。本页列出常用类型和函数。完整定义见 [`std/` 源码](https://github.com/AimesSoft/Faux/tree/main/std)。
 
 | 模块 | 用途 |
 | :--- | :--- |
@@ -261,21 +181,20 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 | [`std.hash`](#stdhash) | 整数、坐标与文本的确定性 32 位散列 |
 | [`std.stats`](#stdstats) | 数组与流式数据的均值、方差、标准差、分位数与直方图 |
 | [`std.vec`](#stdvec) | 二维与三维的定点数向量（`Vec2`、`Vec3`）和整数格点（`Int2`、`Int3`） |
-| [`std.random`](#stdrandom) | 由种子决定的随机数、按权重挑项、洗牌、抽签袋与骰子 |
+| [`std.random`](#stdrandom) | 伪随机数、加权选择、随机排列和不重复抽样 |
 | [`std.noise`](#stdnoise) | 二维与三维的值噪声、梯度噪声、分形叠加、山脊与细胞噪声 |
 | [`std.grid`](#stdgrid) | 平面格子的坐标与下标换算、邻格与栅格直线 |
 | [`std.collections`](#stdcollections) | 优先队列（小根堆）、环形队列与并查集 |
 | [`std.path`](#stdpath) | 广度优先灌水、连通区域编号、带权寻路与对称视野 |
-| [`std.voxel`](#stdvoxel) | 方块世界的区块换算、坐标打包、整数盒子、视线步进与轴向碰撞 |
-| [`std.worldgen`](#stdworldgen) | 洞穴、迷宫、岛屿高度图与均匀撒点 |
+| [`std.voxel`](#stdvoxel) | 三维网格坐标、包围盒、射线步进与碰撞检测 |
 | [`std.names`](#stdnames) | 按音节规则拼名字，或从样例列表学习并生成新名字 |
 | [`std.motion`](#stdmotion) | 缓动曲线、补间、隐式弹簧、指数追随、冷却与节拍 |
 | [`std.rig`](#stdrig) | 骨骼朝向与位置、两节肢体弯折、骨骼对齐与蒙皮矩阵 |
-| [`std.cloth`](#stdcloth) | 挂在骨骼上的飘带与布料模拟、身体避让与缝合 |
+| [`std.cloth`](#stdcloth) | 布料模拟、碰撞约束与缝合 |
 | [`std.color`](#stdcolor) | 定点数 RGB 与 HSV 互转、十六进制读写、混合、染色与渐变 |
 | [`std.canvas`](#stdcanvas) | 字符画布、绘图原语、进度条、小型折线图与对齐表格 |
 | [`std.machine`](#stdmachine) | 用规则表描述的有限状态机与可达状态分析 |
-| [`std.toys`](#stdtoys) | 生命游戏、一维元胞自动机、字符重写系统与海龟作图 |
+| [`std.toys`](#stdtoys) | 元胞自动机、字符重写系统与海龟作图 |
 
 ### `std.bits`
 
@@ -356,7 +275,7 @@ fn main() {
 
 ### `std.text`
 
-按字符（Unicode 码点）操作文本，例如 `"潮汐".len()` 为 `2`。底层的 `Text.codes` 与 `text_from_codes` 由运行时提供，其余方法均基于码点数组写成；需要反复按位置读取字符时，可先取出 `codes()` 在数组上处理。
+按字符（Unicode 码点）操作文本，例如 `"样本".len()` 为 `2`。底层的 `Text.codes` 与 `text_from_codes` 由运行时提供，其余方法使用码点数组。需要反复按下标读取字符时，可先调用 `codes()`，再访问返回的数组。
 
 - `extern fn Text.codes(self: Text) -> [i32]`、`extern fn text_from_codes(codes: [i32]) -> Text`：文本与 Unicode 码点数组互转；非法码点会替换为替代字符 `U+FFFD`。
 - `fn Text.len(self: Text) -> i32`、`fn Text.slice(self: Text, from: i32, to: i32) -> Text`：字符数与切片。
@@ -371,7 +290,7 @@ module demo.text_ex : any
 use std.text.*
 
 fn main() {
-    let raw = "  潮汐, 42, 3.5  "
+    let raw = "  样本, 42, 3.5  "
     let parts = raw.trim().split(",")
     let n = parts[1].trim().to_int() ?? 0
     let x = parts[2].trim().to_fix() ?? 0.0
@@ -380,13 +299,13 @@ fn main() {
 }
 ```
 
-运行 `fauxc run text_ex.fx --call demo.text_ex.main --frames 0` 输出 `潮汐 字数=2 宽度=4 合计=45.5`。
+运行 `fauxc run text_ex.fx --call demo.text_ex.main --frames 0` 输出 `样本 字数=2 宽度=4 合计=45.5`。
 
 ### `std.hash`
 
-把整数、坐标或文本确定性地打散为 `0..4294967296` 范围内的 32 位散列值（存放在 `i64` 中）。相同种子与输入永远得到相同结果，适合按坐标直接生成地形或事件，不依赖访问次序。
+把整数、坐标或文本确定性地打散为 `0..4294967296` 范围内的 32 位散列值（存放在 `i64` 中）。相同种子与输入得到相同结果，不依赖访问次序。
 
-- `fn seeded(seed: i32) -> i64`、`fn mix(state: i64, value: i64) -> i64`、`fn finish(state: i64) -> i64`：流式散列三步接口，可依次揉入任意多个数。
+- `fn seeded(seed: i32) -> i64`、`fn mix(state: i64, value: i64) -> i64`、`fn finish(state: i64) -> i64`：流式散列三步接口，可依次加入多个数。
 - `fn hash(seed: i32, x: i32) -> i64`、`fn hash2(seed: i32, x: i32, y: i32) -> i64`、`fn hash3(seed: i32, x: i32, y: i32, z: i32) -> i64`：一维至三维整数坐标散列。
 - `fn hash_text(seed: i32, text: Text) -> i64`、`fn seed_from(text: Text) -> i32`：文本散列，以及将名称转为随机种子。
 - `fn fraction(hashed: i64) -> fix`：把 32 位散列值映射为 `[0, 1)` 区间内的定点数。
@@ -455,14 +374,13 @@ fn main() {
 
 ### `std.random`
 
-由种子完全决定的伪随机数、集合抽取、不放回抽签袋与骰子表达式。`Rng` 是普通值，放进模块状态（`var`）就自动随帧提交、回滚与存档；不同子系统可用 `fork` 分出互不干扰的分支。
+`rng(seed)` 从种子创建伪随机数流。用 `fork` 按标签派生子流，不改变原来的取值顺序。
 
 - `struct Rng { seed: i32, drawn: i64 = 0 }`、`fn rng(seed: i32) -> Rng`、`fn Rng.fork(self: ref Rng, label: Text) -> Rng`：创建或按标签分叉随机数流。
 - `fn Rng.below(self: inout Rng, n: i32) -> i32`、`fn Rng.between(self: inout Rng, low: i32, high: i32) -> i32`：生成 `[0, n)` 或 `[low, high]` 内的随机整数。
 - `fn Rng.unit(self: inout Rng) -> fix`、`fn Rng.within(self: inout Rng, low: fix, high: fix) -> fix`、`fn Rng.chance(self: inout Rng, share: fix) -> bool`、`fn Rng.normal(self: inout Rng, middle: fix, spread: fix) -> fix`：均匀小数、概率判定与正态分布。
 - `fn Array.pick<T>(self: ref [T], r: inout Rng) -> T?`、`fn Array.weighted(self: ref [i32], r: inout Rng) -> i32?`、`fn Array.shuffle<T>(self: inout [T], r: inout Rng)`、`fn Array.sample<T>(self: ref [T], r: inout Rng, count: i32) -> [T]`：等权挑一项、按权重挑下标、就地洗牌与不重复抽样。
 - `struct Bag { counts: [i32], rest: [i32] }`、`fn bag(counts: [i32]) -> Bag`、`fn Bag.draw(self: inout Bag, r: inout Rng) -> i32?`：按配额装袋，抽空自动补满。
-- `fn dice(text: Text) -> Dice?`、`fn Rng.roll(self: inout Rng, dice: Dice) -> i32`：解析并掷出如 `"d20"`、`"3d6+2"`、`"4d6k3"`、`"2d8-1"` 的骰子写法。
 
 ```fx
 module demo.random_ex : any
@@ -470,16 +388,16 @@ use std.random.*
 
 fn main() {
     var r = rng(7)
-    if let kind = dice("3d6+2") { print("掷出 " + format(r.roll(kind))) }
-    print(["麦酒", "苹果汁", "热汤"].pick(&r) ?? "打烊了")
+    let sample = [1, 2, 3, 4].sample(&r, 2)
+    print(format(sample.len()))
 }
 ```
 
-运行 `fauxc run random_ex.fx --call demo.random_ex.main --frames 0` 输出两行：`掷出 11` 与 `苹果汁`。
+运行 `fauxc run random_ex.fx --call demo.random_ex.main --frames 0` 输出 `2`。
 
 ### `std.noise`
 
-提供连续、可按任意坐标直接求值的二维与三维程序化噪声，用于地形、洞穴、云层与群系划分。坐标每走 `1.0` 大约起伏一次，使用时通常先把世界坐标乘以较小的频率系数。
+按种子与坐标计算二维或三维噪声。缩放输入坐标可以调整采样频率。
 
 - `fn value2(seed: i32, x: fix, y: fix) -> fix`、`fn value3(seed: i32, x: fix, y: fix, z: fix) -> fix`：二维与三维值噪声，范围 `[-1, 1)`，计算便宜。
 - `fn gradient2(seed: i32, x: fix, y: fix) -> fix`、`fn gradient3(seed: i32, x: fix, y: fix, z: fix) -> fix`：二维与三维梯度噪声，范围 `[-1, 1]`，起伏更匀称。
@@ -503,7 +421,7 @@ fn main() {
 
 ### `std.grid`
 
-配合一维平铺数组使用平面格子地图：`Area` 只保存宽高，负责坐标与下标换算以及界内邻格遍历。
+`Area` 保存二维网格的宽和高，负责平面坐标与一维数组下标的换算，以及界内邻格遍历。
 
 - `struct Area { w: i32, h: i32 }`：平面区域尺寸。
 - `fn Area.count(self: Area) -> i32`、`fn Area.has(self: Area, x: i32, y: i32) -> bool`：总格数与越界判断。
@@ -561,7 +479,7 @@ fn main() {
 在 `std.grid.Area` 平面格子上做灌水距离场、连通区域划分、带权最短路径与对称阴影投射视野。
 
 - `fn flood(area: Area, open: ref [bool], from: i32) -> [i32]`：从 `from` 出发四方向走到每一格的最少步数，不可达为 `-1`。
-- `fn downhill(area: Area, steps: ref [i32], from: i32) -> i32`：沿 `flood` 距离场向起点走一步，适合大批单位共享一张流场。
+- `fn downhill(area: Area, steps: ref [i32], from: i32) -> i32` 沿 `flood` 距离场向起点走一步，多个起点可以共用同一个距离场。
 - `fn regions(area: Area, open: ref [bool]) -> [i32]`：为每个四连通空地区域从 `0` 起依次编号，阻挡格为 `-1`。
 - `fn find_path(area: Area, cost: ref [i32], from: i32, to: i32) -> [i32]`：A* 寻路，返回含起终点的下标路径，无路时为空数组；`cost[i] <= 0` 表示不可通行。
 - `fn sight(area: Area, clear: ref [bool], from: i32, radius: i32) -> [bool]`：计算半径 `radius` 内的对称视野，阻挡格自身可见、其后不可见。
@@ -588,7 +506,7 @@ fn main() {
 
 ### `std.voxel`
 
-面向三维方块世界的几何与碰撞工具，涵盖 16×16×16 区块换算、21 位三坐标打包、半开整数盒、体素视线步进（DDA）以及轴分离滑动碰撞。
+三维网格的几何与碰撞工具，包括 16×16×16 区块换算、21 位三坐标打包、半开整数盒、体素视线步进（DDA）以及轴分离滑动碰撞。
 
 - `fn chunk_of(block: Int3) -> Int3`、`fn chunk_origin(chunk: Int3) -> Int3`、`fn chunk_slot(block: Int3) -> i32`：方块坐标、所属区块坐标与块内下标（`0..4096`）互换。
 - `fn pack(at: Int3) -> i64`、`fn unpack(packed: i64) -> Int3`：把三个 21 位有符号坐标压成一个 `i64` 用作键或排序。
@@ -606,9 +524,9 @@ fn main() {
     let c = chunk_of(b)
     var r = ray(vec3(0.5, 0.5, 0.5), vec3(1.0, 0.0, 0.0))
     for _ in 0..3 { r.advance() }
-    let player = body(vec3(0.5, 1.0, 0.5), 0.6, 1.8)
+    let shape = body(vec3(0.5, 1.0, 0.5), 0.6, 1.8)
     let floor_blk = block_body(int3(0, 0, 0))
-    let fall = player.clip_y(floor_blk, -2.0)
+    let fall = shape.clip_y(floor_blk, -2.0)
     print("区块=(" + format(c.x) + "," + format(c.y) + "," + format(c.z) + ") 命中x="
         + format(r.block.x) + " 落距=" + format(fall, 1))
 }
@@ -616,39 +534,12 @@ fn main() {
 
 运行 `fauxc run voxel_ex.fx --call demo.voxel_ex.main --frames 0` 输出 `区块=(-1,0,1) 命中x=3 落距=0.0`。
 
-### `std.worldgen`
-
-按种子生成洞穴、迷宫、岛屿高度图以及泊松盘均匀撒点，所有结果完全由种子决定。
-
-- `fn cave(seed: i32, area: Area, rock: fix) -> [bool]`、`fn smooth_cave(area: Area, open: ref [bool]) -> [bool]`：细胞自动机洞穴生成与单步平滑（`true` 为空地，`rock` 约 `0.45` 时较自然）。
-- `fn keep_largest(area: Area, open: ref [bool]) -> [bool]`：只保留最大一片连通空地，其余填死。
-- `fn maze(seed: i32, area: Area) -> [bool]`：深度优先迷宫，`area` 的宽和高应为奇数。
-- `fn scatter(seed: i32, width: fix, height: fix, gap: fix) -> [Vec2]`：在矩形区域内均匀撒点，任意两点间距不小于 `gap`。
-- `fn island(seed: i32, area: Area) -> [fix]`：生成 `[-1, 1]` 范围的岛屿高度图，`0` 为海面。
-
-```fx
-module demo.worldgen_ex : any
-use std.grid.*
-use std.list.*
-use std.worldgen.*
-
-fn main() {
-    let area = Area { w: 21, h: 11 }
-    let rough = cave(7, area, 0.45)
-    let open = keep_largest(area, &rough)
-    let spots = scatter(7, 20.0, 10.0, 4.0)
-    print("洞穴空地=" + format(open.count(fn(ok: bool) { ok })) + " 撒点=" + format(spots.len()))
-}
-```
-
-运行 `fauxc run worldgen_ex.fx --call demo.worldgen_ex.main --frames 0` 输出 `洞穴空地=82 撒点=9`。
-
 ### `std.names`
 
 按音节表组合风格一致的名字，或从一组现成样例学习相邻字符的二阶转移规律并生成类似新词。
 
 - `struct NameStyle { starts: [Text], middles: [Text], ends: [Text], longest: i32 = 1 }`：定义开头、中间、结尾音节表与中间音节上限。
-- `fn elven() -> NameStyle`、`fn dwarven() -> NameStyle`、`fn chinese_place() -> NameStyle`：三套内置音节表，模组可对其打补丁以改变整个世界的命名风格。
+- `fn chinese_place() -> NameStyle` 返回内置的中文地名音节表。
 - `fn NameStyle.make(self: ref NameStyle, r: inout Rng) -> Text`、`fn NameStyle.many(self: ref NameStyle, r: inout Rng, count: i32) -> [Text]`：生成一个或一批互不重复的名字。
 - `fn learn(examples: [Text]) -> Voice`、`fn Voice.make(self: ref Voice, r: inout Rng, longest: i32) -> Text`：从样例文本学习字符衔接规律并生成长度不超过 `longest` 的新词。
 
@@ -698,15 +589,15 @@ fn main() {
 
 ### `std.rig`
 
-处理骨骼的朝向、位置与两节肢体弯折。约定角色面朝 `-z`、右手一侧是 `+x`、头顶是 `+y`，角度一律以“圈”为单位。
+提供骨骼变换、两节连杆的逆运动学计算和蒙皮矩阵。坐标系以前方为 `-z`，右方为 `+x`，上方为 `+y`。角度单位为圈。
 
-- `struct Place { x: Vec3, y: Vec3, z: Vec3, at: Vec3 }`、`fn place(at: Vec3) -> Place`、`fn turned(yaw: fix, pitch: fix = 0.0, roll: fix = 0.0) -> Place`：`Place` 是一个朝向加一个位置（`x`、`y`、`z` 为互相垂直的单位轴），用于把绑定姿势下的点搬到现在的位置；`place` 只平移不旋转，`turned` 在原点先向右歪 `roll`、再向前俯 `pitch`、最后向左转 `yaw`。
+- `struct Place { x: Vec3, y: Vec3, z: Vec3, at: Vec3 }`、`fn place(at: Vec3) -> Place`、`fn turned(yaw: fix, pitch: fix = 0.0, roll: fix = 0.0) -> Place` 定义刚体变换，`x`、`y`、`z` 为互相垂直的单位轴，`at` 为平移量。`place` 只平移，`turned` 在原点依次应用 `roll`、`pitch` 和 `yaw`。
 - `fn Place.turn(self: Place, v: Vec3) -> Vec3`、`fn Place.put(self: Place, p: Vec3) -> Vec3`：`turn` 只旋转方向，`put` 旋转并平移一个点。
-- `fn Place.after(self: Place, other: Place) -> Place`、`fn Place.undo(self: Place) -> Place`、`fn Place.pinned(self: Place, joint: Vec3, at: Vec3) -> Place`：`a.after(b)` 是先做 `b` 再做 `a`（例如身体位置 `.after` 骨头位置得到骨头在世界里的位置）；`undo` 是反过来做，把搬过去的点搬回原处；`pinned` 朝向不变、调整位置，让绑定姿势下在 `joint` 的关节正好落在 `at`。
+- `fn Place.after(self: Place, other: Place) -> Place`、`fn Place.undo(self: Place) -> Place`、`fn Place.pinned(self: Place, joint: Vec3, at: Vec3) -> Place` 用于组合和调整变换。`a.after(b)` 先应用 `b` 再应用 `a`。`undo` 计算逆变换。`pinned` 保持朝向不变，调整平移量，使 `joint` 落在 `at`。
 - `fn facing_along(along: Vec3, hint: Vec3) -> Place`、`fn swing(from: Place, to: Place) -> Place`、`fn shortest_arc(from: Vec3, to: Vec3) -> Place`、`fn Place.blend(self: Place, other: Place, t: fix) -> Place`：`facing_along` 以 `along` 为 y 轴、x 轴尽量朝 `hint` 构造朝向；`swing` 求从朝向 `from` 到 `to` 的转动；`shortest_arc` 求两个单位方向之间的最短转动；`blend` 在差得不远的两个朝向和位置之间插值。
 - `struct Bent { middle: Vec3, tip: Vec3 }`、`fn reach(root: Vec3, target: Vec3, first: fix, second: fix, pole: Vec3) -> Bent`：从 `root` 伸向 `target` 计算两节肢体（长 `first`、`second`）的中间关节与末端位置，关节朝 `pole` 一侧弯；目标够不到就尽量伸直，不会拉长。
 - `fn limb(rest_from: Vec3, rest_to: Vec3, rest_out: Vec3, from: Vec3, to: Vec3, out: Vec3) -> Place`：把绑定姿势下从 `rest_from` 到 `rest_to` 的一节搬到现在的两个端点 `from`、`to` 上，`rest_out` 与 `out` 分别指定前后姿势里这一节正面的朝向。
-- `fn Array.matrices(self: ref [Place]) -> [f32]`：把每块骨头排成 12 个 `f32`（按行排列的 3×4 矩阵），即 `draw_skinned` 要的矩阵。
+- `fn Array.matrices(self: ref [Place]) -> [f32]` 将每个变换导出为按行排列的 3×4 矩阵，占 12 个 `f32`。
 
 ```fx
 module demo.rig_ex : any
@@ -732,14 +623,14 @@ fn main() {
 
 ### `std.cloth`
 
-模拟挂在骨骼上的头发、斗篷、飘带、尾巴与链条。每一条由一串间距不变的珠子组成，头一颗钉在骨头上，其余的有惯性、会下坠、被风吹，也会往原形回弹，并可绕开身体与地面。
+用固定长度的线段连接质点。每条链的第一个点附着在指定骨骼上，其余点受重力、风和碰撞约束影响。
 
-- `struct Strand { bone: i32, points: [Vec3], stiff: fix = 0.2, drag: fix = 3.4, collides: bool = true, ignore: [i32] = [] }`：描述一条珠串；`points` 是绑定姿势下各珠子的位置，头一颗钉在 `bone` 指定的骨头上，`stiff` 是每 1/60 秒向原形靠回的比例（`0` 为软绳，接近 `1` 较硬，越往末端越软），`drag` 是每秒损失的速度倍数，`collides` 与 `ignore` 控制是否绕开身体及不用绕开的骨头编号。
-- `struct Capsule { bone: i32, a: Vec3, b: Vec3, ra: fix, rb: fix }`、`struct Seam { left: i32, right: i32 }`：`Capsule` 是绑在 `bone` 上、绑定姿势下从 `a` 到 `b`（两端半径分别为 `ra`、`rb`）的圆棒障碍；`Seam` 按挂上的编号把两条相邻珠串一颗对一颗缝成一片。
-- `struct Cloth`、`fn cloth(solids: [Capsule] = []) -> Cloth`、`fn Cloth.hang(self: inout Cloth, strand: Strand) -> i32`：`cloth` 建一个空的 `Cloth`，`solids` 是挡住它的身体；`hang` 挂上一条 `Strand` 并返回它是第几条（从 `0` 起）。`Cloth` 的 `seams: [Seam] = []` 按这个编号把两条缝成一片，`floor: fix? = none` 是可选的地面高度；其余字段（珠子、上一步的位置等）是内部状态，由各方法维护，直接照着用即可。
-- `fn Cloth.step(self: inout Cloth, bones: ref [Place], time: fix, weight: fix, wind: fn(Vec3) -> Vec3)`：向前推进 `time` 秒；`bones` 是每块骨头现在的位置，珠子就在那个坐标系里（通常是世界坐标），`weight` 是向下的重力加速度，`wind` 按位置给出风的加速度。调用时应先把 `bones` 放进一个变量再写成 `&bones`；`wind` 直接写在实参里，或者传一个有名字的函数，先存进 `let` 的函数值目前不能传。
-- `fn Cloth.settle(self: inout Cloth, bones: ref [Place])`：立刻回到绑定形状并停住不动，用在瞬移之后，避免整条布从旧位置甩过来。
-- `fn Cloth.places(self: ref Cloth, bones: ref [Place]) -> [Place]`：给每两颗相邻珠子之间算出一块骨头，按挂上去的次序排列，可直接接在角色骨骼后面转为矩阵；`bones` 与 `step` 时传入的相同。
+- `Strand` 指定锚点骨骼 `bone`、初始位置数组 `points`、刚度 `stiff` 和阻尼 `drag`。`collides` 与 `ignore` 控制碰撞检测。
+- `Capsule` 定义两端半径可不同的碰撞体。`Seam` 按索引连接两条链的对应质点。
+- `cloth(solids)` 从一组碰撞体创建模拟。`Cloth.hang(strand)` 加入一条链并返回编号。`seams` 指定缝合关系，`floor` 指定可选的地面高度。
+- `Cloth.step(&bones, time, weight, wind)` 将模拟推进 `time` 秒。`bones` 是骨骼变换数组，`weight` 是重力加速度，`wind` 是类型为 `fn(Vec3) -> Vec3` 的位置到加速度的函数。
+- `Cloth.settle(&bones)` 恢复绑定姿势并清零速度。
+- `Cloth.places(&bones)` 按加入顺序返回每段对应的变换，可用 `matrices()` 导出矩阵。
 
 ```fx
 module demo.cloth_ex : any
@@ -809,7 +700,7 @@ use std.canvas.*
 
 fn main() {
     let curve: [fix] = [1.0, 3.0, 6.0, 4.0, 8.0]
-    let rows = [["项目", "进度"], ["体力", bar(0.7, 10)], ["趋势", sparkline(&curve)]]
+    let rows = [["项目", "进度"], ["导入", bar(0.7, 10)], ["趋势", sparkline(&curve)]]
     for line in table(&rows) { print(line) }
 }
 ```
@@ -819,7 +710,7 @@ fn main() {
 ```text
 项目 │ 进度
 ─────┼───────────
-体力 │ ███████░░░
+导入 │ ███████░░░
 趋势 │ ▁▃▆▄█
 ```
 
@@ -853,9 +744,9 @@ fn main() {
 
 ### `std.toys`
 
-收录几类规则简单而结果丰富的生成算法：康威生命游戏、一维初等元胞自动机、字符重写（L-system）与海龟作图。
+提供元胞自动机、字符重写（L-system）与海龟作图。
 
-- `fn life(area: Area, cells: ref [bool]) -> [bool]`、`fn lives_on(alive: bool, around: i32) -> bool`：环形边界生命游戏的单步演化与生死判定；给 `lives_on` 打补丁即可换用其他规则。
+- `fn life(area: Area, cells: ref [bool]) -> [bool]`、`fn lives_on(alive: bool, around: i32) -> bool` 用于环形边界二维元胞自动机的单步演化与状态判定。
 - `fn rule_step(rule: i32, cells: ref [bool]) -> [bool]`：一维元胞自动机单步推进，`rule` 取 `0..255`（如 30、90、110）。
 - `fn grow(seed: Text, rules: [(Text, Text)], rounds: i32) -> Text`：按字符替换规则迭代生长文本。
 - `fn turtle(program: Text, turn: fix) -> [(Vec2, Vec2)]`：按 `F`（前进并画线）、`f`（只走不画）、`+`/`-`（左右转 `turn` 圈）、`[`/`]`（入栈与回退位置朝向）生成线段列表。
@@ -874,15 +765,4 @@ fn main() {
 
 运行 `fauxc run toys_ex.fx --call demo.toys_ex.main --frames 0` 输出 `ABAABABAABAAB 长度=13 线段=3`。
 
-## 更多示例与模组
-
-仓库的 `examples/` 目录下有洞穴找路、噪声岛屿、起名字、骰子分布、字符生长植物和体素瞭望六个完整程序，以及 `examples/mods/` 下的三个模组，均可直接运行：
-
-```sh
-fauxc run examples/cave.fx --call cave.main --frames 0
-fauxc run examples/cave.fx --mod examples/mods/wide_caves.fx --call cave.main --frames 0
-```
-
-第二条命令挂载的模组只改了 `std.worldgen.smooth_cave` 里的一个数字，示范程序本身没有修改，画出的洞穴却明显更宽敞。更详细的上手演示见 [用标准库写小程序](../tour/using-std.md)。
-
-接下来读什么：[编译器 `fauxc`](compiler.md)。
+参见[用标准库写小程序](../tour/using-std.md)和[编译器 `fauxc`](compiler.md)。

@@ -1,75 +1,74 @@
-# 第一个模组：纯内容包
+# 扩展注册表
 
-本页通过两个纯内容模组介绍如何不改写任何运行期代码就扩展游戏内容，以及模组之间如何在数据阶段协作。
+`registry` 声明一张有名字的表。`define` 在加载时登记条目。程序和扩展可以向同一张表写入条目。加载完成后，表只读。
 
-## 本体：声明注册表与基础内容
+## 声明与登记
 
-假设游戏本体在 `game.items` 中定义了物品与批量打包两个注册表，并登记了三种基础物品：
+将以下代码保存为 `formats.fx`。
 
 ```fx
-module game.items : sim
+module formats : sim
 
-struct ItemDef {
-    name: Text
-    price: i32
+struct FileType { suffix: Text }
+registry Formats: FileType
+
+define Formats.txt = FileType { suffix: ".txt" }
+define Formats.csv = FileType { suffix: ".csv" }
+
+stage compress
+
+fn main() -> i32 {
+    var count = 0
+    for (_, entry) in Formats {
+        count += 1
+    }
+    count
 }
-
-struct BundleDef {
-    item: Id<Items>
-    count: i32
-    price: i32
-}
-
-registry Items: ItemDef
-registry Bundles: BundleDef
-
-stage content
-
-define Items.apple = ItemDef { name: "苹果", price: 4 }
-define Items.bread = ItemDef { name: "面包", price: 6 }
-define Items.elixir = ItemDef { name: "灵药", price: 50 }
 ```
 
-## 只加内容的模组
+`Formats.txt` 的类型是 `Id<Formats>`。用 `Formats[Formats.txt]` 读取对应的 `FileType`。遍历时，每一行包含条目标识和值。
 
-如果只需要往游戏里加入新物品，不需要写函数或补丁，直接在模块顶层用 `define` 往本体声明好的注册表里登记即可：
+扩展文件 `markup.fx` 增加一种文件格式。
 
 ```fx
-module extra_food : sim
-use game.items.*
+module markup : sim
+use formats.{Formats, FileType}
 
-define Items.cheese = ItemDef { name: "奶酪", price: 8 }
-define Items.honey = ItemDef { name: "蜂蜜", price: 10 }
+define Formats.md = FileType { suffix: ".md" }
 ```
 
-模块顶层的 `define` 自动归入游戏声明的第一个数据阶段（这里是 `content`）。加载期数据阶段结束后，这些条目与本体内容合并冻结成只读表，本体遍历 `Items` 的代码都会自动识别它们，运行期不会引入额外的解释代码。
+```sh
+fauxc run formats.fx --call formats.main --frames 0
+fauxc run formats.fx --mod markup.fx --call formats.main --frames 0
+```
 
-## 基于别的模组产出再生成
+两次调用分别返回 `2` 和 `3`。重复登记同名条目会导致加载失败。
 
-模组常常需要批量加工场上已有的内容，例如“给每一种平价物品（价格不超过 10）生成 5 个一捆的批发条目”，并且装了其他内容包时自动覆盖它们新增的物品：
+## 批量生成
+
+`stage` 声明数据阶段。`generate` 在指定阶段执行。以下扩展 `gzip.fx` 为每一种已登记的格式生成对应的压缩格式。
 
 ```fx
-module bulk_pack : sim
-use game.items.*
+module gzip : sim
+use formats.*
 
-generate packs in content after optional extra_food.content {
-    for (id, def) in Items {
-        guard def.price <= 10 else { continue }
-        define Bundles[id.name + "_pack"] = BundleDef {
-            item: id
-            count: 5
-            price: def.price * 4
+generate compressed in compress {
+    for (id, entry) in Formats {
+        define Formats[id.name + "_gz"] = FileType {
+            suffix: entry.suffix + ".gz"
         }
     }
 }
 ```
 
-这里用到了三条数据阶段规则（详见 [数据阶段](../game/data-stages.md)）：
+```sh
+fauxc run formats.fx --mod markup.fx --mod gzip.fx --call formats.main --frames 0
+```
 
-- `after optional extra_food.content` 里的 `extra_food.content` 指 `extra_food` 模块在 `content` 阶段的全部贡献。写了 `optional` 后，没装 `extra_food` 时忽略这条边，只处理本体的苹果和面包；同时装上 `extra_food` 时排在它后面，一并为奶酪和蜂蜜生成打包条目。
-- 如果写成 `after extra_food.content`（不加 `optional`），则表示硬依赖：`extra_food` 缺席时加载直接报错。
-- 生成器在同一阶段内只看见上一阶段快照加上显式前驱闭包的产出，看不见无关兄弟模组碰巧先跑完的结果。
+顶层的 `define` 在具名数据阶段之前执行。`compressed` 因此能读到三个条目，生成另外三个，`main` 返回 `6`。
 
-`bulk_pack` 没有引用 `extra_food` 里任何具体条目的名字或源码，只通过共享的注册表结构完成了联动。
+同一阶段的生成器默认看不到彼此写入的内容。用 `after` 指定依赖后，可以读取前驱及其前驱生成的条目。`after optional` 允许目标模块缺席。循环依赖会导致加载失败。
 
-接下来读什么：[补丁基础](patches.md)。
+生成器不能读写运行期的模块状态。当前实现也不支持在数据阶段调用泛型函数。
+
+下一节 [函数补丁](patches.md)

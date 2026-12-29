@@ -8,24 +8,23 @@
 
 条件列表里可以混写三种子句：
 
-- 普通布尔表达式，例如 `door.locked`
+- 普通布尔表达式，例如 `job.ready`
 - `let 模式 = 值`：当右侧可选值缺失或模式不匹配时为假；成立时绑定的变量在后续条件与分支体内可见
 - `alias 名 = 位置`：当右侧可选位置缺失时为假；成立时绑定那个位置（见 [位置与别名](places.md)）
 
 ```fx
 module demo.control : sim
 
-struct Door { locked: bool, key_id: i32? }
-var doors: Map<i32, Door> = Map()
+struct Job { ready: bool, size: i32? }
+var jobs: Map<i32, Job> = Map()
 
-fn try_unlock(door_id: i32, key: i32) -> bool {
-    guard alias door = doors[door_id]? else { return false }
-    // 先判断门是否上锁，成立再拆开可选的钥匙编号
-    if door.locked, let need = door.key_id {
-        if need != key { return false }
-        door.locked = false
+fn take_size(id: i32) -> i32? {
+    guard alias job = jobs[id]? else { return none }
+    if job.ready, let size = job.size {
+        job.ready = false
+        return size
     }
-    true
+    none
 }
 ```
 
@@ -45,7 +44,7 @@ fn spend(accounts: inout Map<Text, Account>, owner: Text, cost: i32) -> bool {
 
 ## 循环：`for`、`while`、`loop`
 
-- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、`OrderedMap`、`Set` 与注册表（引入 `std.game` 后也用于遍历查询、输入与事件队列）：
+- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、`OrderedMap`、`Set` 与注册表。
 
 ```fx
 fn sum_to(n: i32) -> i32 {
@@ -121,13 +120,13 @@ fn demo() -> i32 {
 
 - **按执行顺序登记、逆序执行**：`run_step(true)` 在 `defer { ... "清理 C" }` 之前返回，所以只执行已登记的 `清理 B` 和 `清理 A`。
 - **离开块的触发条件**：正常走出块、`return`、`break` 和 `continue` 都算离开所在块，都会触发已登记的 `defer`。
-- **`yield` 不算离开**：任务在块内执行 `yield` 挂起时不会运行 `defer`，待后续帧恢复并真正离开该块时才执行。
+- **`yield` 不算离开**：任务在块内执行 `yield` 挂起时不会运行 `defer`，待任务恢复并真正离开该块时才执行。
 - **故障时不执行**：触发运行时故障时，当前步直接回滚到检查点，不执行已登记的 `defer`。
 - **禁止非局部跳转**：`defer` 块里不能写 `return`、`break`、`continue` 或 `yield`，编译器会直接拒绝。
 
 ## `with` 块
 
-`with 名 = 来源 { ... }` 用于在块内取得一个不可逃逸的有作用域值（如外壳签发的存档权限票据），该值只能在这个块内使用或向下传递：
+`with 名 = 来源 { ... }` 用于在块内取得一个不可逃逸的有作用域值（如宿主提供的写入票据），该值只能在这个块内使用或向下传递：
 
 ```fx
 use std.shell
@@ -140,6 +139,4 @@ fn save_to(slot: SaveSlot) {
 }
 ```
 
-关于模式匹配 `match`，见下一页 [结构与枚举](structs-and-enums.md)。
-
-接下来读什么：[结构与枚举](structs-and-enums.md)。
+模式匹配 `match` 见[结构与枚举](structs-and-enums.md)。

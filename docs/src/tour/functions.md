@@ -21,20 +21,20 @@ Faux 不支持按参数类型重载：同一个模块里，一个名字唯一对
 参数可以带默认值；调用时可以按位置传参，也可以用 `参数名: 值` 具名传参：
 
 ```fx
-fn clamp_score(value: i32, high: i32 = 100) -> i32 {
+fn clamp_percent(value: i32, high: i32 = 100) -> i32 {
     clamp(value, 0, high)
 }
 
 fn demo_defaults() -> i32 {
-    let a = clamp_score(120)           // 使用默认值 high = 100，得到 100
-    let b = clamp_score(120, high: 50) // 具名传参，得到 50
+    let a = clamp_percent(120)           // 使用默认值 high = 100，得到 100
+    let b = clamp_percent(120, high: 50) // 具名传参，得到 50
     a + b
 }
 ```
 
 ## 类型上的函数
 
-属于某个类型的函数写作 `fn 类型名.函数名(...)`。当第一个参数名为 `self` 时，可以用点号调用（例如 `p.move_by(3, 4)`、`items.push(1)`）；声明在整数、定点数、浮点数、布尔和 `Text` 上的方法同样支持点号调用（例如引入 `std.text.*` 后的 `"潮汐".len()`）。第一个参数不是 `self` 时按类型名调用（例如 `SaveSlot.custom("slot1")`）：
+属于某个类型的函数写作 `fn 类型名.函数名(...)`。当第一个参数名为 `self` 时，可以用点号调用（例如 `p.move_by(3, 4)`、`items.push(1)`）；声明在整数、定点数、浮点数、布尔和 `Text` 上的方法同样支持点号调用（例如引入 `std.text.*` 后的 `"示例".len()`）。第一个参数不是 `self` 时按类型名调用（例如 `SaveSlot.custom("slot1")`）：
 
 ```fx
 fn Point.move_by(self: inout Point, dx: i32, dy: i32) {
@@ -66,12 +66,12 @@ Faux 把参数传递给函数的方式明确分成四种，声明处和调用处
 use std.shell
 use std.shell.{SaveSlot, SaveTicket, snapshot}
 
-// 只读位置：检查背包库存时不复制 Map
+// 只读位置：检查库存时共享原表
 fn has_item(items: ref Map<Text, i32>, name: Text, need: i32) -> bool {
     (items[name]? ?? 0) >= need
 }
 
-// 可写位置：直接修改背包里的数量
+// 可写位置：修改库存表中的数量
 fn add_item(items: inout Map<Text, i32>, name: Text, count: i32) {
     items[name] = (items[name]? ?? 0) + count
 }
@@ -83,7 +83,7 @@ fn transfer(from: inout Map<Text, i32>, to: inout Map<Text, i32>, name: Text, co
     true
 }
 
-// 所有权转移：把不可复制的存档票据向下移交
+// 所有权转移：把不可复制的写入票据向下移交
 fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
     shell.write_save(move ticket, slot, snapshot())
 }
@@ -94,7 +94,7 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 - 语法位置：`&` 和 `move` 只能直接写在函数调用的实参前面，不能作为普通表达式单独出现。
 - 类型严格匹配：按值传递时 `T` 可以自动抬升为 `T?`，但用 `&x` 交给 `ref` / `inout` 参数、或用 `move x` 交给 `own` 参数时，类型必须完全相同，因为被调者操作的是原槽本身。
 - 移交后失效：`move x` 之后不能再使用 `x`。在条件分支里，只要任意一支移交了 `x`，分支之后 `x` 都算已经移交；在循环体内不能 `move` 循环外面声明的变量。
-- 重叠检查：同一次调用中显式传入两个指向重叠位置的 `inout` 实参（例如 `transfer(&bag, &bag, "药水", 1)`）时，若两者是同一个变量、同一个字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入函数前检查（若补丁用 `next(...)` 换了实参，进入下游前会再检查一次）。位置的完整规则见 [位置与别名](places.md)。
+- 重叠检查：同一次调用中显式传入两个指向重叠位置的 `inout` 实参（例如 `transfer(&stock, &stock, "纸张", 1)`）时，若两者是同一个变量、同一个字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入函数前检查（若补丁用 `next(...)` 换了实参，进入下游前会再检查一次）。位置的完整规则见 [位置与别名](places.md)。
 
 ## 函数值与匿名函数
 
@@ -103,7 +103,7 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 - 语法写作 `fn(参数列表) { 函数体 }`，例如 `fn(x: i32) { x * 10 }`、`fn(acc: i32, x: i32) { acc + x }`。参数必须写明类型（也可以写 `ref`、`inout`、`own` 传递方式），不能带默认值；返回类型通常可以省略由函数体或上下文推导，也可以显式写成 `fn(x: i32) -> i32 { x * 10 }`。
 - 匿名函数可以捕获外层局部变量，捕获的是创建那一刻的值快照；不能修改捕获到的外层变量，也不能捕获位置（`ref` / `inout` 参数或 `alias`）、票据（`unique struct`）或不逃逸的函数值，也不能在体内写 `yield`。
 - 作为形参类型时写作 `fn(参数类型列表) -> 返回类型`（无返回值时省略 `-> 返回类型`，参数类型前可带 `ref` / `inout` / `own`，例如 `fn(ref i32) -> i32`）。调用函数值时按位置传参，不能写参数名。
-- 默认的函数类型是纯函数（不能读写会话状态）；若需要读写模拟状态，写作 `sim fn(...) -> ...`。
+- 默认的函数类型是纯函数（不能读写会话状态）；若需要读写会话状态，写作 `sim fn(...) -> ...`。
 
 引入 `std.list.*` 后，数组的 `map`、`filter`、`fold`、`find`、`count`、`sort_by` 等方法都通过函数值形参接收回调。
 
@@ -150,6 +150,6 @@ fn demo() -> i32 {
 - `touches ...`：断言这段源码自身只接触列出的状态，例如 `fn advance_clock() touches clock { clock.tick += 1 }`。
 - `nosuspend`：标记必须当场同步返回的外部回调边界。
 
-`pure` 和 `touches` 只约束这段源码自己，不阻止模组补丁往里加入新的读写；当补丁打破这一事实时，失效的是依赖该前提的预编原生版本，而不是拒绝模组。`nosuspend` 则是硬边界：如果模组向其下游注入了 `yield` 并沿调用链传播到此处，加载时会报错并给出完整路径。
+`pure` 和 `touches` 只约束函数自身的代码。补丁可以引入新的读写，此时依赖原有断言的原生代码可能失效。若补丁引入的 `yield` 沿调用链传播到标记了 `nosuspend` 的同步回调，装载会失败并报告调用路径。
 
-接下来读什么：[控制流](control-flow.md)。
+下一节为[控制流](control-flow.md)。

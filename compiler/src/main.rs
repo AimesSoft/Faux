@@ -6,16 +6,16 @@ mod tidegarden;
 
 const USAGE: &str = "用法：
     fauxc <源文件>…                          检查
-    fauxc emit <源文件>… [--mod 文件] [--base 版本] [--prior 旧本体目录] -o 目录  写出核心形
+    fauxc emit <源文件>… [--mod 文件] [--base 版本] [--prior 旧版目录] -o 目录  写出核心形
     fauxc api 制品.json --base 版本 [--prior 上一版.json] [--anchors 手工映射.json]
-    fauxc compat 旧本体.json 新本体.json [模组.json…]
+    fauxc compat 旧版.json 新版.json [扩展.json…]
     fauxc run [选项] <源文件>…               检查并运行
-        --mod <文件>      这个文件属于模组（可以写多次）
-        --call <函数>     开局先调用这个函数，如 tidegarden.setup.new_game
+        --mod <文件>      指定扩展文件（可重复）
+        --call <函数>     启动时调用的无参函数，如 hello.main
         --frames <帧数>   推进多少帧（默认 60）
         --input <帧>:<类型>:<JSON>   在某一帧送入一条输入
         --save-dir <目录> 磁盘存档沙盒目录
-        --load-save <槽名或文件路径> 开局从槽名或存档文件恢复状态
+        --load-save <槽名或文件路径> 启动时从指定槽位或文件恢复状态
         --dump            结束时打印整个状态";
 
 fn main() -> ExitCode {

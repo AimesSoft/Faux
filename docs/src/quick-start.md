@@ -24,7 +24,7 @@ fn main() {
 ./compiler/target/release/fauxc run hello.fx --call hello.main --frames 0
 ```
 
-`fauxc run` 检查源码并用参考解释器执行。`--call hello.main` 指定入口函数，`--frames 0` 表示入口返回后不再推进模拟帧。
+`fauxc run` 检查源码并用参考解释器执行。`--call hello.main` 指定入口函数，`--frames 0` 表示在入口返回后结束运行。
 
 输出的最后三行如下。
 

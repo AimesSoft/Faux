@@ -18,18 +18,18 @@ fn collect_even(limit: i32) -> [i32] {
 }
 ```
 
-长度固定的数组写作 `[T; N]`，适合棋盘、固定槽位这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：
+长度固定的数组写作 `[T; N]`，适合矩阵、固定大小的缓冲区这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：
 
 ```fx
-struct Board {
+struct Buffer {
     cells: [i32; 16]
     rows: [[i32; 2]; 2] = [[1, 2], [3, 4]]
 }
-var board: Board = default
+var buffer: Buffer = default
 
-fn clear_board() {
+fn clear_buffer() {
     for i in 0..16 {
-        board.cells[i] = 0
+        buffer.cells[i] = 0
     }
 }
 
@@ -39,7 +39,7 @@ fn pair_sum() -> fix {
 }
 ```
 
-数组使用方括号下标访问，例如 `board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
+数组使用方括号下标访问，例如 `buffer.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
 
 动态数组在 `std.core` 中提供以下基础操作（引入 `std.list.*` 还可获得 `map`、`filter`、`fold`、`sort`、`slice`、`find`、`unique`、`lower_bound` 等常用方法，优先队列、环形缓冲与并查集见 `std.collections`，完整说明见 [标准库](../reference/std.md)）：
 
@@ -98,16 +98,16 @@ fn demo() -> i32 {
     let had = stock.has("apple")
     let took = stock.remove("apple") ?? 0
 
-    var scores: OrderedMap<Text, i32> = OrderedMap()
-    scores["beta"] = 20
-    scores["alpha"] = 10
+    var totals: OrderedMap<Text, i32> = OrderedMap()
+    totals["beta"] = 20
+    totals["alpha"] = 10
     var sum = 0
-    for (name, score) in scores {
-        print(name + "=" + format(score))
-        sum += score
+    for (name, amount) in totals {
+        print(name + "=" + format(amount))
+        sum += amount
     }
-    let removed = scores.remove("beta") ?? 0
-    if added and not dup and had { took + stock.len() + sum + removed + scores.len() } else { -1 }
+    let removed = totals.remove("beta") ?? 0
+    if added and not dup and had { took + stock.len() + sum + removed + totals.len() } else { -1 }
 }
 ```
 
@@ -129,14 +129,14 @@ module demo.set_ex : sim
 
 fn demo() -> i32 {
     var tags: Set<Text> = Set()
-    let a = tags.insert("ice")
-    let b = tags.insert("fire")
-    let dup = tags.insert("fire")
+    let a = tags.insert("json")
+    let b = tags.insert("csv")
+    let dup = tags.insert("csv")
     for tag in tags {
         print(tag)
     }
-    let removed = tags.remove("fire")
-    if a and b and not dup and removed and tags.has("ice") {
+    let removed = tags.remove("csv")
+    if a and b and not dup and removed and tags.has("json") {
         tags.len()
     } else {
         -1
@@ -144,13 +144,13 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
+运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `csv`、再打印 `json`，返回 `1`。
 
 ## 什么可以作键
 
-`Map`、`OrderedMap` 的键和 `Set` 的元素不限于文本或整数。可以使用文本（`Text`）、`bool`、各种整数、定点数（`fix`）、浮点数（`f32`、`f64`）、枚举、结构、元组、可选值、数组、实体（`Entity`）和注册表编号（`Id<R>`），也可以互相嵌套组合，例如用 `Set<(i32, i32)>` 记录格子坐标。
+`Map`、`OrderedMap` 的键和 `Set` 的元素不限于文本或整数。可以使用文本（`Text`）、`bool`、各种整数、定点数（`fix`）、浮点数（`f32`、`f64`）、枚举、结构、元组、可选值、数组和注册表编号（`Id<R>`），也可以互相嵌套组合，例如用 `Set<(i32, i32)>` 记录矩阵下标。
 
-函数值、存档票据（`SaveTicket`）和世界快照（`WorldSnapshot`）不能作键，包含它们的类型也不行，编译器会直接报错。
+函数值和包含函数值的类型不能作键。
 
 `OrderedMap` 和 `Set` 的遍历次序完全由键值决定，与插入先后无关：
 
@@ -161,32 +161,32 @@ fn demo() -> i32 {
 - 枚举先按分支声明的先后排，同一分支再比较载荷。
 - 可选值中 `none` 在有值之前，都有值时再比较里面的值。
 - 数组逐项比较，前面各项都相同时较短的在前。
-- 实体按创建先后排序；注册表编号按条目在注册表里的先后排序。
+- 注册表编号按条目的登记顺序排序。
 
-下面用 `(i32, i32)` 元组作网格坐标，分别放进 `OrderedMap` 和 `Set`：
+下面用 `(i32, i32)` 元组作坐标，分别放进 `OrderedMap` 和 `Set`：
 
 ```fx
 module demo.grid_keys : sim
 
 fn demo() -> i32 {
-    var tiles: OrderedMap<(i32, i32), Text> = OrderedMap()
-    tiles[(1, 0)] = "wall"
-    tiles[(0, 2)] = "water"
-    tiles[(0, -1)] = "grass"
+    var labels: OrderedMap<(i32, i32), Text> = OrderedMap()
+    labels[(1, 0)] = "A"
+    labels[(0, 2)] = "C"
+    labels[(0, -1)] = "B"
 
-    var visited: Set<(i32, i32)> = Set()
-    visited.insert((1, 0))
-    visited.insert((0, -1))
+    var marked: Set<(i32, i32)> = Set()
+    marked.insert((1, 0))
+    marked.insert((0, -1))
 
-    for ((x, y), kind) in tiles {
-        let mark = if visited.has((x, y)) { "*" } else { "" }
+    for ((x, y), kind) in labels {
+        let mark = if marked.has((x, y)) { "*" } else { "" }
         print(format(x) + "," + format(y) + ":" + kind + mark)
     }
-    visited.len()
+    marked.len()
 }
 ```
 
-运行 `fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0` 会按坐标次序依次打印 `0,-1:grass*`、`0,2:water`、`1,0:wall*`，返回 `2`。
+运行 `fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0` 会按坐标次序依次打印 `0,-1:B*`、`0,2:C`、`1,0:A*`，返回 `2`。
 
 ## 值语义与传递方式
 
@@ -196,4 +196,4 @@ fn demo() -> i32 {
 
 关于对数组和 Map 执行插删、覆盖、重排与整体替换时已有位置如何变化，见 [位置与别名](places.md)。
 
-接下来读什么：[模块与域](modules.md)。
+下一节为[模块与域](modules.md)。

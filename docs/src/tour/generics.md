@@ -1,6 +1,6 @@
 # 泛型与接口
 
-本页介绍 Faux 的泛型函数、接口与实现、常量泛型参数以及派生功能的基本思路。
+本页介绍 Faux 的泛型函数、接口与实现，以及常量泛型参数。
 
 ## 泛型函数与类型参数
 
@@ -28,13 +28,13 @@ fn first_or<T>(items: ref [T], fallback: T) -> T {
 }
 
 fn demo() -> i32 {
-    let scores: [i32] = [10, 20, 30]
-    let top = first_or(&scores, 0)
+    let samples: [i32] = [10, 20, 30]
+    let top = first_or(&samples, 0)
     clamp(top + 5, 0, 100)
 }
 ```
 
-内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 `Map<Id<Items>, i32>`、`OrderedMap<Text, i32>`、`Set<Text>`、`Wrap<u64>`、`Sat<i32>`。嵌套类型参数末尾的 `>>` 会正确拆分为两个右尖括号，不需要在中间加空格。
+内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 `Map<Id<Commands>, i32>`、`OrderedMap<Text, i32>`、`Set<Text>`、`Wrap<u64>`、`Sat<i32>`。嵌套类型参数末尾的 `>>` 会正确拆分为两个右尖括号，不需要在中间加空格。
 
 ## 接口、约束与常量泛型
 
@@ -47,11 +47,11 @@ interface Ordered {
     fn less(self, other: Self) -> bool
 }
 
-struct Score { points: i32 }
+struct Sample { value: i32 }
 
-impl Ordered for Score {
-    fn less(self, other: Score) -> bool {
-        self.points < other.points
+impl Ordered for Sample {
+    fn less(self, other: Sample) -> bool {
+        self.value < other.value
     }
 }
 
@@ -67,8 +67,8 @@ fn smallest<T: Ordered>(xs: ref [T]) -> T? {
 }
 
 fn demo() -> i32 {
-    let scores: [Score] = [Score { points: 30 }, Score { points: 10 }, Score { points: 20 }]
-    if let s = smallest(&scores) { s.points } else { 0 }
+    let samples: [Sample] = [Sample { value: 30 }, Sample { value: 10 }, Sample { value: 20 }]
+    if let s = smallest(&samples) { s.value } else { 0 }
 }
 ```
 
@@ -103,8 +103,6 @@ fn demo() -> i32 {
 }
 ```
 
-## 边界与派生方式
+Faux 暂不支持高阶类型和重叠特化。
 
-Faux 的泛型体系保持轻量，不包含高阶类型、重叠特化或宏。序列化、相等比较、哈希与检查器等派生能力通过读取只读类型结构描述的普通泛型函数实现，并在织入完成后特化，因此无论模组为结构体扩展了多少字段，这些派生逻辑都能覆盖新增字段且保持稳定的函数节点身份。
-
-接下来读什么：[模块状态](module-state.md)。
+下一节为[模块状态](module-state.md)。
