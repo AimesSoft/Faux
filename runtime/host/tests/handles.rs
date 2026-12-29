@@ -1872,3 +1872,106 @@ fn step(n:i32)->i32 { n*2 }
         assert_eq!(call(host, attach(&third, 1)), Err(Error::Stale));
     });
 }
+
+#[test]
+fn choosing_a_release_pins_both_publications_and_rechecks_online_data() {
+    let first = Release::compile_project(&[SourceFile {
+        path: "counter.fx".into(),
+        is_mod: false,
+        text: "module counter : sim
+var total:i32=0
+fn step()->i32 { total+=2; total }
+fn fail(n:i32)->i32 { 1/(n-2) }"
+            .into(),
+    }])
+    .unwrap();
+    let mut files = first.project_files().unwrap();
+    files[0].text.push_str("\n// 修改说明\n");
+    let note = first
+        .with_project_files(&files, &Default::default(), &json!([]))
+        .unwrap();
+    let latest = note
+        .edit(&json!([{"revise":"counter::step","body":"{ total+=4; total }"}]))
+        .unwrap();
+    assert_eq!(first.version(), note.version());
+    assert_ne!(first.project_revision(), note.project_revision());
+    let select = |base: &Release, generation: u64, target: &Release| {
+        json!({"prepare_release":{
+            "generation":generation,"version":base.version(),"projectRevision":base.project_revision(),
+            "targetVersion":target.version(),"targetProjectRevision":target.project_revision(),
+            "current":target.encode().unwrap()
+        }})
+    };
+    let state = |host: &mut Host, expected: &Release, generation: u64| {
+        let status = call(host, json!("status")).unwrap();
+        assert_eq!(status["generation"], generation);
+        assert_eq!(status["version"], expected.version());
+        assert_eq!(
+            status["projectRevision"],
+            json!(expected.project_revision())
+        );
+        let archive = call(host, json!("export")).unwrap();
+        assert_eq!(
+            archive,
+            serde_json::from_str::<Value>(&expected.encode().unwrap()).unwrap()
+        );
+    };
+    let adopt = |id: &Value| json!({"adopt_plan":{"id":id}});
+    let step = json!({"invoke":{"entry":"counter::step","args":[]}});
+    profiles(&first, |host| {
+        let jump = select(&first, 0, &latest);
+        for (key, wrong) in [
+            ("version", json!(latest.version())),
+            ("projectRevision", json!(note.project_revision())),
+            ("generation", json!(1)),
+            ("targetVersion", json!(first.version())),
+            ("targetProjectRevision", json!(note.project_revision())),
+            ("targetProjectRevision", Value::Null),
+        ] {
+            let mut request = jump.clone();
+            request["prepare_release"][key] = wrong;
+            assert_eq!(call(host, request), Err(Error::Stale), "{key}");
+        }
+        let mut wrong = select(&first, 0, &note);
+        wrong["prepare_release"]["current"] = json!(first.encode().unwrap());
+        assert_eq!(call(host, wrong), Err(Error::Stale));
+        assert_eq!(call(host, json!("status")).unwrap()["plans"], json!([]));
+
+        assert_eq!(call(host, step.clone()).unwrap(), 2);
+        let mut broken = jump.clone();
+        broken["prepare_release"]["migration"] =
+            json!([{"convert":["counter::total","counter::total","counter::fail"]}]);
+        let bad = call(host, broken).unwrap();
+        assert!(matches!(call(host, adopt(&bad)), Err(Error::Failed(_))));
+        state(host, &first, 0);
+
+        let plan = call(host, jump.clone()).unwrap();
+        let replayed = call(host, jump.clone()).unwrap();
+        call(host, json!({"preview":{"id":replayed}})).unwrap();
+        assert_eq!(call(host, step.clone()).unwrap(), 4);
+        assert_eq!(call(host, adopt(&replayed)), Err(Error::Stale));
+        call(host, adopt(&plan)).unwrap();
+        state(host, &latest, 1);
+        assert_eq!(call(host, step.clone()).unwrap(), 8);
+        let back = call(host, select(&latest, 1, &first)).unwrap();
+        call(host, adopt(&back)).unwrap();
+        state(host, &first, 2);
+        assert_eq!(call(host, step.clone()).unwrap(), 10);
+        assert_eq!(call(host, jump), Err(Error::Stale));
+        assert_eq!(call(host, adopt(&plan)), Err(Error::Stale));
+
+        let plain = first.without_project();
+        let mut detach = select(&first, 2, &plain);
+        detach["prepare_release"]
+            .as_object_mut()
+            .unwrap()
+            .remove("targetProjectRevision");
+        let id = call(host, detach).unwrap();
+        call(host, adopt(&id)).unwrap();
+        state(host, &plain, 3);
+        let id = call(host, select(&plain, 3, &latest)).unwrap();
+        call(host, adopt(&id)).unwrap();
+        state(host, &latest, 4);
+        assert_eq!(call(host, step.clone()).unwrap(), 14);
+    });
+}

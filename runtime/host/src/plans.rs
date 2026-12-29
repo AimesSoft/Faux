@@ -44,19 +44,32 @@ impl Plan {
         if next.project_revision().is_none() {
             return Err(Error::Conflict("候选没有附带源码工程".into()));
         }
-        let plan = match (instance, base.project_revision()) {
-            (Backend::Reference(i, _), Some(_)) => {
+        if base.project_revision().is_none() {
+            return Self::prepare_release(instance, next, migration);
+        }
+        let plan = match instance {
+            Backend::Reference(i, _) => {
                 Plan::Reference(Box::new(i.prepare_project(base, &next, migration)?))
             }
-            (Backend::Reference(i, _), None) => {
+            #[cfg(feature = "native")]
+            Backend::Native(i, _) => {
+                Plan::Native(Box::new(i.prepare_project(base, &next, migration)?))
+            }
+        };
+        Ok(plan)
+    }
+
+    pub fn prepare_release(
+        instance: &Backend,
+        next: Release,
+        migration: Migration,
+    ) -> Result<Self, Error> {
+        let plan = match instance {
+            Backend::Reference(i, _) => {
                 Plan::Reference(Box::new(i.prepare_release(&next, migration)?))
             }
             #[cfg(feature = "native")]
-            (Backend::Native(i, _), Some(_)) => {
-                Plan::Native(Box::new(i.prepare_project(base, &next, migration)?))
-            }
-            #[cfg(feature = "native")]
-            (Backend::Native(i, _), None) => {
+            Backend::Native(i, _) => {
                 Plan::Native(Box::new(i.prepare_release(next, migration)?))
             }
         };
@@ -116,6 +129,12 @@ impl super::Host {
     pub(super) fn admit(&mut self, command: &Command) -> Result<(), Error> {
         match command {
             Command::PrepareProject {
+                generation,
+                version,
+                project_revision,
+                ..
+            }
+            | Command::PrepareRelease {
                 generation,
                 version,
                 project_revision,

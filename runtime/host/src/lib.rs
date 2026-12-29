@@ -201,6 +201,19 @@ pub enum Command {
         #[serde(default)]
         migration: Migration,
     },
+    PrepareRelease {
+        generation: u64,
+        version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: Option<String>,
+        #[serde(rename = "targetVersion")]
+        target_version: String,
+        #[serde(rename = "targetProjectRevision")]
+        target_project_revision: Option<String>,
+        current: String,
+        #[serde(default)]
+        migration: Migration,
+    },
     Plan {
         id: u64,
     },
@@ -713,6 +726,18 @@ impl Host {
             Command::PrepareProject { current, migration, .. } => {
                 let next = Release::decode(&current).map_err(Error::Conflict)?;
                 let plan = plans::Plan::prepare_project(&self.instance, &self.release, next, migration)?;
+                self.plans.hold(plan)
+            }
+            Command::PrepareRelease {
+                current, target_version, target_project_revision, migration, ..
+            } => {
+                let next = Release::decode(&current).map_err(Error::Conflict)?;
+                if next.version() != target_version
+                    || next.project_revision() != target_project_revision.as_deref()
+                {
+                    return Err(Error::Stale);
+                }
+                let plan = plans::Plan::prepare_release(&self.instance, next, migration)?;
                 self.plans.hold(plan)
             }
             Command::Plan { id } => self.plans.report(id),

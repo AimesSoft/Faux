@@ -82,6 +82,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"pin_frames":{"id":5,"region":"service::step"}}` | 按保存的执行计划解析展开帧 |
 | `"project"` | 查询正在执行的源码工程、文件顺序、来源和字节范围。无工程时返回 `FAUX_UNAVAILABLE` |
 | `{"prepare_project":{"generation":0,"version":"…","projectRevision":"…","current":"…"}}` | 提交工具端核对的完整工程候选，返回采用计划号。可选 `migration` 与 `prepare` 相同 |
+| `{"prepare_release":{"generation":0,"version":"…","projectRevision":"…","targetVersion":"…","targetProjectRevision":"…","current":"…"}}` | 显式选择已发布的完整归档，返回采用计划号。允许跳版、回退，支持可选的 `migration` |
 | `{"check_edits":{"version":"…","edits":[…],"name":"adjust::scale"}}` | 按指定版本检查编辑并查询候选。省略 `name` 查候选目录 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"prepare":{"generation":0,"change":{"base":"…","edits":[…]}}}` | 返回[采用计划](#保留计划等旧工作完成)的编号，可检查、预演、采用或排空 |
@@ -96,6 +97,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 对这样的版本调用 `check_edits` 时须同时给出 `version` 和 `projectRevision`，再将报告中的整个 `change` 传给 `prepare` 或 `trial`。无文本前端的接收端可用 `prepare_project` 接收由工具端生成的候选。`generation`、`version` 和 `projectRevision` 填实例当前状态的三个值，`current` 填候选的完整发布物 JSON 字符串。基础已变时返回 `FAUX_STALE`。计划可照常预演、排空和采用，采用前 `project` 仍返回旧工程。见 [C11 用例](tests/project.c)。
 
 只有结构化定义的实例可在首次 `prepare_project` 时省略 `projectRevision`，显式附加一份完整工程。已有工程后必须给出当前修订，候选须为该工程的直接后继或原版本。
+
+实例错过中间版本或需要回退时，宿主可以用 `prepare_release` 选择目标归档。`generation`、`version` 和 `projectRevision` 仍对应当前实例，`targetVersion` 和 `targetProjectRevision` 对应宿主选定的发布记录，`current` 填该记录的完整发布物 JSON 字符串。哪一端只有结构化定义，就省略该端的工程修订。任一身份不符返回 `FAUX_STALE`，归档核验失败返回 `FAUX_CONFLICT`。采用时按线上当前数据迁移，成功后代次递增，失败时旧版本和数据保持不变。
 
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
