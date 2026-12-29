@@ -1036,11 +1036,20 @@ pub(crate) fn restore_with_defaults(
             ));
             continue;
         };
-        let mut decoded_args = Vec::with_capacity(saved_timer.args.len());
-        for arg in &saved_timer.args {
-            decoded_args.push(decode_value_inner(
-                code, registries, arg, &mut warnings, &mut max_tag,
-            )?);
+        let params = code.timer_params.get(&func_idx)
+            .ok_or_else(|| format!("定时器目标 `{}` 不是可恢复的动作", saved_timer.func))?;
+        // 入队时已求出默认值。读档只检查实参，不调用当前版本的默认表达式。
+        if params.len() != saved_timer.args.len() {
+            return Err(format!(
+                "定时器动作 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
+                saved_timer.func, params.len(), saved_timer.args.len()
+            ));
+        }
+        let mut decoded_args = Vec::with_capacity(params.len());
+        for (index, (arg, ty)) in saved_timer.args.iter().zip(params).enumerate() {
+            let value = decode_value_inner(code, registries, arg, &mut warnings, &mut max_tag)?;
+            validate_value_type(code, &value, ty, &format!("{}[{index}]", saved_timer.func))?;
+            decoded_args.push(value);
         }
         restored_timers.push((saved_timer.due_frame, func_idx, decoded_args, saved_timer.metered));
     }

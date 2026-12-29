@@ -197,6 +197,8 @@ pub(crate) struct Entry {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
+    /// 能从定时器恢复的动作，含模块私有动作。实参在入队前已补全。
+    pub(crate) timer_params: HashMap<usize, Vec<crate::types::Ty>>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,

@@ -1003,3 +1003,91 @@ fn arm_fault() {
     assert_eq!(s.frame(), 2);
     assert!(s.snapshot().contains("\"count\":2"));
 }
+
+#[test]
+fn timer_restoration_checks_the_current_action_before_replacing_state() {
+    fn load(action: &str) -> Session {
+        let source = SourceFile {
+            path: "queue.fx".into(),
+            is_mod: false,
+            text: format!(
+                r#"module jobs : sim
+var total:i32 = 0
+{action}
+fn read()->i32 {{ total }}"#
+            ),
+        };
+        Session::new(build(&[source]).unwrap().code, &[]).unwrap()
+    }
+
+    let mut base = load(
+        r#"private action apply(n:i32, bonus:i32=n+1) { total += n + bonus }
+fn queue() { total=1; schedule(apply(3), frames:1) }"#,
+    );
+    base.call("jobs.queue", vec![]).unwrap();
+    let save = base.export_save().unwrap();
+    let int = |n: i32| EncodedValue::Int(n.to_string());
+    assert_eq!(save.timers[0].args, [int(3), int(4)]);
+
+    // 时间到时使用入队时求得的参数，改过的默认值不应再次执行。
+    let mut changed = load("private action apply(n:i32, bonus:i32=100) { total += n + bonus }");
+    assert!(changed.import_save(&save).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        assert!(changed.step(vec![]), "{:?}", changed.fault());
+    }
+    assert_eq!(changed.call("jobs.read", vec![]).unwrap(), Value::Int(8));
+
+    for declaration in [
+        "action apply(n:i32) {}",
+        "action apply(n:i32, bonus:i32, extra:i32=0) {}",
+        "action apply(n:i32, bonus:Text) {}",
+        "fn apply(n:i32, bonus:i32) {}",
+        "task apply(n:i32, bonus:i32) {}",
+    ] {
+        let mut incompatible = load(declaration);
+        let before = incompatible.export_save().unwrap();
+        let error = incompatible.import_save(&save).expect_err(declaration);
+        assert!(error.contains("jobs.apply"), "{error}");
+        assert_eq!(incompatible.export_save().unwrap(), before);
+    }
+
+    let mut removed = load("");
+    let report = removed.import_save(&save).unwrap();
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("jobs.apply"));
+    assert!(removed.export_save().unwrap().timers.is_empty());
+    assert_eq!(removed.call("jobs.read", vec![]).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn timer_restoration_checks_unselected_snapshot_types_in_the_signature() {
+    let load = |body: &str| {
+        let source = SourceFile {
+            path: "queue.fx".into(),
+            is_mod: false,
+            text: format!(
+                r#"module std.shell : sim
+extern struct WorldSnapshot
+extern fn snapshot()->WorldSnapshot
+{body}"#
+            ),
+        };
+        Session::new(build(&[source]).unwrap().code, &[]).unwrap()
+    };
+    let mut initial = load(
+        r#"action step(items:[i32]) {}
+fn queue() { schedule(step([]), frames:1) }"#,
+    );
+    initial.call("std.shell.queue", vec![]).unwrap();
+    let saved = initial.export_save().unwrap();
+    for declaration in [
+        "action step(items:[WorldSnapshot]) {}",
+        "action step(items:[i32])->WorldSnapshot { snapshot() }",
+    ] {
+        let mut changed = load(declaration);
+        let before = changed.export_save().unwrap();
+        let error = changed.import_save(&saved).unwrap_err();
+        assert!(error.contains("std.shell.step"), "{error}");
+        assert_eq!(changed.export_save().unwrap(), before);
+    }
+}

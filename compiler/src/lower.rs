@@ -597,6 +597,9 @@ impl<'a> Lower<'a> {
     fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
         let func = self.out.by_sym[&sym];
         let signature = &self.sigs.routines[&sym];
+        if routine.flavor == RoutineKind::Action && !self.checked.snapshot_functions.contains(&sym) {
+            self.out.timer_params.insert(func, signature.params.iter().map(|p| p.ty.clone()).collect());
+        }
         if !self.res.symbols[sym.0].private && routine.implementation.is_none() && signature.generics.is_empty()
             && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
             && !self.checked.snapshot_functions.contains(&sym)
