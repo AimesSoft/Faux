@@ -5,6 +5,7 @@ use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
     ir::{Builtin, Op},
+    model::MigratedState,
     reference::{FrameMeter, Session},
 };
 use serde::Deserialize;
@@ -86,6 +87,130 @@ impl Migration {
         self
     }
 
+    pub(super) fn migrate_state(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+    ) -> Result<MigratedState, Error> {
+        self.migrate_state_with(old, next, resources, entities, |entry, value| {
+            run_reference(next, entry, value)
+        })
+    }
+
+    /// 一份映射对应一个声明。组件转换对每个实际安装各运行一次，空实体仍保留出生号。
+    pub fn migrate_state_with(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+        mut run: impl FnMut(&str, &Value) -> Result<Value, Error>,
+    ) -> Result<MigratedState, Error> {
+        let before = &old.program.config;
+        let after = &next.program.config;
+        let mut resource_plan = self.clone();
+        resource_plan
+            .transforms
+            .retain(|(name, _, _)| !before.components.contains_key(name));
+        resource_plan
+            .discard
+            .retain(|name| !before.components.contains_key(name));
+        let mut mapped = BTreeMap::new();
+        for (source, target, entry) in &self.transforms {
+            let Some(from) = before.components.get(source) else {
+                continue;
+            };
+            let Some(to) = after.components.get(target) else {
+                return Err(blocked(format!("缺少目标组件 {target}")));
+            };
+            let converter = match entry {
+                Some(entry) => Some((entry, validate_converter(old, next, entry, from, to)?)),
+                None => None,
+            };
+            if self.discard.contains(source) || mapped.insert(source, (target, converter)).is_some()
+            {
+                return Err(blocked(format!("组件 {source} 的迁移映射冲突")));
+            }
+        }
+        let mut targets = BTreeSet::new();
+        let mut sources = Names::new();
+        for source in before.components.keys() {
+            if self.discard.contains(source) {
+                if after.components.contains_key(source) {
+                    return Err(blocked(format!("待删除的组件仍有声明：{source}")));
+                }
+                continue;
+            }
+            let (target, entry) = mapped.get(source).copied().unwrap_or((source, None));
+            if !after.components.contains_key(target) {
+                if let Some((id, _)) = entities
+                    .iter()
+                    .find(|(_, parts)| parts.contains_key(source))
+                {
+                    return Err(blocked(format!(
+                        "对象 {id}.{source} 仍在使用，须迁移或明确丢弃"
+                    )));
+                }
+                continue;
+            }
+            if !targets.insert(target) {
+                return Err(blocked(format!("组件 {target} 有多个来源")));
+            }
+            if entry.is_none() {
+                sources.insert(target.clone(), source.clone());
+            }
+        }
+        let resources = resource_plan.migrate_with(old, next, resources, &mut run)?;
+        for source in before.resources.keys() {
+            if let Some(target) = resource_plan.retained_target(source) {
+                sources.insert(target.to_owned(), source.clone());
+            }
+        }
+        let mut migrated = BTreeMap::new();
+        for (&birth, parts) in entities {
+            let mut output = Names::new();
+            for (source, value) in parts {
+                if self.discard.contains(source) {
+                    continue;
+                }
+                let path = format!("{birth}.{source}");
+                let (target, entry) = mapped.get(source).copied().unwrap_or((source, None));
+                let from = before
+                    .components
+                    .get(source)
+                    .ok_or_else(|| Error::Failed(format!("未知旧组件 {path}")))?;
+                let to = &after.components[target];
+                let item = if let Some((entry, input)) = entry {
+                    if !fits(value, from, &before.layouts) || !fits(value, input, &after.layouts) {
+                        return Err(Error::Failed(format!("旧组件 {path} 不合布局 {from}")));
+                    }
+                    self.ensure_no_closure(old, from, value, &path)?;
+                    let item = run(entry, value).map_err(|error| match error {
+                        Error::Failed(why) => Error::Failed(format!("{path} → {why}")),
+                        other => other,
+                    })?;
+                    if !fits(&item, to, &after.layouts) {
+                        return Err(Error::Failed(format!(
+                            "新组件 {birth}.{target} 不合布局 {to}"
+                        )));
+                    }
+                    item
+                } else {
+                    self.transfer(old, next, from, to, value, &path)?
+                };
+                output.insert(target.clone(), item);
+            }
+            migrated.insert(birth, output);
+        }
+        Ok(MigratedState {
+            resources,
+            entities: migrated,
+            sources,
+        })
+    }
+
     pub fn migrate(
         &self,
         old: &Loaded,
@@ -159,7 +284,12 @@ impl Migration {
                     let old_ty = &before.resources[source].0;
                     if let Some(entry) = entry {
                         self.ensure_no_closure(old, old_ty, value, source)?;
-                        validate_converter(old, next, entry, old_ty, ty, value)?;
+                        let input = validate_converter(old, next, entry, old_ty, ty)?;
+                        if !fits(value, input, &after.layouts) {
+                            return Err(blocked(format!(
+                                "迁移函数 {entry} 的输入不合旧布局 {old_ty}"
+                            )));
+                        }
                         run(entry, value)?
                     } else {
                         self.transfer(old, next, old_ty, ty, value, source)?
@@ -232,6 +362,9 @@ impl Migration {
         let mut blockers = self.closure_blockers(old, resources);
         for (birth, components) in entities {
             for (name, value) in components {
+                if self.discard.contains(name) {
+                    continue;
+                }
                 let path = format!("{birth}.{name}");
                 let Some(ty) = config.components.get(name) else {
                     blockers.push(format!("未知组件 {path}"));
@@ -301,7 +434,11 @@ impl Migration {
                     .map_or("?", String::as_str)
             )));
         }
-        if from != to {
+        if from != to
+            && !(old.program.config.components.contains_key(from)
+                && next.program.config.components.contains_key(to)
+                && self.retained_target(from) == Some(to))
+        {
             return Err(blocked(format!("{path} 从 {from} 变为 {to} 需要显式迁移")));
         }
         let before = &old.program.config;
@@ -425,14 +562,13 @@ fn compatible_input(
     true
 }
 
-fn validate_converter(
+fn validate_converter<'a>(
     old: &Loaded,
-    next: &Loaded,
+    next: &'a Loaded,
     entry: &str,
     from: &str,
     to: &str,
-    value: &Value,
-) -> Result<(), Error> {
+) -> Result<&'a str, Error> {
     let program = &next.program;
     let signature = next
         .linked
@@ -452,7 +588,6 @@ fn validate_converter(
             from,
             input,
         )
-        || !fits(value, input, &program.config.layouts)
     {
         return Err(blocked(format!(
             "迁移函数 {entry} 需要旧布局 {from} → 新布局 {to}"
@@ -511,7 +646,7 @@ fn validate_converter(
             }
         }
     }
-    Ok(())
+    Ok(input)
 }
 
 fn run_reference(next: &Loaded, entry: &str, value: &Value) -> Result<Value, Error> {

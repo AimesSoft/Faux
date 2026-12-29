@@ -436,44 +436,14 @@ impl<'p> Instance<'p> {
             migration.transfer(old, next, ty, ty, &event.value, &format!("已提交事件 {ty}"))
         })?;
         let resources = world.resource_snapshot();
-        let mut components = world.entity_snapshot();
+        let components = world.entity_snapshot();
         let blockers = migration.stored_blockers(old, &resources, &components);
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
         }
-        let values = migration.migrate(old, next, &resources)?;
-        for (object, parts) in &mut components {
-            for (name, item) in parts {
-                let path = format!("{object}.{name}");
-                let target = next
-                    .program
-                    .config
-                    .components
-                    .get(name)
-                    .ok_or_else(|| Error::Blocked(vec![format!("对象 {path} 仍在使用")]))?;
-                *item = migration.transfer(
-                    old,
-                    next,
-                    &old.program.config.components[name],
-                    target,
-                    item,
-                    &path,
-                )?;
-            }
-        }
-        let sources = old
-            .program
-            .config
-            .resources
-            .keys()
-            .filter_map(|source| {
-                migration
-                    .retained_target(source)
-                    .map(|target| (target.to_owned(), source.clone()))
-            })
-            .collect();
+        let state = migration.migrate_state(old, next, &resources, &components)?;
         let world = world
-            .migrated(&next.program.config, &values, &components, &sources)
+            .migrated(&next.program.config, &state)
             .map_err(Error::Failed)?;
         Ok(Candidate { world, events })
     }

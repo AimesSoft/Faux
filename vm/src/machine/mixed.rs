@@ -958,11 +958,11 @@ impl<'code> MixedSession<'code> {
 
     /// 仅供发布到尚未接纳工作的候选会话。任务必须由旧调度器排空。
     pub fn inherit(
-        &mut self, old: &MixedSession<'_>, values: &BTreeMap<String, Value>,
+        &mut self, old: &MixedSession<'_>, state: &faux_exec::model::MigratedState,
         mut convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
     ) -> Result<(), String> {
         let driver = &mut self.driver;
-        driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, values, &mut convert)?;
+        driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, state, &mut convert)?;
         self.kickoff_events = old.kickoff_events.iter().map(|event| {
             let ty = &event.layout;
             let value = convert(ty, ty, &event.value, &format!("根调用事件 {ty}"))?;

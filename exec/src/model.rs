@@ -209,6 +209,14 @@ impl Cell {
         }
     }
 }
+/// 候选值按目标声明和逻辑出生号索引。仅沿用身份的根记录目标名到旧名的对应。
+/// 重新构造的值没有来源见证，即使新旧值恰好相同。
+pub struct MigratedState {
+    pub resources: Names<Value>,
+    pub entities: BTreeMap<u64, Names<Value>>,
+    pub sources: Names<Id>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
     roots: BTreeMap<Root, Cell>,
@@ -242,10 +250,9 @@ impl World {
     pub fn migrated(
         &self,
         config: &Config,
-        resources: &Names<Value>,
-        components: &BTreeMap<u64, Names<Value>>,
-        sources: &Names<Id>,
+        state: &MigratedState,
     ) -> Result<Self, String> {
+        let MigratedState { resources, entities: components, sources } = state;
         if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities.iter()) {
             return Err("迁移后的根集合不一致".into());
         }
@@ -268,12 +275,18 @@ impl World {
             } else {
                 None
             };
+            let installation = next.clock;
             let cell = if let Some(old) = old && old.value() == *value {
                 old.clone()
             } else {
                 let mut fresh = Cell::make(value, ty, &config.layouts, &mut next.clock);
                 if let Some(prior) = old { fresh.preserve_stamps(prior); }
                 fresh
+            };
+            // 新组件的安装序号和新根见证使用同一时钟，校验层分别保存两者。
+            let root = match root {
+                Root::Component(id, name, _) if old.is_none() => Root::Component(id, name, installation),
+                other => other,
             };
             next.roots.insert(root, cell);
             Ok(())
@@ -282,15 +295,25 @@ impl World {
             let source = sources.get(name).cloned().map(Root::Resource);
             fill(Root::Resource(name.clone()), &config.resources[name].0, value, source)?;
         }
+        let mut installed = BTreeMap::new();
         for root in self.roots.keys() {
             match root {
-                Root::Component(id, name, _) => {
-                    let layout = config.components.get(name).ok_or_else(|| format!("缺少布局 {name}"))?;
-                    let value = components[id].get(name).ok_or_else(||format!("缺少对象 {id}.{name}"))?;
-                    fill(root.clone(), layout, value, Some(root.clone()))?;
-                }
+                Root::Component(id, name, install) => { installed.insert((*id, name.as_str()), (*install, root)); }
                 Root::Local(..) => return Err("活跃局部位置不可迁移".into()),
                 Root::Resource(_) => {}
+            }
+        }
+        for (&id, parts) in components {
+            for (name, value) in parts {
+                let layout = config.components.get(name).ok_or_else(|| format!("缺少布局 {name}"))?;
+                let (install, prior) = if let Some(source) = sources.get(name) {
+                    let &(install, root) = installed.get(&(id, source.as_str()))
+                        .ok_or_else(|| format!("缺少旧对象 {id}.{source}"))?;
+                    (install, Some(root.clone()))
+                } else {
+                    (0, None)
+                };
+                fill(Root::Component(id, name.clone(), install), layout, value, prior)?;
             }
         }
         if next.roots.len() != resources.len() + components.values().map(Names::len).sum::<usize>() {

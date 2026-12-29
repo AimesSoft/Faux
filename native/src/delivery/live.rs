@@ -241,20 +241,26 @@ impl Instance {
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
         }
-        let roots = migration.migrate_with(old, next, &state.resources, |entry, value| {
-            // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
-            let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
-            isolated
-                .invoke(entry, std::slice::from_ref(value), self.meter())
-                .map_err(Error::Failed)?
-                .map_err(|fault| {
-                    Error::Failed(format!(
-                        "迁移 {entry} 在 {} 故障：{:?}",
-                        fault.site, fault.kind
-                    ))
-                })?
-                .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
-        })?;
+        let migrated = migration.migrate_state_with(
+            old,
+            next,
+            &state.resources,
+            &state.entities,
+            |entry, value| {
+                // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
+                let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
+                isolated
+                    .invoke(entry, std::slice::from_ref(value), self.meter())
+                    .map_err(Error::Failed)?
+                    .map_err(|fault| {
+                        Error::Failed(format!(
+                            "迁移 {entry} 在 {} 故障：{:?}",
+                            fault.site, fault.kind
+                        ))
+                    })?
+                    .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+            },
+        )?;
         let mut bound = Bound::new(plan.candidate.clone(), None)?;
         let mut error = None;
         bound
@@ -262,7 +268,7 @@ impl Instance {
             .scheduler
             .inherit(
                 &self.bound.session.scheduler,
-                &roots,
+                &migrated,
                 |from, to, value, path| {
                     migration
                         .transfer(old, next, from, to, value, path)

@@ -2112,12 +2112,14 @@ impl World {
     /// 物理槽分开保留。没有活位置跨过此边界，所有字段按新布局重新编码。
     pub(crate) fn inherit(
         &mut self, old: &World, before: &Config, after: &Config,
-        values: &Names<Value>,
+        state: &faux_exec::model::MigratedState,
         mut convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
     ) -> Result<(), String> {
-        if !values.keys().eq(after.resources.keys()) { return Err("候选状态根不全".into()); }
+        if !state.resources.keys().eq(after.resources.keys()) || !state.entities.keys().eq(old.entities.keys()) {
+            return Err("候选状态根或实体身份不全".into());
+        }
         let mut resources = Vec::new();
-        for (key, value) in values {
+        for (key, value) in &state.resources {
             let ty = &after.resources[key].0;
             if !crate::verify::fits(value, ty, &after.layouts) { return Err(format!("资源 {key} 布局不符")); }
             resources.push((self.resource_id(key), self.pack_value(value, after, ty)));
@@ -2126,15 +2128,34 @@ impl World {
         let mut entities = Vec::new();
         for id in old.data.live_entities() {
             let mut parts = Vec::new();
-            for (key, install, value) in old.data.entity_components(id).map_err(|e| format!("{e:?}"))? {
-                let name = old.runtime_ids().components.identity(key).ok_or("旧组件没有身份")?;
-                let from = &before.components[name];
-                let to = after.components.get(name).ok_or_else(|| format!("对象 {id} 仍有组件 {name}"))?;
-                let data = old.unpack_value(&value, before, from);
-                let migrated = convert(from, to, &data, &format!("对象 {id} → {name}"))?;
-                if !crate::verify::fits(&migrated, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
-                parts.push((self.component_id(name), install, self.pack_value(&migrated, after, to)));
-                installs = installs.max(install);
+            let birth = old.logical_entity(id);
+            if old.entities.get(&birth) == Some(&id) {
+                // 同一个出生号可有多种组件。保留身份时用旧安装号；显式转换生成新安装。
+                for (name, value) in &state.entities[&birth] {
+                    let to = after.components.get(name).ok_or_else(|| format!("未知目标组件 {name}"))?;
+                    let install = if let Some(source) = state.sources.get(name) {
+                        let key = old.runtime_ids().components.resolve(source).ok_or("未知旧组件")?;
+                        let rt::Root::Component(_, _, stamp) = old.data.component(id, key)
+                            .map_err(|_| format!("缺少旧组件 {birth}.{source}"))? else { unreachable!() };
+                        stamp
+                    } else {
+                        installs = installs.max(old.serial).checked_add(1).ok_or("组件安装序号耗尽")?;
+                        installs
+                    };
+                    if !crate::verify::fits(value, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
+                    parts.push((self.component_id(name), install, self.pack_value(value, after, to)));
+                }
+            } else {
+                // 旧执行形的私有列行没有可供应用引用的实体，不参与用户声明的对象映射。
+                for (key, install, value) in old.data.entity_components(id).map_err(|e| format!("{e:?}"))? {
+                    let name = old.runtime_ids().components.identity(key).ok_or("旧组件没有身份")?;
+                    let from = &before.components[name];
+                    let to = after.components.get(name).ok_or_else(|| format!("对象 {id} 仍有组件 {name}"))?;
+                    let data = old.unpack_value(&value, before, from);
+                    let migrated = convert(from, to, &data, &format!("对象 {id} → {name}"))?;
+                    if !crate::verify::fits(&migrated, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
+                    parts.push((self.component_id(name), install, self.pack_value(&migrated, after, to)));
+                }
             }
             entities.push((id, parts));
         }
@@ -2152,7 +2173,7 @@ impl World {
         self.direct_entities = old.direct_entities;
         self.names = old.names.clone();
         self.ordered |= old.ordered;
-        self.serial = old.serial.max(self.serial).max(self.data.witness_clock());
+        self.serial = old.serial.max(self.serial).max(self.data.witness_clock()).max(installs);
         let requested = std::mem::replace(&mut self.fixed, old.fixed.clone());
         for logical in requested.into_keys().filter(|key| !old.fixed.contains_key(key)) {
             if old.entities.contains_key(&logical) {
@@ -2205,7 +2226,7 @@ impl World {
         self.fixed.clear();
         self.names.clear();
         self.ordered = false;
-        self.serial = witness;
+        self.serial = witness.max(installs);
         self.local_roots.clear();
         self.local_root_undo.clear();
         self.checkpoint = None;

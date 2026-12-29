@@ -41,12 +41,10 @@ impl Handles {
             if old.read_location(&prior).is_none() {
                 return false;
             }
-            if binding.entity.is_none() {
-                let Some(target) = migration.retained_target(&binding.name) else {
-                    return false;
-                };
-                binding.name = target.to_owned();
-            }
+            let Some(target) = migration.retained_target(&binding.name) else {
+                return false;
+            };
+            binding.name = target.to_owned();
             binding.location = next.location(binding.entity, &binding.name, &binding.path);
             binding.location.is_some()
         });

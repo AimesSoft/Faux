@@ -111,13 +111,13 @@ impl<'code> MixedScheduler<'code> {
     pub(crate) fn inherit(
         &mut self,
         old: &MixedScheduler<'_>,
-        values: &std::collections::BTreeMap<String, serde_json::Value>,
+        state: &faux_exec::model::MigratedState,
         convert: impl FnMut(&str, &str, &serde_json::Value, &str) -> Result<serde_json::Value, String>,
     ) -> Result<(), String> {
         if !old.blockers().is_empty() {
             return Err("旧工作尚未排空".into());
         }
-        self.session.inherit(&old.session, values, convert)?;
+        self.session.inherit(&old.session, state, convert)?;
         self.frame = old.frame;
         Ok(())
     }
