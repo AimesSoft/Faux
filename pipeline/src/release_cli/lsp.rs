@@ -1,6 +1,5 @@
 //! 发布物的只读语言服务。每个请求固定一个版本，复用 CLI 和运行时的语义查询。
 use super::open;
-use faux_pipeline::evolution::Revision;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -68,15 +67,9 @@ fn execute(path: &str, params: &Value) -> Result<Value, Value> {
             } else {
                 ""
             };
-            let (change, next) = release
-                .preview_with_conflicts(&query["edits"])
-                .map_err(|data| json!({"code":-32803,"message":data["error"],"data":data}))?;
-            Revision::from_release(&next).map_err(|e| failed(e.to_string()))?;
-            let candidate = next.inspect(name).map_err(failed)?;
-            Ok(
-                json!({"version":version,"change":change,"impact":release.impact(&next),
-                      "candidate":candidate}),
-            )
+            return release
+                .preview_report(&query["edits"], name)
+                .map_err(|data| json!({"code":-32803,"message":data["error"],"data":data}));
         }
         _ => unreachable!(),
     }

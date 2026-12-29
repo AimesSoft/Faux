@@ -40,6 +40,12 @@ enum Action {
         #[serde(default)]
         id: String,
     },
+    CheckEdits {
+        version: String,
+        edits: Value,
+        #[serde(default)]
+        name: String,
+    },
     Observe {
         field: String,
         limit: usize,
@@ -201,6 +207,12 @@ impl Live {
                 None => ("Suspended", Value::Null),
             },
             Action::Inspect { id } => ("Inspected", instance.inspect(&id).map_err(Error::Failed)?),
+            Action::CheckEdits { version, edits, name } => {
+                if version != release.version() {
+                    return Err(Error::Stale);
+                }
+                ("Checked", release.preview_report(&edits, &name).unwrap_or_else(|data| data))
+            }
             Action::Observe { field, limit } => (
                 "Observed",
                 instance

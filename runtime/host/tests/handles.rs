@@ -1210,3 +1210,69 @@ fn plain(items:own [i32])->i32 { ordinary(move items) }
         );
     });
 }
+
+#[test]
+fn checking_rebindings_reads_the_version_without_changing_live_plans_or_data() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "missing.fx".into(),
+        text: "module calc : sim
+use std.program.*
+var total:i32=0
+fn bump(n:i32)->i32 { n+1 }
+fn step(n:i32)->i32 { #old bump(n) }
+fn review(edits:Text)->Text { preview_edits(edits, \"calc::step\") }".into(),
+        is_mod: false,
+    }])).unwrap().edit(&json!([{"patch":"hook::instead","target":"calc::step","key":"old$expr","op":"replace","value":9}])).unwrap();
+    let query = |edits: &Value| {
+        json!({"check_edits":{
+            "version":base.version(), "name":"calc::step", "edits":edits
+        }})
+    };
+    let step = json!({"invoke":{"entry":"calc::step","args":[1]}});
+    let update = json!([{"revise":"calc::step","body":"{ #first bump(n) + #second bump(n*3) }"}]);
+    let mut index = 0;
+    profiles(&base, |host| {
+        let before = call(host, json!("status")).unwrap();
+        let conflict = call(host, query(&update)).unwrap();
+        assert!(conflict["error"].is_string());
+        assert!(conflict.get("change").is_none());
+        let selector = &conflict["selectors"][0];
+        assert_eq!(selector["clause"], "hook::instead");
+        assert_eq!(selector["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(call(host, json!("status")).unwrap(), before);
+        let review = |host: &mut Host, edits: &Value| {
+            let raw = call(
+                host,
+                json!({"invoke":{"entry":"calc::review","args":[edits.to_string()]}}),
+            )
+            .unwrap();
+            serde_json::from_str::<Value>(raw.as_str().unwrap()).unwrap()
+        };
+        assert_eq!(review(host, &update), conflict);
+        let mut edited = update.clone();
+        let choice = &selector["candidates"][index];
+        edited[0]["targets"] = choice["targets"].clone();
+        let checked = call(host, query(&edited)).unwrap();
+        assert_eq!(review(host, &edited), checked);
+        let next = base.edit(&edited).unwrap();
+        assert_eq!(checked["candidate"], next.inspect("calc::step").unwrap());
+        assert_eq!(checked["impact"], base.impact(&next));
+        assert_eq!(checked["change"]["base"], base.version());
+        assert_eq!(call(host, step.clone()).unwrap(), 9);
+        let plan = call(
+            host,
+            json!({"prepare":{"generation":0,"change":checked["change"]}}),
+        )
+        .unwrap();
+        call(host, json!({"preview":{"id":plan}})).unwrap();
+        assert_eq!(call(host, query(&update)).unwrap(), conflict);
+        assert_eq!(call(host, query(&edited)).unwrap(), checked);
+        assert_eq!(
+            call(host, json!({"adopt_plan":{"id":plan}})).unwrap()["generation"],
+            1
+        );
+        assert_eq!(call(host, query(&edited)), Err(Error::Stale));
+        assert_eq!(call(host, step.clone()).unwrap(), [13, 11][index]);
+        index = 1 - index;
+    });
+}

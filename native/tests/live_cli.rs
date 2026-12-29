@@ -1048,3 +1048,56 @@ fn trial_sampling_and_inspection_follow_the_branch_across_its_own_update() {
         }
     }
 }
+
+#[test]
+fn program_and_tool_inspect_the_same_candidate_before_either_prepares_code() {
+    let app = App::from_source(
+        "review",
+        include_str!("../../examples/evolving/self_edit.fx"),
+    );
+    let base = app.cmd(&["report", "base"]);
+    let edits =
+        json!([{"patch":"growth::twice","target":"notebook::score","op":"scale","value":2}]);
+    let name = "growth::twice";
+    let check = json!({"op":"checkEdits","version":base["version"],"name":name,"edits":edits});
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                check.clone(),
+                json!({"op":"call","entry":"notebook::review","args":[edits.to_string(),name]}),
+                json!({"op":"report"}),
+                json!({"op":"call","entry":"notebook::score","args":[1]}),
+            ],
+            true,
+        );
+        let review = &rows[0]["result"];
+        assert_eq!(rows[0]["status"], "Checked");
+        assert_eq!(review["candidate"]["id"], name);
+        assert_eq!(
+            review,
+            &serde_json::from_str::<Value>(rows[1]["result"].as_str().unwrap()).unwrap()
+        );
+        assert_eq!(rows[2]["result"]["bytecode"], json!({}));
+        assert_eq!(rows[2]["result"]["compiled"], json!([]));
+        assert_eq!(rows[3]["result"], 2);
+        let next = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"prepare","change":review["change"]}),
+                check.clone(),
+                json!({"op":"adopt"}),
+                check.clone(),
+                json!({"op":"call","entry":"notebook::score","args":[1]}),
+            ],
+            false,
+        );
+        assert_eq!(next[0]["result"]["impact"], review["impact"]);
+        assert_eq!(&next[1]["result"], review);
+        assert_eq!(next[2]["version"], review["candidate"]["version"]);
+        assert_eq!(next[3]["status"], "Stale");
+        assert_eq!(next[4]["result"], 4);
+    }
+}

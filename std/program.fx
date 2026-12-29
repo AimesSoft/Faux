@@ -22,3 +22,5 @@ extern fn forget_result(request: i64)
 extern fn read_property(document: Text, pointer: Text) -> Text
 /// 按数组顺序合并绑定到本工作版本的变更，检查整批依赖和组合。失败时返回含 error 的对象。
 extern fn compose_changes(changes: [Text]) -> Text
+/// 按当前工作版本检查编辑数组。返回变更、影响与候选定义，名称为空时查候选目录。冲突时返回错误和可选位置，不申请采用。
+extern fn preview_edits(edits:Text, name:Text) -> Text

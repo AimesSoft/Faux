@@ -229,7 +229,8 @@ fn ambiguous_revision_returns_checked_rebindings_for_the_exact_base_without_choo
         text: r#"module counter : sim
 use std.program.*
 fn step(n:i32)->i32 { n+1 }
-fn preview(edits:Text)->Text { build_change(edits) }"#
+fn preview(edits:Text)->Text { build_change(edits) }
+fn review(edits:Text)->Text { preview_edits(edits,"") }"#
             .into(),
         is_mod: false,
     }]);
@@ -292,6 +293,12 @@ fn preview(edits:Text)->Text { build_change(edits) }"#
             }
             edits[0]["targets"] = choice["targets"].clone();
             let ready = client.command("faux.preview", json!([{"version":version,"edits":edits}]));
+            let review = base
+                .instantiate()
+                .unwrap()
+                .invoke("counter::review", &[json!(edits.to_string())])
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(review.as_str().unwrap()).unwrap(), ready["result"]);
             let change: Change = serde_json::from_value(ready["result"]["change"].clone()).unwrap();
             let next = base.derive(&change).unwrap();
             assert_eq!(step(&next), expected);

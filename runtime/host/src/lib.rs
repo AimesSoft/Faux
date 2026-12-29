@@ -46,6 +46,12 @@ pub enum Command {
     Frames {
         region: String,
     },
+    CheckEdits {
+        version: String,
+        edits: Value,
+        #[serde(default)]
+        name: String,
+    },
     Track {
         entity: Option<u64>,
         name: String,
@@ -369,6 +375,12 @@ impl Host {
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
             Command::Inspect { name } => self.instance.inspect(&name),
             Command::Frames { region } => self.instance.frames(&region),
+            Command::CheckEdits { version, edits, name } => {
+                if version != self.release.version() {
+                    return Err(Error::Stale);
+                }
+                Ok(self.release.preview_report(&edits, &name).unwrap_or_else(|data| data))
+            }
             Command::Track { entity, name, path } => {
                 let handle = self.instance.track(entity, &name, &path)?;
                 let id = reference_id()?;

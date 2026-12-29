@@ -222,6 +222,9 @@ pub fn bind_with_queries(
                     other => report(other),
                 }
             }
+            ("preview_edits", [Text(edits), Text(name)]) => report(decode(edits).map(|edits| {
+                program.preview_report(&edits, name).unwrap_or_else(|data| data)
+            })),
             ("build_change", [Text(edits)]) => {
                 report(decode(edits).and_then(|e| build(&program, e)))
             }

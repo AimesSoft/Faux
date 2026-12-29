@@ -89,6 +89,19 @@ pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
 }
 
 impl Release {
+    /// 对同一版本只读预检。检查候选的执行形，但不创建实例或准备执行后端。
+    /// 失败报告与 build_change 一致，保留可供作者显式重绑的位置。
+    pub fn preview_report(&self, edits: &Value, name: &str) -> Result<Value, Value> {
+        let (change, next) = self.preview_with_conflicts(edits)?;
+        let failed = |error: String| json!({"version":self.version(),"error":error});
+        crate::evolution::Revision::from_release(&next).map_err(|e| failed(e.to_string()))?;
+        let candidate = next.inspect(name).map_err(failed)?;
+        Ok(json!({
+            "version":self.version(), "change":change,
+            "impact":self.impact(&next), "candidate":candidate,
+        }))
+    }
+
     // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
     // 另一个体内新增匿名函数而变化，不能拿来标识某个匿名函数。
     pub(super) fn definition_origins(&self) -> Check<BTreeMap<String, Value>> {

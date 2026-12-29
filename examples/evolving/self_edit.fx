@@ -60,3 +60,5 @@ fn apply_batch(changes: [Text]) -> i32 {
     }
     apply(combined)
 }
+
+fn review(edits:Text, name:Text) -> Text { preview_edits(edits, name) }
