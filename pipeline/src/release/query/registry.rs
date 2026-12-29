@@ -116,6 +116,38 @@ impl Release {
                 }
             }
         }
+        if self.form_checks.is_empty() {
+            return checks;
+        }
+        // 登记与声明形式用同一模块内的目标节点对应。标准调度器会将登记
+        // 降级到阶段或函数，这时可以按该声明反查，无需构造虚拟的值函数。
+        let entries: std::collections::HashMap<_, _> = self.entries.iter()
+            .map(|(id, record)| ((id.pkg.as_str(), record.target), (id, &record.value)))
+            .collect();
+        for form in self.form_checks.iter() {
+            let (file, module) = &self.syntax()[form.file];
+            let declared = Id::named(module.module.join("."), form.name.clone());
+            let (owner, value) = entries.get(&(declared.pkg.as_str(), form.target))
+                .copied().unwrap_or((&declared, &declared));
+            let callback = form.callback.then(|| key(&declared));
+            for check in &form.checks {
+                if target != owner && target != value && target != &form.registry
+                    && target != &check.registry && !(form.callback && target == &declared)
+                {
+                    continue;
+                }
+                let owner = key(owner);
+                checks.push(json!({
+                    "owner":owner,"valueOwner":key(value),"callback":callback,
+                    "form":key(&form.form),"clause":check.clause,"field":check.field,
+                    "registration":{"registry":key(&form.registry),"entry":form.name},
+                    "registry":key(&check.registry),"entry":check.entry,"present":check.present,
+                    "key":format!("form/{}",check.argument.0),"origin":self.origins.get(&owner),
+                    "argument":check.argument.0,"reference":check.reference,
+                    "site":{"pkg":declared.pkg,"file":file,"line":check.pos.line,"column":check.pos.col}
+                }));
+            }
+        }
         checks
     }
 }

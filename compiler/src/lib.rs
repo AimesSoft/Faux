@@ -106,10 +106,10 @@ pub fn emit_release_bindings(files: Vec<(String, ast::File)>) -> Result<(Vec<cor
     Ok((emit_checked(files, Some(&mut bindings))?, bindings))
 }
 
-fn emit_checked(files: Vec<(String, ast::File)>, bindings: Option<&mut emit::ReleaseBindings>) -> Result<Vec<core::Artifact>, Vec<String>> {
+fn emit_checked(files: Vec<(String, ast::File)>, mut bindings: Option<&mut emit::ReleaseBindings>) -> Result<Vec<core::Artifact>, Vec<String>> {
     // 可编辑发布物在编制时已经携带所需库，复核时不能改用接收方的隐式模块。
-    let (program, resolution, signatures, checked) = if bindings.is_some() {
-        check_explicit_syntax(files)?
+    let (program, resolution, signatures, checked) = if let Some(bindings) = &mut bindings {
+        check_explicit_syntax(files, Some(&mut bindings.form_checks))?
     } else { check_syntax(files)? };
     lower::validate(&program, &resolution, &signatures, &checked)
         .map_err(|diagnostics| report(&program, &diagnostics))?;
@@ -168,16 +168,19 @@ pub fn parse_sources(sources: &[SourceFile]) -> Result<Vec<(String, ast::File)>,
 /// 结构化替换尚未生成形参时，先在整批语法中取得选择器所对应的调用槽数。
 /// 这是给编辑器的推断信息，允许体尚未通过检查。发射制品仍需完整检查。
 pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections::BTreeMap<core::Id, usize>, Vec<String>> {
-    let (_, resolution, _, checked) = infer_syntax(files)?;
+    let (_, resolution, _, checked) = infer_syntax(files, None)?;
     Ok(checked.bindings.into_iter().map(|binding| {
         let patch = &resolution.symbols[binding.patch.0];
         (core::Id::named(patch.module.clone(), patch.name.clone()), binding.params.len())
     }).collect())
 }
 
-fn infer_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+fn infer_syntax(
+    files: Vec<(String, ast::File)>,
+    form_checks: Option<&mut Vec<emit::FormRegistration>>,
+) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     let mut program = resolve::Program { files };
-    forms::expand(&mut program)?;
+    forms::expand(&mut program, form_checks)?;
     framework::registrations(&mut program)?;
     forms::entries(&mut program.files)?;
     resolve::default_fields::expand(&mut program)?;
@@ -196,11 +199,14 @@ fn infer_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, re
 
 fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     framework::imports(&mut files)?;
-    check_explicit_syntax(files)
+    check_explicit_syntax(files, None)
 }
 
-fn check_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
-    let (program, mut resolution, signatures, mut checked) = infer_syntax(files)?;
+fn check_explicit_syntax(
+    files: Vec<(String, ast::File)>,
+    form_checks: Option<&mut Vec<emit::FormRegistration>>,
+) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+    let (program, mut resolution, signatures, mut checked) = infer_syntax(files, form_checks)?;
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));
     }

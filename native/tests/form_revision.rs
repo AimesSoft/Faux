@@ -239,7 +239,8 @@ fn status()->Text { read_property(adoption_result(ticket),"/status") }
 fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
     let source = SourceFile {
         path: "menu.fx".into(),
-        text: "module menu : sim
+        text: r#"module menu : sim
+            use std.program.*
             struct Item { deps:[Id<Items>] }
             registry Items:Item
             form item for Items { after:deps }
@@ -248,11 +249,17 @@ fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
                 var n = 0
                 for dep in Items[Items.checkout].deps { n += 1 }
                 n
-            }"
+            }
+            fn dependency()->Text {
+                let table = inspect_definition("menu::Items")
+                let source = read_property(table, "/registrations/0/valueOwner")
+                let check = read_property(inspect_definition(source), "/registryChecks/0")
+                read_property(check, "/entry") + "=" + read_property(check, "/present")
+            }"#
             .into(),
         is_mod: false,
     };
-    let base = Release::compile(&[source]).unwrap();
+    let base = Release::compile(&faux::library::complete(vec![source])).unwrap();
     let changed = base
         .edit(&json!([{"add":"module auth : sim
             use menu.Items
@@ -265,15 +272,19 @@ fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
         .unwrap();
     let mut fresh = Instance::new(full).unwrap();
     assert_eq!(fresh.invoke("menu::count", &[]).unwrap(), 1);
+    assert_eq!(fresh.invoke("menu::dependency", &[]).unwrap(), "login=true");
     for profile in [Profile::Jit, Profile::Interpreter] {
         let executable = Executable::build_program(base.clone(), Default::default(), &dir, profile)
             .unwrap();
         let mut live = Instance::new(executable).unwrap();
         assert_eq!(live.invoke("menu::count", &[]).unwrap(), 0);
+        assert_eq!(live.invoke("menu::dependency", &[]).unwrap(), "login=false");
         for (release, expected) in [(&changed, 1), (&original, 0)] {
             let plan = live.prepare(release.clone(), Default::default()).unwrap();
             live.adopt(plan).unwrap();
             assert_eq!(live.invoke("menu::count", &[]).unwrap(), expected);
+            let state = if expected == 1 { "login=true" } else { "login=false" };
+            assert_eq!(live.invoke("menu::dependency", &[]).unwrap(), state);
         }
     }
     fs::remove_dir_all(dir).unwrap();

@@ -388,6 +388,94 @@ fn a_form_dependency_tracks_imported_definitions_across_republication() {
     let withdrawn = restore(installed.remove(&["access"]).unwrap());
     for (program, expected) in [(&base, 0), (&other, 0), (&installed, 1), (&withdrawn, 0)] {
         assert_eq!(run(program, "menu::count", &[]), expected);
+        let table = program.inspect("menu::Items").unwrap();
+        let item = &table["registryChecks"][0];
+        assert_eq!(item["form"], "menu::item");
+        assert_eq!(item["clause"], "after");
+        assert_eq!(item["field"], "needs");
+        assert_eq!(item["registry"], "menu::Items");
+        assert_eq!(item["entry"], "login");
+        assert_eq!(item["present"], expected == 1);
+        assert_eq!(item["site"]["line"], 5);
+        let entry = &table["registrations"][0];
+        for identity in ["owner", "valueOwner"] {
+            assert_eq!(item[identity], entry[identity]);
+            let query = program.inspect(item[identity].as_str().unwrap()).unwrap();
+            assert_eq!(query["registryChecks"], table["registryChecks"]);
+        }
+        assert_eq!(item["origin"], entry["origin"]);
+        if expected != 0 {
+            assert_eq!(program.inspect("unrelated::Items").unwrap()["registryChecks"], json!([]));
+        }
     }
     assert_eq!(withdrawn.version(), other.version());
+}
+
+#[test]
+fn imported_form_dependencies_are_bound_to_each_source_argument() {
+    let sources = [
+        ("routes", "struct Entry {}\nregistry Routes:Entry\ndefine Routes.top = Entry {}"),
+        ("data", "use routes.Routes
+            struct Work { run:sim fn(), deps:[Id<Routes>] }
+            registry Commands: Work"),
+        ("syntax", "use data.Commands\nform command for Commands { body:run, after:deps }"),
+        ("client", "use syntax.command
+            command run after optional top, optional stop, optional routes.Routes.top {}"),
+    ].map(|(name, body)| SourceFile {
+        path: format!("{name}.fx"),
+        text: format!("module {name} : sim\n{body}"),
+        is_mod: false,
+    });
+    let program = restore(Release::compile(&sources).unwrap());
+    let table = &program.inspect("routes::Routes").unwrap()["registryChecks"];
+    assert_eq!(table.as_array().unwrap().len(), 3);
+    for (n, entry) in ["top", "stop", "top"].into_iter().enumerate() {
+        let item = &table[n];
+        assert_eq!(item["callback"], "client::run");
+        assert_eq!(item["form"], "syntax::command");
+        assert_eq!(item["registration"], json!({"registry":"data::Commands","entry":"run"}));
+        assert_eq!(item["registry"], "routes::Routes");
+        assert_eq!(item["entry"], entry);
+        assert_eq!(item["present"], n != 1);
+    }
+    assert_eq!(table[0]["reference"], "top");
+    assert_eq!(table[2]["reference"], "routes.Routes.top");
+    assert_ne!(table[0]["argument"], table[2]["argument"]);
+    assert_ne!(table[0]["key"], table[2]["key"]);
+    assert_ne!(table[0]["site"], table[2]["site"]);
+    for name in ["data::Commands", "client::run"] {
+        assert_eq!(&program.inspect(name).unwrap()["registryChecks"], table);
+    }
+}
+
+#[test]
+fn lowered_callbacks_keep_their_optional_order_checks() {
+    let source = SourceFile {
+        path: "timer.fx".into(),
+        is_mod: false,
+        text: "module std.game : sim
+            struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
+            registry Phases:Phase
+            form phase for Phases { before:before, after:after }
+            struct System { run:sim fn(), phase:Id<Phases>, before:[Id<Systems>], after:[Id<Systems>] }
+            registry Systems:System
+            form system for Systems { body:run, in:phase, before:before, after:after }
+            phase tick after optional absent
+            system second in tick after optional first {}
+            fn first() {}
+            define Systems.first = System { phase:Phases.tick, run:first, before:[], after:[] }".into(),
+    };
+    let program = restore(Release::compile(&[source]).unwrap());
+    for (registry, owner, target, present) in [
+        ("Phases", "tick", "absent", false),
+        ("Systems", "second", "first", true),
+    ] {
+        let query = program.inspect(&format!("std.game::{registry}")).unwrap();
+        let check = &query["registryChecks"][0];
+        let name = format!("std.game::{owner}");
+        assert_eq!(check["owner"], name);
+        assert_eq!(check["entry"], target);
+        assert_eq!(check["present"], present);
+        assert_eq!(&program.inspect(&name).unwrap()["registryChecks"][0], check);
+    }
 }

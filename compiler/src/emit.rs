@@ -2342,12 +2342,38 @@ pub struct Registration {
     pub value: Id,
 }
 
+/// 声明形式的可选编号可能在展开时被省略。保留原参数和解析出的表，
+/// 供发布物从声明或登记值反查该依赖。发布物重开时按语法重新生成。
+#[derive(Debug)]
+pub struct FormCheck {
+    pub argument: ast::NodeId,
+    pub reference: String,
+    pub pos: Pos,
+    pub clause: String,
+    pub field: String,
+    pub registry: Id,
+    pub entry: String,
+    pub present: bool,
+}
+
+#[derive(Debug)]
+pub struct FormRegistration {
+    pub file: usize,
+    pub target: ast::NodeId,
+    pub form: Id,
+    pub name: String,
+    pub callback: bool,
+    pub registry: Id,
+    pub checks: Vec<FormCheck>,
+}
+
 #[derive(Default)]
 pub struct ReleaseBindings {
     pub conditions: PatchConditions,
     /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
     pub registrations: BTreeMap<Id, Registration>,
+    pub form_checks: Vec<FormRegistration>,
 }
 
 /// 只在核对格式 1 的旧发布物时重建它的单一函数值调用位点。禁止用此图执行。

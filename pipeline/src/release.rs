@@ -48,6 +48,7 @@ pub struct Release {
     conditions: Arc<faux::emit::PatchConditions>,
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
+    form_checks: Arc<Vec<faux::emit::FormRegistration>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
@@ -223,6 +224,7 @@ impl Release {
             entry_values: Arc::new(bindings.registrations.values()
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
+            form_checks: Arc::new(bindings.form_checks),
             version,
             origins: Arc::default(),
         };
