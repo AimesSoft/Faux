@@ -1290,4 +1290,10 @@ fn compact_enums_save_by_variant_name_without_an_external_table() {
     *variant = "Unknown".into();
     assert!(sim.import_save(&save).is_err());
     assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+
+    let legacy = compile(&rich_program()).unwrap().simulation().export_save().unwrap();
+    assert!(sim.import_save(&legacy).is_err());
+    sim.set_save_meta(rich_meta());
+    sim.import_save(&legacy).unwrap();
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
 }

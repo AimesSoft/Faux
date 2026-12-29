@@ -915,18 +915,32 @@ pub fn decode_rt_value(
                 && fields.get("$tag").map(String::as_str) == Some("i32")
                 && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
-                let EncodedValue::Variant { enum_name, variant, args } = encoded else {
-                    return Err(format!("枚举 `{layout_name}` 需要变体名"));
+                let (enum_name, variant) = match encoded {
+                    EncodedValue::Variant { enum_name, variant, args } => {
+                        if !args.is_empty() {
+                            return Err(format!(
+                                "无参枚举 `{}.{variant}` 不接受载荷参数",
+                                to_dot_name(layout_name)
+                            ));
+                        }
+                        (enum_name, variant)
+                    }
+                    // 早期检查点可能只有序号。宿主必须提供旧版本的分支顺序。
+                    EncodedValue::Record { name, fields } => {
+                        let variant = match fields.as_slice() {
+                            [(key, EncodedValue::Int(text))] if key == "$tag" => text
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| find_unit_enum(meta, layout_name)?.get(index)),
+                            _ => None,
+                        }.ok_or_else(|| format!("无法确定枚举 `{layout_name}` 的旧变体名"))?;
+                        (name, variant)
+                    }
+                    _ => return Err(format!("枚举 `{layout_name}` 需要变体名")),
                 };
                 if !names_compatible(layout_name, enum_name) {
                     return Err(format!(
                         "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",
-                        to_dot_name(layout_name)
-                    ));
-                }
-                if !args.is_empty() {
-                    return Err(format!(
-                        "无参枚举 `{}.{variant}` 不接受载荷参数",
                         to_dot_name(layout_name)
                     ));
                 }

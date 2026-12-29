@@ -61,11 +61,18 @@ impl Instance {
             return Err(Error::Failed("检查点 I/O 操作号无效".into()));
         }
         let mut instance = Self::shared_at(executable, saved.last_io)?;
+        // 旧检查点可能仅保存枚举的 $tag。已核对执行身份，可以用本版声明恢复旧分支名。
+        let unit_enums = instance.loaded().unit_enums();
+        instance.bound.session.set_save_meta(faux_vm::save::SaveMeta {
+            unit_enums,
+            ..Default::default()
+        });
         let report = instance
             .bound
             .session
             .import_save(&saved.world)
             .map_err(Error::Failed)?;
+        instance.bound.session.set_save_meta(Default::default());
         if !report.warnings.is_empty() {
             return Err(Error::Failed(report.warnings.join("、")));
         }

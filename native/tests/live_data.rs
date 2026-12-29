@@ -887,3 +887,32 @@ fn trap(n:i32)->i32 { 1/(n-4) }
         },
     );
 }
+
+#[test]
+fn compact_enum_checkpoints_restore_legacy_ordinals_only_for_the_same_execution() {
+    profiles(
+        "tag-checkpoint",
+        "module inventory : sim\nenum Grade { Base, Plus }\nvar grade:Grade=Grade.Plus",
+        "module extra : sim\nfn extra()->i32 { 1 }",
+        |i, _, next| {
+            let mut saved = serde_json::to_value(i.checkpoint().unwrap()).unwrap();
+            let data = &mut saved["world"]["resources"][0]["value"];
+            assert_eq!(data["Variant"]["variant"], "Plus");
+            *data = json!({"Record":{"name":"inventory.Grade","fields":[["$tag",{"Int":"1"}]]}});
+            let restore = |i: &Instance, v: serde_json::Value| {
+                Instance::restore(i.executable().clone(), serde_json::from_value(v).unwrap())
+            };
+            let restored = restore(i, saved.clone()).unwrap();
+            assert_eq!(
+                restored.snapshot().resources["inventory::grade"],
+                json!({"$tag":1})
+            );
+            let mut invalid = saved.clone();
+            invalid["world"]["resources"][0]["value"]["Record"]["fields"][0][1]["Int"] = json!("2");
+            assert!(matches!(restore(i, invalid), Err(Error::Failed(_))));
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            assert!(matches!(restore(i, saved), Err(Error::Stale)));
+        },
+    );
+}
