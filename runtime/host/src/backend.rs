@@ -315,11 +315,41 @@ impl Backend {
     }
 }
 
+impl super::Host {
+    pub(super) fn checkpoint(&self) -> Result<Value, Error> {
+        match &self.instance {
+            Backend::Reference(..) => Err(Error::Unavailable("检查点需要原生交付实例".into())),
+            #[cfg(feature = "native")]
+            Backend::Native(instance, _) => {
+                // 宿主已将提交的效果从实例移出，也必须等到调用者领取后才允许保存。
+                if !self.output.is_empty() || !self.requests.is_empty() {
+                    let mut blockers = instance.blockers();
+                    blockers.push("还有未取走的宿主请求或输出".into());
+                    return Err(Error::Blocked(blockers));
+                }
+                let state = instance.checkpoint()?.encode()?;
+                let current = self.release.encode().map_err(Error::Failed)?;
+                Ok(serde_json::json!({"current":current,"state":state}))
+            }
+        }
+    }
+}
+
 #[cfg(feature = "native")]
 impl super::Host {
     pub fn native(executable: Executable) -> Result<Self, Error> {
-        let release = executable.release().clone();
-        let instance = Native::new(executable)?;
+        Self::from_native(Native::new(executable)?)
+    }
+
+    pub fn restore(
+        executable: Executable,
+        saved: faux_native::delivery::Checkpoint,
+    ) -> Result<Self, Error> {
+        Self::from_native(Native::restore(std::rc::Rc::new(executable), saved)?)
+    }
+
+    fn from_native(instance: Native) -> Result<Self, Error> {
+        let release = instance.current_release().clone();
         let codec = JsonExtern::new(&instance.loaded().program, instance.runtime_ids());
         Ok(Self::new(
             release,

@@ -114,6 +114,15 @@ impl Executable {
 
     /// 从可信应用目录装载签名镜像。清单内的当前版本可以脱离原工程继续编辑。
     pub fn load(dir: &Path, profile: Profile) -> Result<Self, String> {
+        Self::load_revision(dir, profile, None)
+    }
+
+    /// 用独立保存的定义重开时，只为要运行的版本选版，跳过目录里旧版本的增量编译。
+    pub fn load_revision(
+        dir: &Path,
+        profile: Profile,
+        current: Option<Release>,
+    ) -> Result<Self, String> {
         let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
         let pkg: Package = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if pkg.format != FORMAT
@@ -139,7 +148,10 @@ impl Executable {
             budget: pkg.budget,
             fuel: pkg.fuel,
         };
-        let release = Release::decode(&pkg.current)?;
+        let release = match current {
+            Some(current) => current,
+            None => Release::decode(&pkg.current)?,
+        };
         let loaded = release.load_program(limits)?;
         let original = Release::decode(&pkg.base)?;
         let library = unsafe { Library::open(&path) }?;

@@ -54,10 +54,15 @@ impl Checkpoint {
         })
     }
 
+    /// 嵌入式宿主与命令行文件共用检查点格式和嵌套上限。
+    pub fn encode(&self) -> Result<String, Error> {
+        let text = serde_json::to_string(self).map_err(|e| Error::Failed(e.to_string()))?;
+        Self::depth(text.as_bytes())?;
+        Ok(text)
+    }
+
     pub fn write(&self, path: &Path) -> Result<(), Error> {
-        let bytes = serde_json::to_vec(self).map_err(|e| Error::Failed(e.to_string()))?;
-        Self::depth(&bytes)?;
-        crate::bundle::atomic_write(path, &bytes).map_err(Error::Failed)
+        crate::bundle::atomic_write(path, self.encode()?.as_bytes()).map_err(Error::Failed)
     }
 }
 

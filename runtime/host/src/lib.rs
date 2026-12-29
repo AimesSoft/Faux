@@ -41,6 +41,7 @@ pub enum Command {
     Report,
     Requests,
     Output,
+    Checkpoint,
     Inspect {
         #[serde(default)]
         name: String,
@@ -391,6 +392,7 @@ impl Host {
             Command::Output => Ok(Value::Array(
                 std::mem::take(&mut self.output).into_iter().map(Value::String).collect(),
             )),
+            Command::Checkpoint => self.checkpoint(),
             Command::Inspect { name } => self.instance.inspect(&name),
             Command::Frames { region } => self.instance.frames(&region),
             Command::CheckEdits { version, edits, name } => {
