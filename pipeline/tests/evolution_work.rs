@@ -136,10 +136,19 @@ fn a_thread_registration_after_preview_is_rechecked_before_publication() {
     let mut plan = instance.prepare(&next).unwrap();
     instance.preview(&mut plan).unwrap();
     let acquire = instance.resource_holder();
-    let lease = std::thread::spawn(move || acquire("stream callback".into()))
-        .join()
-        .unwrap();
-    assert!(matches!(instance.adopt(&plan), Err(Error::Blocked(paths))
+    let lease = std::cell::OnceCell::new();
+    // 已取得预演结果并做过第一次阻塞检查。工作线程恰在最后一个取消点登记资源。
+    let outcome = instance.adopt_cancellable(&plan, || {
+        let reader = std::thread::scope(|scope| {
+            scope
+                .spawn(|| acquire("stream callback".into()))
+                .join()
+                .unwrap()
+        });
+        lease.set(reader).unwrap();
+        false
+    });
+    assert!(matches!(outcome, Err(Error::Blocked(paths))
         if paths == ["Resource → stream callback"]));
     assert_eq!(instance.generation(), 0);
     drop(lease);

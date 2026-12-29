@@ -274,6 +274,10 @@ impl Instance {
     }
 
     fn stage(&self, plan: &Plan) -> Result<Bound, Error> {
+        self.stage_cancellable(plan, &|| false)
+    }
+
+    fn stage_cancellable(&self, plan: &Plan, cancelled: &dyn Fn() -> bool) -> Result<Bound, Error> {
         self.check_plan(plan)?;
         let blockers = self.blockers();
         if !blockers.is_empty() {
@@ -295,11 +299,12 @@ impl Instance {
         // 同一批只装载一次候选。迁移函数已经过纯度检查，每次调用独立计量，
         // 会话不接管宿主、旧状态或邮箱，也不携带到最终发布的实例中。
         let mut isolated = None;
-        let migrated = migration.migrate_state_with(
+        let migrated = migration.migrate_state_cancellable(
             old,
             next,
             &state.resources,
             &state.entities,
+            cancelled,
             |entry, value| {
                 let session = match &mut isolated {
                     Some(session) => session,
@@ -350,8 +355,19 @@ impl Instance {
     }
 
     pub fn adopt(&mut self, plan: impl std::borrow::Borrow<Plan>) -> Result<(), Error> {
-        let plan = plan.borrow();
-        let mut candidate = self.stage(plan)?;
+        self.adopt_cancellable(plan.borrow(), || false)
+    }
+
+    /// 每个根和实体之前，以及重绑句柄并切换版本之前，允许宿主放弃本次采用。
+    pub fn adopt_cancellable(
+        &mut self,
+        plan: &Plan,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        let mut candidate = self.stage_cancellable(plan, &cancelled)?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         let generation = self
             .generation
             .checked_add(1)

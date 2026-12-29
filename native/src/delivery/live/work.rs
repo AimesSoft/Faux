@@ -69,7 +69,10 @@ impl Instance {
                 return Err(Error::Blocked(reasons));
             }
             if blockers.is_empty() {
-                return self.adopt(plan);
+                return match self.adopt_cancellable(plan, || Instant::now() >= deadline) {
+                    Err(Error::Cancelled) => Err(Error::Blocked(vec!["排空超时".into()])),
+                    result => result,
+                };
             }
             if expire || self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
                 self.advance()?;

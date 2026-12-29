@@ -93,8 +93,16 @@ impl Migration {
         next: &Loaded,
         resources: &Names<Value>,
         entities: &BTreeMap<u64, Names<Value>>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<MigratedState, Error> {
-        self.migrate_state_with(old, next, resources, entities, reference_runner(next))
+        self.migrate_state_cancellable(
+            old,
+            next,
+            resources,
+            entities,
+            cancelled,
+            reference_runner(next),
+        )
     }
 
     /// 一份映射对应一个声明。组件转换对每个实际安装各运行一次，空实体仍保留出生号。
@@ -104,6 +112,19 @@ impl Migration {
         next: &Loaded,
         resources: &Names<Value>,
         entities: &BTreeMap<u64, Names<Value>>,
+        run: impl FnMut(&str, &Value) -> Result<Value, Error>,
+    ) -> Result<MigratedState, Error> {
+        self.migrate_state_cancellable(old, next, resources, entities, &|| false, run)
+    }
+
+    /// 取消点设在每个根和每个实体之前。纯函数调用本身受候选版本的预算约束。
+    pub fn migrate_state_cancellable(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+        entities: &BTreeMap<u64, Names<Value>>,
+        cancelled: &dyn Fn() -> bool,
         mut run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<MigratedState, Error> {
         let before = &old.program.config;
@@ -160,7 +181,8 @@ impl Migration {
                 sources.insert(target.clone(), source.clone());
             }
         }
-        let resources = resource_plan.migrate_with(old, next, resources, &mut run)?;
+        let resources =
+            resource_plan.migrate_resources(old, next, resources, cancelled, &mut run)?;
         for source in before.resources.keys() {
             if let Some(target) = resource_plan.retained_target(source) {
                 sources.insert(target.to_owned(), source.clone());
@@ -168,6 +190,9 @@ impl Migration {
         }
         let mut migrated = BTreeMap::new();
         for (&birth, parts) in entities {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
             let mut output = Names::new();
             for (source, value) in parts {
                 if self.discard.contains(source) {
@@ -224,6 +249,17 @@ impl Migration {
         old: &Loaded,
         next: &Loaded,
         resources: &Names<Value>,
+        run: impl FnMut(&str, &Value) -> Result<Value, Error>,
+    ) -> Result<Names<Value>, Error> {
+        self.migrate_resources(old, next, resources, &|| false, run)
+    }
+
+    fn migrate_resources(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        resources: &Names<Value>,
+        cancelled: &dyn Fn() -> bool,
         mut run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<Names<Value>, Error> {
         let before = &old.program.config;
@@ -267,6 +303,9 @@ impl Migration {
         let mut output = Names::new();
         let mut consumed = self.discard.clone();
         for (target, (ty, initial)) in &after.resources {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
             let (source, entry) = mappings
                 .get(target)
                 .map_or((target, None), |(name, entry)| (*name, entry.as_deref()));

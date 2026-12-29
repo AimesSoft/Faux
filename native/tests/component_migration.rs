@@ -244,3 +244,108 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn cancellation_during_conversion_or_immediately_before_publication_keeps_live_objects() {
+    const ROWS: u64 = 12;
+    let (base, change, next) = versions();
+    let revision = Revision::from_release(&next).unwrap();
+    let roots = revision.loaded().program.config.resources.len() as u64;
+    let reading = "sensor::Reading";
+    let migration = Migration::default()
+        .convert(reading, reading, "sensor::scale")
+        .relocate("sensor::Marker", "sensor::Label")
+        .discard("sensor::Tag");
+    let mut reference = base.instantiate().unwrap();
+    let mut plan = reference
+        .prepare_change(&base, &change, &revision, migration.clone())
+        .unwrap();
+    let mut ids = Vec::new();
+    for n in 1..=ROWS {
+        ids.push(
+            reference
+                .invoke("sensor::create", &[json!(n)])
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+        );
+    }
+    let handle = reference.component_handle(ids[0], reading, &[]).unwrap();
+    let stop = |after: u64| {
+        let checks = std::cell::Cell::new(0u64);
+        move || checks.replace(checks.get() + 1) >= roots + after
+    };
+    for after in [0, ROWS / 2, ROWS] {
+        assert_eq!(
+            reference.adopt_cancellable(&plan, stop(after)),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(reference.generation(), 0);
+        assert_eq!(reference.resolve(&handle).unwrap(), json!({"value":1}));
+    }
+    reference.preview(&mut plan).unwrap();
+    assert_eq!(
+        reference.adopt_cancellable(&plan, || true),
+        Err(Error::Cancelled)
+    );
+    reference.adopt(&plan).unwrap();
+    assert_eq!(
+        reference.adopt_cancellable(&plan, || true),
+        Err(Error::Stale)
+    );
+    let dir = std::env::temp_dir().join(format!("faux-component-stop-{}", std::process::id()));
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let exe = Executable::build_program(base.clone(), Default::default(), &dir, mode).unwrap();
+        let mut instance = Instance::new(exe).unwrap();
+        let plan = instance.prepare(next.clone(), migration.clone()).unwrap();
+        let mut other = Instance::shared(instance.executable().clone()).unwrap();
+        assert_eq!(other.adopt_cancellable(&plan, || true), Err(Error::Invalid));
+        for n in 1..=ROWS {
+            assert_eq!(
+                instance.invoke("sensor::create", &[json!(n)]).unwrap(),
+                ids[n as usize - 1]
+            );
+        }
+        let handle = instance.component_handle(ids[0], reading, &[]).unwrap();
+        let old = instance.snapshot();
+        let lease = instance.borrow_handle(&handle, "pending").unwrap();
+        assert!(matches!(
+            instance.adopt_cancellable(&plan, || true),
+            Err(Error::Blocked(_))
+        ));
+        drop(lease);
+        let mut half = 0;
+        for after in [0, ROWS / 2, ROWS] {
+            faux_vm::count::start();
+            let result = instance.adopt_cancellable(&plan, stop(after));
+            let stats = faux_vm::count::take();
+            assert_eq!(result, Err(Error::Cancelled));
+            assert_eq!(instance.generation(), 0);
+            assert_eq!(instance.snapshot().entities, old.entities);
+            assert_eq!(instance.resolve(&handle).unwrap(), json!({"value":1}));
+            if faux_vm::count::ENABLED {
+                match mode {
+                    Profile::Jit => assert_eq!(stats.native_calls, after),
+                    Profile::Interpreter if after == 0 => assert_eq!(stats.ops, 0),
+                    Profile::Interpreter if after == ROWS => assert_eq!(stats.ops, 2 * half),
+                    Profile::Interpreter => {
+                        assert!(stats.ops > 0);
+                        half = stats.ops;
+                    }
+                }
+            }
+        }
+        instance.adopt(&plan).unwrap();
+        assert_eq!(
+            instance.adopt_cancellable(&plan, || true),
+            Err(Error::Stale)
+        );
+        assert_eq!(instance.resolve(&handle), Err(Error::Stale));
+        for &id in &ids {
+            let h = instance.component_handle(id, reading, &[]).unwrap();
+            let r = reference.component_handle(id, reading, &[]).unwrap();
+            assert_eq!(instance.resolve(&h), reference.resolve(&r));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

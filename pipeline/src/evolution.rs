@@ -493,6 +493,14 @@ impl<'p> Instance<'p> {
     }
 
     fn candidate(&self, plan: &Plan<'_>) -> Result<Candidate, Error> {
+        self.candidate_cancellable(plan, &|| false)
+    }
+
+    fn candidate_cancellable(
+        &self,
+        plan: &Plan<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Candidate, Error> {
         self.check_plan(plan)?;
         let blockers = self.blockers();
         if !blockers.is_empty() {
@@ -520,7 +528,7 @@ impl<'p> Instance<'p> {
             let ty = &event.layout;
             migration.transfer(old, next, ty, ty, &event.value, &format!("已提交事件 {ty}"))
         })?;
-        let state = migration.migrate_state(old, next, &resources, &components)?;
+        let state = migration.migrate_state(old, next, &resources, &components, cancelled)?;
         let world = world
             .migrated(&next.program.config, &state)
             .map_err(Error::Failed)?;
@@ -536,7 +544,19 @@ impl<'p> Instance<'p> {
 
     /// 一次尝试。阻塞可在排空旧工作后重试，过期计划必须重新准备。
     pub fn adopt(&mut self, plan: &Plan<'_>) -> Result<(), Error> {
-        let Candidate { world, events } = self.candidate(plan)?;
+        self.adopt_cancellable(plan, || false)
+    }
+
+    /// 在每个根、实体及最终发布前轮询取消。预演命中时仍检查最终取消点。
+    pub fn adopt_cancellable(
+        &mut self,
+        plan: &Plan<'_>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        let Candidate { world, events } = self.candidate_cancellable(plan, &cancelled)?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         let next_generation = self
             .generation
             .checked_add(1)
