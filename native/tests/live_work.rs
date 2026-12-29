@@ -194,6 +194,49 @@ fn cancellation_at_an_external_call_discards_queue_outbox_and_managed_writes() {
 }
 
 #[test]
+fn cancellation_during_a_failing_external_call_has_one_outcome_across_backends() {
+    profiles("cancel-fault", |instance, after| {
+        let plan = instance
+            .prepare(after.clone(), Migration::default())
+            .unwrap();
+        instance.adopt(plan).unwrap();
+        let mut reference = after.instantiate().unwrap();
+        let old = reference.begin("caller").unwrap();
+        let live = instance.begin("caller").unwrap();
+        let cancel = old.clone();
+        reference.set_extern_handler(Some(Arc::new(move |name, _| {
+            if name != "service::checkpoint" {
+                return None;
+            }
+            cancel.cancel();
+            Some(Err("cancelled by service".into()))
+        })));
+        let cancel = live.clone();
+        instance.set_extern_handler(Some(Arc::new(move |name, _| {
+            if name != "service::checkpoint" {
+                return None;
+            }
+            cancel.cancel();
+            Some(Err("cancelled by service".into()))
+        })));
+        let expected = reference.resume(&old, "delta::attempt", &[]);
+        let actual = instance.resume(&live, "delta::attempt", &[]);
+        assert_eq!(actual, expected);
+        assert_eq!(actual, Err(Error::Cancelled));
+        reference.set_extern_handler(None);
+        instance.set_extern_handler(None);
+        drop(old);
+        drop(live);
+        assert!(reference.blockers().is_empty());
+        assert!(instance.blockers().is_empty());
+        assert!(reference.take_host_requests().is_empty());
+        assert!(instance.take_json_requests().unwrap().is_empty());
+        assert_eq!(reference.value("service::total"), Some(json!(0)));
+        assert_eq!(instance.snapshot().resources["service::total"], 0);
+    })
+}
+
+#[test]
 fn timeout_reopens_admission_and_a_trial_rechecks_pending_operations() {
     profiles("race", |instance, after| {
         let plan = instance

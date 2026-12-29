@@ -145,6 +145,35 @@ fn cancelled_or_failed_segment_keeps_the_previous_commit_and_can_be_retried() {
 }
 
 #[test]
+fn cancellation_at_the_end_of_a_segment_undoes_yield_or_return() {
+    let program: Program = CODE.parse().unwrap();
+    let mut s = Session::new(&program).unwrap();
+    for (site, limit, value) in [("main:1", 3, None), ("main:2", 2, Some(json!(1)))] {
+        let before = s.migration_blockers();
+        let world = s.world.clone();
+        let checks = Cell::new(0);
+        let fault = s
+            .child_segment(8, "main", &[], meter(), &|| {
+                checks.set(checks.get() + 1);
+                checks.get() == limit
+            })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(fault.kind, Fault::Abandoned);
+        assert_eq!(fault.site.to_string(), site);
+        assert_eq!(s.migration_blockers(), before);
+        assert_eq!(s.world, world);
+        assert_eq!(
+            s.child_segment(8, "main", &[], meter(), &|| false)
+                .unwrap()
+                .unwrap(),
+            value
+        );
+    }
+    assert!(s.migration_blockers().is_empty());
+}
+
+#[test]
 fn migration_and_queue_only_archives_identify_the_suspended_child() {
     let program: Program = CODE.parse().unwrap();
     let mut s = Session::new(&program).unwrap();

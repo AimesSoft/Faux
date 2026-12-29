@@ -561,7 +561,7 @@ impl<'a> Session<'a> {
         self.root_cancellable(target, values, position, view, meter, &|| false)
     }
 
-    /// 取消点在每一步之前。该段的状态、启动动作和出箱只在正常结束时提交。
+    /// 每步之前以及本段结算前检查取消。该段的状态、启动动作和出箱只在正常结束时提交。
     pub fn root_cancellable(
         &mut self,
         target: &str,
@@ -1013,13 +1013,13 @@ impl Driver<'_, '_> {
                     site: state.task.segments.last().unwrap().point.clone(),
                 });
             }
-            if let Stepped::Stop(status) = self.step(state)? {
+            if let Stepped::Stop(status) = self.step(state, cancelled)? {
                 return Ok(status);
             }
         }
     }
     /// 执行最上面一段当前位点的那一步。
-    fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
+    fn step(&mut self, state: &mut State, cancelled: &dyn Fn() -> bool) -> Result<Stepped, ExecutionFault> {
         use Op::*;
         {
             let frame = state.task.segments.last_mut().unwrap();
@@ -2033,6 +2033,10 @@ impl Driver<'_, '_> {
                 }
                 Ok(())
             })();
+            // 故障、挂起和根返回之后没有下一步。与原生结算点一致，若回调在返回
+            // 故障前已取消本工作，先报告取消，仍保留本次操作的位置。
+            let ending = result.is_err() || suspend || (done.is_some() && frame.result.is_none());
+            let result = if ending && cancelled() { Err(Fault::Abandoned) } else { result };
             if let Err(fault) = result {
                 let owner = frame.owner.as_deref().unwrap_or("base");
                 let owner = owner.to_owned();
@@ -2203,7 +2207,7 @@ impl<'p> Stepper<'p> {
             extern_handler: self.extern_handler.as_ref(),
             outbox: std::mem::take(&mut self.outbox),
         };
-        let result = driver.step(state);
+        let result = driver.step(state, &|| false);
         self.budget = driver.budget;
         self.fuel = driver.fuel;
         self.snapshots = driver.snapshots;
