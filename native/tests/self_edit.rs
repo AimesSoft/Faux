@@ -109,6 +109,26 @@ fn program_changes_itself_from_the_distributed_graph() {
             read(&mut i, "report")["changed"],
             json!(["notebook::score", "second::three"])
         );
+        for (source, status) in [
+            ("notebook::version", "Conflict"),
+            ("notebook::alternate", "Adopted"),
+        ] {
+            assert_eq!(
+                i.invoke(
+                    "notebook::transplant",
+                    &[json!(source), json!("notebook::score")]
+                )
+                .unwrap(),
+                15
+            );
+            assert_eq!(read(&mut i, "outcome")["status"], status);
+        }
+        assert_eq!(i.generation(), 4);
+        assert_eq!(i.invoke("notebook::score", &[json!(1)]).unwrap(), 47);
+        assert_eq!(
+            read(&mut i, "report")["changed"],
+            json!(["notebook::score"])
+        );
         i.invoke("notebook::release_ticket", &[]).unwrap();
         assert_eq!(read(&mut i, "outcome")["status"], "Unknown");
     }

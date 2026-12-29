@@ -84,6 +84,14 @@ pub(super) fn bind(
             ("build_change", [Text(edits)]) => {
                 report(decode(edits).and_then(|e| build(&program, e)))
             }
+            ("revise_definition", [Text(id), Text(body)]) => {
+                report(decode::<Json>(body).and_then(|body| {
+                    if !body.is_object() {
+                        return Err("修订需要可编辑的结构化块".into());
+                    }
+                    build(&program, json!([{"revise":id,"body":body}]))
+                }))
+            }
             ("patch_integer", [Text(id), Text(target), Text(key), Text(operation), Word(n)]) => {
                 report(build(
                     &program,

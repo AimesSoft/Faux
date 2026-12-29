@@ -4,6 +4,8 @@ module std.program : sim
 extern fn current_program() -> Text
 extern fn inspect_definition(id: Text) -> Text
 extern fn build_change(edits: Text) -> Text
+// body 是 inspect_definition 中 editableBody 对象的 JSON。以目标声明为词法环境复查。
+extern fn revise_definition(id: Text, body: Text) -> Text
 extern fn patch_integer(id: Text, target: Text, site: Text, operation: Text, value: i32) -> Text
 extern fn analyze_change(change: Text) -> Text
 extern fn request_adoption(change: Text) -> i64

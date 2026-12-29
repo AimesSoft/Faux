@@ -34,3 +34,11 @@ task change_after_wait(amount: i32) {
     yield
     after_resume = score(1) + before
 }
+
+fn alternate(n: i32) -> i32 { n + 10 }
+
+fn transplant(source: Text, target: Text) -> i32 {
+    let definition = inspect_definition(source)
+    let body = read_property(definition, "/editableBody")
+    apply(revise_definition(target, body))
+}

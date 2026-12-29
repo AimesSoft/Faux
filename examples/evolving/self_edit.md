@@ -81,6 +81,22 @@ cd "$faux_root"
 
 第二次运行的两次评分依次得到 `5` 和 `10`。新的通知只改了 `extra::bonus` 内的那个整数。`republish` 在构建机上为修改后的程序重建完整原生镜像。`fresh` 中再次得到 `10`，且报告中 `compiled` 和 `bytecode` 都为空。`archive` 写出的纯定义文件也可交给 `faux-pipeline release` 或 `faux-live import 应用目录 版本.json`。
 
+## 在程序里移植结构化函数体
+
+`transplant` 从当前版本读取一个声明的 `editableBody`，用 `revise_definition` 把它装进另一个声明的词法环境，再调用 `apply`。这里仅给出两个定义的名称。函数体由程序自己从发布物取得，过程中无需拼接或解析源码。
+
+```sh
+faux_live --profile interpreter run "$work/initial" <<'JSON'
+{"op":"call","entry":"notebook::transplant","args":["notebook::version","notebook::score"]}
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::transplant","args":["notebook::alternate","notebook::score"]}
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+```
+
+第一次试图把返回文本的函数体给整数函数，得到 `2` 和 `"Conflict"`。第二次移植 `alternate` 的函数体，发起工作依旧返回 `2`，随后读到 `"Adopted"`，新评分为 `11`。
+
 ## 试算、拒绝和迁移
 
 - `prepare` 可接收上述带版本的变更，或直接接收相对于当前程序的编辑数组。它替换会话内待采用的计划，返回影响、执行方案和当前阻塞者。`preview` 在隔离视图中执行迁移。预演后若有普通工作提交，原计划将返回 `Stale`，必须重新准备。
