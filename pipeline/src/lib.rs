@@ -246,7 +246,12 @@ pub fn load_program(
         let mut by_anchor = BTreeMap::<_, Vec<_>>::new();
         let mut layers = Vec::new();
         let mut overlay = Vec::new();
-        for patch in linked.patches.iter().filter(|patch| key(roots[&patch.id]) == *id) {
+        let used = fallback_uses.get(id).into_iter().flatten().filter_map(|(_, _, variant, tag)| {
+            let member = linked.decls[variant].members.iter().find(|member| &member.name == tag)?;
+            Some(&member.fallback_tree.as_ref()?.decl)
+        }).collect::<BTreeSet<_>>();
+        let active = |root: &faux::core::Id| *root == decl.id || used.contains(root);
+        for patch in linked.patches.iter().filter(|patch| active(roots[&patch.id])) {
             let patch_id = key(&patch.id);
             if patch.target.key != "$entry" && matches!(patch.advice,
                 faux::core::Advice::Around | faux::core::Advice::Before | faux::core::Advice::After
@@ -263,7 +268,7 @@ pub fn load_program(
         // 区域形状已包含实际调用目标，此处保留派发变化与修改来源的对应。
         for choice in &linked.dispatch {
             let owner = &choice.site.decl;
-            if roots.get(owner).copied().unwrap_or(owner) == &decl.id {
+            if active(roots.get(owner).copied().unwrap_or(owner)) {
                 causes.insert(key(&choice.implementation));
                 overlay.push(json!(["dispatch", choice]));
             }

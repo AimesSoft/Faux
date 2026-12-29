@@ -2697,6 +2697,9 @@ impl<'a> Checker<'a> {
                 }
             },
             DeclKind::Generate { body, .. } => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Extend { .. } | DeclKind::Enum { .. } => if let Some(expr) = symbol.fallback(program) {
+                crate::walk::expr(expr, &mut on_stmt, &mut on_expr);
+            },
             DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
             _ => {}
         }
@@ -2735,7 +2738,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let tree = || {
-            let mut nodes = crate::selector::tree(decl, &|subject| {
+            let mut nodes = crate::selector::tree(decl, symbol.fallback(program), &|subject| {
                 enum_id(subject).map_or_else(|| "_".into(), |id| res.symbols[id.0].name.clone())
             });
             crate::selector::identify(&mut nodes, &|expr| match &expr.kind {

@@ -173,3 +173,85 @@ fn add_at_use(id:Text,delta:i32) {{
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_patch_one_fallback_call_republish_and_revise_the_child() {
+    let host = format!(
+        r#"{HOST}
+fn level(n:i32)->i32 {{n+1}}
+const sample_cost:i32=sample(5)
+fn result()->i32 {{sample_cost*100+sample(5)}}
+fn add_at_fallback()->i32 {{
+    let site=read_property(inspect_definition("inventory::level"),"/uses/0")
+    ticket=request_adoption(patch_integer("more::tip",read_property(site,"/owner"),read_property(site,"/key"),"add",3))
+    result()
+}}"#
+    );
+    let extra = EXT.replace(
+        "Grade.Plus(x+3)",
+        "{if x==5 {return Grade.Plus(level(x))}; Grade.Base}",
+    );
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "absent/fallback.fx".into(),
+        text: host,
+        is_mod: false,
+    }]))
+    .unwrap()
+    .edit(&json!([{"add":extra}]))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-fallback-calls-{}", std::process::id()));
+    let app = dir.join("app");
+    let build = |release: Release, name: &str| {
+        Executable::build_program(
+            release,
+            Default::default(),
+            &dir.join(name),
+            Profile::default(),
+        )
+        .unwrap()
+    };
+    build(base.clone(), "base").export(&app).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let report = instance.executable().report();
+        assert!(report.bytecode.is_empty() && report.compiled.is_empty());
+        assert_eq!(call(&mut instance, "inventory::add_at_fallback", &[]), 606);
+        assert_eq!(call(&mut instance, "inventory::status", &[]), "Adopted");
+        assert_eq!(call(&mut instance, "inventory::result", &[]), 909);
+        assert_eq!(call(&mut instance, "inventory::level", &[json!(5)]), 6);
+        let dest = dir.join(format!("revised-{profile:?}"));
+        instance
+            .executable()
+            .republish(&dest, &dir.join("republish"))
+            .unwrap();
+        let mut instance = Instance::new(Executable::load(&dest, profile).unwrap()).unwrap();
+        let revised = instance.current_release().clone();
+        let next = revised
+            .edit(&json!([{"patch":"later::again","target":"more::tip","op":"scale","value":2}]))
+            .unwrap();
+        for (i, (release, expected)) in [(next, 1818), (revised, 909), (base.clone(), 606)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut full = Instance::new(build(release.clone(), &format!("full-{i}"))).unwrap();
+            assert_eq!(call(&mut full, "inventory::result", &[]), expected);
+            let plan = instance.prepare(release, Default::default()).unwrap();
+            instance.adopt(plan).unwrap();
+            let report = instance.executable().report();
+            assert!(report.aot.contains("inventory::level"));
+            if i == 0 {
+                match profile {
+                    Profile::Interpreter => {
+                        assert!(!report.bytecode.is_empty() && report.compiled.is_empty())
+                    }
+                    Profile::Jit => {
+                        assert!(report.bytecode.is_empty() && !report.compiled.is_empty())
+                    }
+                }
+            }
+            assert_eq!(call(&mut instance, "inventory::result", &[]), expected);
+            assert_eq!(call(&mut instance, "inventory::sample", &[json!(0)]), 0);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

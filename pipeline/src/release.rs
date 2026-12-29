@@ -424,7 +424,7 @@ impl Release {
         if anchors.is_empty() { return Ok(()); }
         let fields = self.fields();
         for (id, target, anchor) in anchors {
-            let destination = fields.get(&key(&target)).and_then(|f| f.initializer()).unwrap_or(&target);
+            let destination = fields.get(&key(&target)).and_then(|f| f.body_owner()).unwrap_or(&target);
             if !self
                 .patches()
                 .any(|p| p.id == id && &p.target.decl == destination && p.target.key == anchor)
@@ -533,6 +533,13 @@ impl Release {
                 self.patches()
                     .filter(|p| &p.id == id)
                     .flat_map(|p| p.body.iter().flat_map(|b| &b.nodes)),
+            )
+            .chain(
+                self.definitions_by_module()
+                    .filter(|m| m.pkg == id.pkg)
+                    .flat_map(faux::lineage::fallbacks)
+                    .filter(|tree| &tree.decl == id)
+                    .flat_map(|tree| &tree.body.nodes),
             )
             .collect()
     }

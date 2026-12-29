@@ -1805,20 +1805,20 @@ impl Builder<'_> {
         }
     }
     fn clause_value(&mut self, patch: &c::Patch, nodes: &[c::Node], root: &str, env: &Env) -> Check<String> {
-        let exits = nodes.iter().any(|node| node.op == c::Op::Ret);
-        if exits {
-            if matches!(patch.advice, c::Advice::Before | c::Advice::After) {
-                return Err("前后通知不能 return".into());
-            }
-            let ty = add_layout(&node(nodes, root)?.ty, &mut self.pool.layouts)?;
-            let result = self.temp(Ty::Value(ty));
-            self.node_exits.push(NodeExit {
-                owner: key(&patch.id), result, cleanups: self.cleanups.len(), jumps: vec![],
-            });
+        if matches!(patch.advice, c::Advice::Before | c::Advice::After) && nodes.iter().any(|node| node.op == c::Op::Ret) {
+            return Err("前后通知不能 return".into());
         }
+        self.local_value(&patch.id, &patch.target.key, nodes, root, env)
+    }
+    // 子句和变体回退都在宿主区域展开。return 只交回这段计算的结果。
+    fn local_value(&mut self, owner: &c::Id, id: &str, nodes: &[c::Node], root: &str, env: &Env) -> Check<String> {
+        if !nodes.iter().any(|node| node.op == c::Op::Ret) { return self.expr(nodes, root, env); }
+        let ty = add_layout(&node(nodes, root)?.ty, &mut self.pool.layouts)?;
+        let result = self.temp(Ty::Value(ty));
+        self.node_exits.push(NodeExit {
+            owner: key(owner), result, cleanups: self.cleanups.len(), jumps: vec![],
+        });
         let produced = self.expr(nodes, root, env);
-        if !exits { return produced; }
-        let id = &patch.target.key;
         let exit = self.node_exits.pop().unwrap();
         let produced = produced?;
         let mut jumps = exit.jumps;
@@ -3479,7 +3479,7 @@ impl Builder<'_> {
                 }
                 let original = std::mem::replace(&mut self.source, key(&tree.decl));
                 instantiate_nodes(self.linked, &mut tree.body.nodes, &Names::new())?;
-                let next = self.expr(&tree.body.nodes, &tree.body.root, &scope)?;
+                let next = self.local_value(&tree.decl, &tree.body.root, &tree.body.nodes, &tree.body.root, &scope)?;
                 self.source = original;
                 next
             } else {

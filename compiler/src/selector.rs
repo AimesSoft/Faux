@@ -30,8 +30,9 @@ fn edge<'a>(name: impl Into<String>, value: &'a Expr, matched: &impl Fn(&Expr) -
     node
 }
 
-pub(crate) fn tree<'a>(decl: &'a Decl, matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a>> {
+pub(crate) fn tree<'a>(decl: &'a Decl, fallback: Option<&'a Expr>, matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a>> {
     match &decl.kind {
+        DeclKind::Extend { .. } | DeclKind::Enum { .. } => fallback.into_iter().map(|value| expr(value, matched)).collect(),
         DeclKind::Routine(routine) => {
             let mut nodes = routine.body.iter().map(|body| block_node("body", body, matched)).collect::<Vec<_>>();
             nodes.extend(routine.params.iter().filter_map(|param| param.default.as_ref()).map(|value| edge("default", value, matched)));

@@ -70,6 +70,7 @@ impl Context<'_> {
                 })
             }).collect();
             let root = tree.expr(expression, false)?;
+            self.names.borrow_mut().extend(tree.locals);
             let node = &tree.nodes[root];
             if let Op::Construct { form, names } = &node.op && form == "variant" && node.edges.is_empty() {
                 member.fallback = Some(names[0].clone());
@@ -376,7 +377,8 @@ impl Context<'_> {
                 decl.kind = Kind::Variant;
                 decl.api.result = Ty::Named { id };
                 for (source, variant) in variants.iter().zip(&self.sigs.variants[&sym]) {
-                    let owner = Id::named(decl.id.pkg.clone(), format!("$variant.{}.{}", decl.id.name, variant.name));
+                    let kind = &self.program.files[file].1.decls[index].kind;
+                    let owner = Id::named(decl.id.pkg.clone(), crate::resolve::fallback_name(kind, index, &variant.name));
                     decl.members.push(self.variant_member(file, sym, source, variant, owner)?);
                 }
             }
@@ -2501,7 +2503,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 }
                 for variant in variants {
                     let item = sigs.variants[&sym].iter().find(|member| member.name == variant.name).unwrap();
-                    let owner = Id::named(artifact.pkg.clone(), format!("$extend.{index}.{}", item.name));
+                    let owner = Id::named(artifact.pkg.clone(), crate::resolve::fallback_name(&source.kind, index, &item.name));
                     members.push(ctx.variant_member(file, sym, variant, item, owner)?);
                 }
                 artifact.extensions.push(Extension {
@@ -2841,6 +2843,10 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     }
     crate::check_linear(artifacts.iter().flat_map(|a| &a.patches)
         .filter(|p| !dormant.contains(&p.id)), &binding_layers)?;
+    if checked.bindings.iter().any(|b| matches!(res.symbols[b.target.0].kind, crate::resolve::SymKind::Fallback(_))) {
+        crate::check_fallback_exits(&artifacts,
+            artifacts.iter().flat_map(|a| &a.patches).filter(|p| !dormant.contains(&p.id)))?;
+    }
     if instance_check { return Ok(artifacts); }
     if (!dormant.is_empty() || !folded.is_empty()) && let Some(bindings) = bindings {
         // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入

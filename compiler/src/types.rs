@@ -112,6 +112,7 @@ pub struct StorePath {
 pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Vec<Diagnostic>) {
     let mut c = Collector { program, resolution, out: Signatures::default(), diagnostics: vec![] };
     for (index, symbol) in resolution.symbols.iter().enumerate() {
+        if matches!(symbol.kind, SymKind::Fallback(_)) { continue; }
         let decl = &program.files[symbol.file].1.decls[symbol.decl];
         c.declare(SymId(index), symbol.file, decl);
     }

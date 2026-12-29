@@ -106,6 +106,12 @@ fn find<'a>(nodes: &[Node], root: &str, target: &str, mut scope: Vec<Slot>, memb
     walk(&nodes, root, target, &mut scope, member)
 }
 
+pub fn visible_fallback_slots<'a>(tree: &super::VariantFallback, anchor: &str,
+    member: impl Fn(&Id, &str) -> Option<&'a Ty>) -> Vec<Slot> {
+    let payload = tree.payload.iter().flatten().cloned().collect();
+    find(&tree.body.nodes, &tree.body.root, anchor, payload, &member).unwrap_or_default()
+}
+
 pub fn visible_slots<'a, 'b>(decl: impl Into<super::Scope<'b>>, anchor: &str, resolve: impl Fn(&Id) -> Option<&'a Decl>) -> Vec<Slot> {
     let decl = decl.into();
     let member = |id: &Id, name: &str| resolve(id)?.members.iter().find(|m| m.name == name).map(|m| &m.ty);

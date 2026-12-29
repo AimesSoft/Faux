@@ -90,7 +90,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
             .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
     })
         .filter_map(|member| member.fallback_tree.as_ref()) {
-        loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
+        loader.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl))?;
     }
     Ok(Instances {
         closures: loader.closures.into_values().collect(),

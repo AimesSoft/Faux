@@ -230,21 +230,6 @@ impl EffectSources {
         blamed
     }
 }
-fn earlier_variant(body: &Body, key: &str, target: &Id, prior: &[Member]) -> bool {
-    let Some(node) = body.nodes.iter().find(|node| node.key == key) else { return false; };
-    let exit = |index: usize| node.edges.get(index).is_some_and(|edge| earlier_variant(body, &edge.child, target, prior));
-    match &node.op {
-        Op::Construct { form, names } => form == "variant" && node.ty == (Ty::Named { id: target.clone() })
-            && matches!(names.as_slice(), [name] if prior.iter().any(|member| &member.name == name)),
-        Op::Block | Op::Mark { .. } => node.edges.len().checked_sub(1).is_some_and(exit),
-        Op::Bind { .. } | Op::Alias { .. } => exit(1),
-        Op::Branch => exit(1) && exit(2),
-        Op::Conditions { checks } => exit(checks.len()) && exit(checks.len() + 1),
-        Op::MatchOn { patterns } => !patterns.is_empty() && (1..=patterns.len()).all(exit),
-        Op::Ret => exit(0),
-        _ => false,
-    }
-}
 fn variant_fallback(target: &Id, pkg: &str, member: &Member, prior: &[Member]) -> Check<()> {
     if let Some(tree) = &member.fallback_tree {
         if tree.decl.pkg != pkg || !tree.body.nodes.iter().any(|root| root.key == tree.body.root
@@ -252,11 +237,6 @@ fn variant_fallback(target: &Id, pkg: &str, member: &Member, prior: &[Member]) -
             return Err("变体回退的归属或结果类型不符".into());
         }
         crate::lower::validate_tree(&tree.body.nodes)?;
-        if !earlier_variant(&tree.body, &tree.body.root, target, prior) || tree.body.nodes.iter().any(|node| {
-            matches!(node.op, Op::Ret) && !earlier_variant(&tree.body, &node.key, target, prior)
-        }) {
-            return Err("回退的每个出口必须直接构造更早的变体".into());
-        }
         let payload = match tree.payload.len() {
             0 if matches!(&member.ty, Ty::Prim { name } if name == "unit") => vec![],
             1 => vec![&member.ty],
@@ -419,13 +399,23 @@ pub fn link_modules(
             });
         }
     }
+    // 回退在匹配处展开，只有词法身份和内部锚点，没有独立的函数边界。
+    let mut fallbacks = Names::new();
+    for tree in artifacts.iter().flat_map(faux::lineage::fallbacks) {
+        let id = key(&tree.decl);
+        if decls.contains_key(&id) || patches.contains_key(&id) || fallbacks.insert(id, tree).is_some() {
+            return Err("变体回退身份重复".into());
+        }
+    }
     for art in &artifacts {
         for import in &art.imports {
             let id = key(&import.target);
-            if let Some(clause) = patches.get(&id) {
+            let clause = patches.get(&id);
+            if clause.is_some() || fallbacks.contains_key(&id) {
+                let body = clause.and_then(|p| p.body.as_ref()).or_else(|| fallbacks.get(&id).map(|tree| &tree.body));
                 if import.kind != Kind::Function || !import.members.is_empty()
-                    || !import.anchor.as_ref().is_some_and(|anchor| clause.body.as_ref()
-                        .is_some_and(|body| anchor == "$entry" && !clause.advice.is_adjustment()
+                    || !import.anchor.as_ref().is_some_and(|anchor| body
+                        .is_some_and(|body| anchor == "$entry" && clause.is_some_and(|p| !p.advice.is_adjustment())
                             || body.nodes.iter().any(|node| &node.key == anchor)))
                     || !art.patches.iter().any(|p| p.target.decl == import.target
                         && Some(&p.target.key) == import.anchor.as_ref()
@@ -482,10 +472,15 @@ pub fn link_modules(
     }
     let patches = patch_order::ordered(&artifacts, patches)?;
     let roots = patch_roots(&patches)?;
+    faux::check_fallback_exits(&artifacts, &patches)?;
     let mut replacements = BTreeSet::new();
     for patch in &patches {
         let id = key(&patch.target.decl);
-        let host = decls.get(&key(roots[&patch.id])).ok_or_else(|| format!("补丁目标不存在：{id}"))?;
+        let root = key(roots[&patch.id]);
+        let host = decls.get(&root);
+        if host.is_none() && !fallbacks.contains_key(&root) {
+            return Err(format!("补丁目标不存在：{id}"));
+        }
         if patch.advice == Advice::Replace && !replacements.insert(&patch.target) {
             return Err(format!("互斥替换：{id} @ {}", patch.target.key));
         }
@@ -511,7 +506,7 @@ pub fn link_modules(
                     || patch.api.result != crate::stage::node(&body.nodes, &body.root)?.ty {
                     return Err(format!("子句边界签名不符：{id}"));
                 }
-            } else if patch.target.decl != host.id || host.api.params != patch.api.params || host.api.result != patch.api.result {
+            } else if host.is_none_or(|host| patch.target.decl != host.id || host.api.params != patch.api.params || host.api.result != patch.api.result) {
                 return Err("边界签名不符".into());
             }
         }
@@ -919,6 +914,13 @@ impl Linked {
             let id = guard_key(&patch.id);
             if world_writes[&id] || effects[&id].suspend {
                 return Err(format!("{} 的 `when` 不能改世界或让出", key(&patch.id)));
+            }
+        }
+        for tree in artifacts.iter().flat_map(faux::lineage::fallbacks) {
+            let id = key(&tree.decl);
+            let fx = &effects[&id];
+            if fx.read || world_writes[&id] || fx.external == Some(true) || fx.suspend {
+                return Err(format!("变体回退不能让出、读写世界或调用未声明 pure 的外部操作：{id}"));
             }
         }
         // 效果图里带"模组来源"的节点：补丁体本身、模组给和型加的 `else` 回退体、以及模组新增的接口实现方法。

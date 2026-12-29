@@ -418,7 +418,7 @@ impl Release {
             let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
             let index = remember(package)?;
             prepared.push((index, id.clone(), field, edit));
-            let owner = field.and_then(fields::Field::initializer).cloned()
+            let owner = field.and_then(fields::Field::body_owner).cloned()
                 .unwrap_or_else(|| edit.owner(&id));
             for (dependent, anchor) in &edit.targets {
                 let dependent = qualified(dependent)?;
@@ -485,7 +485,7 @@ impl Release {
         closures::prune(self, files, &mut introductions);
         for (id, anchor) in &targets {
             let (_, old) = self.selectors().find(|(p, _)| *p == id).unwrap();
-            let member = fields.values().find(|f| f.initializer() == Some(&old.decl)).map(fields::Field::id);
+            let member = fields.values().find(|f| f.body_owner() == Some(&old.decl)).map(fields::Field::id);
             let site = batch::site(self, files, member.as_ref().unwrap_or(&old.decl), anchor);
             let file = &mut files
                 .iter_mut()

@@ -249,6 +249,7 @@ impl<'a> Lower<'a> {
             }
         }
         for (id, symbol) in res.symbols.iter().enumerate() {
+            if matches!(symbol.kind, SymKind::Fallback(_)) { continue; }
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
                 DeclKind::State { transient, param: Some((param, _)), .. } => {

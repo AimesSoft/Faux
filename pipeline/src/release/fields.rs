@@ -19,8 +19,9 @@ pub(super) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
-    pub(super) fn initializer(&self) -> Option<&'a Id> {
-        self.member.initial.as_ref()?.from.as_ref()
+    pub(super) fn body_owner(&self) -> Option<&'a Id> {
+        self.member.fallback_tree.as_ref().map(|tree| &tree.decl)
+            .or_else(|| self.member.initial.as_ref()?.from.as_ref())
     }
     pub(super) fn id(&self) -> Id {
         Id::named(
@@ -223,7 +224,7 @@ impl Release {
     pub(super) fn member_nodes<'a>(&'a self, field: &Field<'a>) -> Vec<&'a Node> {
         if let Some(tree) = &field.member.fallback_tree {
             tree.body.nodes.iter().collect()
-        } else if let Some(id) = field.initializer() {
+        } else if let Some(id) = field.body_owner() {
             self.nodes(id)
         } else {
             vec![]
@@ -330,7 +331,7 @@ impl Release {
             .flat_map(|m| &m.decls)
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
         let mut uses = self.member_uses(name);
-        let initializers = fields.values().filter_map(Field::initializer).collect::<BTreeSet<_>>();
+        let member_bodies = fields.values().filter_map(Field::body_owner).collect::<BTreeSet<_>>();
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
         for module in self.modules() {
@@ -346,7 +347,7 @@ impl Release {
                 let nodes = scope.nodes().collect::<Vec<_>>();
                 for node in &nodes {
                     let site = || json!({"owner":key(scope.id),"key":node.key,"site":node.site});
-                    if !initializers.contains(scope.id) && mentioned(node, &nodes).iter().any(|s| s == name) {
+                    if !member_bodies.contains(scope.id) && mentioned(node, &nodes).iter().any(|s| s == name) {
                         uses.push(site());
                     }
                     let changes = match &node.op {
@@ -405,7 +406,7 @@ impl Release {
             digest(&serde_json::to_vec(&self.member_content(field)).map_err(|e| e.to_string())?);
         let layers = self.order.iter().filter_map(|id| {
             let p = self.patches().find(|p| &p.id == id)?;
-            (Some(&p.target.decl) == field.initializer()).then(||
+            (Some(&p.target.decl) == field.body_owner()).then(||
                 json!({"id":key(id),"key":p.target.key,"advice":p.advice}))
         }).collect::<Vec<_>>();
         Ok(

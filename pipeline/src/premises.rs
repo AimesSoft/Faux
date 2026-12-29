@@ -166,6 +166,9 @@ pub(crate) fn intrinsic_callees(loaded: &super::Loaded) -> Names<BTreeSet<Id>> {
             scan(&key(&patch.id), &body.nodes);
         }
     }
+    for tree in loaded.linked.decls.values().flat_map(|d| &d.members).filter_map(|m| m.fallback_tree.as_ref()) {
+        scan(&key(&tree.decl), &tree.body.nodes);
+    }
     let mut out = Names::<BTreeSet<Id>>::new();
     for (name, region) in &loaded.program.regions {
         for step in &region.steps {

@@ -28,6 +28,8 @@ mod number;
 #[path = "../../exec/src/exact.rs"]
 mod exact;
 mod effects;
+mod fallback;
+pub use fallback::check_fallback_exits;
 mod forms;
 mod framework;
 mod linear;
@@ -65,7 +67,8 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
             b.binds || matches!(&program.files[owner.file].1.decls[owner.decl].kind,
                 ast::DeclKind::Patch(p) if p.advice.iter().any(|a| matches!(a, ast::Advice::Around { linear: Some(_), .. })))
         });
-    if checked.state_args.is_empty() && (nested_linear || needs_instances || checked.calls.values().any(|call| {
+    let woven_fallback = checked.bindings.iter().any(|b| matches!(resolution.symbols[b.target.0].kind, resolve::SymKind::Fallback(_)));
+    if checked.state_args.is_empty() && (nested_linear || woven_fallback || needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))

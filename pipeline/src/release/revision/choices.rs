@@ -106,7 +106,7 @@ impl Release {
                 Edit::Revise(edit) => {
                     let owner = fields
                         .get(&edit.revise)
-                        .and_then(fields::Field::initializer)
+                        .and_then(fields::Field::body_owner)
                         .cloned()
                         .unwrap_or(edit.owner(&batch::target(&edit.revise)?));
                     positions.insert((owner, edit.parameter.clone(), edit.condition), at);
@@ -153,7 +153,7 @@ impl Release {
             let whole = anchor.key.ends_with("$expr");
             let field = fields
                 .values()
-                .find(|f| f.initializer() == Some(&anchor.decl));
+                .find(|f| f.body_owner() == Some(&anchor.decl));
             let mut candidates = vec![];
             // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
             for (_, dest, _) in positions

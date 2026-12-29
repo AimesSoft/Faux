@@ -276,7 +276,7 @@ impl Release {
         }
         for (name, field) in self.fields() {
             let nodes = self.member_nodes(&field);
-            if let Some(id) = field.initializer() {
+            if let Some(id) = field.body_owner() {
                 users.entry(key(id)).or_default().insert(name.clone());
             }
             for node in &nodes {
@@ -400,8 +400,8 @@ impl Release {
         let mut sites = Vec::new();
         let mut defaults = BTreeMap::<String, Vec<Value>>::new();
         let mut anonymous = Vec::new();
-        let initializers = fields.iter().filter_map(|(name, field)|
-            Some((field.initializer()?, name))).collect::<BTreeMap<_,_>>();
+        let member_bodies = fields.iter().filter_map(|(name, field)|
+            Some((field.body_owner()?, name))).collect::<BTreeMap<_,_>>();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
             let guard = guards.get(target);
@@ -411,7 +411,7 @@ impl Release {
                 let (mut deps, _) = references(node);
                 deps.extend(fields::mentioned(node, &nodes));
                 if (!condition || ordinal == 0) && deps.iter().any(|dep| dep == name) {
-                    let field = initializers.get(target);
+                    let field = member_bodies.get(target);
                     let mut usage = json!({"owner":field.copied().unwrap_or(owner),"key":node.key,"site":node.site});
                     if condition { usage["kind"] = json!("condition"); }
                     if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } =

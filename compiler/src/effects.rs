@@ -236,9 +236,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     parts.push((Key::Decl(sym()), file, Part::Block(body), None));
                 }
                 DeclKind::Record { fields, .. } => fields_for(sym(), fields),
-                DeclKind::Extend { fields, variants, .. } => {
-                    if let Some(&owner) = res.extends.get(&(file, index)) {
-                        fields_for(owner, fields);
+                DeclKind::Extend { variants, .. } | DeclKind::Enum { variants, .. } => {
+                    if let Some(&owner) = res.extends.get(&(file, index)).or_else(|| res.decl_syms.get(&(file, index))) {
+                        if let DeclKind::Extend { fields, .. } = &decl.kind { fields_for(owner, fields); }
                         for variant in variants {
                             if let Some(fallback) = &variant.fallback {
                                 fallback_roots.push((expr(fallback), file, fallback.pos));
@@ -261,6 +261,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         Key::Expr(host, *condition)
                     } else if let Some(default) = binding.node.and_then(|node| analysis.default_owner(binding.target, node)) {
                         default
+                    } else if let Some(fallback) = res.symbols[binding.target.0].fallback(program) {
+                        Key::Expr(host, fallback.id)
                     } else {
                         Key::Decl(binding.target)
                     };

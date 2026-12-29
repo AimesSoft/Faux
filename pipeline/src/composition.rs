@@ -219,6 +219,9 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             }
         }
     }
+    let fallbacks = linked.decls.values().flat_map(|decl| &decl.members)
+        .filter_map(|member| member.fallback_tree.as_ref())
+        .map(|tree| (&tree.decl, tree.body.nodes.as_slice())).collect::<std::collections::BTreeMap<_, _>>();
     let mut bindings = BTreeSet::new();
     for patch in &linked.patches {
         let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
@@ -288,6 +291,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 std::iter::once(decl.default_nodes.as_slice())
                     .chain(decl.body.iter().map(|body| body.nodes.as_slice()))
             }).chain(clause.and_then(|p| p.body.as_ref()).map(|body| body.nodes.as_slice()))
+            .chain(fallbacks.get(&patch.target.decl).copied())
             .find_map(|nodes| nodes.iter().find(|node| node.key == patch.target.key)
                 .map(|node| (nodes, node)))
             .ok_or("锚点不存在")?;

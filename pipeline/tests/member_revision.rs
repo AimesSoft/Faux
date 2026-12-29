@@ -352,3 +352,164 @@ fn fresh()->i32{Item{}.cost+Item{}.tax}";
         assert!(base.edit(&json!([{"add":invalid}])).is_err());
     }
 }
+
+#[test]
+fn a_variant_fallback_exposes_calls_within_the_named_payload() {
+    let src = |text: String| SourceFile {
+        path: "absent/inventory.fx".into(),
+        text,
+        is_mod: false,
+    };
+    let host = format!("{HOST}\nfn level(n:i32)->i32 {{n+1}}");
+    let extra = EXT.replace("x+3", "level(x)");
+    let base = restore(
+        Release::compile(&[src(host)])
+            .unwrap()
+            .edit(&json!([{"add":extra}]))
+            .unwrap(),
+    );
+    let info = base.inspect("inventory::level").unwrap();
+    let uses = info["uses"].as_array().unwrap();
+    assert_eq!(uses.len(), 1, "{uses:?}");
+    let site = &uses[0];
+    let owner = "inventory::Grade.Beta";
+    assert_eq!(site["owner"], owner);
+    let update = json!([{"patch":"bonus::tip","target":site["owner"],"key":site["key"],"op":"add","value":3}]);
+    let revised = restore(base.edit(&update).unwrap());
+    assert_eq!(
+        revised.inspect(owner).unwrap()["layers"][0]["id"],
+        "bonus::tip"
+    );
+    assert_eq!(value(&revised, "inventory::sample", &[json!(5)]), 9);
+    assert_eq!(value(&revised, "inventory::level", &[json!(5)]), 6);
+    let mut retarget = json!([{"revise":owner,"body":"{ Grade.Plus(#shift level(x+4)) }"}]);
+    let report = revised.preview_with_conflicts(&retarget).err().unwrap();
+    let selector = &report["selectors"][0];
+    assert_eq!(selector["target"], owner, "{report}");
+    let selected = selector["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == "shift")
+        .unwrap();
+    assert_eq!(selected["valid"], true, "{report}");
+    retarget[0]["targets"] = selected["targets"].clone();
+    let next = restore(revised.edit(&retarget).unwrap());
+    assert_eq!(value(&next, "inventory::sample", &[json!(5)]), 13);
+    assert!(revised.remove(&["extras"]).is_err());
+    assert_eq!(
+        revised.remove(&["bonus"]).unwrap().version(),
+        base.version()
+    );
+}
+
+#[test]
+fn fallback_changes_must_still_construct_earlier_tags_and_remain_pure() {
+    let host = format!("{HOST}\nfn level(n:i32)->i32 {{n+1}}");
+    let extra = EXT.replace("Grade.Plus(x+3)", "#exit Grade.Plus(level(x))");
+    let files = |addon: &str| {
+        [host.as_str(), extra.as_str(), addon]
+            .into_iter()
+            .map(|s| SourceFile {
+                path: format!("{}.fx", s.split_whitespace().nth(1).unwrap()),
+                text: s.into(),
+                is_mod: !s.starts_with("module inventory"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = |s: &str| {
+        let files = files(s);
+        let mut direct = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+        let n = direct
+            .call("inventory::sample", vec![faux::code::Value::Int(5)])
+            .unwrap();
+        let program = restore(Release::compile(&files).unwrap());
+        let m = value(&program, "inventory::sample", &[json!(5)]);
+        assert_eq!(n, faux::code::Value::Int(m.as_i64().unwrap().into()));
+        m
+    };
+    let prefix = "module bonus : sim\nuse inventory.*\npatch tip on Grade.Beta at ";
+    assert_eq!(
+        read(&format!(
+            "{prefix}call level {{ around(n) {{ next(n)+host.x }} }}"
+        )),
+        11
+    );
+    assert_eq!(
+        read(&format!("{prefix}#exit {{ replace() {{ Grade.Base }} }}")),
+        0
+    );
+    assert_eq!(
+        read(&format!(
+            "{prefix}#exit {{ around() {{ if host.x<0 {{ Grade.Base }} else {{ next() }} }} }}"
+        )),
+        6
+    );
+    for (site, action) in [
+        ("call level", "around(n){saved.cost+=1;next(n)}"),
+        ("call level", "around(n){yield;next(n)}"),
+        ("call level", "around(n){saved.cost+next(n)}"),
+        ("#exit", "replace(){Grade.Beta(host.x)}"),
+        ("#exit", "around(){get(host.x)}"),
+    ] {
+        let addon = format!("{prefix}{site} {{ {action} }}");
+        let files = files(&addon);
+        assert!(faux::build(&files).is_err(), "{addon}");
+        assert!(Release::compile(&files).is_err(), "{addon}");
+    }
+    let addon = format!("{prefix}#exit {{ around() {{ #keep next() }} }}");
+    let mut inputs = files(&addon);
+    let initial = Release::compile(&inputs).unwrap();
+    let invalid = "module other : sim\npatch bad on bonus.tip at #keep { replace { inventory.Grade.Beta(0) } }";
+    inputs.push(SourceFile {
+        path: "other.fx".into(),
+        text: invalid.into(),
+        is_mod: true,
+    });
+    assert!(faux::build(&inputs).is_err());
+    assert!(initial.edit(&json!([{"add":invalid}])).is_err());
+    let mut graph = faux::emit_artifacts(&inputs[..3]).unwrap();
+    let patch = graph.last_mut().unwrap().patches.first_mut().unwrap();
+    let body = patch.body.as_mut().unwrap();
+    for node in &mut body.nodes {
+        if matches!(node.op, faux::core::Op::Next { .. }) {
+            node.op = faux::core::Op::Construct {
+                form: "variant".into(),
+                names: vec!["Beta".into()],
+            };
+        }
+    }
+    assert!(
+        faux_pipeline::link::link_modules(graph, 1, None)
+            .err()
+            .unwrap()
+            .contains("每个出口")
+    );
+}
+
+#[test]
+fn a_fallback_return_leaves_the_fallback_and_retries_the_match_in_both_stages() {
+    let host = format!(
+        "{HOST}\nfn level(n:i32)->i32 {{n+1}}\nconst saved_cost:i32=sample(5)\nfn frozen()->i32{{saved_cost}}"
+    );
+    let extra = EXT.replace(
+        "Grade.Plus(x+3)",
+        "{if x==5 {return Grade.Plus(level(x))}; Grade.Base}",
+    );
+    let base = restore(
+        Release::compile(&[SourceFile {
+            path: "inventory.fx".into(),
+            text: host,
+            is_mod: false,
+        }])
+        .unwrap()
+        .edit(&json!([{"add":extra}]))
+        .unwrap(),
+    );
+    let next=restore(base.edit(&json!([{"add":"module bonus : sim\npatch tip on inventory.Grade.Beta at call level { around(n) { next(n)+host.x } }"}])).unwrap());
+    for (release, n) in [(&base, 6), (&next, 11)] {
+        assert_eq!(value(release, "inventory::sample", &[json!(5)]), n);
+        assert_eq!(value(release, "inventory::sample", &[json!(4)]), 0);
+        assert_eq!(value(release, "inventory::frozen", &[]), n);
+    }
+}

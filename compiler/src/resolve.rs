@@ -14,6 +14,14 @@ pub struct Program {
     pub files: Vec<(String, File)>,
 }
 
+pub(crate) fn fallback_name(decl: &DeclKind, index: usize, tag: &str) -> String {
+    match decl {
+        DeclKind::Enum { name, .. } => format!("$variant.{name}.{tag}"),
+        DeclKind::Extend { .. } => format!("$extend.{index}.{tag}"),
+        _ => unreachable!(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SymId(pub usize);
 
@@ -36,6 +44,13 @@ impl Symbol {
     pub(crate) fn visible_from(&self, file: usize) -> bool {
         !self.private || self.file == file
     }
+
+    pub(crate) fn fallback<'a>(&self, program: &'a Program) -> Option<&'a Expr> {
+        let SymKind::Fallback(index) = self.kind else { return None };
+        let (DeclKind::Enum { variants, .. } | DeclKind::Extend { variants, .. }) =
+            &program.files[self.file].1.decls[self.decl].kind else { return None };
+        variants[index].fallback.as_ref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +67,8 @@ pub enum SymKind {
     Routine,
     Patch,
     Generate,
+    /// 枚举或扩展内第几项变体的回退体。只用作词法作用域，不是独立的可调用函数。
+    Fallback(usize),
 }
 
 /// 一个名字解析出来的结果。
@@ -204,6 +221,7 @@ fn declarations(program: &Program) -> Resolver<'_> {
         out: Resolution::default(),
         modules: HashMap::new(),
         variants: HashMap::new(),
+        fallbacks: HashMap::new(),
         entries: HashMap::new(),
         entry_values: HashMap::new(),
         imports: vec![],
@@ -223,6 +241,7 @@ struct Resolver<'a> {
     /// 模块名到它声明的名字。
     modules: HashMap<String, HashMap<Name, SymId>>,
     variants: HashMap<SymId, Vec<Name>>,
+    fallbacks: HashMap<(SymId, Name), SymId>,
     entries: HashMap<SymId, HashSet<Name>>,
     /// 每个条目的内容由哪个函数算出。
     entry_values: HashMap<(SymId, Name), SymId>,
@@ -370,6 +389,18 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn fallback_scopes(&mut self, file: usize, decl: usize, owner: SymId, variants: &[Variant]) {
+        let ast = &self.program.files[file].1;
+        for (at, variant) in variants.iter().enumerate().filter(|(_, v)| v.fallback.is_some()) {
+            let scope = SymId(self.out.symbols.len());
+            let name = fallback_name(&ast.decls[decl].kind, decl, &variant.name);
+            self.out.symbols.push(Symbol {
+                module: ast.module.join("."), name, kind: SymKind::Fallback(at), file, decl, private: true,
+            });
+            self.fallbacks.insert((owner, variant.name.clone()), scope);
+        }
+    }
+
     /// 类型上的函数、扩展加的变体、`define` 登记的条目。它们要用到名字查找。
     fn members(&mut self) {
         let program = self.program;
@@ -396,6 +427,7 @@ impl<'a> Resolver<'a> {
                             self.error(file, decl.pos, format!("`{}` 声明了两次", name.join(".")));
                         }
                     }
+                    DeclKind::Enum { variants, .. } => self.fallback_scopes(file, index, self.out.decl_syms[&(file, index)], variants),
                     DeclKind::Extend { target, variants, .. } => match self.lookup_path(&ctx, target) {
                         Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
                             self.out.extends.insert((file, index), id);
@@ -404,6 +436,7 @@ impl<'a> Resolver<'a> {
                                 for variant in variants {
                                     self.add_member(&mut all, &variant.name, file, decl.pos, "变体");
                                 }
+                                self.fallback_scopes(file, index, id, variants);
                                 self.variants.insert(id, all);
                             }
                         }
@@ -1306,11 +1339,19 @@ impl<'a> Resolver<'a> {
 
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
-        let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
         // 对注册表条目打补丁，就是对算出这一项内容的函数打补丁。
         // on 的完整定义名是编辑地址。既不把内部名字引入补丁模块，也不放宽通知体的名字查找。
         let address = self.lookup_path(ctx, &patch.target).or_else(|| {
             let name = patch.target.join(".");
+            if let Some((tag, prefix)) = patch.target.split_last() {
+                let owner = prefix.join(".");
+                for ((id, member), scope) in &self.fallbacks {
+                    let sym = &self.out.symbols[id.0];
+                    if sym.private && member == tag && owner == format!("{}.{}", sym.module, sym.name) {
+                        return Some(Target::Sym(*scope));
+                    }
+                }
+            }
             let mut matches = self.out.symbols.iter().enumerate().filter_map(|(index, sym)| {
                 (sym.private && name.strip_prefix(&sym.module)?.strip_prefix('.')? == sym.name)
                     .then_some(SymId(index))
@@ -1321,11 +1362,13 @@ impl<'a> Resolver<'a> {
         });
         let target = match address {
             Some(Target::Entry(registry, key)) => self.entry_values.get(&(registry, key)).map(|id| Target::Sym(*id)),
+            Some(Target::Variant(owner, tag)) => self.fallbacks.get(&(owner, tag)).copied().map(Target::Sym),
             target => target,
         };
         match target {
             Some(Target::Intrinsic) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
-            Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
+            Some(Target::Sym(id) | Target::Method(id)) if matches!(self.kind(id), SymKind::Routine
+                | SymKind::Const | SymKind::State | SymKind::Patch | SymKind::Generate | SymKind::Fallback(_)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);
                 let host = Ctx::new(self.out.symbols[id.0].file);
@@ -1373,6 +1416,9 @@ impl<'a> Resolver<'a> {
                 match &self.program.files[target.file].1.decls[target.decl].kind {
                     DeclKind::Routine(Routine { body: Some(body), .. }) => scan(body),
                     DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body).for_each(scan),
+                    DeclKind::Extend { .. } | DeclKind::Enum { .. } => if let Some(expr) = target.fallback(self.program) {
+                        crate::walk::expr(expr, &mut |stmt| found |= stmt.label.as_ref() == Some(name), &mut |_| {});
+                    },
                     _ => (),
                 }
                 found
