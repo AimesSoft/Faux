@@ -1,7 +1,7 @@
 //! 字段默认值和变体回退沿用同一个块编辑接口。保留原声明、负载绑定和类型，
 //! 将新表达式送回声明所在包进行纯度、类型、出口和依赖检查。
 use super::*;
-use ast::{DeclKind, Expr, ExprKind, NodeId, Stmt, StmtKind};
+use ast::{DeclKind, Expr, ExprKind, NodeId, StmtKind};
 use fields::Field;
 
 enum Slot {
@@ -143,14 +143,7 @@ pub(super) fn replacement(file: &mut File, edit: &BodyEdit, previous: &Block) ->
 }
 
 pub(super) fn expression(file: &mut File, mut body: Block) -> Check<Expr> {
-    let expr = if matches!(
-        body.stmts.as_slice(),
-        [Stmt {
-            label: None,
-            kind: StmtKind::Expr(_),
-            ..
-        }]
-    ) {
+    let expr = if syntax::single_expression(&body) {
         let StmtKind::Expr(expr) = body.stmts.remove(0).kind else {
             unreachable!()
         };

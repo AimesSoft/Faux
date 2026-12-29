@@ -394,8 +394,23 @@ impl Release {
     }
 }
 
+pub(super) fn single_expression(body: &Block) -> bool {
+    matches!(
+        body.stmts.as_slice(),
+        [Stmt {
+            label: None,
+            kind: StmtKind::Expr(_),
+            ..
+        }]
+    )
+}
+
 pub(super) fn expression_block(expr: &Expr) -> Check<Block> {
-    if let ExprKind::Block(body) = &expr.kind {
+    // 写回表达式时会剥掉单表达式块。若原表达式本身就是这样的块，
+    // 仍须再包一层，才能区分 x 和 { x } 并保留内部的块节点。
+    if let ExprKind::Block(body) = &expr.kind
+        && !single_expression(body)
+    {
         return Ok(body.clone());
     }
     let pos = expr.pos;
