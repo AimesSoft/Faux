@@ -75,7 +75,7 @@ async function main() {
       }
     }
   }
-  for (const dir of ['std', 'demo/src', 'conformance', 'shell/wgpu/api', 'shell/wgpu/examples']) visit(path.join(__dirname, '../..', dir));
+  for (const dir of ['std', 'bench/stream', 'conformance', 'shell/wgpu/api', 'shell/wgpu/examples']) visit(path.join(__dirname, '../..', dir));
   const project = inputs(__dirname, '{"base":["a.fx"],"mods":["b.fx"]}');
   assert.equal(project.args[1], '--mod');
   assert.deepEqual(messages(`${project.args[2]}:2:7: 错误\n1 处错误`, project.files).get(project.args[2]), [{row:1, col:6, message:'错误'}]);

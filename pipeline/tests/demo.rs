@@ -1,28 +1,10 @@
-use faux::{SourceFile, build, emit, run::Session};
+use faux::{build, emit, run::Session};
 use faux_pipeline::{Script, load_modules};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::fs;
 
-#[path = "../../compiler/web/src/tidegarden.rs"]
-mod tidegarden;
-
-fn source(path: &Path, is_mod: bool) -> SourceFile {
-    SourceFile {
-        path: path.to_str().unwrap().into(),
-        text: fs::read_to_string(path).unwrap(),
-        is_mod,
-    }
-}
-
-fn directory(path: &Path, is_mod: bool) -> Vec<SourceFile> {
-    let mut files = fs::read_dir(path)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "fx"))
-        .collect::<Vec<_>>();
-    files.sort();
-    files.iter().map(|path| source(path, is_mod)).collect()
-}
+#[path = "../../bench/stream/workload.rs"]
+mod workload;
 
 fn same_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
@@ -59,22 +41,15 @@ fn same_value(left: &Value, right: &Value) -> bool {
 }
 
 #[test]
-#[ignore = "完整逐帧对照"]
 fn demo_600_frames() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut sources = ["std/core.fx", "std/shell.fx", "std/tide.fx"]
-        .into_iter()
-        .map(|path| source(&root.join(path), false))
-        .collect::<Vec<_>>();
-    sources.extend(directory(&root.join("demo/src/game"), false));
-    let hosts = sources.len();
     let mask = std::env::var("N10_DEMO_MASK").map_or(255, |text| text.parse::<u8>().unwrap());
-    sources.extend(directory(&root.join("demo/src/mods"), true).into_iter().enumerate()
-        .filter_map(|(index, source)| (mask & (1 << index) != 0).then_some(source)));
-
+    let mods = workload::MODS.into_iter().enumerate()
+        .filter_map(|(index, name)| (mask & (1 << index) != 0).then_some(name)).collect::<Vec<_>>();
+    let sources = workload::sources(&mods);
+    let hosts = sources.len() - mods.len();
     let frames = std::env::var("N10_DEMO_FRAMES").map_or(600, |text| text.parse::<usize>().unwrap());
-    let setup = "tidegarden.setup.new_game";
-    let mut reference = Session::new(build(&sources).unwrap().code, tidegarden::NATIVES).unwrap();
+    let setup = "stream.session.setup";
+    let mut reference = Session::new(build(&sources).unwrap().code, &[]).unwrap();
     reference.call(setup, vec![]).unwrap();
 
     let dir = std::env::temp_dir().join(format!("N10-demo-test-{}", std::process::id()));
@@ -121,7 +96,7 @@ fn demo_600_frames() {
             let changed = keys
                 .filter(|key| !same_value(&actual[*key], &expected[*key]))
                 .collect::<Vec<_>>();
-            assert!(changed.is_empty(), "第 {observed} 帧差异字段：{changed:?}");
+            assert!(changed.is_empty(), "第 {observed} 帧差异字段：{changed:?}\n{actual}\n{expected}");
             assert_eq!(
                 actual.as_object().unwrap().len(),
                 expected.as_object().unwrap().len()

@@ -141,9 +141,9 @@ async function testIndexerRealFiles() {
 
   const corePath = path.join(REPO_ROOT, 'std/core.fx');
   const gfxPath = path.join(REPO_ROOT, 'shell/wgpu/api/gfx.fx');
-  const modelPath = path.join(REPO_ROOT, 'demo/src/game/model.fx');
-  const dataPath = path.join(REPO_ROOT, 'demo/src/game/data.fx');
-  const commandsPath = path.join(REPO_ROOT, 'demo/src/game/commands.fx');
+  const modelPath = path.join(REPO_ROOT, 'bench/stream/base/model.fx');
+  const dataPath = path.join(REPO_ROOT, 'bench/stream/base/data.fx');
+  const commandsPath = path.join(REPO_ROOT, 'bench/stream/base/commands.fx');
   const shellPath = path.join(REPO_ROOT, 'std/shell.fx');
 
   for (const p of [corePath, gfxPath, modelPath, dataPath, commandsPath, shellPath]) {
@@ -170,9 +170,9 @@ async function testIndexerRealFiles() {
   assert.ok(drawBox && drawBox.signature.includes('face_mask: i32 = 63'));
   assert.ok(drawBox.doc.includes('3D 立方体'));
 
-  // demo/src/game/commands.fx
+  // bench/stream/base/commands.fx
   const cmdDoc = index.getDocument(commandsPath);
-  assert.equal(cmdDoc.moduleName, 'tidegarden.commands');
+  assert.equal(cmdDoc.moduleName, 'stream.commands');
   assert.equal(cmdDoc.domain, 'sim');
   assert.ok(cmdDoc.uses.some(u => u.path === 'std.shell' && u.kind === 'some' && u.names.includes('SaveSlot')));
   const cmdSymbols = index.getDocumentSymbols(commandsPath);
@@ -183,12 +183,12 @@ async function testIndexerRealFiles() {
   assert.ok(cmdSymbols.some(s => s.name === 'reserve' && s.kind === 'const'));
 
   // Go to definition on real demo file:
-  // 1) `Command.Plant` on line 58 (0-based 57)
+  // 1) `Command.Attach`
   const cmdLines = cmdDoc.lines;
-  const plantArmLine = cmdLines.findIndex(l => l.includes('Command.Plant'));
-  const plantCol = cmdLines[plantArmLine].indexOf('Plant') + 1;
-  const variantDefs = index.findDefinitions(commandsPath, plantArmLine, plantCol);
-  assertIncludes(variantDefs, d => d.filePath === commandsPath && d.symbol.name === 'Plant' && d.symbol.kind === 'variant', 'Enum.Variant 跳转失败');
+  const attachArmLine = cmdLines.findIndex(l => l.includes('Command.Attach'));
+  const attachCol = cmdLines[attachArmLine].indexOf('Attach') + 1;
+  const variantDefs = index.findDefinitions(commandsPath, attachArmLine, attachCol);
+  assertIncludes(variantDefs, d => d.filePath === commandsPath && d.symbol.name === 'Attach' && d.symbol.kind === 'variant', 'Enum.Variant 跳转失败');
 
   // 2) Cross-module `SaveSlot` imported via `use std.shell.{SaveSlot, SaveTicket}`
   const saveLine = cmdLines.findIndex(l => l.includes('Save(SaveSlot)'));
@@ -196,25 +196,25 @@ async function testIndexerRealFiles() {
   const saveSlotDefs = index.findDefinitions(commandsPath, saveLine, saveSlotCol);
   assertIncludes(saveSlotDefs, d => d.filePath === shellPath && d.symbol.name === 'SaveSlot', 'use {SaveSlot} 跨模块跳转失败');
 
-  // 3) Struct field `reef.cell` on line 18 (0-based 17)
-  const reefCellLine = cmdLines.findIndex(l => l.includes('reef.cell == cell'));
-  const cellFieldCol = cmdLines[reefCellLine].indexOf('cell') + 1;
-  const fieldDefs = index.findDefinitions(commandsPath, reefCellLine, cellFieldCol);
-  assertIncludes(fieldDefs, d => d.filePath === modelPath && d.symbol.name === 'cell' && d.symbol.kind === 'field', '结构体字段跳转失败');
+  // 3) Struct field `channel.key`
+  const channelKeyLine = cmdLines.findIndex(l => l.includes('channel.key == key'));
+  const keyFieldCol = cmdLines[channelKeyLine].indexOf('key') + 1;
+  const fieldDefs = index.findDefinitions(commandsPath, channelKeyLine, keyFieldCol);
+  assertIncludes(fieldDefs, d => d.filePath === modelPath && d.symbol.name === 'key' && d.symbol.kind === 'field', '结构体字段跳转失败');
 
-  // 4) 模块状态的字段 `economy.nutrients`
-  const econLine = cmdLines.findIndex(l => l.includes('economy.nutrients -= def.cost'));
-  const nutrCol = cmdLines[econLine].indexOf('nutrients') + 2;
-  const nutrDefs = index.findDefinitions(commandsPath, econLine, nutrCol);
-  assertIncludes(nutrDefs, d => d.filePath === modelPath && d.symbol.name === 'nutrients' && d.symbol.kind === 'field', 'economy.nutrients 跳转失败');
+  // 4) 模块状态的字段 `metrics.credit`
+  const metricsLine = cmdLines.findIndex(l => l.includes('metrics.credit -= cost'));
+  const creditCol = cmdLines[metricsLine].indexOf('credit') + 2;
+  const creditDefs = index.findDefinitions(commandsPath, metricsLine, creditCol);
+  assertIncludes(creditDefs, d => d.filePath === modelPath && d.symbol.name === 'credit' && d.symbol.kind === 'field', 'metrics.credit 跳转失败');
 
   // 5) Hover on module state, `query1`, `i32`, `fix`, `Entity`, `Array`, `Map`
-  const queryLine = cmdLines.findIndex(l => l.includes('query1::<Reef>()'));
+  const queryLine = cmdLines.findIndex(l => l.includes('query1::<Channel>()'));
   const queryHover = index.getHover(commandsPath, queryLine, cmdLines[queryLine].indexOf('query') + 1);
   assert.ok(queryHover && queryHover.contents.includes('```fx') && queryHover.contents.includes('组件'), 'query 悬停文档缺失');
 
-  const stateHover = index.getHover(commandsPath, econLine, cmdLines[econLine].indexOf('economy') + 1);
-  assert.ok(stateHover && stateHover.contents.includes('var economy: EconomyState = default'), '模块状态悬停文档缺失');
+  const stateHover = index.getHover(commandsPath, metricsLine, cmdLines[metricsLine].indexOf('metrics') + 1);
+  assert.ok(stateHover && stateHover.contents.includes('var metrics: Metrics = default'), '模块状态悬停文档缺失');
 
   const i32Line = cmdLines.findIndex(l => l.includes('const reserve: i32 = 4'));
   const i32Hover = index.getHover(commandsPath, i32Line, cmdLines[i32Line].indexOf('i32') + 1);

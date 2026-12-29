@@ -47,10 +47,10 @@ def cases(work, seeds, sampler_path=TARGET/'debug/front-samples'):
         mods = [arg for path in sorted(folder.glob('mod_*.fx')) for arg in ('--mod', path)]
         yield 'conformance', str(folder.relative_to(contract.parents[2])), [*STD, folder/'host.fx', *mods], json.loads(contract.read_text()).get('reject')
     yield 'std', 'all', sorted((ROOT/'std').glob('*.fx')), None
-    game = [*STD, *sorted((ROOT/'demo/src/game').glob('*.fx'))]
-    yield 'demo', 'game', game, None
-    for mod in sorted((ROOT/'demo/src/mods').glob('*.fx')):
-        yield 'demo', mod.name, [*game, '--mod', mod], None
+    stream = [*STD, ROOT/'std/math.fx', ROOT/'std/bits.fx', *sorted((ROOT/'bench/stream/base').glob('*.fx'))]
+    yield 'stream', 'base', stream, None
+    for mod in sorted((ROOT/'bench/stream/mods').glob('*.fx')):
+        yield 'stream', mod.name, [*stream, '--mod', mod], None
     for index, (label, data) in enumerate(corpus()):
         if label.startswith('docs/src/'):
             file = work / f'doc-{index}.fx'

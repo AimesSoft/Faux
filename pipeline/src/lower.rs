@@ -255,6 +255,14 @@ fn remove_unreachable(steps: &mut Vec<Step>) {
     steps.retain(|_| reached.next().unwrap());
 }
 
+// 带回退表达式的无负载枚举仍须使用和类型布局。初值解码和快照导出也遵循同一规则。
+fn tag_only(decl: &c::Decl) -> bool {
+    decl.members.iter().all(|member| {
+        member.fallback_tree.is_none()
+            && matches!(&member.ty, c::Ty::Prim { name } if name == "unit")
+    })
+}
+
 pub fn config(
     linked: &Linked,
     tables: &Tables,
@@ -287,16 +295,6 @@ pub fn config(
             layouts.insert(id.clone(), shape.clone());
             continue;
         }
-        if id == "tidegarden.render::Color" {
-            layouts.insert("f64".into(), Layout::Number(Number::F64));
-            layouts.insert(
-                id.clone(),
-                Layout::Record(Fields::from_iter(
-                    ["0", "1", "2"].map(|field| (field.into(), "f64".into())),
-                )),
-            );
-            continue;
-        }
         if let Some(shape) = match id.as_str() {
             "std.shell::SaveSlot" => Some(Layout::Text),
             "std.shell::SaveTicket" => Some(Layout::SaveTicket),
@@ -307,11 +305,7 @@ pub fn config(
             continue;
         }
         if d.kind == c::Kind::Variant {
-            let shape = if d
-                .members
-                .iter()
-                .all(|member| member.fallback_tree.is_none() && matches!(&member.ty,c::Ty::Prim{name} if name=="unit"))
-            {
+            let shape = if tag_only(d) {
                 Layout::Record(Fields::from([("$tag".into(), "i32".into())]))
             } else {
                 if !d.members.is_sorted_by(|left, right| left.name < right.name) {
@@ -525,15 +519,6 @@ fn closure_api(linked: &Linked, decl: &c::Decl, actuals: &[c::Ty]) -> Check<c::I
     Ok(api)
 }
 pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
-    if id.pkg == "tidegarden.render" {
-        return Some(match id.name.as_str() {
-            "Color.rgb" => Builtin::ColorRgb,
-            "Color.mix" => Builtin::ColorMix,
-            "fill_cell" => Builtin::FillCell,
-            "panel_text" => Builtin::PanelText,
-            _ => return None,
-        });
-    }
     if id.pkg == "std.shell" {
         return Some(match id.name.as_str() {
             "SaveSlot.custom" => Builtin::SaveSlot,
@@ -780,11 +765,7 @@ pub fn transform(
         c::Ty::Named { id } => {
             let decl = linked.decls.get(&key(id)).ok_or("类型不存在")?;
             if decl.kind == c::Kind::Variant {
-                if decl
-                    .members
-                    .iter()
-                    .any(|member| !matches!(&member.ty, c::Ty::Prim{name} if name == "unit"))
-                {
+                if !tag_only(decl) {
                     let (tag, payload) = if dump.is_some() {
                         value
                             .as_object()

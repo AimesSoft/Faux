@@ -260,7 +260,7 @@ fn g(x: i32) -> i32 { x }
             self.assertTrue(any(error in issue['message'] for issue in report['shape']))
 
     def test_fallback_numbering(self):
-        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Rest else Mood.Idle }\n')
+        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Offline else Mode.Paused }\n')
         changed = self.source('changed.fx', 'module t : sim\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
         moved = self.source('moved.fx', 'module t : sim\nfn helper() -> i32 { 1 }\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
         first = self.emit('first', '1', [old])
@@ -592,7 +592,7 @@ fn rate() -> i32? { 4 }
 
     def test_added_variant_warns_at_tuple_comparison(self):
         old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Active }\n')
-        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Rest else Mood.Idle }\n')
+        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Offline else Mode.Paused }\n')
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn equal(a: Mood, b: Mood) -> bool { (a, 1) == (b, 1) }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
@@ -603,20 +603,19 @@ fn rate() -> i32? { 4 }
         self.assertTrue(report['behavior'][0]['target'].startswith('addon::equal @ '))
         self.assertIn('比较的枚举 t::Mood 新增了变体', report['behavior'][0]['message'])
 
-    def test_demo(self):
-        standard = sorted((ROOT / 'std').glob('*.fx'))
-        prior = sorted((ROOT / 'demo/src/game').glob('*.fx'))
+    def test_stream_workload(self):
+        standard = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'game', 'shell', 'bits', 'math')]
+        prior = sorted((ROOT / 'bench/stream/base').glob('*.fx'))
         later = []
         for source in prior:
-            text = source.read_text().replace('economy.nutrients', 'economy.reserves')
+            text = source.read_text().replace('metrics.credit', 'metrics.tokens')
             if source.stem == 'model':
-                text = text.replace('Flee, Home }', 'Flee, Home, Rest else Mood.Idle }')
-                text = text.replace('nutrients: i32', 'reserves was nutrients: i32')
-            if source.stem == 'weather':
-                text = text.replace('amount: i32)', 'amount: i32, offset: i32 = 0)')
-                text = text.replace('amount - shelter_at', 'amount + offset - shelter_at')
-            if source.stem == 'rays':
-                text = text.replace('Mood.Idle => wander(&ray)', 'Mood.Idle => wander(&ray)\n        Mood.Rest => wander(&ray)')
+                text = text.replace('Open, Paused }', 'Open, Paused, Offline else Mode.Paused }')
+                text = text.replace('credit: i32', 'tokens was credit: i32')
+            if source.stem == 'transform':
+                text = text.replace('delta: i32)', 'delta: i32, offset: i32 = 0)')
+                text = text.replace('delta + lower', 'delta + offset + lower')
+                text = text.replace('Mode.Open => true', 'Mode.Open => true\n        Mode.Offline => false')
             if source.stem == 'commands':
                 start = text.index('fn write_save(')
                 stop = text.index('fn request_save(', start)
@@ -626,23 +625,23 @@ fn rate() -> i32? { 4 }
         old_art = self.emit('demo-old', '1', standard + prior)
         new_art = self.emit('demo-new', '2', standard + later, '--prior', old_art)
         modules = []
-        for mod in sorted((ROOT / 'demo/src/mods').glob('*.fx')):
+        for mod in sorted((ROOT / 'bench/stream/mods').glob('*.fx')):
             folder = self.emit('demo-' + mod.stem, '1', standard + prior, '--mod', mod)
             modules.append(folder / (mod.stem + '.json'))
         reports = json.loads(self.command(self.compiler, 'compat', old_art, new_art, *modules).stdout)
         self.assertEqual(len(reports), 8)
         print(json.dumps(reports, ensure_ascii=False, indent=2))
         failures = {report['module'] for report in reports if report['composition'] != {'Ok': None}}
-        self.assertEqual(failures, {'overreach'})
-        symbiosis = next(report for report in reports if report['module'] == 'symbiosis')
-        self.assertEqual(symbiosis['shape'], [])
-        module_path = next(path for path in modules if path.stem == 'symbiosis')
-        patch = next(patch for patch in json.loads(module_path.read_text())['patches'] if patch['id']['name'] == 'tending')
+        self.assertEqual(failures, {'redirect'})
+        normalize = next(report for report in reports if report['module'] == 'normalize')
+        self.assertEqual(normalize['shape'], [])
+        module_path = next(path for path in modules if path.stem == 'normalize')
+        patch = next(patch for patch in json.loads(module_path.read_text())['patches'] if patch['id']['name'] == 'paused')
         target = patch['target']
-        revision = json.loads((new_art / 'tidegarden.rays.json').read_text())['revisions'][-1]
+        revision = json.loads((new_art / 'stream.transform.json').read_text())['revisions'][-1]
         self.assertEqual(next(move['to'] for move in revision['anchors'] if move['from'] == target), [target])
-        self.assertTrue(any(report['module'] == 'ebbtide' and report['behavior'] for report in reports))
-        self.assertTrue(any(report['module'] == 'buggy' and report['behavior'] for report in reports))
+        self.assertTrue(any(report['module'] == 'bias' and report['behavior'] for report in reports))
+        self.assertTrue(any(report['module'] == 'ratio' and report['behavior'] for report in reports))
 
 
 if __name__ == '__main__':

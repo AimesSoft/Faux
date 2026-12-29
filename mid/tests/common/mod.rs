@@ -117,7 +117,7 @@ region todo {"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"l
 todo:0 ! Todo
 "#;
 
-/// 层：三层链，上层对同一窗口两次进入下层（第二次替换一个参数），中层建局部、进入下层后在本层取走，
+/// 层：三层链，上层对同一窗口两次进入下层（第二次替换一个参数），中层初始化部、进入下层后在本层取走，
 /// 底层经可写参数改资源；上层被普通调用两次。
 pub const LAYERS: &str = r#"
 {"session":"layers","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
@@ -331,47 +331,21 @@ pub fn programs() -> Vec<(String, Program)> {
 
 // —— 演示程序：编译、装载、逐帧与参考执行器对照 ——
 
-use faux::SourceFile;
+#[path = "../../../bench/stream/workload.rs"]
+pub mod workload;
 use faux_exec::{
     abi::Layout as AbiLayout,
     reference::{Event, FrameMeter},
 };
 use faux_mid::{eval::SessionDiffer, ir::Module};
 use faux_pipeline::{Loaded, Script, load_modules};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-
-fn read_sorted_fx(dir: &Path, is_mod: bool) -> Vec<SourceFile> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|entry| {
-            let path = entry.unwrap().path();
-            (path.extension().and_then(|ext| ext.to_str()) == Some("fx")).then_some(path)
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| SourceFile {
-            path: path.file_name().unwrap().to_string_lossy().into_owned(),
-            text: fs::read_to_string(&path).unwrap(),
-            is_mod,
-        })
-        .collect()
+pub fn compile_demo() -> Loaded {
+    compile_stream(&[])
 }
 
-/// 编译并装载演示程序（只含本体，不带模组）。
-pub fn compile_demo() -> Loaded {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let game = read_sorted_fx(&root.join("demo/src/game"), false);
-    let count = game.len();
-    let sources = faux::library::complete(game);
-    let hosts = sources.len() - count;
+pub fn compile_stream(mods: &[&str]) -> Loaded {
+    let sources = workload::sources(mods);
+    let hosts = sources.len() - mods.len();
     let artifacts =
         faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
     let script: Script =
@@ -407,7 +381,7 @@ fn sample_value(program: &Program, layout: &str) -> Value {
     }
 }
 
-fn command_event(program: &Program, tag: &str) -> Event {
+pub fn command_event(program: &Program, tag: &str) -> Event {
     let layout = program
         .config
         .layouts
@@ -417,7 +391,7 @@ fn command_event(program: &Program, tag: &str) -> Event {
                 return None;
             };
             (name.ends_with("::Command")
-                && cases.contains_key("Plant")
+                && cases.contains_key("Attach")
                 && cases.contains_key("Save"))
             .then_some(name)
         })
@@ -432,7 +406,7 @@ fn command_event(program: &Program, tag: &str) -> Event {
     }
 }
 
-/// 在演示程序上先建局，再逐帧推进（含一次种植和一次存档），每一帧都与参考执行器逐项对照。
+/// 在演示程序上先初始化，再逐帧推进（含一次接入通道和一次存档），每一帧都与参考执行器逐项对照。
 pub fn run_demo(loaded: &Loaded, module: &Module, frames: u64) -> Result<(), String> {
     let mut differ = SessionDiffer::new(&loaded.program, module)?;
     let meter = || FrameMeter {
@@ -443,16 +417,16 @@ pub fn run_demo(loaded: &Loaded, module: &Module, frames: u64) -> Result<(), Str
         .program
         .regions
         .keys()
-        .find(|name| name.ends_with("::new_game"))
+        .find(|name| name.ends_with("::setup"))
         .unwrap();
     differ
         .root(setup, 0, false, meter())?
-        .map_err(|f| format!("建局故障 {f:?}"))?;
+        .map_err(|f| format!("初始化故障 {f:?}"))?;
     let systems = loaded.systems().to_vec();
     let views = loaded.views().to_vec();
     for frame in 0..frames {
         let inputs = match frame {
-            5 => vec![command_event(&loaded.program, "Plant")],
+            5 => vec![command_event(&loaded.program, "Attach")],
             9 => vec![command_event(&loaded.program, "Save")],
             _ => vec![],
         };

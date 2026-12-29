@@ -1,6 +1,3 @@
-#[path = "../../compiler/web/src/tidegarden.rs"]
-mod tidegarden;
-
 use faux::{SourceFile, build, run::Session};
 use std::{fs, time::Instant};
 
@@ -28,8 +25,8 @@ fn main() {
     let mut rounds = Vec::new();
     for _ in 0..repeats {
         let built = build(&sources).unwrap();
-        let mut session = Session::new(built.code, tidegarden::NATIVES).unwrap();
-        session.call("tidegarden.setup.new_game", vec![]).unwrap();
+        let mut session = Session::new(built.code, &[]).unwrap();
+        session.call("stream.session.setup", vec![]).unwrap();
         for _ in 0..warmup {
             assert!(session.step(vec![]), "预热帧未提交");
         }

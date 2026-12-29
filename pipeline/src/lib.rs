@@ -344,7 +344,8 @@ impl Loaded {
 
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
     pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
-        self.tables.iter().map(|(id, rows)| {
+        // std.game 的阶段和系统已编入调度表，不属于应用的数据注册表。
+        self.tables.iter().filter(|(id, _)| self.linked.decls[*id].id.pkg != "std.game").map(|(id, rows)| {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {
                 let value = lower::transform(
@@ -732,8 +733,15 @@ impl Loaded {
                     Ok(Value::Object(fields))
                 })
                 .collect::<Check<Vec<_>>>()?;
+            // 内部链接名使用 ::，导出快照与源码运行器都用点分全名。
+            let mut overlay = session.overlay.clone();
+            for request in &mut overlay {
+                if let Some(name) = request["call"].as_str() {
+                    request["call"] = Value::String(name.replace("::", "."));
+                }
+            }
             output(
-                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":session.overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
+                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
             );
             if initial && session.frame < script.frames && fault.is_null() {
                 continue;
