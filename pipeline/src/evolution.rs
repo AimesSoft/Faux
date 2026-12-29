@@ -5,6 +5,7 @@ mod migration;
 mod origins;
 mod program;
 mod registration;
+mod saves;
 mod tasks;
 mod trial;
 mod work;
@@ -12,6 +13,7 @@ pub use activity::{Activity, Hold, Lease};
 pub use closures::{Closures, reference_id};
 pub use migration::Migration;
 pub use registration::Registration;
+pub use saves::{SaveBatch, SaveRequest};
 pub use tasks::{Children, TaskSnapshot, Tasks};
 pub use trial::{Pin, Replay, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
@@ -333,6 +335,7 @@ pub struct Instance<'p> {
     activity: Arc<Activity>,
     closures: Closures,
     draining: bool,
+    saves: Vec<SaveRequest>,
     state_revision: u64,
     pins: Vec<std::sync::Weak<Pin>>,
 }
@@ -352,6 +355,7 @@ impl<'p> Instance<'p> {
             closures: Closures::new(revision.loaded(), activity.clone()),
             activity,
             draining: false,
+            saves: Vec::new(),
             state_revision: 0,
             pins: Vec::new(),
         };
@@ -752,6 +756,7 @@ impl<'p> Instance<'p> {
             self.tasks.enter(scope);
         }
         let observed = std::cell::Cell::new(false);
+        let queued = self.session.task_count() != 0;
         let prior = self.session.host_requests.len();
         let cancelled = || {
             observed.set(work.as_ref().is_some_and(Work::cancelled));
@@ -800,6 +805,7 @@ impl<'p> Instance<'p> {
         drop(work);
         if result.is_ok() {
             self.state_revision = state;
+            self.bind_saves(queued);
         }
         crate::program::settle(
             self,
@@ -852,6 +858,7 @@ impl<'p> Instance<'p> {
         }
         let state = self.next_state()?;
         // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
+        let pending = self.session.task_count() != 0;
         let mut prior = self.session.take_host_requests();
         let mut segments = crate::program::Segments::default();
         let result = self
@@ -873,6 +880,9 @@ impl<'p> Instance<'p> {
         }
         self.tasks
             .commit_step(result.is_ok(), || self.task_root("queue"));
+        if result.is_ok() {
+            self.bind_saves(pending);
+        }
         let suspended = self.session.task_count() > 0;
         crate::program::settle(
             self,

@@ -10,6 +10,8 @@ pub struct Checkpoint {
     execution_id: String,
     generation: u64,
     #[serde(default)]
+    revision: u64,
+    #[serde(default)]
     last_io: i64,
     world: SaveData,
     mail: Mail,
@@ -74,6 +76,9 @@ impl Instance {
         if !session.host_requests.is_empty() || !session.output.is_empty() {
             blockers.push("还有未取走的宿主请求或输出".into());
         }
+        if !self.saves.is_empty() {
+            blockers.push("还有未取走的存档请求".into());
+        }
         if session.scheduler.session().has_committed_events() {
             blockers.push("已发布事件仍在可见窗口内".into());
         }
@@ -84,6 +89,7 @@ impl Instance {
         Ok(Checkpoint {
             execution_id: self.executable().report().execution_id.clone(),
             generation: self.generation,
+            revision: self.revision,
             last_io: self.io.as_ref().map_or(0, |io| io.last_id()),
             world,
             mail: self.mail.checkpoint()?,
@@ -119,6 +125,7 @@ impl Instance {
             return Err(Error::Failed(report.warnings.join("、")));
         }
         instance.generation = saved.generation;
+        instance.revision = saved.revision;
         instance.mail.restore(saved.mail)?;
         instance.tasks.restore(saved.tasks)?;
         Ok(instance)

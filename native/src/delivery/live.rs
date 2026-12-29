@@ -5,6 +5,7 @@ mod preparation;
 pub use preparation::Preparation;
 mod program;
 mod registration;
+mod saves;
 mod trial;
 mod work;
 use super::{Executable, ExternHandler, Loaded, Release, Report};
@@ -34,7 +35,8 @@ impl Bound {
         // SAFETY: Rc 的不可变分配地址稳定。会话仅借用其中的 Code，整个寿命内下方
         // executable 都持有该分配。Bound 私有，没有取出会话或修改代码的接口。
         let code = unsafe { &*Rc::as_ptr(&executable) };
-        let session = code.session(handler).map_err(Error::Failed)?;
+        let mut session = code.session(handler).map_err(Error::Failed)?;
+        session.deferred_saves = Some(Vec::new());
         Ok(Self {
             session,
             suspending: faux_exec::live::suspending(&executable.loaded().program),
@@ -86,6 +88,7 @@ pub struct Instance {
     // 已提交的闭包实参须在结算本工作申请的更新前登记。普通请求仍延迟解码。
     request_closures:
         std::collections::BTreeMap<usize, (faux_exec::reference::HostRequest, Vec<u64>)>,
+    saves: Vec<faux_pipeline::evolution::SaveRequest>,
     pins: Vec<std::rc::Weak<Pin>>,
 }
 
@@ -120,6 +123,7 @@ impl Instance {
             tasks: Default::default(),
             request_layouts: vec![],
             request_closures: Default::default(),
+            saves: vec![],
             pins: vec![],
             owner: Arc::new(()),
             generation: 0,
@@ -551,6 +555,7 @@ impl Instance {
             previous
         });
         let cancelled = || work.as_ref().is_some_and(Work::cancelled);
+        let queued = self.bound.session.task_count() != 0;
         let prior = self.bound.session.host_requests.len();
         let mut result = self
             .bound
@@ -583,6 +588,7 @@ impl Instance {
         drop(work);
         if result.is_ok() {
             self.revision = next;
+            self.bind_saves(queued);
         }
         faux_pipeline::program::settle(
             self,
@@ -646,6 +652,7 @@ impl Instance {
             .checked_add(1)
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
         // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
+        let pending = self.bound.session.task_count() != 0;
         let mut prior = self.bound.session.take_host_requests();
         let mut segments = faux_pipeline::program::Segments::default();
         let count = self
@@ -666,6 +673,9 @@ impl Instance {
         }
         self.tasks
             .commit_step(count.is_ok(), || self.task_root("queue"));
+        if count.is_ok() {
+            self.bind_saves(pending);
+        }
         let suspended = self.bound.session.task_count() > 0;
         faux_pipeline::program::settle(
             self,

@@ -127,6 +127,9 @@ impl Trial {
         self.checked(result)
     }
     fn checked<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
+        if !self.instance.saves.is_empty() {
+            return Err(Error::Unavailable("分支缺少 std.shell::write_save 的模拟或重放".into()));
+        }
         if let Some(why) = self.missing.lock().unwrap().as_ref() {
             return Err(Error::Unavailable(why.clone()));
         }

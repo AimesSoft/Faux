@@ -535,6 +535,7 @@ impl AotModule {
 
 /// 共享世界 AOT + VM 混合执行会话句柄：直接推进 `root` / `step` / `present` 并产出强类型 `HostRequest`。
 pub struct AotSession<'a> {
+    pub(crate) deferred_saves: Option<Vec<(String, String, Option<Box<SaveData>>)>>,
     pub(crate) scheduler: MixedScheduler<'a>,
     entries: BTreeMap<String, MixedEntry>,
     save_dir: Option<PathBuf>,
@@ -552,6 +553,7 @@ impl<'a> AotSession<'a> {
             scheduler: MixedScheduler::new(session),
             entries: BTreeMap::new(),
             save_dir: None,
+            deferred_saves: None,
             output: Vec::new(),
             log: Vec::new(),
             overlay: Vec::new(),
@@ -657,6 +659,10 @@ impl<'a> AotSession<'a> {
             match effect {
                 MixedEffect::Print(text) => self.output.push(text),
                 MixedEffect::Save(issued, slot, snap) => {
+                    if let Some(outbox) = &mut self.deferred_saves {
+                        outbox.push((issued, slot, snap));
+                        continue;
+                    }
                     let message = if issued == slot {
                         if let Some(dir) = &self.save_dir {
                             let data = match snap {
