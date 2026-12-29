@@ -354,6 +354,8 @@ pub enum Fact {
     Abi(Id),
     Handler(Id),
     Direct(EntryKey),
+    /// 区域本身是否位于 Call / Next 的同步调用环中，值为 "true" 或 "false"。
+    Recursive(Id),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Premise {

@@ -764,6 +764,7 @@ pub fn backend_fact(fact: &Fact) -> bool {
             | Fact::Handler(_)
             | Fact::Direct(_)
             | Fact::Region(_)
+            | Fact::Recursive(_)
             | Fact::Shape(_)
             | Fact::Offset(_, _)
             | Fact::Whole(_)

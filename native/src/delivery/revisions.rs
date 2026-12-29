@@ -5,7 +5,7 @@ use faux_pipeline::premises::definition;
 
 fn source(loaded: &Loaded, fact: &Fact) -> String {
     match fact {
-        Fact::Region(id) | Fact::Shape(id) => definition(&loaded.program, id),
+        Fact::Region(id) | Fact::Shape(id) | Fact::Recursive(id) => definition(&loaded.program, id),
         Fact::Direct(entry) | Fact::Callee(entry) => definition(&loaded.program, &entry.region),
         Fact::Field(id, field) | Fact::Offset(id, field) => format!("{id}.{field}"),
         Fact::Layers(id) => id.split('/').next().unwrap().into(),

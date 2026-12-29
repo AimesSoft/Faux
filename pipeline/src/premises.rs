@@ -44,7 +44,8 @@ impl faux_mid::facts::Facts for Session<'_> {
                     .map(|rows| serde_json::to_string(rows).ok())?
             }),
             Fact::Body(_) | Fact::Layers(_) | Fact::Effects(_) => self.latest(key),
-            Fact::Callee(_)
+            Fact::Recursive(_)
+            | Fact::Callee(_)
             | Fact::Variants(_)
             | Fact::Field(_, _)
             | Fact::Offset(_, _)
@@ -205,9 +206,17 @@ fn scan_nodes(owner: &str, nodes: &[faux::core::Node], out: &mut BTreeMap<(Strin
     }
 }
 
+// 已删除的区域没有事实值，不能作为“仍在环外”的证据复用旧机器码。
+fn recursive_value(program: &Program, region: &Id, cycles: &mut Option<BTreeSet<Id>>) -> Option<Id> {
+    program.regions.get(region)?;
+    let cycles = cycles.get_or_insert_with(|| faux_exec::live::recursive(program));
+    Some(cycles.contains(region).to_string())
+}
+
 /// 设计事实表中由执行形直接决定的值。
 pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
     match key {
+        Fact::Recursive(region) => recursive_value(program, region, &mut None),
         Fact::Whole(layout) => serde_json::to_string(&expanded_layout(program, layout)?).ok(),
         Fact::Offset(layout, field) => {
             let (offset, ty) = offset_of(program, layout, field)?;
@@ -718,6 +727,7 @@ pub(crate) fn backend_values(
     versions: &Names<Version>,
 ) -> BTreeMap<Fact, Id> {
     let mut shapes = None;
+    let mut recursive = None;
     let mut out = BTreeMap::new();
     for version in versions.values() {
         for premise in &version.requires {
@@ -739,6 +749,7 @@ pub(crate) fn backend_values(
                     let shapes = shapes.get_or_insert_with(|| shape_values(loaded));
                     shapes.get(region).cloned()
                 }
+                Fact::Recursive(region) => recursive_value(&loaded.program, region, &mut recursive),
                 key => fact_value(&loaded.program, key),
             };
             if let Some(value) = value {

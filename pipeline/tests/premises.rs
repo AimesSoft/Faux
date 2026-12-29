@@ -70,6 +70,108 @@ main:1 - Return "n""#;
 }
 
 #[test]
+fn recursion_is_an_opt_in_backend_fact_recomputed_after_a_callee_edit() {
+    use faux_exec::abi::{Binding, Premise, SessionPlan, Version};
+    use faux_pipeline::{premises::Flavor, release::Release};
+
+    let release = Release::compile(&[faux::SourceFile {
+        path: "chain.fx".into(),
+        text: "module chain : sim
+               fn probe(n:i32) -> i32 { step(n) }
+               fn step(n:i32) -> i32 { tail(n) }
+               fn tail(n:i32) -> i32 { n }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let edited = release
+        .edit(&serde_json::json!([{
+            "revise":"chain::tail", "body":"{ if n == 0 { 0 } else { step(n - 1) + 1 } }"
+        }]))
+        .unwrap();
+    let before = release.load_program(Default::default()).unwrap();
+    let mut after = edited.load_program(Default::default()).unwrap();
+    let step = Fact::Recursive("chain::step".into());
+    let probe = Fact::Recursive("chain::probe".into());
+    assert!(faux_pipeline::backend_fact(&step));
+    assert_eq!(
+        before.schemas()["chain::step"],
+        after.schemas()["chain::step"]
+    );
+    assert_eq!(
+        premises::fact_value(&before.program, &step).as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        premises::fact_value(&after.program, &step).as_deref(),
+        Some("true")
+    );
+    let absent = Fact::Recursive("chain::removed".into());
+    assert_eq!(premises::fact_value(&after.program, &absent), None);
+    for flavor in [Flavor::Full, Flavor::Open] {
+        let all = after.version_premises(flavor).unwrap();
+        assert!(
+            !all.values()
+                .flatten()
+                .any(|s| matches!(s.premise.key, Fact::Recursive(_)))
+        );
+    }
+
+    let entry = EntryKey {
+        region: "chain::probe".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Call,
+    };
+    let plan = SessionPlan {
+        session: after.program.config.session.clone(),
+        entries: vec![(entry.clone(), Binding::Signed("signed".into()))],
+    };
+    let version = Version {
+        symbol: "signed".into(),
+        entry,
+        requires: vec![
+            Premise::new(step.clone(), "false".into()),
+            Premise::new(probe.clone(), "false".into()),
+        ],
+        direct_edges: vec![],
+    };
+    let mut versions = Names::from([("signed".into(), version)]);
+    assert_eq!(before.derived_backend_facts(&versions)[&step], "false");
+    let facts = after.derived_backend_facts(&versions);
+    assert_eq!(facts[&step], "true");
+    assert_eq!(facts[&probe], "false");
+    assert!(premises::semantic_values(&after, &versions).is_empty());
+    let publish = |loaded: &mut faux_pipeline::Loaded, versions: &Names<Version>| {
+        loaded.publish_backend(
+            plan.clone(),
+            &Names::new(),
+            &Names::new(),
+            &Default::default(),
+            versions,
+            "edit",
+        )
+    };
+    assert!(
+        publish(&mut after, &versions)
+            .unwrap_err()
+            .contains("Recursive")
+    );
+    assert!(after.backend_plan().is_none());
+    versions.get_mut("signed").unwrap().requires[0].expected = "true".into();
+    publish(&mut after, &versions).unwrap();
+    versions
+        .get_mut("signed")
+        .unwrap()
+        .requires
+        .push(Premise::new(absent.clone(), "false".into()));
+    assert!(!after.derived_backend_facts(&versions).contains_key(&absent));
+    assert!(publish(&mut after, &versions).is_err());
+    assert_eq!(after.published_backend().unwrap().1.values()[&step], "true");
+}
+
+#[test]
 fn whole_causes_include_nested_layouts_and_sum_variants() {
     let program = program();
     let facts = premises::whole_because(&program, &"Nest".into());
