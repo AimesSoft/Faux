@@ -2783,15 +2783,15 @@ impl Builder<'_> {
                     return self.literal(id, &ty, json!({"$tag":tag}));
                 }
                 let member_ty = &tags[tag].ty;
-                let payload = if let Some(items) = tuple_items(member_ty) {
+                let payload = if kids.len() == 1 {
+                    self.expr(nodes, get(0)?, env)?
+                } else if let Some(items) = tuple_items(member_ty) {
                     if items.len() != kids.len() {
                         return Err("变体负载宽度不符".into());
                     }
                     self.pack_tuple(nodes, id, member_ty, kids, env)?
                 } else if kids.is_empty() && layout(member_ty)? == "unit" {
                     self.unit(id)?
-                } else if kids.len() == 1 {
-                    self.expr(nodes, get(0)?, env)?
                 } else {
                     return Err("变体负载宽度不符".into());
                 };
@@ -3396,12 +3396,12 @@ impl Builder<'_> {
                         .ok_or("匹配变体不存在")?
                         .ty;
                     let data = self.sum_payload(anchor, &variant_ty, name, ty, subject.clone())?;
-                    let pattern = if tuple_items(ty).is_some() {
+                    let pattern = if let [pattern] = payload.as_slice() {
+                        pattern.clone()
+                    } else if tuple_items(ty).is_some() {
                         Pattern::Tuple {
                             items: payload.clone(),
                         }
-                    } else if let [pattern] = payload.as_slice() {
-                        pattern.clone()
                     } else {
                         return Err("变体负载模式宽度不符".into());
                     };

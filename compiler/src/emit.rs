@@ -1273,6 +1273,22 @@ impl Tree<'_> {
                 let entry = self.expr(inner, false)?;
                 self.val(Op::Lift, ty.unwrap(), pos, &[entry])
             }
+            Try(inner) if ctx.checked.propagations.contains_key(&key) => {
+                // 用普通匹配和词法 return 表达。错误臂绑定原始和类型值，避免重建负载和丢失新增变体。
+                let source = self.expr(inner, false)?;
+                let ty = ty.unwrap();
+                let success = self.slot("ok", ty.clone(), Mode::Val);
+                let failure = self.slot("failure", self.nodes[source].ty.clone(), Mode::Val);
+                let plain = self.local(&success, pos, false);
+                let error = self.local(&failure, pos, false);
+                let returned = self.val(Op::Ret, failure.ty, pos, &[error]);
+                let missed = self.val(Op::Miss, ty.clone(), pos, &[]);
+                let patterns = vec![
+                    Pattern::Tag { name: "Ok".into(), payload: vec![Pattern::Bind { slot: success.key }] },
+                    Pattern::Bind { slot: failure.key },
+                ];
+                self.val(Op::MatchOn { patterns }, ty, pos, &[source, plain, returned, missed])
+            }
             Try(inner) => {
                 let src = self.expr(inner, true)?;
                 let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);

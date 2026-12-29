@@ -72,6 +72,7 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
     pub(crate) stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
     pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
@@ -141,6 +142,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
         projections: vec![],
+        propagations: HashMap::new(),
     };
     let mut c = checker();
     for file in 0..program.files.len() {
@@ -235,7 +237,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+    let mut checked = Checked { propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
         effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
@@ -341,6 +343,7 @@ struct Checker<'a> {
     held: HashSet<(usize, NodeId)>,
     bindings: Vec<Binding>,
     projections: Vec<(usize, Pos, Ty, Ty)>,
+    propagations: HashMap<(usize, NodeId), SymId>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -924,7 +927,9 @@ impl<'a> Checker<'a> {
                     };
                     self.error(stmt.pos, format!("`defer` 块里不能写 `{forbidden}`"));
                 }, &mut |_| {});
+                let outer = std::mem::replace(&mut self.result, Ty::Unit);
                 self.block(body);
+                self.result = outer;
             }
             StmtKind::For { pattern, iter, body } => {
                 let item = self.iterate(iter);
@@ -1403,14 +1408,28 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Unary { op, operand } => self.unary(*op, operand, expr),
             ExprKind::Binary { op, left, right } => value(self.binary(*op, left, right, pos)),
-            // `e?`：e 不存在时得到 `none`。得到的是一个值；要拿位置，用 `if alias` 或 `guard alias`。
+            // 下标和注册表仍然做存在性探测。和类型在 Ok 时解包，其余分支原值提前返回。
             ExprKind::Try(inner) => {
-                if !matches!(peel(inner).kind, ExprKind::Index { .. }) && !matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
-                    self.error(pos, "`?` 只能跟在下标或注册表条目后面");
+                if matches!(peel(inner).kind, ExprKind::Index { .. }) || matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
+                    self.mark(inner);
+                    let ty = self.infer(inner).0;
+                    value(Ty::Optional(Box::new(ty)))
+                } else {
+                    let ty = self.infer(inner).0;
+                    let Ty::Enum(owner) = self.shallow(&ty) else {
+                        return self.bad(pos, "`?` 只能跟在下标、注册表条目或带 Ok 负载的结果值后面");
+                    };
+                    let ok = self.payload(owner, "Ok");
+                    if ok.len() != 1 || self.sigs.variants[&owner].len() < 2 {
+                        return self.bad(pos, "传播需要一个 Ok(T) 和至少一个错误变体");
+                    }
+                    if !self.unify(&ty, &self.result.clone()) {
+                        return self.bad(pos, "传播错误需要返回同一结果类型的函数或子句");
+                    }
+                    self.require_independent(inner);
+                    self.propagations.insert((self.file, expr.id), owner);
+                    value(ok.into_iter().next().unwrap())
                 }
-                self.mark(inner);
-                let ty = self.infer(inner).0;
-                value(Ty::Optional(Box::new(ty)))
             }
             ExprKind::Force(inner) => {
                 self.mark(inner);
@@ -2466,6 +2485,7 @@ impl<'a> Checker<'a> {
         let decl = &self.program.files[self.file].1.decls[index];
         let DeclKind::Patch(patch) = &decl.kind else { unreachable!() };
         if let Some(when) = &patch.when {
+            self.result = Ty::Unit;
             let from = self.vars.len();
             self.check(when, &Ty::Bool);
             self.settle(from);
@@ -2492,10 +2512,17 @@ impl<'a> Checker<'a> {
             }
         }
         for advice in &patch.advice {
-            if let Advice::Around { body, linear: Some(pos), .. } = advice
-                && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
+            self.advice(advice, &interface, decl.pos);
+            if let Advice::Around { body, linear, .. } = advice
+                && (linear.is_some() || interface.binds)
+                && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next),
+                    |expr| self.propagations.contains_key(&(self.file, expr.id)))
             {
-                self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
+                if let Some(pos) = linear {
+                    self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
+                } else {
+                    self.error(decl.pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
+                }
             }
             if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
                 && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
@@ -2512,7 +2539,6 @@ impl<'a> Checker<'a> {
                 }
                 if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
             }
-            self.advice(advice, &interface, decl.pos);
         }
         for (capture, access) in capture_access {
             self.locals.get_mut(&capture).unwrap().access = access;
@@ -2743,11 +2769,6 @@ impl<'a> Checker<'a> {
         if interface.binds && matches!(advice, Advice::Replace { .. }) {
             self.error(pos, "绑定整句不能使用 `replace`");
             return;
-        }
-        if interface.binds && let Advice::Around { body, .. } = advice
-            && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
-        {
-            self.error(pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
         }
         let from = self.vars.len();
         let result = interface.result.clone();

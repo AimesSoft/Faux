@@ -1104,18 +1104,7 @@ impl<'a> Lower<'a> {
                     None => self.constant(Value::Unit),
                 };
                 self.pos = stmt.pos;
-                match self.f.exits.last().cloned() {
-                    Some(exit) => {
-                        self.emit(Instr::Copy(exit.result, value));
-                        self.run_defers(exit.defers);
-                        self.leave(exit.depth);
-                        self.emit(Instr::Jump(exit.end));
-                    }
-                    None => {
-                        self.run_defers(0);
-                        self.emit(Instr::Ret(value));
-                    }
-                }
+                self.return_value(value);
             }
             StmtKind::Break | StmtKind::Continue => {
                 let Loop { brk, cont, depth, defers } = self.f.loops.last()?;
@@ -1157,6 +1146,21 @@ impl<'a> Lower<'a> {
         self.emit(Instr::Back);
         self.mark(done);
         self.f.defers.push(enter);
+    }
+
+    fn return_value(&mut self, value: Slot) {
+        match self.f.exits.last().cloned() {
+            Some(exit) => {
+                self.emit(Instr::Copy(exit.result, value));
+                self.run_defers(exit.defers);
+                self.leave(exit.depth);
+                self.emit(Instr::Jump(exit.end));
+            }
+            None => {
+                self.run_defers(0);
+                self.emit(Instr::Ret(value));
+            }
+        }
     }
 
     fn run_defers(&mut self, from: usize) {
@@ -1491,6 +1495,22 @@ impl<'a> Lower<'a> {
                 let dst = self.slot();
                 self.emit(Instr::Some(dst, id));
                 dst
+            }
+            ExprKind::Try(inner) if self.checked.propagations.contains_key(&(self.file, expr.id)) => {
+                let owner = self.checked.propagations[&(self.file, expr.id)];
+                let source = self.expr(inner);
+                let ok = self.slot();
+                self.emit(Instr::Is(ok, source, self.variant_index(owner, "Ok")));
+                let error = self.label();
+                let done = self.label();
+                self.emit(Instr::JumpUnless(ok, error));
+                let result = self.slot();
+                self.emit(Instr::Part(result, source, 0));
+                self.emit(Instr::Jump(done));
+                self.mark(error);
+                self.return_value(source);
+                self.mark(done);
+                result
             }
             ExprKind::Try(inner) => {
                 let place = self.probe_place(inner);
