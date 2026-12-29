@@ -77,6 +77,33 @@ fn exact_receiver_supersedes_the_generic_choice_in_both_delivery_modes() {
             assert_eq!(call(&changed, name), expected);
         }
         assert!(changed.report().aot.contains("scoring::other"));
+        // 特化区域名不是源声明名。负前提失效须指到具体接收者和方法调用位置。
+        let concrete = changed
+            .loaded()
+            .program
+            .regions
+            .keys()
+            .find(|name| name.starts_with("scoring::read#") && name.contains("i32"))
+            .unwrap();
+        for (region, owner, line) in [
+            (concrete.as_str(), "scoring::read", 4),
+            ("scoring::direct", "scoring::direct", 7),
+        ] {
+            let frames = changed.frames(region).unwrap();
+            let traces = &frames["invalidation"]["paths"][owner];
+            let trace = traces
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["revision"] == "fine::Exact")
+                .unwrap();
+            assert_eq!(trace["side"], "after");
+            assert_eq!(trace["owner"], owner);
+            let site = &trace["links"][0]["sites"][0];
+            assert_eq!(site["source"]["line"], line);
+            assert_eq!(site["dispatch"]["receiver"]["prim"]["name"], "i32");
+            assert_eq!(site["dispatch"]["requiresNoExact"], false);
+        }
         assert!(!changed.report().aot.contains("scoring::direct"));
         assert!(
             changed

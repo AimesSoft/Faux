@@ -7,9 +7,51 @@ use std::collections::VecDeque;
 struct Bindings {
     edges: BTreeMap<String, BTreeSet<String>>,
     sites: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
+    owners: BTreeMap<String, String>,
 }
 
 impl Bindings {
+    // 泛型实例名和层区域名不一定是声明名。每一侧都从自己的执行形取来源，
+    // 不能裁掉字符串后缀猜声明，或把新版的展开位置充作旧版的位置。
+    fn index_regions(&mut self, program: &Release) -> Check<()> {
+        let loaded = program.analysis_program()?;
+        for region in loaded.program.regions.keys() {
+            if !program.origins.contains_key(region) {
+                let decl = crate::premises::definition(&loaded.program, region);
+                if program.origins.contains_key(&decl) {
+                    self.owners.insert(region.clone(), decl);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch_sites(&mut self, program: &Release) {
+        for choice in &program.dispatch {
+            let owner = key(&choice.site.decl);
+            let Some(deps) = self.sites.get_mut(&owner) else {
+                continue;
+            };
+            let location = program
+                .nodes(&choice.site.decl)
+                .into_iter()
+                .find(|node| node.key == choice.site.key)
+                .map(|node| &node.site);
+            for target in [&choice.implementation, &choice.method] {
+                if let Some(site) = deps.get_mut(&key(target)).and_then(|sites| {
+                    sites.iter_mut().find(|s| {
+                        s["kind"] == "dispatch"
+                            && s["key"] == choice.site.key
+                            && s.get("dispatch").is_none()
+                    })
+                }) {
+                    site["source"] = json!(location);
+                    site["dispatch"] = json!(choice);
+                }
+            }
+        }
+    }
+
     fn paths(&self, source: &str, mut wanted: impl FnMut(&str) -> bool) -> Vec<Vec<String>> {
         let mut parents = BTreeMap::from([(source, None::<&str>)]);
         let mut pending = VecDeque::from([source]);
@@ -66,7 +108,8 @@ impl RevisionDiff {
     pub fn traces(&self, entry: &str, via: &str) -> Vec<Value> {
         let mut traces = vec![];
         for (bindings, side) in self.bindings.iter().zip(["before", "after"]) {
-            let Some(prefix) = bindings.paths(entry, |id| id == via).pop() else {
+            let owner = bindings.owners.get(entry).map_or(entry, String::as_str);
+            let Some(prefix) = bindings.paths(owner, |id| id == via).pop() else {
                 continue;
             };
             for mut path in bindings.paths(via, |id| self.revisions.contains_key(id)) {
@@ -84,7 +127,7 @@ impl RevisionDiff {
                         json!({"owner":pair[0],"target":pair[1],"sites":sites})
                     })
                     .collect::<Vec<_>>();
-                traces.push(json!({"side":side,"revision":path.last().unwrap(),"links":links}));
+                traces.push(json!({"side":side,"owner":owner,"revision":path.last().unwrap(),"links":links}));
             }
         }
         traces
@@ -256,6 +299,10 @@ impl Release {
                     .or_default()
                     .push(json!({"kind":kind,"key":anchor,"source":site}));
             });
+            if locations {
+                bindings.index_regions(program)?;
+                bindings.dispatch_sites(program);
+            }
             for (dep, users) in users {
                 for user in users {
                     bindings.edges.entry(user).or_default().insert(dep.clone());
