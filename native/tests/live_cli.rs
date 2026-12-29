@@ -873,6 +873,93 @@ fn renamed_fields_survive_cross_profile_restart_and_full_republication() {
 }
 
 #[test]
+fn faux_retries_a_record_move_with_an_explicit_legacy_key_schema() {
+    let app = App::from_source(
+        "move-records",
+        r#"module manager : sim
+use std.program.*
+var ticket:i64=0
+fn upgrade(edits:Text, rules:Text) { ticket=request_migration(build_change(edits), rules) }
+fn status()->Text { read_property(adoption_result(ticket),"/status") }"#,
+    );
+    let old = r#"module source : sim
+enum Rank { Z(i32), A(i32) }
+struct Item { qty:i32 }
+var scores:OrderedMap<Rank,i32> = OrderedMap()
+var rows:[Item]=[]
+fn seed() { rows.push(Item{qty:7}); scores[Rank.A(0)]=2; scores[Rank.Z(0)]=1 }
+fn read()->i32 { var n=0; for (_,v) in scores { n=n*10+v }; n }"#;
+    let new = r#"module source : sim
+enum Rank { A(i32), Z(i32) }
+enum Legacy { Z(i32), A(i32) }
+struct Sample { amount:i32, active:bool=true }
+var total:i32=0
+var measurements:[Sample]=[]
+fn wrong(xs:OrderedMap<Rank,i32>)->i32 { var n=0; for (_,v) in xs { n=n*10+v }; n }
+fn convert(xs:OrderedMap<Legacy,i32>)->i32 { var n=0; for (_,v) in xs { n=n*10+v }; n }
+fn tick()->i32 { measurements[0].amount+=3; measurements[0].amount+total }"#;
+    let upgrade = |entry: &str| {
+        let edits = json!([{"remove":"source"},{"add":new}]);
+        let rules = json!([
+            {"convert":["source::scores","source::total",entry]},
+            {"relocate":["source::rows","source::measurements"]},
+            {"relocate":["source::Item","source::Sample"]},
+            {"relocateField":["source::Item","qty","amount"]}
+        ]);
+        json!({"op":"call","entry":"manager::upgrade","args":[edits.to_string(),rules.to_string()]})
+    };
+    let call = |name: &str| json!({"op":"call","entry":name});
+    for (start, other) in [("jit", "interpreter"), ("interpreter", "jit")] {
+        let edited = format!("edited-{start}");
+        let full = format!("republished-{start}");
+        let rows = app.run(
+            start,
+            "base",
+            &[
+                json!({"op":"prepare","change":[{"add":old}]}),
+                json!({"op":"adopt"}),
+                call("source::seed"),
+                upgrade("source::wrong"),
+                call("manager::status"),
+                call("source::read"),
+                upgrade("source::convert"),
+                call("manager::status"),
+                call("source::tick"),
+                json!({"op":"export","dir":edited}),
+                json!({"op":"checkpoint","path":"save.json"}),
+                json!({"op":"republish","dir":full}),
+            ],
+            true,
+        );
+        assert_eq!(rows[4]["result"], "Blocked");
+        assert_eq!(rows[5]["generation"], 1);
+        assert_eq!(rows[5]["result"], 12);
+        assert_eq!(rows[7]["result"], "Adopted");
+        assert_eq!(rows[8]["result"], 22);
+        let resume = |dir: &str| {
+            app.stream(
+                other,
+                &["resume", dir, "save.json"],
+                &[call("source::tick"), json!({"op":"snapshot"}), json!({"op":"report"})],
+                true,
+            )
+        };
+        let incremental = resume(&edited);
+        let rebuilt = resume(&full);
+        assert_eq!(incremental[..2], rebuilt[..2]);
+        assert_eq!(rebuilt[0]["generation"], 2);
+        assert_eq!(rebuilt[0]["version"], rows[8]["version"]);
+        assert_eq!(rebuilt[0]["result"], 25);
+        assert_eq!(
+            rebuilt[1]["result"]["resources"]["source::measurements"],
+            json!([{"active":true,"amount":13}])
+        );
+        assert_eq!(rebuilt[2]["result"]["compiled"], json!([]));
+        assert_eq!(rebuilt[2]["result"]["bytecode"], json!({}));
+    }
+}
+
+#[test]
 fn trial_sampling_and_inspection_follow_the_branch_across_its_own_update() {
     let app = App::from_source(
         "branch-sample",
