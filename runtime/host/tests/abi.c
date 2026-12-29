@@ -77,7 +77,25 @@ static FauxBuffer read_file(const char *path) {
     return (FauxBuffer){bytes, (size_t)size};
 }
 
+static void closures(void) {
+    FauxBuffer result;
+    const char *make = "{\"invoke\":{\"entry\":\"service::make\",\"args\":[4]}}";
+    assert(api->call(host, span(make), NULL, NULL, &result) == FAUX_OK);
+    char token[48] = {0}, query[128];
+    assert(result.len < sizeof(token));
+    memcpy(token, result.data, result.len);
+    api->release(result);
+    uint64_t id;
+    assert(sscanf(token, "{\"$closure\":%" SCNu64 "}", &id) == 1);
+    snprintf(query, sizeof(query), "{\"invoke\":{\"entry\":\"service::apply\",\"args\":[%s,3]}}", token);
+    expect(query, FAUX_OK, "7", NULL);
+    expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
+    position("release", id, FAUX_OK, "null");
+    expect(query, FAUX_STALE, NULL, NULL);
+}
+
 static void exercise(void) {
+    closures();
     expect("{}", FAUX_INVALID, NULL, NULL);
     const char *current = "{\"work\":{\"entry\":\"service::current\",\"args\":[]}}";
     expect("{\"invoke\":{\"entry\":\"service::delayed\",\"args\":[3]}}", FAUX_FAILED, NULL, NULL);

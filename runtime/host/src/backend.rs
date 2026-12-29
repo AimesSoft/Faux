@@ -9,7 +9,7 @@ use {
     faux_vm::extern_json::JsonExtern,
 };
 
-use faux_pipeline::evolution::{Lease, Registration};
+use faux_pipeline::evolution::{Closures, Lease, Registration};
 use faux_runtime::host::io_service::Service;
 use std::sync::Arc;
 
@@ -51,6 +51,14 @@ pub(super) enum Backend {
 }
 
 impl Backend {
+    pub fn closures(&self) -> &Closures {
+        match self {
+            Self::Reference(i, _) => i.closures(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.closures(),
+        }
+    }
+
     pub fn reference(instance: Instance<'static>) -> Self {
         let io = Arc::new(Service::new(0, instance.resource_holder()));
         let mut backend = Self::Reference(Box::new(instance), io);

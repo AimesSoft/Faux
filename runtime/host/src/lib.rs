@@ -6,7 +6,7 @@ use faux_exec::{
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Lease, Migration, Registration, Revision},
+    evolution::{Error, Instance, Lease, Migration, Registration, Revision, reference_id},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -14,10 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
-    },
+    sync::mpsc::{self, Receiver, TryRecvError},
 };
 
 mod backend;
@@ -98,13 +95,6 @@ pub enum Command {
 struct Pending {
     op: Operation<Callback>,
     io: Option<Receiver<(Callback, Reply)>>,
-}
-
-/// 逻辑入口、句柄和借用号在进程内不复用，避免跨实例误认。
-fn reference_id() -> Result<u64, Error> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| Error::Failed("宿主引用号耗尽".into()))
 }
 
 pub struct Host {
@@ -189,6 +179,7 @@ impl Host {
         json!({"version":self.release.version(),"generation":self.instance.generation(),
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
+               "closures":self.instance.closures().ids(),
                "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
     }
 
@@ -259,7 +250,7 @@ impl Host {
                     && self.borrows.remove(&id).is_none()
                     && self.registrations.remove(&id).is_none()
                 {
-                    return Err(Error::Stale);
+                    self.instance.closures().release(id)?;
                 }
                 Ok(Value::Null)
             }

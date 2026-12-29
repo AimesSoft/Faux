@@ -1,5 +1,6 @@
 //! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
 mod activity;
+mod closures;
 mod migration;
 mod origins;
 mod program;
@@ -8,6 +9,7 @@ mod tasks;
 mod trial;
 mod work;
 pub use activity::{Activity, Hold, Lease};
+pub use closures::{Closures, reference_id};
 pub use migration::Migration;
 pub use registration::Registration;
 pub use tasks::{Children, TaskSnapshot, Tasks};
@@ -282,6 +284,7 @@ pub struct Instance<'p> {
     mail: crate::program::Inbox,
     tasks: Tasks<Revision>,
     activity: Arc<Activity>,
+    closures: Closures,
     draining: bool,
     state_revision: u64,
     pins: Vec<std::sync::Weak<Pin>>,
@@ -289,6 +292,7 @@ pub struct Instance<'p> {
 
 impl<'p> Instance<'p> {
     pub fn new(revision: &Revision) -> Result<Self, Error> {
+        let activity = Arc::new(Activity::default());
         let mut instance = Self {
             handler: None,
             mail: Default::default(),
@@ -297,7 +301,8 @@ impl<'p> Instance<'p> {
             generation: 0,
             revision: revision.clone(),
             session: Session::new_shared(revision.loaded.clone()).map_err(Error::Failed)?,
-            activity: Arc::default(),
+            closures: Closures::new(revision.loaded(), activity.clone()),
+            activity,
             draining: false,
             state_revision: 0,
             pins: Vec::new(),
@@ -312,6 +317,10 @@ impl<'p> Instance<'p> {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn closures(&self) -> &Closures {
+        &self.closures
     }
 
     /// 新工作或外部借用通过当前实例注册，最后一个持有者退出后解除阻塞。
@@ -561,11 +570,13 @@ impl<'p> Instance<'p> {
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        let closures = Closures::new(plan.next.loaded(), self.activity.clone());
         let publication = self.activity.publication()?;
         self.session
             .publish_migrated_with_events(plan.next.loaded.clone(), world, events)
             .map_err(Error::Failed)?;
         self.revision = plan.next.clone();
+        self.closures = closures;
         self.generation = next_generation;
         drop(publication);
         self.mail.reset_observation();
@@ -631,10 +642,11 @@ impl<'p> Instance<'p> {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         let state = self.next_state()?;
+        let decoded = self.closures.arguments(self.revision.loaded(), entry, args)?;
         let observed = std::cell::Cell::new(false);
-        let result = self
+        let mut result = self
             .session
-            .root_cancellable(entry, args, 0, false, self.meter(), &|| {
+            .root_cancellable(entry, &decoded, 0, false, self.meter(), &|| {
                 observed.set(work.as_ref().is_some_and(Work::cancelled));
                 observed.get()
             })
@@ -648,6 +660,9 @@ impl<'p> Instance<'p> {
                     }
                 })
             });
+        if let Ok(Some(value)) = &mut result {
+            self.closures.returned(self.revision.loaded(), entry, value)?;
+        }
         let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(entry))
         });

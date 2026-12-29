@@ -435,3 +435,37 @@ task delayed() { after_resume=3; yield; after_resume+=5; after_resume+=8/divisor
         assert_eq!(call(host, "notebook::value", &[]), 12);
     });
 }
+
+#[test]
+fn only_an_actual_closure_in_the_return_value_blocks_the_requests_own_publication() {
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        r#"
+struct Batch { calls:[escaping fn(i32)->i32] }
+fn emit_batch(keep:bool)->Batch {
+    revise(5)
+    if keep {
+        let f:escaping fn(i32)->i32 = fn(x:i32) { score(x) }
+        return Batch { calls:[f] }
+    }
+    Batch { calls:[] }
+}
+fn run(batch:Batch)->i32 {
+    let f=batch.calls[0]
+    f(3)
+}"#
+    );
+    exercise(&text, |host, _, _| {
+        let result = call(host, "notebook::emit_batch", &[json!(true)]);
+        let id = result["calls"][0]["$closure"].as_u64().unwrap();
+        assert_eq!(call(host, "notebook::status", &[]), "Blocked");
+        assert_eq!(call(host, "notebook::run", &[result]), 4);
+        run(host, Command::Release { id });
+        assert_eq!(
+            call(host, "notebook::emit_batch", &[json!(false)]),
+            json!({"calls":[]})
+        );
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(call(host, "notebook::score", &[json!(3)]), 9);
+    });
+}

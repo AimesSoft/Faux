@@ -185,3 +185,114 @@ fn run(listener:Listener)->i32 { 0 }
         );
     });
 }
+
+#[test]
+fn old_closures_cannot_be_reinterpreted_as_the_current_revision() {
+    let base = Release::compile(&[SourceFile {
+        path: "closures.fx".into(),
+        text: r#"
+module closures : sim
+fn calc(x:i32,n:i32)->i32 { x+n }
+fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { calc(x,n) } }
+fn apply(f:escaping fn(i32)->i32,x:i32)->i32 { f(x) }
+fn zero(f:escaping fn()->i32)->i32 { f() }
+fn constant()->escaping fn()->i32 { fn() { 42 } }
+struct Row { items:[escaping fn(i32)->i32] }
+enum Reply { Some(Row), Empty }
+fn batch()->Reply { Reply.Some(Row { items:[make(7),make(8)] }) }
+fn run(r:Reply)->i32 {
+    match r {
+        Reply.Some(row) => apply(row.items[0],2) + apply(row.items[1],3),
+        Reply.Empty => 0
+    }
+}
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"closures::calc","body":"{ x*n }"}]))
+        .unwrap();
+    let invoke = |entry: &str, args: Value| json!({"invoke":{"entry":format!("closures::{entry}"),"args":args}});
+    let mut other = Host::open(base.clone()).unwrap();
+    // 从同一版本的低层执行器取得完全符合布局的闭包。复制出来的环境不能绕过编号。
+    use faux_exec::reference::{FrameMeter, Session};
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let loaded = base.load(&script).unwrap();
+    let mut raw = Session::new(&loaded.program).unwrap();
+    let forged = raw
+        .root_values(
+            "closures::make",
+            &[json!(4)],
+            0,
+            false,
+            FrameMeter {
+                budget: loaded.program.config.budget,
+                fuel: loaded.program.config.fuel,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    profiles(&base, |host| {
+        let make = invoke("make", json!([4]));
+        let old = call(host, make.clone()).unwrap();
+        let id = old["$closure"].as_u64().unwrap();
+        assert_eq!(old, json!({"$closure":id}));
+        let apply = invoke("apply", json!([old, 3]));
+        assert_eq!(call(host, apply.clone()).unwrap(), 7);
+        assert_eq!(call(&mut other, apply.clone()), Err(Error::Stale));
+        assert!(matches!(
+            call(host, invoke("zero", json!([old]))),
+            Err(Error::Failed(_))
+        ));
+        assert!(matches!(
+            call(host, invoke("calc", json!([old, 1]))),
+            Err(Error::Failed(_))
+        ));
+        let adopt = json!({"adopt":change});
+        let status = call(host, json!("status")).unwrap();
+        assert_eq!(status["closures"], json!([id]));
+        let blocked = status["blockers"][0].as_str().unwrap();
+        assert!(
+            blocked.contains("Closure") && blocked.contains("closures::make"),
+            "{blocked}"
+        );
+        for command in [adopt.clone(), json!("export")] {
+            assert!(matches!(call(host, command), Err(Error::Blocked(_))));
+        }
+        for f in [
+            forged.clone(),
+            json!({"$closure":id,"captured":9}),
+            json!({"$closure":"bad"}),
+        ] {
+            assert!(matches!(
+                call(host, invoke("apply", json!([f, 3]))),
+                Err(Error::Failed(_))
+            ));
+        }
+        let op = call(host, json!({"begin":{"entry":"closures::batch"}})).unwrap();
+        let batch = call(host, json!({"complete":{"id":op,"args":[]}})).unwrap();
+        let items = batch["Some"]["items"].as_array().unwrap();
+        assert_eq!(call(host, invoke("run", json!([batch]))).unwrap(), 20);
+        assert_ne!(items[0], items[1]);
+        assert_eq!(
+            call(host, json!({"release":{"id":id}})).unwrap(),
+            Value::Null
+        );
+        for f in items {
+            let id = f["$closure"].as_u64().unwrap();
+            assert!(matches!(call(host, adopt.clone()), Err(Error::Blocked(_))));
+            call(host, json!({"release":{"id":id}})).unwrap();
+            assert_eq!(call(host, invoke("run", json!([batch]))), Err(Error::Stale));
+        }
+        assert_eq!(call(host, adopt).unwrap()["generation"], 1);
+        assert_eq!(call(host, apply), Err(Error::Stale));
+        let fresh = call(host, make).unwrap();
+        assert_ne!(fresh, old);
+        assert_eq!(call(host, invoke("apply", json!([fresh, 3]))).unwrap(), 12);
+        call(host, json!({"release":{"id":fresh["$closure"]}})).unwrap();
+        assert_eq!(call(host, json!("status")).unwrap()["closures"], json!([]));
+    });
+}

@@ -12,3 +12,6 @@ fn delivered(bytes: [i32], error: Text) -> i32 {
 var progress:i32=0
 task delayed(n:i32) { progress=n; yield; progress+=n }
 fn current()->i32 { progress }
+
+fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }
+fn apply(f:escaping fn(i32)->i32,x:i32)->i32 { f(x) }

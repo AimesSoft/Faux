@@ -12,7 +12,7 @@ use crate::aot::AotSession;
 pub use checkpoint::Checkpoint;
 pub use data::Handle;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
-use faux_pipeline::evolution::{Activity, Error, Hold, Lease, Migration};
+use faux_pipeline::evolution::{Activity, Closures, Error, Hold, Lease, Migration};
 use faux_runtime::host::io_service::Service;
 use faux_vm::{Failure, MixedSnapshot, extern_json::JsonExtern};
 use serde_json::Value;
@@ -67,6 +67,7 @@ pub struct Instance {
     revision: u64,
     bound: Bound,
     activity: Arc<Activity>,
+    closures: Closures,
     draining: bool,
     handles: data::Handles,
     handler: Option<ExternHandler>,
@@ -112,6 +113,7 @@ impl Instance {
             owner: Arc::new(()),
             generation: 0,
             revision: 0,
+            closures: Closures::new(executable.loaded(), activity.clone()),
             bound: Bound::new(executable, None)?,
             activity,
             draining: false,
@@ -133,6 +135,9 @@ impl Instance {
     }
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    pub fn closures(&self) -> &Closures {
+        &self.closures
     }
     pub fn snapshot(&self) -> MixedSnapshot {
         self.bound.session.snapshot()
@@ -372,6 +377,7 @@ impl Instance {
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        let closures = Closures::new(candidate.executable.loaded(), self.activity.clone());
         let publication = self.activity.publication()?;
         self.handles
             .rebind(&self.bound, &candidate, &plan.migration);
@@ -385,6 +391,7 @@ impl Instance {
         }
         candidate.session.host_requests = requests;
         self.bound = candidate;
+        self.closures = closures;
         self.generation = generation;
         drop(publication);
         self.mail.reset_observation();
@@ -414,6 +421,7 @@ impl Instance {
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
+        let decoded = self.closures.arguments(self.loaded(), name, args)?;
         // 取消点包括每次外部进入和事务提交。已发出的外部操作仍需宿主对账。
         let restore = work.as_ref().map(|work| {
             let previous = self.bind_host(&self.bound, self.handler.clone());
@@ -431,10 +439,10 @@ impl Instance {
             previous
         });
         let cancelled = || work.as_ref().is_some_and(Work::cancelled);
-        let result = self
+        let mut result = self
             .bound
             .session
-            .invoke_guarded(name, args, self.meter(), cancelled)
+            .invoke_guarded(name, &decoded, self.meter(), cancelled)
             .map_err(|reason| {
                 if cancelled() {
                     Error::Cancelled
@@ -445,6 +453,9 @@ impl Instance {
             .and_then(|r| r.map_err(fault));
         if let Some(handler) = restore {
             self.bound.session.set_extern_handler(handler);
+        }
+        if let Ok(Some(value)) = &mut result {
+            self.closures.returned(self.loaded(), name, value)?;
         }
         let children = self.tasks.commit(result.is_ok(), || {
             work.clone().unwrap_or_else(|| self.task_root(name))
