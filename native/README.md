@@ -127,6 +127,9 @@ FAUX_VERIFY_PROFILE=release python3 -B native/program_verify.py --delivery --req
 ```sh
 cargo build --locked --offline --manifest-path fuzz/differential/Cargo.toml
 python3 -B native/test_generated.py "$CARGO_TARGET_DIR/debug/faux-differential" "$CARGO_TARGET_DIR/release/program"
+python3 -B native/test_generated.py "$CARGO_TARGET_DIR/debug/faux-differential" "$CARGO_TARGET_DIR/release/program" --named-next
 ```
 
 普通组和扩展组默认各取种子 0 至 95。可用 `--start` 和 `--count` 指定其他连续区间。脚本逐个核对生成器的源码、装载管线和 VM 结果，再将相同文件按原顺序交给 `compare-delivery`。每例最多执行三帧，遇故障停在相应帧。两种策略逐帧与执行形参考比较，最终快照再与生成器的源码执行比较。含扩展的用例另有修改后全量原生对照。定点数移位应在前端拒绝，单独统计。
+
+`--named-next` 单独生成一组双向跨界调用。对函数入口和一次已求参的调用分别加上包装，打乱 2 至 7 个具名实参的书写顺序。每个实参都回调原生函数记录一位数字。脚本按书写顺序计算记录值，按参数名计算传给下游的值，两者逐帧分别核对。半数用例在第二帧求某个实参时除零，还要核对已提交状态、故障位置和故障前实际完成或进入的调用次数。
