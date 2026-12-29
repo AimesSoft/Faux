@@ -1,0 +1,162 @@
+use faux::SourceFile;
+use faux_pipeline::release::{Observation, Release};
+use serde_json::{Value, json};
+
+const BASE: &str = "module ledger : sim
+struct Row { count:i32, flag:bool }
+var row:Row = default
+fn count() -> i32 { row.count }
+fn add(n:i32) { row.count += n }
+fn via(r:inout Row) { r.count = 5 }
+fn sample(direct:bool) -> i32 {
+    if direct { add(2) } else { via(&row) }
+    count()
+}
+fn fault() { add(1); row.count = 1/(row.count-1) }
+extern fn outside(n:i32)";
+const EXT: &str = "module extra : sim
+use ledger.*
+extend Row { quality:i32=9, adjusted:bool=false }
+fn tune() { row.quality += 1 }";
+fn base(code: &str) -> Release {
+    Release::compile(&[SourceFile {
+        path: "ledger.fx".into(),
+        text: code.into(),
+        is_mod: false,
+    }])
+    .unwrap()
+}
+fn owners(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["owner"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn distinguish_direct_borrowed_and_observed_writes_and_layout_premises() {
+    let release = base(BASE);
+    let info = release.inspect("ledger::Row.count").unwrap();
+    let uses = owners(&info["uses"]);
+    assert!(uses.contains(&"ledger::count".to_owned()));
+    let writers = owners(&info["writers"]["possible"]);
+    assert!(
+        writers.contains(&"ledger::add".to_string())
+            && writers.contains(&"ledger::via".to_string())
+    );
+    assert!(!writers.contains(&"ledger::count".to_string()));
+    assert!(info["writers"]["observed"].is_null());
+    let unknown = info["writers"]["unknown"].as_array().unwrap();
+    for kind in ["external", "alias", "inout"] {
+        assert!(
+            unknown.iter().any(|site| site["kind"] == kind),
+            "{unknown:?}"
+        );
+    }
+    assert!(
+        info["implementations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["region"] == "ledger::count"),
+        "{info}"
+    );
+    for (direct, writer, n) in [(true, "ledger::add", 2), (false, "ledger::via", 5)] {
+        let event =
+            serde_json::to_value(release.observe("ledger::sample", &[json!(direct)]).unwrap())
+                .unwrap();
+        assert_eq!(event["result"], n);
+        let record: Observation = serde_json::from_value(event).unwrap();
+        let observed = release
+            .inspect_observed("ledger::Row.count", &record)
+            .unwrap();
+        let writes = &observed["writers"]["observed"]["writes"];
+        assert_eq!(owners(writes), [writer]);
+        assert_eq!(
+            writes[0]["write"]["place"]["root"]["Resource"],
+            "ledger::row"
+        );
+        let unchanged = release
+            .inspect_observed("ledger::Row.flag", &record)
+            .unwrap();
+        assert_eq!(unchanged["writers"]["observed"]["writes"], json!([]));
+    }
+    assert!(
+        release
+            .observe("ledger::fault", &[])
+            .unwrap_err()
+            .contains("DivideZero")
+    );
+}
+#[test]
+fn extension_fields_report_their_introducing_package_and_external_origin() {
+    let initial = base(BASE);
+    let edit = json!([{"add":EXT}]);
+    let release = initial.edit(&edit).unwrap();
+    let release = Release::decode(&release.encode().unwrap()).unwrap();
+    let name = "ledger::Row.quality";
+    let row = release.inspect("ledger::Row").unwrap();
+    assert_eq!(
+        row["members"],
+        json!([
+            "ledger::Row.count",
+            "ledger::Row.flag",
+            name,
+            "ledger::Row.adjusted"
+        ])
+    );
+    let info = release.inspect(name).unwrap();
+    assert_eq!(info["origin"]["module"], "extra");
+    assert_eq!(info["extension"], true);
+    let tune = release.inspect("extra::tune").unwrap();
+    assert!(tune["sites"].as_array().unwrap().iter().any(|site| {
+        site["references"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name))
+    }));
+    let observed = release.observe("extra::tune", &[]).unwrap();
+    assert_eq!(
+        owners(
+            &release.inspect_observed(name, &observed).unwrap()["writers"]["observed"]["writes"]
+        ),
+        ["extra::tune"]
+    );
+    let other = base(&BASE.replace("add(2)", "add(3)")).edit(&edit).unwrap();
+    assert_ne!(other.inspect(name).unwrap()["origin"], info["origin"]);
+    assert!(other.inspect_observed(name, &observed).is_err());
+    assert_eq!(
+        initial.inspect("ledger::Row.count").unwrap()["origin"],
+        release.inspect("ledger::Row.count").unwrap()["origin"]
+    );
+}
+
+#[test]
+fn failed_collection_removals_do_not_report_spurious_writes() {
+    let release = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "stock.fx".into(),
+        is_mod: false,
+        text: "module stock : sim
+struct Items { values: [i32], prices: Map<i32, i32> }
+var items: Items = default
+fn touch() {
+    let _ = items.values.pop()
+    items.values.push(1)
+    let _ = items.values.pop()
+    let _ = items.prices.remove(1)
+    items.prices[1] = 2
+    let _ = items.prices.remove(1)
+}"
+        .into(),
+    }]))
+    .unwrap();
+    let record = release.observe("stock::touch", &[]).unwrap();
+    for member in ["values", "prices"] {
+        let info = release
+            .inspect_observed(&format!("stock::Items.{member}"), &record)
+            .unwrap();
+        let writes = &info["writers"]["observed"]["writes"];
+        assert_eq!(owners(writes), ["stock::touch", "stock::touch"], "{info}");
+    }
+}

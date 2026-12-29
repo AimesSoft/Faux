@@ -41,12 +41,15 @@ out=$(mktemp -d)
 "$tool" release append "$out/p" "$out/pa" examples/evolving/rule.fx
 "$tool" release inspect "$out/pa" rule::double
 "$tool" release append "$out/pa" "$out/pab" examples/evolving/correction.fx
+"$tool" release frames "$out/pab" service::receive
 "$tool" release impact "$out/pa" "$out/pab"
 "$tool" release reference "$out/pab" service::receive '["two"]'
 "$tool" release remove "$out/pab" "$out/restored" correction rule
 ```
 
 `pack` 固定标准库依赖、模块顺序、语言版本、结构化语法和织入前的类型图。后续作者只需上次输出和自己的扩展。`correction` 选择 `rule.double` 子句中的一次 `weight` 调用。参考调用输出 5。单独撤销 `rule` 会导致 `correction` 失去目标。
+
+`frames` 展示全速中端内联后的帧、原始子句、调用点及生效层。帧号仅适用于此版本的指定函数，不表示运行时机器地址。
 
 `inspect` 省略名称时列出定义。指定名称时返回来源、修订、使用位置、位置引用的目标、按组合顺序排列的子句及未知范围。下面的结构化编辑给一个函数结果加 1。
 
@@ -60,3 +63,17 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 这次输出 6。`change` 检查整批编辑并绑定基础版本，`derive` 核对版本后重新检查并发布。仅编辑当前版本可用 `release edit 输入 输出 编辑文件`。操作还支持 `scale`、`replace`、`atLeast`、`atMost`。指定 `key` 可以选中 `inspect` 返回的值表达式。调用节点保留实参求值，具名调用的 `$expr` 节点包含整个表达式。
 
 同一编辑数组可包含 `{"add":"模块源码"}`、`{"module":语法树}` 和 `{"remove":"扩展模块名"}`。Rust 接口见 `faux_pipeline::release`。发布格式目前使用项目内部 AST 编码，读取时会重新检查完整语法图，不读取来源路径。仅使用普通格式 1 模块目录时不包含上述语法图。
+
+## 字段、来源和写入者
+
+`inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。
+
+```sh
+"$tool" release pack "$out/panel" examples/evolving/panel.fx
+"$tool" release append "$out/panel" "$out/ui" examples/evolving/inspector.fx
+"$tool" release inspect "$out/ui" panel::State.width
+"$tool" release observe "$out/ui" panel::edit '["abc"]' > "$out/record"
+"$tool" release inspect "$out/ui" panel::State.input "$out/record"
+```
+
+`writers.possible` 来自赋值与投影的静态分析，`writers.unknown` 保留别名、可写参数、外部和间接调用等未知范围。`writers.observed` 无记录时为 `null`。示例记录中只有 `panel::edit` 写入输入框。观察仅限指定版本、给定参数和独立参考实例从初值开始的一次根工作，覆盖持久位置赋值与部分容器操作。故障时不导出观察，挂起时不继续推进。跨版本记录会被拒绝。

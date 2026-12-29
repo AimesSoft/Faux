@@ -214,3 +214,31 @@ fn cli_edits_without_the_project_files() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn inline_frames_point_to_the_woven_clause_and_original_call() {
+    let release = base().append(&[source(A, true), source(B, true)]).unwrap();
+    let map = release.inline_map("counter::step").unwrap();
+    assert_eq!(map["version"], release.version());
+    let frames = map["frames"].as_array().unwrap();
+    let scale = frames
+        .iter()
+        .find(|frame| frame["region"] == "growth::scale")
+        .unwrap_or_else(|| panic!("{map}"));
+    let call = &scale["caller"]["source"];
+    assert_eq!(call["owner"], "growth::wrap");
+    assert_eq!(
+        call["origin"],
+        release.inspect("growth::wrap").unwrap()["origin"]
+    );
+    assert_eq!(call["layers"][0]["id"], "bonus::tip");
+    assert_eq!(call["key"], call["layers"][0]["target"]["key"]);
+    assert_eq!(call["clause"]["target"]["decl"]["name"], "step");
+    let tip = frames
+        .iter()
+        .flat_map(|f| f["sites"].as_array().unwrap())
+        .find(|item| item["owner"] == "bonus::tip")
+        .unwrap();
+    assert_eq!(tip["clause"]["target"]["decl"]["name"], "wrap");
+    assert_eq!(tip["origin"]["module"], "bonus");
+}

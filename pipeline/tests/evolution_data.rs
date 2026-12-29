@@ -305,3 +305,27 @@ fn non_prefix_changes_validate_origins_before_reusing_live_roots_and_extended_fi
     i.adopt(&plan).unwrap();
     assert_eq!(i.value("storage::data").unwrap()["live"]["confidence"], 27);
 }
+
+#[test]
+fn same_root_text_with_a_replaced_transitive_dependency_requires_a_mapping() {
+    use faux_pipeline::release::Release;
+    let release = |factor| {
+        Release::compile(&[
+        SourceFile { path:"unit.fx".into(), text:format!("module unit : sim\nfn factor() -> i32 {{ {factor} }}"), is_mod:false },
+        SourceFile { path:"reading.fx".into(), text:"module reading : sim\nuse unit.*\nfn count() -> i32 { factor() }".into(), is_mod:false },
+        SourceFile { path:"ledger.fx".into(), text:"module ledger : sim\nuse reading.*\nvar total:i32 = 0\nfn collect() { total += count() }".into(), is_mod:false },
+    ]).unwrap()
+    };
+    let old = release(1);
+    let next = release(100);
+    let key = "ledger::total";
+    let old_origin = old.inspect(key).unwrap()["origin"]["change"].clone();
+    assert_ne!(old_origin, next.inspect(key).unwrap()["origin"]["change"]);
+    assert!(
+        matches!(Migration::default().validate_origins(&old,&next), Err(Error::Blocked(why)) if why[0].contains(key))
+    );
+    Migration::default()
+        .initialize(key)
+        .validate_origins(&old, &next)
+        .unwrap();
+}

@@ -66,6 +66,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [cmd, base, out, edits] if cmd == "edit" => {
             write(out, open(base)?.edit(&json(edits)?)?.encode()?)
         }
+        [cmd, base, region] if cmd == "frames" => {
+            println!("{}", open(base)?.inline_map(region)?);
+            Ok(())
+        }
+        [cmd, base, field, observed] if cmd == "inspect" => {
+            let observation = serde_json::from_value(json(observed)?).map_err(|e| e.to_string())?;
+            println!("{}", open(base)?.inspect_observed(field, &observation)?);
+            Ok(())
+        }
+        [cmd, base, name, values] if cmd == "observe" => {
+            let args: Vec<Value> = serde_json::from_str(values).map_err(|e| e.to_string())?;
+            let result = open(base)?.observe(name, &args)?;
+            println!(
+                "{}",
+                serde_json::to_string(&result).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
         [cmd, base, rest @ ..] if cmd == "inspect" && rest.len() <= 1 => {
             println!(
                 "{}",
@@ -97,5 +115,8 @@ const USAGE: &str = "用法：faux-pipeline release pack 输出 源文件… [--
   change|edit 版本 输出 编辑.json
   derive 版本 输出 变更.json
   inspect 版本 [模块::定义]
+  frames 版本 区域名
+  observe 版本 模块::函数 参数数组
+  inspect 版本 模块::记录.字段 观察.json
   impact 版本 候选
   reference 版本 模块::函数 参数数组";

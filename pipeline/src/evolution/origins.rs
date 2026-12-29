@@ -3,7 +3,6 @@ use super::{Error, Instance, Migration, Plan, Revision};
 use crate::{
     link::key,
     release::{Change, Release},
-    resume::digest,
 };
 use faux::core::{Kind, Ty};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,9 +41,8 @@ impl Origins {
         let mut roots = BTreeSet::new();
         let mut owner = BTreeMap::new();
         let mut edges = BTreeMap::<String, Vec<String>>::new();
-        for (module, syntax) in release.modules().iter().zip(release.syntax()) {
-            let origin =
-                digest(&serde_json::to_vec(syntax).map_err(|e| Error::Failed(e.to_string()))?);
+        for (at, module) in release.modules().iter().enumerate() {
+            let origin = release.source_identity(at).map_err(Error::Failed)?;
             for (ordinal, decl) in module.decls.iter().enumerate() {
                 if !matches!(
                     decl.kind,

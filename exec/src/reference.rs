@@ -95,6 +95,7 @@ struct Driver<'a, 'p> {
     program: &'a Program,
     addresses: &'a Addresses<'p>,
     trace: Option<&'a mut Vec<String>>,
+    observed: Option<&'a mut Vec<ObservedWrite>>,
     budget: u64,
     fuel: u64,
     segment: u64,
@@ -107,6 +108,14 @@ struct Driver<'a, 'p> {
     externs: Option<&'a BTreeMap<String, ExternFn>>,
     extern_handler: Option<&'a ExternHandler>,
     outbox: Outbox,
+}
+
+/// 已提交根工作中实际执行的值写入。位置带见证号，可以区分同路径的不同对象。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedWrite {
+    pub region: Id,
+    pub site: Site,
+    pub place: Place,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +433,7 @@ impl<'a> Session<'a> {
         meter: &mut FrameMeter,
         visible: &[Event],
         cancelled: &dyn Fn() -> bool,
+        observed: Option<&mut Vec<ObservedWrite>>,
     ) -> Result<(Option<Task>, Outbox, Option<Value>), ExecutionFault> {
         let mut state = State {
             world: std::mem::take(&mut self.world),
@@ -435,6 +445,7 @@ impl<'a> Session<'a> {
             program,
             addresses: &self.addresses,
             trace: None,
+            observed,
             budget: meter.budget,
             fuel: meter.fuel,
             segment: position,
@@ -497,8 +508,35 @@ impl<'a> Session<'a> {
         values: &[Value],
         position: u64,
         view: bool,
+        meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.execute_root(target, values, position, view, meter, cancelled, None)
+    }
+
+    /// 选择性记录值写入。故障丢弃试算中的观察，调用者只收到故障本身。
+    pub fn root_observed(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        meter: FrameMeter,
+    ) -> Result<Result<(Option<Value>, Vec<ObservedWrite>), ExecutionFault>, String> {
+        let mut observed = vec![];
+        self.execute_root(target, values, position, view, meter, &|| false, Some(&mut observed))
+            .map(|outcome| outcome.map(|value| (value, observed)))
+    }
+
+    fn execute_root(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
         mut meter: FrameMeter,
         cancelled: &dyn Fn() -> bool,
+        observed: Option<&mut Vec<ObservedWrite>>,
     ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
         let program = &*self.program;
         let region = program.regions.get(target).ok_or("根入口不存在")?;
@@ -525,7 +563,7 @@ impl<'a> Session<'a> {
         let visible = if view { pending.events.clone() } else { vec![] };
         // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
         let waiting = std::mem::take(&mut pending.timers);
-        match pending.run_segment(program, task, position, &mut meter, &visible, cancelled) {
+        match pending.run_segment(program, task, position, &mut meter, &visible, cancelled, observed) {
             Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
                 pending.output.extend(outbox.output);
@@ -601,7 +639,7 @@ impl<'a> Session<'a> {
                 .map(|(_, event): &(u64, Event)| event.clone())
                 .collect::<Vec<_>>();
             let (sleeping, outbox, _) =
-                match pending.run_segment(program, task, position, &mut meter, &visible, &||false) {
+                match pending.run_segment(program, task, position, &mut meter, &visible, &||false, None) {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),
                 };
@@ -729,6 +767,7 @@ impl State {
             program,
             addresses: &addresses,
             trace: Some(trace),
+            observed: None,
             budget: meter.budget,
             fuel: meter.fuel,
             segment,
@@ -958,6 +997,23 @@ impl Driver<'_, '_> {
                     Operand::Place(p) => p.clone(),
                     _ => unreachable!(),
                 };
+                let observe = |log: &mut Option<&mut Vec<ObservedWrite>>, dst: &Id| {
+                    if let Some(writes) = log {
+                        writes.push(ObservedWrite { region: frame.region.clone(), site: step.site.clone(), place: place(dst) });
+                    }
+                };
+                // 整段故障时观察与写入一起丢弃。空表删除和空数组 pop 只在下方实际取出值时记。
+                if self.observed.is_some() {
+                    let destination = match &step.op {
+                        Write(dst, _) | Put(dst, ..) | Insert(dst, ..) | Erase(dst, _)
+                        | Sort(dst) | Clear(dst) => Some(dst),
+                        Builtin(_, crate::ir::Builtin::ArrayPush | crate::ir::Builtin::ArrayClear, args, _) => args.first(),
+                        _ => None,
+                    };
+                    if let Some(dst) = destination {
+                        observe(&mut self.observed, dst);
+                    }
+                }
                 let queued = |target: &Id, args: &Names<Id>| Launch {
                     target: target.clone(),
                     args: args
@@ -1184,8 +1240,16 @@ impl Driver<'_, '_> {
                                     .push(&place(array), data(ty(src)), &val(src), cfg)?;
                                 json!({})
                             }
-                            (ArrayPop, [array]) => optional(state.world.pop(&place(array))?),
-                            (MapRemove, [map, key]) => optional(state.world.take_key(&place(map), &key_name(key))?),
+                            (ArrayPop, [array]) => {
+                                let removed = state.world.pop(&place(array))?;
+                                if removed.is_some() { observe(&mut self.observed, array); }
+                                optional(removed)
+                            }
+                            (MapRemove, [map, key]) => {
+                                let removed = state.world.take_key(&place(map), &key_name(key))?;
+                                if removed.is_some() { observe(&mut self.observed, map); }
+                                optional(removed)
+                            }
                             (MapKeys, [map]) => {
                                 let Layout::Map(key, _) = &cfg.layouts[data(ty(map))] else { unreachable!() };
                                 let rows = state.world.read(&place(map))?;
@@ -1716,7 +1780,11 @@ impl Driver<'_, '_> {
                         }
                     }
                     Put(dst, key, src) => state.world.put(&place(dst), key_name(key), data(ty(src)), &val(src), cfg)?,
-                    Remove(dst, key) => state.world.remove(&place(dst), &key_name(key))?,
+                    Remove(dst, key) => {
+                        if state.world.take_key(&place(dst), &key_name(key))?.is_some() {
+                            observe(&mut self.observed, dst);
+                        }
+                    }
                     Insert(dst, key, src) => state.world.resize(
                         &place(dst),
                         int(key),
@@ -2016,6 +2084,7 @@ impl<'p> Stepper<'p> {
     /// 执行 `state` 最上面一段当前位点的那一步。
     pub fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
         let mut driver = Driver {
+            observed: None,
             program: self.program,
             addresses: &self.addresses,
             trace: None,

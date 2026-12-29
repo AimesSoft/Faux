@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod fields;
+mod inline;
 mod query;
+pub use fields::Observation;
 
 type Syntax = (String, ast::File);
 const FORMAT: &str = "faux.release.1";

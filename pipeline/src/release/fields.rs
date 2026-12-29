@@ -1,0 +1,304 @@
+//! 记录字段以所属声明和字段名寻址，来源包括扩展模块。
+//! 观察只覆盖一次参考根工作的持久位置赋值，不把静态候选当成动态事件。
+use super::*;
+use crate::premises::Flavor;
+use faux::core::{Member, Ty};
+use faux_exec::{
+    abi::{Fact, Layout},
+    ir::Config,
+    model::{Place, Projection, Root},
+    reference::{FrameMeter, Session},
+};
+
+pub(super) struct Field<'a> {
+    pub owner: &'a Id,
+    pub member: &'a Member,
+    pub package: usize,
+    pub ordinal: (usize, usize),
+    pub extension: bool,
+}
+
+fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
+    let Op::Field { name } = &node.op else {
+        return None;
+    };
+    let first = node.edges.first()?;
+    let base = nodes.iter().find(|n| n.key == first.child)?;
+    let Ty::Named { id } = &base.ty else {
+        return None;
+    };
+    Some(format!("{}.{name}", key(id)))
+}
+
+pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
+    match &node.op {
+        Op::Construct { form, names } if matches!(form.as_str(), "record" | "variant") => {
+            let Ty::Named { id } = &node.ty else {
+                return vec![];
+            };
+            names
+                .iter()
+                .map(|name| format!("{}.{name}", key(id)))
+                .collect()
+        }
+        Op::MatchOn { patterns } => {
+            let Some(source) = node
+                .edges
+                .first()
+                .and_then(|e| nodes.iter().find(|n| n.key == e.child))
+            else {
+                return vec![];
+            };
+            let Ty::Named { id } = &source.ty else {
+                return vec![];
+            };
+            patterns
+                .iter()
+                .filter_map(|pattern| match pattern {
+                    faux::core::Pattern::Tag { name, .. } => Some(format!("{}.{name}", key(id))),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => projected(node, nodes).into_iter().collect(),
+    }
+}
+
+/// 反向走位置形成路径。复合赋值会先把左边保存到别名槽。
+fn assigns(nodes: &[&Node], write: &Node, field: &str, owner: &Id) -> bool {
+    if !matches!(write.op, Op::Store | Op::Insert | Op::InsertKey) {
+        return false;
+    }
+    let mut node = write;
+    let mut seen = BTreeSet::new();
+    while seen.insert(node.key.as_str()) {
+        let Some(edge) = node.edges.first() else {
+            return false;
+        };
+        let Some(dst) = nodes.iter().find(|n| n.key == edge.child) else {
+            return false;
+        };
+        if projected(dst, nodes).as_deref() == Some(field)
+            || matches!(&dst.ty,Ty::Named{id} if id == owner) && node.key == write.key
+        {
+            return true;
+        }
+        node = match &dst.op {
+            Op::LocalPos { slot } => {
+                let Some(binding) = nodes
+                    .iter()
+                    .find(|n| matches!(&n.op,Op::Alias{slot:item} if &item.key == slot))
+                else {
+                    return false;
+                };
+                binding
+            }
+            Op::Field { .. } | Op::Inside | Op::Index => dst,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn resources(cfg: &Config, place: &Place) -> Option<BTreeSet<String>> {
+    let mut layout = match &place.root {
+        Root::Resource(root) => &cfg.resources.get(root)?.0,
+        Root::Component(_, component, _) => cfg.components.get(component)?,
+        Root::Local(..) => return None,
+    };
+    let mut names = BTreeSet::new();
+    for (projection, _) in &place.path {
+        layout = match (cfg.layouts.get(layout)?, projection) {
+            (Layout::Record(fields), Projection::Field(name)) => {
+                names.insert(format!("{layout}.{name}"));
+                fields.get(name)?
+            }
+            (Layout::Array(element) | Layout::FixedArray(element, _), Projection::Index(_)) => {
+                element
+            }
+            (Layout::Map(_, value), Projection::Key(_)) => value,
+            (Layout::Sum(variants), Projection::Case(tag)) => variants.get(tag)?,
+            _ => return None,
+        };
+    }
+    if let Layout::Record(fields) = cfg.layouts.get(layout)? {
+        names.extend(fields.iter().map(|(name, _)| format!("{layout}.{name}")));
+    }
+    Some(names)
+}
+
+impl Release {
+    pub(super) fn fields(&self) -> BTreeMap<String, Field<'_>> {
+        let mut fields = BTreeMap::new();
+        for (package, module) in self.modules().iter().enumerate() {
+            let declared = module
+                .decls
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (false, i, &d.id, &d.members));
+            let extensions = module
+                .extensions
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (true, i, &e.target, &e.members));
+            for (extension, i, owner, items) in declared.chain(extensions) {
+                for (j, member) in items.iter().enumerate() {
+                    if member.api.is_some() {
+                        continue;
+                    }
+                    fields.insert(
+                        format!("{}.{}", key(owner), member.name),
+                        Field {
+                            owner,
+                            member,
+                            package,
+                            ordinal: (i, j),
+                            extension,
+                        },
+                    );
+                }
+            }
+        }
+        fields
+    }
+
+    /// 在初始状态运行一次独立的参考工作。只记录已提交的持久根写入。
+    pub fn observe(&self, entry: &str, args: &[Value]) -> Check<Observation> {
+        let loaded = self.analysis_program()?;
+        let config = &loaded.program.config;
+        let mut session = Session::new(&loaded.program)?;
+        let meter = FrameMeter {
+            budget: config.budget,
+            fuel: config.fuel,
+        };
+        let (result, writes) = session
+            .root_observed(entry, args, 0, false, meter)?
+            .map_err(|fault| format!("{:?} @ {}", fault.kind, fault.site))?;
+        let mut observations = vec![];
+        for write in writes {
+            let Some(fields) = resources(config, &write.place) else {
+                continue;
+            };
+            let (owner, key, path): (String, String, Value) =
+                serde_json::from_str(&write.site.node)
+                    .map_err(|e| format!("写入位点没有来源：{e}"))?;
+            observations
+                .push(json!({"owner":owner,"key":key,"path":path,"fields":fields,"write":write}));
+        }
+        Ok(Observation {
+            version: self.version().to_owned(),
+            entry: entry.to_owned(),
+            args: args.to_vec(),
+            suspended: result.is_none(),
+            result,
+            writes: observations,
+        })
+    }
+
+    pub fn inspect_observed(&self, name: &str, observed: &Observation) -> Check<Value> {
+        if observed.version != self.version() {
+            return Err("观察与程序版本不符".into());
+        }
+        let mut report = self.inspect_field(name)?;
+        let writes = observed
+            .writes
+            .iter()
+            .filter(|w| {
+                w["fields"]
+                    .as_array()
+                    .is_some_and(|fields| fields.iter().any(|id| id == name))
+            })
+            .collect::<Vec<_>>();
+        report["writers"]["observed"] = json!({"source":"reference","entry":observed.entry,
+            "args":observed.args,"suspended":observed.suspended,"writes":writes});
+        Ok(report)
+    }
+
+    pub(super) fn analysis_program(&self) -> Check<Loaded> {
+        let script = serde_json::from_value(json!({"frames":0})).map_err(|e| e.to_string())?;
+        self.load(&script)
+    }
+
+    pub(super) fn inspect_field(&self, name: &str) -> Check<Value> {
+        let fields = self.fields();
+        let Some(field) = fields.get(name) else {
+            return Err(format!("声明或成员不存在：{name}"));
+        };
+        let layout = key(field.owner);
+        let mut uses = vec![];
+        let mut possible = vec![];
+        let (_, mut unknown) = self.dependencies();
+        for module in self.modules() {
+            for scope in faux::lineage::scopes(module) {
+                let nodes = scope.nodes().collect::<Vec<_>>();
+                for node in &nodes {
+                    let site = || json!({"owner":key(scope.id),"key":node.key,"site":node.site});
+                    if mentioned(node, &nodes).iter().any(|s| s == name) {
+                        uses.push(site());
+                    }
+                    if assigns(&nodes, node, name, field.owner) {
+                        possible.push(site());
+                    }
+                    if matches!(&node.op, Op::Arguments { .. })
+                        && matches!(&node.ty, Ty::Args{slots} if slots.iter().any(|slot|slot.mode == faux::core::Mode::Inout))
+                    {
+                        let mut item = site();
+                        item["kind"] = json!("inout");
+                        unknown.push(item);
+                    }
+                }
+            }
+        }
+        let dependencies = self.layout_uses(&layout, &field.member.name);
+        let (implementations, why) = match dependencies {
+            Ok(rows) => (rows, None),
+            Err(why) => (vec![], Some(why)),
+        };
+        let origin = self.origin(field.package, json!(field.ordinal))?;
+        let revision = digest(&serde_json::to_vec(field.member).map_err(|e| e.to_string())?);
+        Ok(
+            json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
+            "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,
+            "writers":{"possible":possible,"unknown":unknown,"observed":null},
+            "implementations":implementations,"unavailable":why}),
+        )
+    }
+
+    // 由编译后实际区域的前提反查字段和传递布局，包括内联带入的依据。
+    fn layout_uses(&self, layout: &str, member: &str) -> Check<Vec<Value>> {
+        let loaded = self.analysis_program()?;
+        let depends = |fact: &Fact| match fact {
+            Fact::Field(id, name) | Fact::Offset(id, name) => id == layout && name == member,
+            Fact::Layout(id) | Fact::Whole(id) | Fact::Variants(id) => id == layout,
+            _ => false,
+        };
+        let mut result = vec![];
+        for (kind, flavor) in [("full", Flavor::Full), ("open", Flavor::Open)] {
+            for (region, premises) in loaded.version_premises(flavor)? {
+                for record in premises {
+                    let fact = record.premise;
+                    let via = fact
+                        .because
+                        .iter()
+                        .filter(|f| depends(f))
+                        .collect::<Vec<_>>();
+                    if depends(&fact.key) || !via.is_empty() {
+                        result.push(json!({"flavor":kind,"region":region,"through":record.through,"fact":fact.key,"because":via}));
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    version: String,
+    entry: String,
+    args: Vec<Value>,
+    suspended: bool,
+    result: Option<Value>,
+    writes: Vec<Value>,
+}

@@ -63,6 +63,51 @@ fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
 }
 
 impl Release {
+    // 包的引入来源包括绑定到的外部定义。按版本中的包序取传递闭包，
+    // 循环依赖各记一次，追加不相关的包不改变既有定义的来源。
+    pub(crate) fn source_identity(&self, at: usize) -> Check<String> {
+        let package = &self.modules().get(at).ok_or("来源模块序号越界")?.pkg;
+        let indices = self
+            .modules()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.pkg.as_str(), i))
+            .collect::<BTreeMap<_, _>>();
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![at];
+        while let Some(index) = pending.pop() {
+            if !seen.insert(index) {
+                continue;
+            }
+            let module = &self.modules()[index];
+            let dependencies = module
+                .imports
+                .iter()
+                .map(|i| &i.target)
+                .chain(module.extensions.iter().map(|e| &e.target))
+                .chain(
+                    module
+                        .patches
+                        .iter()
+                        .flat_map(|p| std::iter::once(&p.target.decl).chain(&p.after)),
+                );
+            pending.extend(dependencies.filter_map(|id| indices.get(id.pkg.as_str()).copied()));
+        }
+        let sources = seen
+            .into_iter()
+            .map(|i| &self.syntax()[i])
+            .collect::<Vec<_>>();
+        Ok(digest(
+            &serde_json::to_vec(&(package, sources)).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    pub(super) fn origin(&self, at: usize, ordinal: Value) -> Check<Value> {
+        let change = self.source_identity(at)?;
+        let package = &self.modules()[at].pkg;
+        Ok(json!({"change":change,"ordinal":ordinal,"module":package,"path":self.syntax()[at].0}))
+    }
+
     fn definitions(&self) -> BTreeMap<String, (&Id, Value)> {
         let mut definitions = BTreeMap::new();
         for module in self.modules() {
@@ -76,7 +121,7 @@ impl Release {
         definitions
     }
 
-    fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
+    pub(super) fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
         for (name, (id, _)) in self.definitions() {
@@ -116,17 +161,30 @@ impl Release {
         let definitions = self.definitions();
         if name.is_empty() {
             return Ok(
-                json!({"version":self.version(),"definitions":definitions.keys().collect::<Vec<_>>() }),
+                json!({"version":self.version(),"definitions":definitions.keys().collect::<Vec<_>>(),
+                    "members":self.fields().keys().collect::<Vec<_>>() }),
             );
         }
-        let &(id, ref definition) = definitions
-            .get(name)
-            .ok_or_else(|| format!("声明不存在：{name}"))?;
+        let Some(&(id, ref definition)) = definitions.get(name) else {
+            return self.inspect_field(name);
+        };
+        let fields = self.fields();
+        let mut members = fields
+            .iter()
+            .filter(|(_, f)| f.owner == id)
+            .collect::<Vec<_>>();
+        members.sort_by_key(|(_, field)| (field.extension, field.package, field.ordinal));
+        let members = members
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
         let mut uses = Vec::new();
         let mut sites = Vec::new();
         for (owner, (target, _)) in &definitions {
-            for node in self.nodes(target) {
-                let (deps, _) = references(node);
+            let nodes = self.nodes(target);
+            for node in &nodes {
+                let (mut deps, _) = references(node);
+                deps.extend(fields::mentioned(node, &nodes));
                 if deps.iter().any(|dep| dep == name) {
                     uses.push(json!({"owner":owner,"key":node.key,"site":node.site}));
                 }
@@ -167,7 +225,6 @@ impl Release {
             .enumerate()
             .find(|(_, m)| m.pkg == id.pkg)
             .unwrap();
-        let change = digest(&serde_json::to_vec(&self.syntax()[at]).map_err(|e| e.to_string())?);
         let ordinal = self.modules()[at]
             .decls
             .iter()
@@ -178,7 +235,7 @@ impl Release {
         let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":{"change":change,"ordinal":ordinal,"module":id.pkg,"path":self.syntax()[at].0},
+            "origin":self.origin(at,json!(ordinal))?,"members":members,
             "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }
