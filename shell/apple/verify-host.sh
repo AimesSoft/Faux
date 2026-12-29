@@ -8,6 +8,8 @@ cargo run --locked --offline --manifest-path native/pack/Cargo.toml
 export FAUX_STATIC_DIR="$FAUX_PACK_OUT/Static"
 cargo run --locked --offline --manifest-path ../../pipeline/Cargo.toml -- release change \
     "$FAUX_STATIC_DIR/base.release" "$FAUX_PACK_OUT/late.change" native/pack/headless/late.json
+cargo run --locked --offline --manifest-path ../../pipeline/Cargo.toml -- release change \
+    "$FAUX_STATIC_DIR/base.release" "$FAUX_PACK_OUT/Mods/broken.change" native/pack/headless/broken.json
 export FAUX_STATIC_RUNTIME=1
 export FAUX_STRUCTURED_ONLY=1
 cargo test --locked --offline --manifest-path native/pack/headless/Cargo.toml --lib

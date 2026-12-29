@@ -12,6 +12,7 @@ pub(crate) const MODS: &[&str] = &[
 use crate::engine::{Game, Module, Paths};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     ffi::{CStr, CString, c_char},
     sync::mpsc::{self, Sender},
     thread,
@@ -55,73 +56,80 @@ fn play(game: &mut Game<'_>, message: &Value) -> Reply {
     game.snapshot()
 }
 
-// 同步桥把会话留在一个有足够栈空间的线程上；模块始终比借用它的会话长寿。
-fn worker() -> Sender<Request> {
-    let (send, recv) = mpsc::channel::<Request>();
-    thread::Builder::new().stack_size(16 << 20).spawn(move || {
-        let mut module;
-        let mut game: Option<Game<'_>> = None;
-        for Request { paths, message, reply } in recv {
-            let result = match message["op"].as_str() {
-                Some("benchmark") => crate::bench::run(&paths),
-                #[cfg(any(target_os = "macos", target_abi = "sim"))]
-                Some("verify") => crate::verify::run(&paths),
-                Some("mods") => paths.extra_mods().map(|mods| json!(mods)),
-                Some("load") => {
-                    let start = Instant::now();
-                    let enabled = serde_json::from_value::<Vec<String>>(message["enabled"].clone())
-                        .map_err(|e| e.to_string());
-                    match enabled.and_then(|mods| Module::load(&paths, &mods)) {
-                        Err(error) => Err(error),
-                        Ok(new) => {
-                            drop(game);
-                            module = new;
-                            game = None;
-                            match module.start() {
-                                Err(error) => Err(error),
-                                Ok(mut session) => {
-                                    session.session.set_save_dir(Some(paths.data.join("Saves")));
-                                    let ms = start.elapsed().as_secs_f64() * 1000.0;
-                                    eprintln!("FAUX_LOAD {}", json!({"ms":ms, "mods":module.loaded.mods(),
-                                        "select_ms":module.metrics["select_ms"], "prepare_ms":module.metrics["prepare_ms"],
-                                        "bytecode_ms":module.metrics["bytecode_ms"],
-                                        "cache_hit":module.metrics["cache_hit"]}));
-                                    game = Some(session);
-                                    game.as_ref().unwrap().snapshot().map(|mut state| {
-                                        state["loadMs"] = json!(ms);
-                                        state
-                                    })
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => game.as_mut().ok_or_else(|| "还没有装载".to_string())
-                    .and_then(|game| play(game, &message)),
-            };
-            if reply.send(result).is_err() { break; }
+// 模块和借用它的会话留在同一线程。外层只在开局与第一次快照成功后替换通道。
+fn serve(load: Option<Request>, requests: mpsc::Receiver<Request>) {
+    let module;
+    let mut game = None;
+    if let Some(Request { paths, message, reply }) = load {
+        let start = Instant::now();
+        module = serde_json::from_value::<Vec<String>>(message["enabled"].clone())
+            .map_err(|e| e.to_string())
+            .and_then(|mods| Module::load(&paths, &mods));
+        let result = module.as_ref().map_err(Clone::clone).and_then(|module| {
+            let mut session = module.start()?;
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            let mut state = session.snapshot()?;
+            session.session.set_save_dir(Some(paths.data.join("Saves")));
+            eprintln!("FAUX_LOAD {}", json!({"ms":ms, "mods":module.loaded.mods(),
+                "select_ms":module.metrics["select_ms"], "prepare_ms":module.metrics["prepare_ms"],
+                "bytecode_ms":module.metrics["bytecode_ms"],
+                "cache_hit":module.metrics["cache_hit"]}));
+            state["loadMs"] = json!(ms);
+            game = Some(session);
+            Ok(state)
+        });
+        if reply.send(result).is_err() || game.is_none() {
+            return;
         }
-    }).expect("无法启动实例线程");
-    send
+    }
+    for Request { paths, message, reply } in requests {
+        let result = match message["op"].as_str() {
+            Some("benchmark") => crate::bench::run(&paths),
+            #[cfg(any(target_os = "macos", target_abi = "sim"))]
+            Some("verify") => crate::verify::run(&paths),
+            Some("mods") => paths.extra_mods().map(|mods| json!(mods)),
+            _ => game.as_mut().ok_or_else(|| "还没有装载".to_string())
+                .and_then(|game| play(game, &message)),
+        };
+        if reply.send(result).is_err() {
+            break;
+        }
+    }
+}
+
+fn worker(load: Option<Request>) -> Result<Sender<Request>, String> {
+    let (send, recv) = mpsc::channel();
+    thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || serve(load, recv))
+        .map_err(|e| format!("无法启动实例线程：{e}"))?;
+    Ok(send)
 }
 
 thread_local! {
-    static ENGINE: Sender<Request> = worker();
+    static ENGINE: RefCell<Option<Sender<Request>>> = const { RefCell::new(None) };
 }
 
 fn handle(paths: Paths, request: &str) -> Reply {
     let message = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let (reply, response) = mpsc::channel();
-    ENGINE
-        .with(|engine| {
-            engine.send(Request {
-                paths,
-                message,
-                reply,
-            })
-        })
-        .map_err(|_| "实例线程已退出")?;
-    response.recv().map_err(|_| "实例线程已退出")?
+    let request = Request { paths, message, reply };
+    let receive = || response.recv().map_err(|_| "实例线程已退出".to_string())?;
+    if request.message["op"] == "load" {
+        let candidate = worker(Some(request))?;
+        let state = receive()?;
+        ENGINE.set(Some(candidate));
+        return Ok(state);
+    }
+    ENGINE.with_borrow_mut(|engine| {
+        let sender = match engine {
+            Some(sender) => sender,
+            None => engine.insert(worker(None)?),
+        };
+        sender.send(request)
+            .map_err(|_| "实例线程已退出".to_string())
+    })?;
+    receive()
 }
 
 /// # Safety
