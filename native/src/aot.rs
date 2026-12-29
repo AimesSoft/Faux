@@ -553,6 +553,10 @@ impl<'a> AotSession<'a> {
         self.scheduler.session_mut().set_extern_handler(handler);
     }
 
+    pub fn set_typed_handler(&mut self, handler: Option<faux_exec::external::TypedHandler<faux_runtime::Value>>) {
+        self.scheduler.session_mut().set_typed_handler(handler);
+    }
+
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
         self.save_dir = dir;
     }

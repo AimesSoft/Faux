@@ -1237,7 +1237,7 @@ trait Structure {
     fn normalize_extern(&self, layout: &str, value: rt::Value) -> rt::Value;
     fn rt_value_fits(&self, layout: &str, value: &rt::Value) -> bool;
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value;
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
     fn push_host_request(&mut self, request: faux_vm::HostRequest);
     /// 当前段看得见的某种事件，按发出的先后。
     fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value>;
@@ -1299,8 +1299,8 @@ impl Structure for SealedStructure<'_, '_> {
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
         self.codec.denormalize_for_native(layout, value)
     }
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
-        self.extern_handler.as_ref().and_then(|handler| handler(name, args))
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.extern_handler.as_ref().and_then(|handler| handler(site.name, args))
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host_requests.push(request);
@@ -2199,7 +2199,12 @@ impl HostedFrame<'_> {
                             arg_values.push(structure.normalize_extern(arg_layout, raw));
                             offset += *arg_width;
                         }
-                        match structure.call_extern(&plan.name, &arg_values) {
+                        let site = faux_exec::external::Call {
+                            name: &plan.name,
+                            params: &source.request_params[args.index],
+                            result: &plan.ret_layout,
+                        };
+                        match structure.call_extern(site, &arg_values) {
                             Some(Ok(val)) => {
                                 if !structure.rt_value_fits(&plan.ret_layout, &val) {
                                     return Err(22);

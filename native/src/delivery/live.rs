@@ -11,6 +11,7 @@ use super::{Executable, ExternHandler, Loaded, Release, Report};
 use crate::aot::AotSession;
 pub use checkpoint::Checkpoint;
 pub use data::Handle;
+use faux_exec::external::{TypedHandler, by_name};
 use faux_exec::reference::{ExecutionFault, FrameMeter};
 use faux_pipeline::evolution::{Activity, Closures, Error, Hold, Lease, Migration};
 use faux_runtime::host::io_service::Service;
@@ -76,7 +77,7 @@ pub struct Instance {
     closures: Closures,
     draining: bool,
     handles: data::Handles,
-    handler: Option<ExternHandler>,
+    handler: Option<TypedHandler<faux_runtime::Value>>,
     mail: program::Inbox,
     tasks: faux_pipeline::evolution::Tasks<Arc<Loaded>>,
     io: Option<Arc<Service<Lease>>>,
@@ -155,7 +156,11 @@ impl Instance {
     pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds {
         self.bound.session.runtime_ids()
     }
-    fn bind_host(&self, target: &Bound, host: Option<ExternHandler>) -> Option<ExternHandler> {
+    fn bind_host(
+        &self,
+        target: &Bound,
+        host: Option<TypedHandler<faux_runtime::Value>>,
+    ) -> Option<TypedHandler<faux_runtime::Value>> {
         let exe = &target.executable;
         let release = exe.release();
         let report = exe.report.clone();
@@ -188,7 +193,8 @@ impl Instance {
                         .and_then(|service| service.invoke_in_segment(name, args))
                 })
         }));
-        Some(Arc::new(move |name, args| {
+        Some(Arc::new(move |site, args| {
+            let name = site.name;
             if (name.starts_with("std.io::")
                 || name.starts_with("std.program::")
                 || name.starts_with("std.tasks::"))
@@ -196,13 +202,17 @@ impl Instance {
             {
                 return Some(result);
             }
-            host.as_ref().and_then(|f| f(name, args))
+            host.as_ref().and_then(|f| f(site, args))
         }))
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.set_typed_handler(handler.map(by_name));
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<TypedHandler<faux_runtime::Value>>) {
         let bound = self.bind_host(&self.bound, handler.clone());
-        self.bound.session.set_extern_handler(bound);
+        self.bound.session.set_typed_handler(bound);
         self.handler = handler;
     }
 
@@ -431,7 +441,7 @@ impl Instance {
             )
             .map_err(|reason| error.unwrap_or_else(|| Error::Blocked(vec![reason])))?;
         let handler = self.bind_host(&bound, self.handler.clone());
-        bound.session.set_extern_handler(handler);
+        bound.session.set_typed_handler(handler);
         Ok(bound)
     }
 
@@ -526,11 +536,11 @@ impl Instance {
             let scope = work.clone();
             self.bound
                 .session
-                .set_extern_handler(Some(Arc::new(move |name, args| {
+                .set_typed_handler(Some(Arc::new(move |site, args| {
                     if scope.cancelled() {
                         Some(Err(Error::Cancelled.to_string()))
                     } else {
-                        callback.as_ref().and_then(|f| f(name, args))
+                        callback.as_ref().and_then(|f| f(site, args))
                     }
                 })));
             previous
@@ -550,7 +560,7 @@ impl Instance {
             })
             .and_then(|r| r.map_err(fault));
         if let Some(handler) = restore {
-            self.bound.session.set_extern_handler(handler);
+            self.bound.session.set_typed_handler(handler);
         }
         self.finish_io(result.is_ok());
         if let Ok(Some(value)) = &mut result {

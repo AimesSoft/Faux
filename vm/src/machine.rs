@@ -1,4 +1,5 @@
 use crate::code::*;
+use faux_exec::external::{Call as ExternalCall, TypedHandler, by_name};
 use crate::runtime::World;
 use faux_exec::{
     abi::{Layout, QueryAccess, Ty},
@@ -1072,7 +1073,7 @@ struct Driver<'a> {
     save_meta: crate::save::SaveMeta,
     active_timers: Vec<crate::save::SavedTimer>,
     dropped_tasks: usize,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<faux_runtime::Value>>,
 }
 enum Effect {
     Print(String),
@@ -2098,12 +2099,14 @@ impl Driver<'_> {
                             };
                             arg_values.push(val);
                         }
+                        let params: Arc<[String]> = args.iter().map(|&r| layout(r).to_owned()).collect();
+                        let dst_layout = layout(*dst);
+                        let site = ExternalCall { name, params: &params, result: dst_layout };
                         let handled = self.extern_handler.as_ref().and_then(|handler| {
                             // 外调期间宿主可以同步启动另一实例，其累计指令数独立。
                             crate::count::flush(self.count);
-                            handler(name, &arg_values)
+                            handler(site, &arg_values)
                         });
-                        let dst_layout = layout(*dst);
                         match handled {
                             Some(Ok(value)) => {
                                 if !self.world.value_fits(&value, cfg, dst_layout) {
@@ -2152,7 +2155,7 @@ impl Driver<'_> {
                                     self.effects.push(Effect::HostRequest(HostRequest {
                                         call: name.clone(),
                                         args: arg_values,
-                                        params: args.iter().map(|&r| layout(r).to_owned()).collect(),
+                                        params,
                                     }));
                                     store!(dst, Slot::object(Value::Object(Default::default())));
                                 } else {

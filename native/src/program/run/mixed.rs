@@ -1363,8 +1363,8 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
         self.codec.denormalize_for_native(layout, value)
     }
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
-        self.host.call_extern(name, args)
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.host.call_extern(site, args)
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host.effect(MixedEffect::HostRequest(request));
@@ -1789,7 +1789,8 @@ unsafe extern "C" fn bridge(
                 let value = call.read_value(operand, raw);
                 arg_values.push(call.codec().normalize_extern_value(arg_layout, value));
             }
-            match call.context.call_extern(name, &arg_values) {
+            let site = faux_exec::external::Call { name, params, result: dst_layout };
+            match call.context.call_extern(site, &arg_values) {
                 Some(Ok(val)) => {
                     if !call.context.value_fits(&val, dst_layout) {
                         return super::super::HOST_ERROR;

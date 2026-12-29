@@ -7,7 +7,7 @@ use crate::{
 use faux_exec::{
     abi::Names,
     check::fits,
-    external::{Signature, overloads},
+    external::{Signature, TypedHandler, overloads},
     ir::{Config, Program},
     reference,
 };
@@ -76,6 +76,28 @@ impl JsonExtern {
         })
     }
 
+    fn result(&self, entry: &str, ty: &str, value: Value) -> Result<faux_runtime::Value, String> {
+        if !fits(&value, ty, &self.config.layouts) {
+            return Err(format!("{entry} 返回值不合布局 {ty}"));
+        }
+        Ok(pack(&self.ids, &value, &self.config, ty))
+    }
+
+    /// 同步调用从入口桥借用参数与结果布局。按调用点解码后，宿主仍只收普通 JSON。
+    pub fn typed_handler(
+        self: &Arc<Self>,
+        callback: TypedHandler<Value>,
+    ) -> TypedHandler<faux_runtime::Value> {
+        let codec = self.clone();
+        Arc::new(move |site, args| {
+            let (values, _) = match codec.arguments(site.name, args, Some(site.params)) {
+                Ok(values) => values,
+                Err(error) => return Some(Err(error)),
+            };
+            callback(site, &values).map(|output| codec.result(site.name, site.result, output?))
+        })
+    }
+
     pub fn handler(self: &Arc<Self>, callback: reference::ExternHandler) -> ExternHandler {
         self.handler_with_layout_error(callback, |_| {})
     }
@@ -96,14 +118,9 @@ impl JsonExtern {
                 }
             };
             callback(entry, &values).map(|output| {
-                let value = output?;
-                let ty = &signature.result;
-                if !fits(&value, ty, &codec.config.layouts) {
-                    let reason = format!("{entry} 返回值不合布局 {ty}");
-                    on_error(&reason);
-                    return Err(reason);
-                }
-                Ok(pack(&codec.ids, &value, &codec.config, ty))
+                codec
+                    .result(entry, &signature.result, output?)
+                    .inspect_err(|reason| on_error(reason))
             })
         })
     }

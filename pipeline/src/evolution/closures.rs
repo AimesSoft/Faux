@@ -439,10 +439,30 @@ impl Closures {
         Ok(ids)
     }
 
-    /// 回调参数交给宿主后，寿命独立于调用栈。没有处理器接纳的请求等提交后再登记。
+    /// 只按名称接入的旧接口仍要求唯一布局。
     pub fn callback(&self, handler: ExternHandler) -> ExternHandler {
         if self.external.is_empty() {
             return handler;
+        }
+        let typed = self.typed_callback(handler.clone());
+        let signatures = self.external.clone();
+        Arc::new(move |name, args| {
+            match signatures.get(name) {
+                None => handler(name, args),
+                Some(None) => Some(Err(format!("外部声明 {name} 缺少唯一的调用布局"))),
+                Some(Some(signature)) => typed(external::Call {
+                    name,
+                    params: &signature.params,
+                    result: &signature.result,
+                }, args),
+            }
+        })
+    }
+
+    /// 回调参数交给宿主后，寿命独立于调用栈。没有处理器接纳的请求等提交后再登记。
+    pub fn typed_callback(&self, handler: ExternHandler) -> external::TypedHandler<Value> {
+        if self.paths.is_empty() {
+            return external::by_name(handler);
         }
         let scope = Self {
             activity: self.activity.clone(),
@@ -450,12 +470,13 @@ impl Closures {
             external: self.external.clone(),
             values: self.values.clone(),
         };
-        Arc::new(move |name, args| {
+        Arc::new(move |site, args| {
+            let name = site.name;
             if !scope.external(name) {
                 return handler(name, args);
             }
             let mut args = args.to_vec();
-            let ids = match scope.request(name, &mut args) {
+            let ids = match scope.issue_arguments(name, site.params, &mut args) {
                 Ok(ids) => ids,
                 Err(error) => return Some(Err(error.to_string())),
             };
@@ -466,8 +487,7 @@ impl Closures {
                 return None;
             };
             Some(result.and_then(|mut value| {
-                let ty = &scope.external[name].as_ref().unwrap().result;
-                scope.decode(ty, &mut value).map_err(|e| e.to_string())?;
+                scope.decode(site.result, &mut value).map_err(|e| e.to_string())?;
                 Ok(value)
             }))
         })

@@ -1,3 +1,4 @@
+use crate::external::{Call as ExternalCall, TypedHandler, by_name};
 use crate::{abi::*, check::data, ir::*, model::*, snapshot::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -111,7 +112,7 @@ struct Driver<'a, 'p> {
     /// 本帧的快照表。帧内跨段共享，帧提交时清空（同快速 VM 的 `driver.snapshots`）。
     snapshots: Snapshots,
     externs: Option<&'a BTreeMap<String, ExternFn>>,
-    extern_handler: Option<&'a ExternHandler>,
+    extern_handler: Option<&'a TypedHandler<Value>>,
     outbox: Outbox,
 }
 
@@ -219,7 +220,7 @@ pub struct Session<'a> {
     /// 本帧已发出的存档请求，带解析到的世界快照；帧提交后由外壳处理。
     pub saves: Vec<StoredSave>,
     externs: Arc<BTreeMap<String, ExternFn>>,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<Value>>,
     queue: Vec<Task>,
     // 结构化任务由父任务按编号驱动。普通 step 不能唤醒它们或消费它们的返回值。
     children: Arc<BTreeMap<i64, Arc<Task>>>,
@@ -404,6 +405,10 @@ impl<'a> Session<'a> {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.set_typed_handler(handler.map(by_name));
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<TypedHandler<Value>>) {
         self.extern_handler = handler;
     }
 
@@ -1419,15 +1424,17 @@ impl Driver<'_, '_> {
                             ordinal = sites.next().unwrap();
                         }
                         let arg_values: Vec<Value> = args.iter().map(val).collect();
+                        let params: Arc<[String]> = args.iter().map(|arg| data(ty(arg)).to_owned()).collect();
+                        let dst_layout = data(ty(dst));
+                        let site = ExternalCall { name, params: &params, result: dst_layout };
                         let handled = self
                             .externs
                             .and_then(|map| map.get(name).copied())
                             .map(|func| func(&arg_values))
                             .or_else(|| {
                                 self.extern_handler
-                                    .and_then(|handler| handler(name, &arg_values))
+                                    .and_then(|handler| handler(site, &arg_values))
                             });
-                        let dst_layout = data(ty(dst));
                         let result = match handled {
                             Some(Ok(value)) => {
                                 if !crate::check::fits(&value, dst_layout, &cfg.layouts) {
@@ -1452,7 +1459,7 @@ impl Driver<'_, '_> {
                                     self.outbox.host_requests.push(HostRequest {
                                         call: name.clone(),
                                         args: arg_values.clone(),
-                                        params: args.iter().map(|arg| data(ty(arg)).to_owned()).collect(),
+                                        params,
                                     });
                                     self.outbox.overlay.push(json!({
                                         "call": name,
@@ -2178,7 +2185,7 @@ pub struct Stepper<'p> {
     timers: Vec<(u64, Launch)>,
     snapshots: Snapshots,
     externs: Arc<BTreeMap<String, ExternFn>>,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<Value>>,
     outbox: Outbox,
 }
 
@@ -2218,7 +2225,7 @@ impl<'p> Stepper<'p> {
         self.timers = timers;
         self.snapshots = snapshots;
         self.externs = externs;
-        self.extern_handler = extern_handler;
+        self.extern_handler = extern_handler.map(by_name);
         self
     }
 

@@ -258,17 +258,17 @@ impl Backend {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        let handler = handler.map(|host| self.closures().callback(host));
+        let handler = handler.map(|host| self.closures().typed_callback(host));
         match self {
             Self::Reference(i, io) => {
                 let io = io.clone();
-                i.set_extern_handler(Some(Arc::new(move |entry, args| {
-                    io.invoke_in_segment(entry, args)
-                        .or_else(|| handler.as_ref().and_then(|host| host(entry, args)))
+                i.set_typed_handler(Some(Arc::new(move |site, args| {
+                    io.invoke_in_segment(site.name, args)
+                        .or_else(|| handler.as_ref().and_then(|host| host(site, args)))
                 })));
             }
             #[cfg(feature = "native")]
-            Self::Native(i, codec) => i.set_extern_handler(handler.map(|h| codec.handler(h))),
+            Self::Native(i, codec) => i.set_typed_handler(handler.map(|h| codec.typed_handler(h))),
         }
     }
 

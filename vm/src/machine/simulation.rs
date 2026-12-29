@@ -104,7 +104,7 @@ impl<'a> Simulation<'a> {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        self.driver.extern_handler = handler;
+        self.driver.extern_handler = handler.map(by_name);
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {

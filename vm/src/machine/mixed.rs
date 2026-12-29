@@ -312,7 +312,7 @@ impl MixedEntities<'_> {
 
 /// 同步区域内可用的宿主回调与副作用入口；只借用外部处理器与副作用列表，与世界和账本互不重叠。
 pub struct MixedRegionHost<'a> {
-    extern_handler: Option<&'a ExternHandler>,
+    extern_handler: Option<&'a TypedHandler<faux_runtime::Value>>,
     effects: &'a mut Vec<Effect>,
     segment: u64,
     visible: Option<&'a [Event]>,
@@ -329,12 +329,12 @@ impl MixedRegionHost<'_> {
     pub fn announce(&mut self) { *self.event_pending = true; }
     pub fn call_extern(
         &self,
-        name: &str,
+        site: ExternalCall<'_>,
         args: &[faux_runtime::Value],
     ) -> Option<Result<faux_runtime::Value, String>> {
         self.extern_handler
             .as_ref()
-            .and_then(|handler| handler(name, args))
+            .and_then(|handler| handler(site, args))
     }
 
     pub fn effect(&mut self, effect: MixedEffect) {
@@ -393,13 +393,13 @@ impl<'code> MixedNativeContext<'_, 'code> {
 
     pub fn call_extern(
         &self,
-        name: &str,
+        site: ExternalCall<'_>,
         args: &[faux_runtime::Value],
     ) -> Option<Result<faux_runtime::Value, String>> {
         self.driver
             .extern_handler
             .as_ref()
-            .and_then(|handler| handler(name, args))
+            .and_then(|handler| handler(site, args))
     }
 
     pub fn value_fits(&self, value: &faux_runtime::Value, layout: &str) -> bool {
@@ -842,6 +842,10 @@ impl Code {
 
 impl<'code> MixedSession<'code> {
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.set_typed_handler(handler.map(by_name));
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<TypedHandler<faux_runtime::Value>>) {
         self.driver.extern_handler = handler;
     }
 

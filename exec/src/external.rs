@@ -4,6 +4,23 @@ use crate::{
     ir::{Op, Program},
 };
 
+use std::sync::Arc;
+
+/// 实际进入宿主时的执行布局。参数和结果均来自当前调用点的已检查槽。
+#[derive(Clone, Copy)]
+pub struct Call<'a> {
+    pub name: &'a str,
+    pub params: &'a [String],
+    pub result: &'a str,
+}
+
+pub type Handler<T> = Arc<dyn Fn(&str, &[T]) -> Option<Result<T, String>> + Send + Sync>;
+pub type TypedHandler<T> = Arc<dyn Fn(Call<'_>, &[T]) -> Option<Result<T, String>> + Send + Sync>;
+
+pub fn by_name<T: 'static>(handler: Handler<T>) -> TypedHandler<T> {
+    Arc::new(move |site, args| handler(site.name, args))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Signature {
     pub params: Vec<String>,

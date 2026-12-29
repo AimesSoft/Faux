@@ -286,7 +286,7 @@ pub struct Instance<'p> {
     generation: u64,
     revision: Revision,
     session: Session<'p>,
-    handler: Option<faux_exec::reference::ExternHandler>,
+    handler: Option<faux_exec::external::TypedHandler<Value>>,
     finish_segment: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     mail: crate::program::Inbox,
     tasks: Tasks<Revision>,
@@ -831,6 +831,10 @@ impl<'p> Instance<'p> {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<faux_exec::reference::ExternHandler>) {
+        self.set_typed_handler(handler.map(faux_exec::external::by_name));
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<faux_exec::external::TypedHandler<Value>>) {
         self.handler = handler;
         self.bind_host();
     }

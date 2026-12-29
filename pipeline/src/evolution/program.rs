@@ -4,6 +4,7 @@ use crate::{
     program::{self, Inbox, LiveProgram},
     release::{Change, Release},
 };
+use faux_exec::external::{TypedHandler, by_name};
 use faux_exec::{abi::Names, ir::Config, reference::ExternHandler};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -108,12 +109,12 @@ impl Instance<'_> {
             }) as ExternHandler),
             (one, other) => one.or(other),
         };
-        let callback: Option<ExternHandler> = match (builtin, self.handler.clone()) {
+        let callback: Option<TypedHandler<Value>> = match (builtin.map(by_name), self.handler.clone()) {
             (Some(builtin), Some(host)) => Some(Arc::new(move |name, args| {
                 builtin(name, args).or_else(|| host(name, args))
             })),
             (one, other) => one.or(other),
         };
-        self.session.set_extern_handler(callback);
+        self.session.set_typed_handler(callback);
     }
 }
