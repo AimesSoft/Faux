@@ -199,6 +199,8 @@ JSON
 
 字段已有的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
 
+字段默认值中的调用可独立修改。例如 `patch tip on quote.Item.margin at call rate { around(n) { next(n)+3 } }`。查询 `quote::rate` 的 `uses` 返回字段名和调用键，结构化编辑可以直接使用。修改已有调用的位置时，用该字段修订的 `targets` 确认对应。见[原始字段、扩展字段和回调](tests/member_revision.rs)及[运行中的程序修改默认值](../native/tests/member_revision.rs)。
+
 `impact.members` 按 `added`、`removed`、`changed` 分列成员变化。默认表达式和回退体的语义位置与反向引用分别见对应定义的 `sites` 和 `uses`。可运行示例见 [发布物编辑测试](tests/member_revision.rs) 和 [原生自修订测试](../native/tests/member_revision.rs)。
 
 `inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。
