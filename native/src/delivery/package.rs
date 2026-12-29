@@ -8,7 +8,8 @@ use std::{fs, path::PathBuf};
 
 const FORMAT: u32 = 2;
 
-/// 语言版本已在 Release 身份里。运行预算独立于逻辑编辑，仍须绑定到交付实例。
+/// 语言版本已在 Release 身份里。预算属于执行配置。源码修订另行核对，
+/// 仅修改注释的工程可以继续使用同一个签名镜像和执行计划。
 pub(super) fn execution_id(release: &Release, limits: ExecutionLimits, depth: u64) -> String {
     digest(&serde_json::to_vec(&(release.version(), limits.budget, limits.fuel, depth)).unwrap())
 }
@@ -40,6 +41,33 @@ pub(super) fn verify(library: &Library, symbol: &str) -> Result<(), String> {
         .map_err(|_| "AOT 镜像与基础版本、配置或入口目录不同源".into())
 }
 
+/// 工程随当前定义一起保存。清单单独固定 P 和 S，防止把另一份语义等价的
+/// 工程误作本次发布的源码。旧的纯结构化发布物没有此项。
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Project {
+    version: String,
+    project_revision: String,
+}
+
+impl Project {
+    fn of(release: &Release) -> Option<Self> {
+        let revision = release.project_revision()?;
+        Some(Self {
+            version: release.version().into(),
+            project_revision: revision.into(),
+        })
+    }
+}
+
+fn published(current: &str, project: Option<Project>) -> Result<Release, String> {
+    let release = Release::decode(current)?;
+    if project != Project::of(&release) {
+        return Err("发布清单与当前定义的程序版本或工程修订不一致".into());
+    }
+    Ok(release)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Package {
@@ -52,6 +80,8 @@ struct Package {
     catalog: StaticBundle,
     base: String,
     current: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<Project>,
     budget: u64,
     fuel: u64,
     depth: u64,
@@ -76,6 +106,7 @@ impl Publication {
         struct Definitions {
             format: u32,
             current: String,
+            project: Option<Project>,
             budget: u64,
             fuel: u64,
             depth: u64,
@@ -86,8 +117,11 @@ impl Publication {
             return Err("发布格式不匹配".into());
         }
         Ok(Self {
-            release: Release::decode(&data.current)?,
-            limits: ExecutionLimits { budget: data.budget, fuel: data.fuel },
+            release: published(&data.current, data.project)?,
+            limits: ExecutionLimits {
+                budget: data.budget,
+                fuel: data.fuel,
+            },
             depth: data.depth,
         })
     }
@@ -112,6 +146,11 @@ impl Executable {
             .as_ref()
             .ok_or("静态应用单独保存 Release，重启时使用已链接目录")?;
         src.export(&library_path(dir, &src.hash))?;
+        // 先保证镜像目录项可恢复，再切换引用它的清单。
+        #[cfg(unix)]
+        let directory = fs::File::open(dir).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        directory.sync_all().map_err(|e| e.to_string())?;
         let package = Package {
             format: FORMAT,
             abi: self.base.catalog.abi().into(),
@@ -120,8 +159,10 @@ impl Executable {
             arch: std::env::consts::ARCH.into(),
             library: src.hash.clone(),
             catalog: self.base.catalog.clone(),
+            // 基础图只用于校验编译前提，旧快照不能跟着派生或脱离工程的版本分发。
             base: self.base.release.encode()?,
             current: self.release.encode()?,
+            project: Project::of(&self.release),
             budget: self.base.limits.budget,
             fuel: self.base.limits.fuel,
             depth: self.base.depth,
@@ -129,7 +170,12 @@ impl Executable {
         atomic_write(
             &dir.join("release.json"),
             &serde_json::to_vec(&package).map_err(|e| e.to_string())?,
-        )
+        )?;
+        #[cfg(unix)]
+        directory
+            .sync_all()
+            .map_err(|e| format!("发布清单已切换，目录同步失败：{e}"))?;
+        Ok(())
     }
 
     /// 构建机再发布。当前定义成为新基础，启动时所有路径都已提前编译。
@@ -184,10 +230,10 @@ impl Executable {
         };
         let release = match current {
             Some(current) => current,
-            None => Release::decode(&pkg.current)?,
+            None => published(&pkg.current, pkg.project)?,
         };
         let loaded = release.load_program(limits)?;
-        let original = Release::decode(&pkg.base)?;
+        let original = Release::decode(&pkg.base)?.without_project();
         let library = unsafe { Library::open(&path) }?;
         let symbol = binding(&original, limits, pkg.depth, &pkg.catalog)?;
         verify(&library, &symbol)?;
