@@ -237,6 +237,7 @@ patch inject on delta.double at #waiting { before { pause() } }"},
         instance.adopt(plan).unwrap();
         let work = instance.begin("new").unwrap();
         for why in [
+            instance.invoke("service::add", &[json!(1)]).unwrap_err(),
             work.submit("service::add").err().unwrap().to_string(),
             instance
                 .resume(&work, "service::add", &[json!(1)])

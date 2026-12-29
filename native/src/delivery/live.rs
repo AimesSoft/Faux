@@ -383,7 +383,7 @@ impl Instance {
     /// 同步宿主入口。挂起任务用 work 接纳，以 drain_once 恢复。
     pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         if self.bound.suspending.contains(name) {
-            return Err(format!("{name} 可能挂起，请使用异步入口"));
+            self.loaded().check_synchronous(name)?;
         }
         self.work(name, args)
             .map_err(|e| e.to_string())?
