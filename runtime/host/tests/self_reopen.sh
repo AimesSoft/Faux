@@ -4,14 +4,12 @@ set -eu
 tmp=$1
 target=$2
 mkdir -p "$tmp"
-pipeline() {
-    cargo run --locked --offline --manifest-path pipeline/Cargo.toml -- release "$@"
-}
-pipeline pack "$tmp/base" examples/evolving/self_edit.fx
+. runtime/host/tests/release.sh
+faux_release pack "$tmp/base" examples/evolving/self_edit.fx
 cat > "$tmp/edits" <<'JSON'
 [{"add":"module growth : sim\nfn scale(x:i32)->i32 { 2*x }\npatch wrap on notebook.score { around(n) { scale(next(n)) } }"}]
 JSON
-pipeline change "$tmp/base" "$tmp/ready" "$tmp/edits"
+faux_release change "$tmp/base" "$tmp/ready" "$tmp/edits"
 
 # Faux 接收 JSON 文本。构建工具输出紧凑的单行 JSON，转义后作为 Text 参数。
 invoke_text() {

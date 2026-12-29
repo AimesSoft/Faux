@@ -11,7 +11,7 @@ CC=clang sh runtime/host/test-native.sh
 CC=clang sh runtime/host/test-native.sh static
 ```
 
-C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二项还编译静态符号表和可装载的应用目录，在 Linux 上检验静态入口和两种增量配置。Rust 集成测试用临时文件和本机 TCP 环回验证实际 I/O、失败值和完成事件。
+C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。三条 C 测试命令都能在缺少 `std/game.fx` 的源码树中构建发布工具和宿主。常规原生测试还编译静态符号表和可装载的应用目录，在 Linux 上检验静态入口和两种增量配置。Rust 集成测试用临时文件和本机 TCP 环回验证实际 I/O、失败值和完成事件。
 
 ## 静态交付
 
