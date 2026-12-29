@@ -355,3 +355,67 @@ fn select_a_new_label_in_a_revised_body_in_the_same_change() {
     assert_eq!(run(&next, "counter::step", 1), 9);
     assert_eq!(run(&next, "math::plus", 1), 4);
 }
+
+#[test]
+fn revision_paths_follow_added_and_removed_layers_and_keep_distinct_origins() {
+    let initial = base();
+    let a = restored(initial.append(&[source(A, true)]).unwrap());
+    let b = restored(a.append(&[source(B, true)]).unwrap());
+    let name = "growth::scale";
+    let revised = restored(b.edit(&json!([{"revise":name,"body":"{ x*4 }"}])).unwrap());
+    let diff = b.revision_diff(&revised).unwrap();
+    let record = &diff.revisions[name];
+    for (side, program) in [("before", &b), ("after", &revised)] {
+        let inspected = program.inspect(name).unwrap();
+        assert_eq!(record[side]["origin"], inspected["origin"]);
+        assert_eq!(record[side]["revision"], inspected["revision"]);
+    }
+    assert_eq!(record["after"]["origin"], record["before"]["origin"]);
+    assert_ne!(record["after"]["revision"], record["before"]["revision"]);
+    assert!(diff.paths("counter::step").contains(&vec![
+        "counter::step".to_string(),
+        "growth::wrap".to_string(),
+        name.to_string(),
+    ]));
+    for (left, right, missing) in [(&b, &a, "after"), (&a, &b, "before")] {
+        let diff = left.revision_diff(right).unwrap();
+        assert!(diff.revisions["bonus::tip"][missing].is_null());
+        assert!(diff.paths("counter::step").contains(&vec![
+            "counter::step".to_string(),
+            "growth::wrap".to_string(),
+            "bonus::tip".to_string(),
+        ]));
+    }
+    let rebuilt = initial
+        .append(&[source(&A.replace("x * 2", "x * 4"), true)])
+        .unwrap();
+    let diff = a.revision_diff(&rebuilt).unwrap();
+    assert_ne!(
+        diff.revisions[name]["before"]["origin"],
+        diff.revisions[name]["after"]["origin"]
+    );
+    assert!(a.revision_diff(&a).unwrap().revisions.is_empty());
+}
+
+#[test]
+fn revision_paths_do_not_mix_edges_from_two_different_versions() {
+    let initial = Release::compile(&[source(
+        "module chain : sim
+fn old()->i32 { 1 }
+fn bridge()->i32 { 2 }
+fn top()->i32 { bridge() }",
+        false,
+    )])
+    .unwrap();
+    let new = initial
+        .edit(&json!([
+            {"revise":"chain::old","body":"{ 9 }"},
+            {"revise":"chain::bridge","body":"{ old() }"},
+            {"revise":"chain::top","body":"{ 4 }"}
+        ]))
+        .unwrap();
+    let diff = initial.revision_diff(&new).unwrap();
+    let deps = diff.paths("chain::top");
+    assert!(deps.iter().any(|p| p.last().unwrap() == "chain::bridge"));
+    assert!(!deps.iter().any(|p| p.last().unwrap() == "chain::old"));
+}

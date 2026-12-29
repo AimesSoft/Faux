@@ -27,6 +27,7 @@ mod query;
 mod revision;
 mod syntax;
 pub use fields::Observation;
+pub use query::RevisionDiff;
 use revision::{BodyEdit, Introductions};
 
 type Syntax = (String, ast::File);
