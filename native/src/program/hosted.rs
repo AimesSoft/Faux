@@ -3,6 +3,9 @@ use faux_runtime::{REGION_TEXT_LEN, REGION_TEXT_TAKE, REGION_TEXT_DROP, REGION_T
 use faux_runtime::{Kind, RegionArrayV2, RegionEntryV2, RegionFieldV2, RegionSumV2, RuntimeIds};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
+#[cfg(test)]
+mod abi_tests;
+
 #[derive(Clone, Debug)]
 struct WorldPlace {
     kind: Kind,
@@ -2510,7 +2513,7 @@ pub(super) struct Array {
     pub shared: u64,
 }
 
-/// 帧内数组的堆，前五项与 `hosted.c` 的 `N6Heap` 同形。`cur..end` 是当前块的空闲部分。
+/// 帧内数组的堆，前六项与 `hosted.c` 的 `N6Heap` 同形。`cur..end` 是当前块的空闲部分。
 #[repr(C)]
 pub(super) struct Heap {
     cur: *mut u64,
