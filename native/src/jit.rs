@@ -1,7 +1,10 @@
 //! 设备上按需加载 LLVM C API。每批变更独占一个 ORC 执行会话，只有最后一个
 //! 引用释放后才解除映射。原始发布物、缓存目录和进程全局符号均不写入。
 use crate::program::{Image, run::Library};
-use faux_exec::ir::Site;
+use faux_exec::{
+    abi::{Names, Version},
+    ir::Site,
+};
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -132,6 +135,7 @@ impl Api {
 }
 
 pub(crate) struct Machine {
+    pub(crate) entries: Names<(usize, Version)>,
     batch: Batch,
     pub(crate) sites: Rc<[Site]>,
     pub(crate) scalar_entries: std::collections::BTreeSet<usize>,
@@ -152,8 +156,9 @@ pub(crate) struct Batch {
 unsafe impl Send for Batch {}
 
 impl Batch {
-    pub(crate) fn activate(mut self) -> Rc<Machine> {
+    pub(crate) fn activate(mut self, entries: Names<(usize, Version)>) -> Rc<Machine> {
         Rc::new(Machine {
+            entries,
             sites: std::mem::take(&mut self.sites).into(),
             scalar_entries: std::mem::take(&mut self.scalar_entries),
             batch: self,

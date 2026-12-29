@@ -344,3 +344,77 @@ patch deeper on jobs.relay { around() { next() } }",
         },
     );
 }
+
+#[test]
+fn a_shared_baseline_reuses_live_batches_across_independent_plans() {
+    both("shared-code", BASE, |app| {
+        let jit = app.report().profile == Profile::Jit;
+        let mut x = Instance::shared(app.clone()).unwrap();
+        let mut y = Instance::shared(app.clone()).unwrap();
+        let a = change(app.release(), A);
+        let b = change(&a, B);
+        let old = x.prepare(a.clone(), Default::default()).unwrap();
+        let first = old.report().compiled.clone();
+        assert_eq!(!first.is_empty(), jit);
+        x.adopt(old).unwrap();
+        let watch = x.watch();
+        let pin = x.pin("inspect stride");
+        x.adopt(x.prepare(b, Default::default()).unwrap()).unwrap();
+        let back = x.prepare(a.clone(), Default::default()).unwrap();
+        assert_eq!(back.report().reused_jit, first);
+        assert!(back.report().compiled.is_empty());
+        drop(back);
+        let pending = y.prepare_async(a.clone(), Default::default()).unwrap();
+        x.adopt(
+            x.prepare(app.release().clone(), Default::default())
+                .unwrap(),
+        )
+        .unwrap();
+        drop(pin);
+        assert!(!watch.alive());
+        assert_eq!(watch.live_batches(), usize::from(jit));
+        let adopted = pending.finish().unwrap();
+        assert_eq!(adopted.report().reused_jit, first);
+        assert_eq!(adopted.report().compile_ns, 0);
+        y.adopt(adopted).unwrap();
+        y.invoke("counter::tick", &[]).unwrap();
+        x.invoke("counter::tick", &[]).unwrap();
+        check(&x, app.release(), 3, 1);
+        check(&y, &a, 1, 2);
+        drop(y);
+        assert_eq!(watch.live_batches(), 0);
+        assert_eq!(
+            x.prepare(a, Default::default()).unwrap().report().compiled,
+            first
+        );
+    });
+}
+
+#[test]
+fn parallel_batches_with_the_same_local_ordinal_can_be_linked_together() {
+    both("parallel-link", BASE, |app| {
+        let mut i = Instance::shared(app.clone()).unwrap();
+        let left = "module left : sim\nfn score(n:i32)->i32 { n + 2 }";
+        let right = "module right : sim\nfn score(n:i32)->i32 { n * 3 }";
+        let a = i
+            .prepare_async(change(app.release(), left), Default::default())
+            .unwrap();
+        let b = i
+            .prepare_async(change(app.release(), right), Default::default())
+            .unwrap();
+        let plans = (a.finish().unwrap(), b.finish().unwrap());
+        let both = change(&change(app.release(), left), right);
+        let combined = i.prepare(both, Default::default()).unwrap();
+        if app.report().profile == Profile::Jit {
+            assert_eq!(
+                combined.report().reused_jit,
+                ["left::score".into(), "right::score".into()].into()
+            );
+            assert_eq!(combined.report().compile_ns, 0);
+        }
+        drop(plans);
+        i.adopt(combined).unwrap();
+        assert_eq!(i.invoke("left::score", &[json!(7)]).unwrap(), 9);
+        assert_eq!(i.invoke("right::score", &[json!(7)]).unwrap(), 21);
+    });
+}

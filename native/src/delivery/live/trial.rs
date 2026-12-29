@@ -82,7 +82,7 @@ impl Instance {
     pub fn watch(&self) -> Watch {
         let mut batches = Vec::new();
         for generated in self.executable().generated.values() {
-            let weak = Rc::downgrade(&generated.machine);
+            let weak = Rc::downgrade(generated);
             if !batches.iter().any(|p| Weak::ptr_eq(p, &weak)) {
                 batches.push(weak);
             }

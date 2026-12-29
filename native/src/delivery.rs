@@ -23,9 +23,14 @@ use faux_pipeline::{
 use faux_vm::{Code, ExternHandler};
 use serde::Serialize;
 use std::{
-    collections::BTreeSet,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -67,19 +72,24 @@ pub struct Report {
     pub prepare_ns: u128,
 }
 
+/// 同一基础镜像派生的实例、候选、分支和调试引用共享活动批次。
+/// 这里只保留弱引用。地址只在本地联接时使用，后台拿到的是成立条件。
+#[derive(Default)]
+struct JitPool {
+    live: RefCell<Vec<Weak<Machine>>>,
+    next: Arc<AtomicUsize>,
+}
+
+type Retained = BTreeMap<usize, Rc<Machine>>;
+
 struct Baseline {
+    pool: JitPool,
     catalog: StaticBundle,
     library: Rc<Library>,
     path: Option<PathBuf>,
     release: Release,
     limits: ExecutionLimits,
     depth: u64,
-}
-
-struct Compiled {
-    index: usize,
-    version: Version,
-    machine: Rc<Machine>,
 }
 
 /// 可在多个独立实例上使用，既有实例不会因准备另一个版本而变更。
@@ -90,7 +100,7 @@ pub struct Executable {
     image: Image,
     library: Rc<Library>,
     code: Code,
-    generated: Names<Compiled>,
+    generated: Names<Rc<Machine>>,
     report: Report,
 }
 
@@ -133,6 +143,7 @@ impl Executable {
         let artifact = compile_image(&image, cache, &catalog.indices(), true)?;
         package::verify(&artifact.library, &symbol)?;
         let base = Rc::new(Baseline {
+            pool: JitPool::default(),
             catalog,
             library: artifact.library,
             path: Some(artifact.path),
@@ -140,7 +151,7 @@ impl Executable {
             limits,
             depth,
         });
-        Self::select(base, release, loaded, profile, None)
+        Self::select(base, release, loaded, profile)
     }
 
     /// 静态链接入口。调用方提供与目录同源、进程生命周期内有效的宿主函数表。
@@ -157,6 +168,7 @@ impl Executable {
         let depth = script.depth;
         let loaded = release.load_program(limits)?;
         let base = Rc::new(Baseline {
+            pool: JitPool::default(),
             catalog,
             library: Rc::new(library),
             path: None,
@@ -164,7 +176,7 @@ impl Executable {
             limits,
             depth,
         });
-        Self::select(base, release, loaded, Profile::Interpreter, None)
+        Self::select(base, release, loaded, Profile::Interpreter)
     }
 
     pub fn derive(&self, change: &Change) -> Result<Self, String> {
@@ -173,13 +185,7 @@ impl Executable {
 
     pub fn prepare(&self, release: Release) -> Result<Self, String> {
         let loaded = release.load_program(self.base.limits)?;
-        Self::select(
-            self.base.clone(),
-            release,
-            loaded,
-            self.report.profile,
-            Some(self),
-        )
+        Self::select(self.base.clone(), release, loaded, self.report.profile)
     }
 
     fn select(
@@ -187,17 +193,16 @@ impl Executable {
         release: Release,
         loaded: Loaded,
         profile: Profile,
-        previous: Option<&Self>,
     ) -> Result<Self, String> {
-        let selection = Selection::new(&base, profile, previous);
+        let (selection, retained) = Selection::new(&base, profile);
         let selected = selection.compute(&release, loaded)?;
-        Self::link(base, release, previous, selected)
+        Self::link(base, release, retained, selected)
     }
 
     fn link(
         base: Rc<Baseline>,
         release: Release,
-        previous: Option<&Self>,
+        retained: Retained,
         selected: Selected,
     ) -> Result<Self, String> {
         let start = Instant::now();
@@ -208,33 +213,26 @@ impl Executable {
             generated: entries,
             mut report,
         } = selected;
-        let batch = batch.map(|b| b.activate());
+        let batch = batch.map(|b| {
+            let emitted = entries
+                .iter()
+                .filter(|(name, _)| report.compiled.contains(*name))
+                .map(|(name, entry)| (name.clone(), entry.clone()))
+                .collect();
+            b.activate(emitted)
+        });
         let mut generated = Names::new();
         for (name, (index, version)) in entries {
             let machine = if report.reused_jit.contains(&name) {
-                &previous
-                    .and_then(|p| p.generated.get(&name))
-                    .ok_or("缺少复用的 JIT 批次")?
-                    .machine
+                retained.get(&index).ok_or("缺少复用的 JIT 批次")?
             } else {
                 batch.as_ref().ok_or("缺少新生成的 JIT 批次")?
             };
-            generated.insert(
-                name,
-                Compiled {
-                    index,
-                    version,
-                    machine: machine.clone(),
-                },
-            );
+            if generated.insert(version.symbol, machine.clone()).is_some() {
+                return Err("JIT 入口编号重复".into());
+            }
         }
-        let library = Library::overlay(
-            base.library.clone(),
-            generated
-                .values()
-                .map(|v| (v.version.symbol.clone(), v.machine.clone()))
-                .collect(),
-        );
+        let library = Library::overlay(base.library.clone(), generated.clone());
         let code = interpreter_code(&loaded.program, &image, loaded.backend_plan().unwrap())?;
         report.bytecode = code
             .bytecode_entries()
@@ -255,6 +253,11 @@ impl Executable {
         };
         // 验证动态符号、双向参数和位置窗口、调用槽以及恢复点，失败不能污染旧入口。
         drop(executable.session(None)?);
+        if let Some(batch) = batch {
+            let mut live = executable.base.pool.live.borrow_mut();
+            live.retain(|weak| weak.strong_count() > 0);
+            live.push(Rc::downgrade(&batch));
+        }
         executable.report.prepare_ns += start.elapsed().as_nanos();
         Ok(executable)
     }
@@ -291,7 +294,8 @@ struct Selection {
     limits: ExecutionLimits,
     depth: u64,
     profile: Profile,
-    prior: Names<(usize, Version)>,
+    prior: Names<Vec<(usize, Version)>>,
+    next: Arc<AtomicUsize>,
 }
 
 struct Selected {
@@ -303,19 +307,48 @@ struct Selected {
 }
 
 impl Selection {
-    fn new(base: &Baseline, profile: Profile, previous: Option<&Executable>) -> Self {
-        Self {
-            catalog: base.catalog.clone(),
-            original: base.release.version().into(),
-            limits: base.limits,
-            depth: base.depth,
-            profile,
-            prior: previous
-                .into_iter()
-                .flat_map(|p| p.generated.iter())
-                .map(|(name, v)| (name.clone(), (v.index, v.version.clone())))
-                .collect(),
+    fn new(base: &Baseline, profile: Profile) -> (Self, Retained) {
+        let mut retained = Retained::new();
+        let mut prior = Names::<Vec<_>>::new();
+        if profile == Profile::Jit {
+            base.pool.live.borrow_mut().retain(|weak| {
+                let Some(machine) = weak.upgrade() else {
+                    return false;
+                };
+                for (name, entry) in &machine.entries {
+                    retained.insert(entry.0, machine.clone());
+                    prior.entry(name.clone()).or_default().push(entry.clone());
+                }
+                true
+            });
         }
+        (
+            Self {
+                catalog: base.catalog.clone(),
+                original: base.release.version().into(),
+                limits: base.limits,
+                depth: base.depth,
+                profile,
+                prior,
+                next: base.pool.next.clone(),
+            },
+            retained,
+        )
+    }
+
+    // 不同候选可能在并行准备时分别编译，随后同一计划会选用两个批次的入口。
+    // 为每个实际编译的批次保留独立编号范围。编号只用作符号键，不按最大值分配表。
+    fn reserve(&self, count: usize) -> Result<usize, String> {
+        let base = self.catalog.indices().into_iter().max().unwrap_or(0);
+        let first = base.checked_add(1).ok_or("基础符号编号溢出")?;
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |start| {
+                start
+                    .checked_add(count)
+                    .filter(|&end| first.checked_add(end).is_some())
+            })
+            .map(|offset| first + offset)
+            .map_err(|_| "JIT 符号编号溢出".into())
     }
 
     fn compute(self, release: &Release, mut loaded: Loaded) -> Result<Selected, String> {
@@ -382,14 +415,20 @@ impl Selection {
                     Fact::Region(name.clone()),
                     faux_exec::resume::region_schema(&loaded.program.regions[name]),
                 ));
-                if let Some(old) = self.prior.get(name).filter(|(_, version)| {
-                    version.entry == entry
-                        && version
-                            .requires
-                            .iter()
-                            .map(|p| (&p.key, &p.expected))
-                            .eq(requires.iter().map(|p| (&p.key, &p.expected)))
-                }) {
+                if let Some(old) =
+                    self.prior
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .find(|(_, version)| {
+                            version.entry == entry
+                                && version
+                                    .requires
+                                    .iter()
+                                    .map(|p| (&p.key, &p.expected))
+                                    .eq(requires.iter().map(|p| (&p.key, &p.expected)))
+                        })
+                {
                     report.reused_jit.insert(name.clone());
                     generated.insert(name.clone(), old.clone());
                 } else {
@@ -397,15 +436,7 @@ impl Selection {
                 }
             }
             if !required.is_empty() {
-                let offset = self
-                    .catalog
-                    .indices()
-                    .into_iter()
-                    .chain(generated.values().map(|v| v.0))
-                    .max()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .ok_or("符号编号溢出")?;
+                let offset = self.reserve(loaded.program.regions.len())?;
                 let roots: Vec<_> = required.iter().map(|(name, ..)| name.clone()).collect();
                 let begin = Instant::now();
                 let delta = lower_delta(&loaded.program, &roots, offset)?;

@@ -148,6 +148,7 @@ impl Executable {
             &binding(&original, limits, pkg.depth, &pkg.catalog)?,
         )?;
         let base = Rc::new(Baseline {
+            pool: JitPool::default(),
             catalog: pkg.catalog,
             library: Rc::new(library),
             path: Some(path),
@@ -155,6 +156,6 @@ impl Executable {
             limits,
             depth: pkg.depth,
         });
-        Self::select(base, release, loaded, profile, None)
+        Self::select(base, release, loaded, profile)
     }
 }

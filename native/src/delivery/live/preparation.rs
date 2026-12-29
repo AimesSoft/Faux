@@ -8,6 +8,7 @@ pub struct Preparation {
     owner: Arc<()>,
     generation: u64,
     current: Rc<Executable>,
+    retained: crate::delivery::Retained,
     migration: Migration,
     blockers: Vec<String>,
     worker: thread::JoinHandle<Result<(Release, Selected), String>>,
@@ -24,13 +25,9 @@ impl Preparation {
             .join()
             .map_err(|_| Error::Unavailable("后台编译线程异常退出".into()))?
             .map_err(Error::Unavailable)?;
-        let candidate = Executable::link(
-            self.current.base.clone(),
-            release,
-            Some(&self.current),
-            selected,
-        )
-        .map_err(Error::Unavailable)?;
+        let candidate =
+            Executable::link(self.current.base.clone(), release, self.retained, selected)
+                .map_err(Error::Unavailable)?;
         Ok(Plan {
             owner: self.owner,
             generation: self.generation,
@@ -48,7 +45,7 @@ impl Instance {
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
         migration.validate_origins(self.current_release(), &next)?;
         let current = self.executable().clone();
-        let selection = Selection::new(&current.base, current.report().profile, Some(&current));
+        let (selection, retained) = Selection::new(&current.base, current.report().profile);
         let worker = thread::Builder::new()
             .name("faux-prepare".into())
             .spawn(move || {
@@ -62,6 +59,7 @@ impl Instance {
             owner: self.owner.clone(),
             generation: self.generation,
             current,
+            retained,
             migration,
             blockers,
             worker,
