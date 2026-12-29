@@ -162,6 +162,45 @@ impl Release {
         fields
     }
 
+    pub(super) fn member_nodes<'a>(&'a self, field: &Field<'a>) -> Vec<&'a Node> {
+        if let Some(tree) = &field.member.fallback_tree {
+            tree.body.nodes.iter().collect()
+        } else if let Some(id) = field
+            .member
+            .initial
+            .as_ref()
+            .and_then(|init| init.from.as_ref())
+        {
+            self.nodes(id)
+        } else {
+            vec![]
+        }
+    }
+
+    // 默认值可能作为求值常量发射，回退树则附着于变体。
+    // 对外同时保留可编辑的成员身份，便于从被调用者反查。
+    pub(super) fn member_uses(&self, name: &str) -> Vec<Value> {
+        let mut uses = vec![];
+        for (owner, field) in self.fields() {
+            let nodes = self.member_nodes(&field);
+            for node in &nodes {
+                if query::references(node)
+                    .0
+                    .into_iter()
+                    .chain(mentioned(node, &nodes))
+                    .any(|dep| dep == name)
+                {
+                    uses.push(json!({"owner":owner,"key":node.key,"site":node.site}));
+                }
+            }
+        }
+        uses
+    }
+
+    pub(super) fn member_content(&self, field: &Field<'_>) -> Value {
+        json!((field.member, self.member_nodes(field)))
+    }
+
     /// 在初始状态运行一次独立的参考工作。只记录已提交的持久根写入。
     pub fn observe(&self, entry: &str, args: &[Value]) -> Check<Observation> {
         let loaded = self.analysis_program()?;
@@ -225,7 +264,7 @@ impl Release {
             return Err(format!("声明或成员不存在：{name}"));
         };
         let layout = key(field.owner);
-        let mut uses = vec![];
+        let mut uses = self.member_uses(name);
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
         for module in self.modules() {
@@ -255,10 +294,33 @@ impl Release {
             Err(why) => (vec![], Some(why)),
         };
         let origin = &self.origins[name];
-        let revision = digest(&serde_json::to_vec(field.member).map_err(|e| e.to_string())?);
+        let file = &self.syntax()[field.package].1;
+        let introduced = self
+            .archive
+            .introductions
+            .get(&self.modules()[field.package].pkg)
+            .map_or(file, |initial| &initial.file);
+        let nodes = self.member_nodes(field);
+        let mut unresolved = vec![];
+        let sites = nodes
+            .iter()
+            .map(|node| {
+                let mut item = json!(node);
+                let (mut deps, open) = query::references(node);
+                if let Some(kind) = open {
+                    unresolved.push(json!({"owner":name,"key":node.key,"kind":kind}));
+                }
+                deps.extend(mentioned(node, &nodes));
+                item["references"] = json!(deps);
+                item
+            })
+            .collect::<Vec<_>>();
+        let revision =
+            digest(&serde_json::to_vec(&self.member_content(field)).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
-            "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,
+            "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"sites":sites,"unknown":unresolved,
+            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,
             "writers":{"possible":possible,"unknown":unknown,"observed":null},
             "implementations":implementations,"unavailable":why}),
         )

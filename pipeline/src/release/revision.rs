@@ -3,6 +3,7 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
 
+mod members;
 mod sources;
 
 #[derive(Deserialize)]
@@ -65,6 +66,7 @@ fn discard_args(body: &Block, args: &mut std::collections::HashMap<ast::NodeId, 
 fn signature(file: &File) -> Check<Vec<u8>> {
     let mut template = file.clone();
     template.nodes = 0;
+    members::erase(&mut template);
     let mut erase = |body: &mut Block| {
         discard_args(body, &mut template.state_args);
         body.stmts.clear();
@@ -229,17 +231,23 @@ impl Release {
             }
             Ok(index)
         };
+        let fields = self.fields();
         let mut prepared = vec![];
         for edit in &edits {
             let id = qualified(&edit.revise)?;
-            if self.nodes(&id).is_empty() {
+            let field = fields.get(&edit.revise);
+            if field.is_none() && self.nodes(&id).is_empty() {
                 return Err(format!("目标没有可修订的体：{}", edit.revise));
+            }
+            if field.is_some() && !edit.targets.is_empty() {
+                return Err("成员修订不能改写其他子句的选择器".into());
             }
             if !changed.insert(id.clone()) {
                 return Err(format!("目标重复：{}", edit.revise));
             }
-            let index = remember(&id.pkg)?;
-            prepared.push((index, id.clone(), edit));
+            let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
+            let index = remember(package)?;
+            prepared.push((index, id.clone(), field, edit));
             for (dependent, anchor) in &edit.targets {
                 let dependent = qualified(dependent)?;
                 let old = self
@@ -267,8 +275,12 @@ impl Release {
                 }
             }
         }
-        for (index, id, edit) in prepared {
-            replace(&mut files[index].1, &id, edit)?;
+        for (index, id, field, edit) in prepared {
+            if let Some(field) = field {
+                field.replace(&mut files[index].1, edit)?;
+            } else {
+                replace(&mut files[index].1, &id, edit)?;
+            }
         }
         for (id, anchor) in &targets {
             let file = &mut files
@@ -344,9 +356,10 @@ impl Release {
 // 修改函数体可以增删匿名函数。源声明和子句排在派生体前面，序号不因此移动。
 pub(super) fn definition_order(module: &Artifact) -> impl Iterator<Item = &Id> {
     let decls = module.decls.iter().map(|decl| &decl.id);
+    let generated = |id: &&Id| id.derivation().is_some() || id.name.starts_with("$default.");
     decls
         .clone()
-        .filter(|id| id.derivation().is_none())
+        .filter(move |id| !generated(id))
         .chain(module.patches.iter().map(|patch| &patch.id))
-        .chain(decls.filter(|id| id.derivation().is_some()))
+        .chain(decls.filter(generated))
 }

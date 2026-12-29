@@ -1,7 +1,7 @@
 use super::*;
 use faux::core::{Kind, PlanTarget, Ty};
 
-fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
+pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     let mut output = BTreeSet::new();
     let mut unknown = None;
     fn named(ty: &Ty, output: &mut BTreeSet<String>) {
@@ -148,6 +148,15 @@ impl Release {
         }
         for (name, field) in self.fields() {
             let at = field.package;
+            if let Some(default) = field
+                .member
+                .initial
+                .as_ref()
+                .and_then(|initial| initial.from.as_ref())
+                && let Some(origin) = origins.get_mut(&key(default))
+            {
+                origin["ordinal"] = json!(["default", field.extension, field.ordinal]);
+            }
             origins.insert(name,json!({"change":changes[at],"application":"default","ordinal":field.ordinal,
                 "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0}));
         }
@@ -190,6 +199,19 @@ impl Release {
             }
         }
         for (name, field) in self.fields() {
+            let nodes = self.member_nodes(&field);
+            for node in &nodes {
+                let (references, open) = references(node);
+                if let Some(kind) = open {
+                    unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
+                }
+                for reference in references
+                    .into_iter()
+                    .chain(fields::mentioned(node, &nodes))
+                {
+                    users.entry(reference).or_default().insert(name.clone());
+                }
+            }
             users.entry(name).or_default().insert(key(field.owner));
         }
         for patch in self.patches() {
@@ -227,7 +249,7 @@ impl Release {
             .into_iter()
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
-        let mut uses = Vec::new();
+        let mut uses = self.member_uses(name);
         let mut sites = Vec::new();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
@@ -304,6 +326,24 @@ impl Release {
             .keys()
             .filter(|id| before.contains_key(*id) && before[*id] != after[*id])
             .collect::<Vec<_>>();
+        let old_fields = self.fields();
+        let fields = next.fields();
+        let new_members = fields
+            .keys()
+            .filter(|id| !old_fields.contains_key(*id))
+            .collect::<Vec<_>>();
+        let removed_members = old_fields
+            .keys()
+            .filter(|id| !fields.contains_key(*id))
+            .collect::<Vec<_>>();
+        let changed_members = fields
+            .keys()
+            .filter(|id| {
+                old_fields.get(*id).is_some_and(|old| {
+                    self.member_content(old) != next.member_content(&fields[*id])
+                })
+            })
+            .collect::<Vec<_>>();
         let reintroduced = next
             .origins
             .iter()
@@ -322,6 +362,9 @@ impl Release {
             .chain(&removed)
             .chain(&changed)
             .chain(&reintroduced)
+            .chain(&new_members)
+            .chain(&removed_members)
+            .chain(&changed_members)
             .copied()
             .cloned()
             .collect::<Vec<_>>();
@@ -342,6 +385,7 @@ impl Release {
             }
         }
         json!({"base":self.version(),"target":next.version(),"added":added,"removed":removed,
+            "members":{"added":new_members,"removed":removed_members,"changed":changed_members},
             "changed":changed,"reintroduced":reintroduced,"affected":affected,"unknown":unknown})
     }
 }

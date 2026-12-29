@@ -107,6 +107,10 @@ JSON
 
 ## 字段、来源和写入者
 
+字段已有的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
+
+`impact.members` 按 `added`、`removed`、`changed` 分列成员变化。默认表达式和回退体的语义位置与反向引用分别见对应定义的 `sites` 和 `uses`。可运行示例见 [发布物编辑测试](tests/member_revision.rs) 和 [原生自修订测试](../native/tests/member_revision.rs)。
+
 `inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。
 
 ```sh

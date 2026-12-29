@@ -1,0 +1,99 @@
+//! 丢弃构建目录后，在分发物内把另一字段的默认值迁入扩展字段。
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::release::Release;
+use serde_json::{Value, json};
+
+const HOST: &str = r#"module inventory : sim
+use std.program.*
+struct Item { cost:i32 = 2, key:i32 }
+var saved:Item=Item{ key:1 }
+var ticket:i64=0
+fn fresh()->Item { Item{ key:2 } }
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn transfer(source:Text,target:Text) {
+    let body=read_property(inspect_definition(source), "/editableBody")
+    ticket=request_adoption(revise_definition(target,body))
+}
+enum Grade { Base, Plus(i32) }
+fn show(g:Grade)->i32 { match g { Grade.Base => 0, Grade.Plus(n) => n } }
+fn get(n:i32)->Grade { Grade.Plus(n) }
+fn sample(n:i32)->i32 { show(get(n)) }
+"#;
+const EXT: &str = r#"module extras : sim
+use inventory.*
+extend Item { margin:i32 = 7 }
+extend Grade { Beta(x:i32) else Grade.Plus(x+3) }
+patch supply on get { replace(n) { Grade.Beta(n) } }
+fn read()->i32 { fresh().margin }
+fn saved_margin()->i32 { saved.margin }
+"#;
+fn call(instance: &mut Instance, name: &str, args: &[Value]) -> Value {
+    instance.invoke(name, args).unwrap()
+}
+
+#[test]
+fn self_revision_changes_construction_and_fallback_without_reinitializing_existing_objects() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/inventory.fx".into(),
+        text: HOST.into(),
+        is_mod: false,
+    }]);
+    let base = Release::compile(&files)
+        .unwrap()
+        .edit(&json!([{"add":EXT}]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-member-{}", std::process::id()));
+    let cache = dir.join("code");
+    let app = dir.join("app");
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    Executable::build(base.clone(), script(), &cache, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    std::fs::remove_dir_all(cache).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let exe = Executable::load(&app, profile).unwrap();
+        assert!(exe.report().bytecode.is_empty() && exe.report().compiled.is_empty());
+        let mut instance = Instance::new(exe).unwrap();
+        assert_eq!(call(&mut instance, "extras::read", &[]), 7);
+        assert_eq!(call(&mut instance, "inventory::sample", &[json!(5)]), 8);
+        call(
+            &mut instance,
+            "inventory::transfer",
+            &[
+                json!("inventory::Item.cost"),
+                json!("inventory::Item.margin"),
+            ],
+        );
+        assert_eq!(call(&mut instance, "inventory::status", &[]), "Adopted");
+        assert_eq!(call(&mut instance, "extras::read", &[]), 2);
+        assert_eq!(call(&mut instance, "extras::saved_margin", &[]), 7);
+        let updated = Release::decode(&instance.current_release().encode().unwrap()).unwrap();
+        let next = updated
+            .edit(&json!([{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}]))
+            .unwrap();
+        let plan = instance.prepare(next.clone(), Default::default()).unwrap();
+        instance.adopt(plan).unwrap();
+        let full = fresh.get_or_insert_with(|| {
+            let exe = Executable::build(
+                next.clone(),
+                script(),
+                &dir.join("fresh"),
+                Profile::default(),
+            )
+            .unwrap();
+            Instance::new(exe).unwrap()
+        });
+        for n in [-4, 0, 5, 20] {
+            let args = [json!(n)];
+            let value = call(&mut instance, "inventory::sample", &args);
+            assert_eq!(value, n * 2);
+            assert_eq!(value, call(full, "inventory::sample", &args));
+        }
+        assert_eq!(call(full, "extras::saved_margin", &[]), 2);
+        assert_eq!(call(&mut instance, "extras::saved_margin", &[]), 7);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
