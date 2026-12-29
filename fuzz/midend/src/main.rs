@@ -76,7 +76,7 @@ fn relabel(program: &Program, seed: u64) -> Program {
                     match &program.config.layouts[&layout] {
                         Layout::Bool => *value = random.chance(50).into(),
                         // 和型的分支、数组的长度属于形状，这里只换标量和标量组成的记录。
-                        Layout::Sum(_) | Layout::Array(_) | Layout::Map(_) => {}
+                        Layout::Sum(_) | Layout::Array(_) | Layout::Map(..) => {}
                         _ => *value = random.pick(&pool[&layout]).clone(),
                     }
                 }
