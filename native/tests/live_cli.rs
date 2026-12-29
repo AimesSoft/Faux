@@ -459,3 +459,74 @@ fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }",
         assert_eq!(rows[7]["result"]["resources"]["book::visits"], 2);
     }
 }
+
+#[test]
+fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
+    let app = App::from_source("replay", include_str!("../../examples/evolving/meter.fx"));
+    let record = |n| json!({"op":"call","entry":"readings::record","args":[n]});
+    let start = |name| {
+        json!({"op":"trial","name":name,"replay":[
+            {"entry":"readings::measure","args":[2],"result":{"Ok":10}},
+            {"entry":"readings::measure","args":[2],"result":{"Ok":11}}
+        ]})
+    };
+    let call =
+        |name, n| json!({"op":"trialCall","name":name,"entry":"readings::sample","args":[n]});
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                record(5),
+                json!({"op":"prepare","change":[{"revise":"readings::adjust","body":"{ n*2 }"}]}),
+                start("good"),
+                start("wrong"),
+                start("other"),
+                call("good", 2),
+                call("wrong", 3),
+                call("wrong", 2),
+                json!({"op":"promote","name":"wrong"}),
+                json!({"op":"discardTrial","name":"wrong"}),
+                json!({"op":"trialCall","name":"good","entry":"readings::delayed","args":[2]}),
+                json!({"op":"trialDrain","name":"good"}),
+                json!({"op":"trialSnapshot","name":"good"}),
+                json!({"op":"snapshot"}),
+                record(3),
+                json!({"op":"promote","name":"good"}),
+                record(4),
+                json!({"op":"promote","name":"other"}),
+                json!({"op":"trialSnapshot","name":"good"}),
+                json!({"op":"discardTrial","name":"other"}),
+            ],
+            false,
+        );
+        assert_eq!(rows[0]["result"], 5);
+        assert_eq!(rows[2]["status"], "Started");
+        assert_eq!(
+            rows[2]["trial"]["version"],
+            rows[1]["result"]["impact"]["target"]
+        );
+        assert_eq!(rows[2]["trial"]["remaining"], 2);
+        assert_eq!(rows[5]["result"], 25);
+        assert_eq!(rows[5]["trial"]["remaining"], 1);
+        for row in &rows[6..9] {
+            assert_eq!(row["status"], "Unavailable", "{row}");
+        }
+        assert_eq!(rows[9]["status"], "Discarded");
+        assert_eq!(rows[10]["status"], "Suspended");
+        assert_eq!(rows[11]["status"], "Drained");
+        assert_eq!(rows[11]["trial"]["remaining"], 0);
+        assert_eq!(rows[12]["result"]["resources"]["readings::total"], 47);
+        assert_eq!(rows[13]["result"]["resources"]["readings::total"], 5);
+        assert_eq!(rows[14]["result"], 8);
+        assert_eq!(rows[15]["status"], "Adopted");
+        assert_eq!(rows[15]["version"], rows[2]["trial"]["version"]);
+        assert_eq!(rows[16]["result"], 16);
+        assert_eq!(rows[17]["status"], "Stale");
+        assert_eq!(rows[18]["status"], "Invalid");
+        assert_eq!(rows[19]["status"], "Discarded");
+        for row in rows {
+            assert_eq!(row["requests"], json!([]));
+        }
+    }
+}

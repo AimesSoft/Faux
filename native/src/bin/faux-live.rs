@@ -1,13 +1,14 @@
 //! 从公开的发布接口构建应用。在同一进程中逐项执行 JSON 工作、检查和换版。
 use faux::SourceFile;
-use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile};
+use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile, Trial};
 use faux_pipeline::{
-    evolution::{Error, Migration},
+    evolution::{Error, Migration, Replay},
     release::{Change, Release},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
@@ -58,6 +59,33 @@ enum Action {
     Ready,
     Finish,
     Preview,
+    Trial {
+        name: String,
+        #[serde(default)]
+        replay: Replay,
+    },
+    TrialCall {
+        name: String,
+        entry: String,
+        #[serde(default)]
+        args: Vec<Value>,
+    },
+    TrialDrain {
+        name: String,
+    },
+    TrialSnapshot {
+        name: String,
+    },
+    TrialRelease {
+        name: String,
+        id: u64,
+    },
+    Promote {
+        name: String,
+    },
+    DiscardTrial {
+        name: String,
+    },
     Adopt,
     Drain,
     Snapshot,
@@ -75,9 +103,30 @@ enum Action {
     },
 }
 
+impl Action {
+    fn branch(&self) -> Option<&str> {
+        match self {
+            Self::Trial { name, .. }
+            | Self::TrialCall { name, .. }
+            | Self::TrialDrain { name }
+            | Self::TrialSnapshot { name }
+            | Self::TrialRelease { name, .. }
+            | Self::Promote { name }
+            | Self::DiscardTrial { name } => Some(name),
+            _ => None,
+        }
+    }
+}
+
+struct Branch {
+    trial: Trial,
+    replay: Replay,
+}
+
 struct Live {
     instance: Instance,
     plan: Option<Plan>,
+    trials: BTreeMap<String, Branch>,
     pending: Option<(Preparation, Value)>,
     cache: PathBuf,
 }
@@ -166,6 +215,48 @@ impl Live {
                     json!({"resources":state.resources, "entities":state.entities}),
                 )
             }
+            Action::Trial { name, replay } => {
+                if name.is_empty() || self.trials.contains_key(&name) {
+                    return Err(Error::Failed("试验名称为空或已经使用".into()));
+                }
+                let plan = self.plan.as_ref().ok_or(Error::Invalid)?;
+                let trial = instance.trial_replay(plan, &replay)?;
+                self.trials.insert(name, Branch { trial, replay });
+                ("Started", json!(plan.report()))
+            }
+            Action::TrialCall { name, entry, args } => {
+                let branch = self.trials.get_mut(&name).ok_or(Error::Invalid)?;
+                match branch.trial.work(&entry, &args)? {
+                    Some(value) => ("Returned", value),
+                    None => ("Suspended", Value::Null),
+                }
+            }
+            Action::TrialDrain { name } => {
+                let branch = self.trials.get_mut(&name).ok_or(Error::Invalid)?;
+                ("Drained", json!(branch.trial.drain_once()?))
+            }
+            Action::TrialSnapshot { name } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                let mut snapshot = trial.json_snapshot()?;
+                snapshot["blockers"] = json!(trial.blockers());
+                snapshot["closures"] = json!(trial.closures().ids());
+                ("Snapshot", snapshot)
+            }
+            Action::TrialRelease { name, id } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                trial.closures().release(id)?;
+                ("Released", Value::Null)
+            }
+            Action::Promote { name } => {
+                let branch = self.trials.get(&name).ok_or(Error::Invalid)?;
+                instance.promote(&branch.trial)?;
+                self.trials.remove(&name);
+                ("Adopted", Value::Null)
+            }
+            Action::DiscardTrial { name } => {
+                self.trials.remove(&name).ok_or(Error::Invalid)?;
+                ("Discarded", Value::Null)
+            }
             Action::Adopt => {
                 instance.adopt(self.plan.as_ref().ok_or(Error::Invalid)?)?;
                 self.plan = None;
@@ -178,10 +269,14 @@ impl Live {
             }
             Action::Snapshot => {
                 let state = instance.snapshot();
-                (
-                    "Snapshot",
-                    json!({"resources":state.resources,"entities":state.entities,"blockers":instance.blockers()}),
-                )
+                let mut snapshot = instance.closures().export_snapshot(
+                    instance.loaded(),
+                    state.resources,
+                    state.entities,
+                )?;
+                snapshot["blockers"] = json!(instance.blockers());
+                snapshot["closures"] = json!(instance.closures().ids());
+                ("Snapshot", snapshot)
             }
             Action::Export { dir } => {
                 instance.executable().export(&dir).map_err(Error::Failed)?;
@@ -212,9 +307,13 @@ impl Live {
             }
             let before = self.instance.current_release().version().to_owned();
             let generation = self.instance.generation();
-            let result = serde_json::from_str(&line)
+            let mut branch = None;
+            let result = serde_json::from_str::<Action>(&line)
                 .map_err(|e| Error::Failed(e.to_string()))
-                .and_then(|action| self.execute(action));
+                .and_then(|action| {
+                    branch = action.branch().map(str::to_owned);
+                    self.execute(action)
+                });
             let mut reply = match result {
                 Ok((status, value)) => json!({"status":status,"result":value}),
                 Err(error) => {
@@ -230,6 +329,16 @@ impl Live {
                     reply
                 }
             };
+            if let Some(name) = branch {
+                reply["trial"] = match self.trials.get_mut(&name) {
+                    Some(Branch { trial, replay }) => json!({
+                        "name":name, "version":trial.current_release().version(),
+                        "generation":trial.generation(), "remaining":replay.remaining(),
+                        "output":trial.take_output(),
+                    }),
+                    None => json!({"name":name,"closed":true}),
+                };
+            }
             reply["line"] = json!(index + 1);
             reply["start"] = json!({"version":before,"generation":generation});
             reply["version"] = json!(self.instance.current_release().version());
@@ -337,6 +446,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut live = Live {
                 instance: instance.map_err(|e| e.to_string())?,
                 plan: None,
+                trials: BTreeMap::new(),
                 pending: None,
                 cache,
             };
