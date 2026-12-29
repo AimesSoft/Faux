@@ -101,7 +101,7 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 `at when` 选中整个条件，`at when > call sale.allow` 选中条件中求完参数后的那次调用。每条通知在自己的入口执行修改后的条件。结构化变更用 `condition.owner` 和 `condition.sites` 中的键寻址。条件中的调用改名或分叉时，可在同一项条件修订的 `targets` 中显式指定新位置。预检候选只来自该条件，不能把条件上的子句移入通知体。见[条件修改与反例](tests/guard_sites.rs)。
 
-同一条件由多条通知共用时，查询被调函数的 `uses` 只列出一次源码中的调用。可将其中的 `owner` 与 `key` 直接用于编辑，影响分析覆盖共享该条件的全部通知。常量折叠前的条件也有可查询的类型图。见[程序自行修改与 LSP 对照](tests/release_lsp.rs)。
+同一条件由多条通知共用时，查询被调函数的 `uses` 只列出一次源码中的调用。可将其中的 `owner` 与 `key` 直接用于编辑，影响分析覆盖共享该条件的全部通知。各通知的修订路径都回指共享的源码位置。同一条件中的两次调用各占一个位置。常量折叠前的条件也有可查询的类型图。见[程序自行修改与 LSP 对照](tests/release_lsp.rs)。
 
 带标签的调用即使保留了目标函数，新增同名局部也可能改变后续子句捕获的变量。无法唯一对应时，预检返回原位置与候选的 `captures`，作者可用 `targets` 明确确认。枚举附加分支按模式标签、负载位置和变量名核对捕获。见[捕获迁移与反例](tests/capture_rebinding.rs)。
 
@@ -189,6 +189,8 @@ JSON
 
 已有实例默认保留状态和位置。只有新实例或迁移中明确指定 `{"initialize":"config::count"}` 的根使用修订后的初值。见[状态初值与子句测试](tests/initial_clauses.rs)。
 
+查询状态根的 `uses` 时，值读取与赋值位置分别列出。例如 `bill::count` 在 `bill::shown` 中的一次读取用 `e7$read` 这样的键表示。按 `owner` 和 `key` 添加子句可以只改变该处读到的值。把同一标签改到另一个状态根或改用其他类型实参，须明确确认对应。见[读取与写入](../native/tests/initializer_revision.rs)。
+
 ## 修订形参默认值
 
 `inspect` 的 `defaultArguments` 按形参名列出表达式的类型图根、`editableBody`、`introducedBody` 和省略该实参的直接调用 `uses`。在定义的 `sites` 中，`defaultParameter` 标明表达式属于哪个默认值。默认值里的调用可以按标签、节点键或 `at call` 选择。被省略的实参按声明顺序求值，能读取已绑定的前序参数。
@@ -199,13 +201,17 @@ JSON
 
 `release preview 版本 编辑文件` 只读。成功时输出 `version`、`change` 和 `impact`。派生失败时输出 `version`、`error` 和 `selectors`。同一个失败报告可从 LSP 的 `faux.preview` 响应 `error.data`、程序内的 `build_change` 或 `revise_definition` 取得。
 
-`selectors` 列出修订体上依然存在的内部选择器，以及子句和目标的来源、原位置和候选位置。预检从新体中查找同类语法位置，保留整表达式调用的 `$expr` 后缀。每次只改一个补丁组的对应，重新检查完整编辑数组。若还有另一处冲突，`valid` 可能全为假，原因在各候选的 `error`。无可列出的对应时数组为空。检查通过也不自动决定作者的意图。
+`selectors` 列出修订体上依然存在的内部选择器，以及子句和目标的来源、原位置和候选位置。预检从新体中查找同类语法位置，保留整表达式调用的 `$expr` 后缀。单项候选的 `valid` 表示只改这一个补丁组的对应，整个编辑数组能否通过检查。若还有另一处冲突，单项可能全为假，原因在各候选的 `error`。无可列出的对应时数组为空。检查通过也不自动决定作者的意图。
 
-从报告中选取一项，把它的 `targets` 放入 `edit` 指定下标的修订，再次预检。选择只能用于同一基础版本和相同编辑顺序，重新编号会影响未命名表达式。见[服务内的选择示例](../examples/evolving/rebind.md)和[LSP 交互测试](tests/release_lsp.rs)。
+多组选择器同时失效且没有可行的单项时，预检会保留已指定的 `targets`，尝试同时对应其余位置。`combinations` 只列出检查通过且在已检查方案中所需确认最少的组合。各项的 `choices` 给出子句、目标键、捕获和引用，`target` 是候选版本。作者选中后可将这一项的 `change` 直接交给 `request_adoption`。自动搜索最多检查 64 个组合。`combinationSearch.checked` 是已检查数，`truncated` 为真时还有未检查的组合。可以先指定部分 `targets` 再次预检。显式提交完整对应不受这个上限影响。见[程序选择组合并拒绝旧报告](../native/tests/rebinding.rs)。
+
+对单项候选，把它的 `targets` 放入 `edit` 指定下标的修订，再次预检。选择只能用于同一基础版本和相同编辑顺序，重新编号会影响未命名表达式。见[服务内的选择示例](../examples/evolving/rebind.md)和[LSP 交互测试](tests/release_lsp.rs)。
 
 ## 字段、来源和写入者
 
-字段已有的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
+字段的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
+
+记录中的必填字段用 `{"required":true}` 表示。可以给它添加类型正确的纯默认值，也可以把这个对象交给 `revise` 或 `revise_definition` 恢复必填。恢复时所有构造都须显式提供该字段，仍在默认值内的子句须同时撤下。扩展增加的字段必须保留默认值。
 
 字段默认值中的调用可独立修改。例如 `patch tip on quote.Item.margin at call rate { around(n) { next(n)+3 } }`。查询 `quote::rate` 的 `uses` 返回字段名和调用键，结构化编辑可以直接使用。修改已有调用的位置时，用该字段修订的 `targets` 确认对应。见[原始字段、扩展字段和回调](tests/member_revision.rs)及[运行中的程序修改默认值](../native/tests/member_revision.rs)。
 
