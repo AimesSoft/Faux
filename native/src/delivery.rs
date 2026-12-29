@@ -3,6 +3,7 @@ mod live;
 pub use live::Preparation;
 pub use live::{Checkpoint, Continuation, Handle, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
+mod revisions;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
     bundle::StaticBundle,
@@ -77,6 +78,12 @@ pub struct Report {
     pub reused_jit: BTreeSet<String>,
     pub bytecode: Names<usize>,
     pub rejected: Vec<Rejection>,
+    pub baseline: String,
+    /// 与初版相比发生变化的修订。路径只说明静态依赖，失效判据见 rejected。
+    #[serde(skip_serializing_if = "Names::is_empty")]
+    pub revisions: Names<serde_json::Value>,
+    #[serde(skip_serializing_if = "Names::is_empty")]
+    pub revision_paths: Names<Vec<Vec<String>>>,
     pub compile_ns: u128,
     pub prepare_ns: u128,
 }
@@ -309,7 +316,7 @@ impl Executable {
 /// 工作线程只取得定义、候选清单与前提。机器码所有权和实例相关对象留在发布线程。
 struct Selection {
     catalog: StaticBundle,
-    original: String,
+    original: Release,
     limits: ExecutionLimits,
     depth: u64,
     profile: Profile,
@@ -344,7 +351,7 @@ impl Selection {
         (
             Self {
                 catalog: base.catalog.clone(),
-                original: base.release.version().into(),
+                original: base.release.clone(),
                 limits: base.limits,
                 depth: base.depth,
                 profile,
@@ -389,6 +396,9 @@ impl Selection {
             .collect();
         let mut report = Report {
             version: release.version().into(),
+            baseline: self.original.version().into(),
+            revisions: Names::new(),
+            revision_paths: Names::new(),
             execution_id: package::execution_id(&release, self.limits, self.depth),
             profile,
             aot: image.symbols.keys().cloned().collect(),
@@ -401,7 +411,7 @@ impl Selection {
             compile_ns: 0,
             prepare_ns: 0,
         };
-        if release.version() == self.original && !todo.is_empty() {
+        if release.version() == self.original.version() && !todo.is_empty() {
             let roots: Vec<_> = loaded
                 .systems()
                 .iter()
@@ -491,6 +501,7 @@ impl Selection {
                 }
             }
         }
+        report.trace_revisions(&self.original, release, &loaded)?;
         report.frames = image.selected_frames(&mut report.aot_inlines)?;
         report.prepare_ns = start.elapsed().as_nanos();
         Ok(Selected {

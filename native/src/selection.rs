@@ -13,6 +13,9 @@ pub struct Rejection {
     pub expected: String,
     pub observed: Option<String>,
     pub changes: Vec<Change>,
+    /// 完整交付报告的 revision_paths 键，缺少静态对应时不猜测。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_source: Option<String>,
 }
 
 fn dependencies(version: &Version) -> impl Iterator<Item = (&EntryKey, &String)> {
@@ -217,6 +220,7 @@ pub(crate) fn publish_available(
                     expected: expected.clone(),
                     observed: observed.cloned(),
                     changes,
+                    revision_source: None,
                 });
             }
         }
