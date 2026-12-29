@@ -177,6 +177,23 @@ JSON
 
 输出为 7。对比修订前的 `inspect`，`origin` 保持原值，`revision` 改变。旧子句要从原有调用移到新位置时，用 `targets` 把依赖它的子句明确对应到新块里的标签或表达式编号。若旧目标丢失、选择不唯一或调用绑定改变，缺少明确对应时整批失败。也可以在同一批撤销旧子句所在的扩展。程序内的 `std.program.build_change` 接受相同的编辑数组文本。
 
+要把已有子句移到另一个定义，用 `retarget` 明确指定目标和位置，入口也要写出 `$entry`。下面从 `pab` 撤下规则，把原来只给规则内一次调用加 3 的通知改到每次解码的入口。
+
+```sh
+cat > "$out/move" <<'JSON'
+[
+  {"remove":"rule"},
+  {"retarget":"correction::premium","target":"service::decode","key":"$entry"}
+]
+JSON
+"$tool" release change "$out/pab" "$out/move-change" "$out/move"
+"$tool" release derive "$out/pab" "$out/moved" "$out/move-change"
+"$tool" release reference "$out/moved" service::receive '["one"]'
+"$tool" release inspect "$out/moved" correction::premium
+```
+
+输出为 4。`editableTarget` 是当前位置。`introducedSelector`、`introducedTarget` 和 `introducedTargetOrigin` 分别是原选择器语法、原位置和原目标来源。旧格式若未记录换位前的执行键且选择器已变，`introducedTarget` 返回 `null`。同一补丁的多条通知共用一个选择器，指定其中任意一条都会移动整组。通知保留自己的来源、顺序约束和体内的子句。编译时重新核对捕获、参数和 `next`，撤下的模块不能留有其他引用。见[跨声明换位与反例](tests/retarget.rs)和[程序内申请与重新发布](../native/tests/retarget.rs)。
+
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
 
 ## 修订顶层登记值
