@@ -323,3 +323,45 @@ fn panel_observes_committed_inputs_and_the_same_inline_map_as_the_cli() {
     assert_eq!(rows[4]["result"]["frames"][0]["region"], "panel::edit");
     assert!(rows[6]["result"]["writers"]["observed"].is_null());
 }
+
+#[test]
+fn command_replies_deliver_each_committed_request_once() {
+    let app = App::from_source(
+        "outbox",
+        "module service : sim
+extern fn record(n:i32)
+fn send() { record(1); record(2) }
+fn failed(n:i32)->i32 { record(3); 1/n }
+task wait() { record(4); yield; record(5) }",
+    );
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"call","entry":"service::send"}),
+                json!({"op":"call","entry":"service::failed","args":[0]}),
+                json!({"op":"call","entry":"service::wait"}),
+                json!({"op":"drain"}),
+                json!({"op":"checkpoint","path":"saved.json"}),
+            ],
+            false,
+        );
+        assert_eq!(
+            rows[0]["requests"],
+            json!([{"call":"service::record","args":[1]},{"call":"service::record","args":[2]}])
+        );
+        assert_eq!(rows[1]["status"], "Fault");
+        assert_eq!(rows[1]["requests"], json!([]));
+        assert_eq!(
+            rows[2]["requests"],
+            json!([{"call":"service::record","args":[4]}])
+        );
+        assert_eq!(
+            rows[3]["requests"],
+            json!([{"call":"service::record","args":[5]}])
+        );
+        assert_eq!(rows[4]["status"], "Checkpointed");
+        assert_eq!(rows[4]["requests"], json!([]));
+    }
+}

@@ -669,11 +669,15 @@ impl<'p> Instance<'p> {
             return Ok(());
         }
         let state = self.next_state()?;
+        // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
+        let mut prior = self.session.take_host_requests();
         let result = self
             .session
             .step(&[], Vec::new(), self.meter())
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(Error::Fault));
+        prior.append(&mut self.session.host_requests);
+        self.session.host_requests = prior;
         if result.is_ok() {
             self.state_revision = state;
         }

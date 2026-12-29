@@ -73,6 +73,8 @@ pub struct Instance {
     mail: program::Inbox,
     tasks: faux_pipeline::evolution::Tasks<Arc<Loaded>>,
     io: Option<Arc<Service<Lease>>>,
+    // 尚未交付的原生参数按产生它们的布局解码。只留有请求的代次，不保留旧机器码。
+    request_layouts: Vec<(usize, JsonExtern)>,
     pins: Vec<std::rc::Weak<Pin>>,
 }
 
@@ -105,6 +107,7 @@ impl Instance {
             io,
             mail,
             tasks: Default::default(),
+            request_layouts: vec![],
             pins: vec![],
             owner: Arc::new(()),
             generation: 0,
@@ -178,8 +181,31 @@ impl Instance {
         self.handler = handler;
     }
 
+    /// 领取底层值。需要自行保存发出请求时的运行时编号。跨代次领取请用 take_json_requests。
     pub fn take_host_requests(&mut self) -> Vec<faux_vm::HostRequest> {
+        self.request_layouts.clear();
         self.bound.session.take_host_requests()
+    }
+
+    /// 未领取的请求不随排空或换版消失。全部解码成功才从出箱中取走。
+    pub fn take_json_requests(&mut self) -> Result<Vec<faux_exec::reference::HostRequest>, Error> {
+        let requests = &self.bound.session.host_requests;
+        let mut output = Vec::with_capacity(requests.len());
+        let mut start = 0;
+        for (end, codec) in &self.request_layouts {
+            for item in &requests[start..*end] {
+                output.push(codec.request(item).map_err(Error::Failed)?);
+            }
+            start = *end;
+        }
+        if start < requests.len() {
+            let codec = JsonExtern::new(&self.loaded().program, self.runtime_ids());
+            for item in &requests[start..] {
+                output.push(codec.request(item).map_err(Error::Failed)?);
+            }
+        }
+        self.take_host_requests();
+        Ok(output)
     }
 
     pub fn take_output(&mut self) -> Vec<String> {
@@ -196,7 +222,11 @@ impl Instance {
         result
     }
 
-    pub(super) fn preparation_blockers(&self, migration: &Migration, next: &Release) -> Vec<String> {
+    pub(super) fn preparation_blockers(
+        &self,
+        migration: &Migration,
+        next: &Release,
+    ) -> Vec<String> {
         let mut blockers = self.blockers();
         let state = self.snapshot();
         blockers.extend(migration.event_blockers(
@@ -331,7 +361,12 @@ impl Instance {
         // 已提交的外部输出归原工作，换版不会重发或清除。
         candidate.session.output = std::mem::take(&mut self.bound.session.output);
         candidate.session.log = std::mem::take(&mut self.bound.session.log);
-        candidate.session.host_requests = self.bound.session.take_host_requests();
+        let requests = self.bound.session.take_host_requests();
+        if requests.len() > self.request_layouts.last().map_or(0, |(end, _)| *end) {
+            let codec = JsonExtern::new(&self.loaded().program, self.runtime_ids());
+            self.request_layouts.push((requests.len(), codec));
+        }
+        candidate.session.host_requests = requests;
         self.bound = candidate;
         self.generation = generation;
         self.mail.reset_observation();
@@ -435,7 +470,7 @@ impl Instance {
         )
     }
 
-    fn advance(&mut self) -> Result<u64, Error> {
+    pub fn advance(&mut self) -> Result<u64, Error> {
         if self.tasks.clone().advance(self) {
             if !self.tasks.busy() && self.bound.session.task_count() == 0 {
                 faux_pipeline::program::finish_deferred(self);
@@ -446,12 +481,16 @@ impl Instance {
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
+        // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
+        let mut prior = self.bound.session.take_host_requests();
         let count = self
             .bound
             .session
             .step(&[], vec![], self.meter())
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(fault));
+        prior.append(&mut self.bound.session.host_requests);
+        self.bound.session.host_requests = prior;
         if count.is_ok() {
             self.revision = next;
         }

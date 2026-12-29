@@ -162,10 +162,7 @@ impl Live {
                 self.plan = None;
                 ("Adopted", Value::Null)
             }
-            Action::Drain => (
-                "Drained",
-                json!(instance.drain_once().map_err(Error::Failed)?),
-            ),
+            Action::Drain => ("Drained", json!(instance.advance()?)),
             Action::Checkpoint { path } => {
                 instance.checkpoint()?.write(&path)?;
                 ("Checkpointed", json!(path))
@@ -229,6 +226,11 @@ impl Live {
             reply["version"] = json!(self.instance.current_release().version());
             reply["generation"] = json!(self.instance.generation());
             reply["output"] = json!(self.instance.take_output());
+            reply["requests"] = json!(
+                self.instance
+                    .take_json_requests()
+                    .map_err(|e| e.to_string())?
+            );
             writeln!(out, "{reply}")
                 .and_then(|_| out.flush())
                 .map_err(|e| e.to_string())?;
