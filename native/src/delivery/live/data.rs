@@ -92,24 +92,19 @@ impl Instance {
 
     pub fn resolve(&self, handle: &Handle) -> Result<Value, Error> {
         self.with_location(handle, |location| {
-            let mut value = self
+            let value = self
                 .bound
                 .session
                 .scheduler
                 .session()
                 .read_location(location)?;
-            let ty = Closures::projected(
+            Some(self.closures.copy_at(
                 self.loaded(),
                 location.entity(),
                 location.name(),
                 location.path(),
-            )
-            .ok()?;
-            Some(
-                self.closures
-                    .encode(location.name(), ty, &mut value)
-                    .map(|_| value),
-            )
+                value,
+            ))
         })?
     }
 

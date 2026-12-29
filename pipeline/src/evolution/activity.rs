@@ -81,25 +81,34 @@ impl Activity {
         name: &str,
         path: impl IntoIterator<Item = &'a faux_exec::model::Projection>,
     ) -> Lease {
-        use faux_exec::model::Projection;
-        use std::fmt::Write;
         let mut label = origin.into();
         label.push_str(" → ");
+        Self::append_location(&mut label, entity, name, path);
+        self.hold(Hold::Borrow, label)
+    }
+
+    pub(super) fn append_location<'a>(
+        label: &mut String,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'a faux_exec::model::Projection>,
+    ) {
+        use faux_exec::model::Projection;
+        use std::fmt::Write;
         if let Some(id) = entity {
-            write!(&mut label, "{id}.").unwrap();
+            write!(label, "{id}.").unwrap();
         }
         label.push_str(name);
         for step in path {
             match step {
                 Projection::Field(field) | Projection::Case(field) => {
-                    write!(&mut label, ".{field}")
+                    write!(label, ".{field}")
                 }
-                Projection::Index(index) => write!(&mut label, "[{index}]"),
-                Projection::Key(key) => write!(&mut label, "[{key:?}]"),
+                Projection::Index(index) => write!(label, "[{index}]"),
+                Projection::Key(key) => write!(label, "[{key:?}]"),
             }
             .unwrap();
         }
-        self.hold(Hold::Borrow, label)
     }
 }
 

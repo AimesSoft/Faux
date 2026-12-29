@@ -274,7 +274,7 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         let pinned = |paths: &[String]| {
             paths
                 .iter()
-                .any(|p| p.contains("Closure") && p.contains(tag))
+                .any(|p| p.contains("Closure") && p.contains(&format!("{second}.{tag}.notify → ")))
         };
         assert!(matches!(live.preview(&mut plan), Err(Error::Blocked(paths)) if pinned(&paths)));
         assert!(matches!(reference.adopt(&prepared), Err(Error::Blocked(paths)) if pinned(&paths)));

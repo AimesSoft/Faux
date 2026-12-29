@@ -56,6 +56,8 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 
 `status.stored_blockers` 和 `trial_status.stored_blockers` 按默认迁移规则列出持久根和组件里仍引用旧代码的闭包路径。查询本身不会产生闭包号。程序解除存储位置的绑定后，宿主已经读取的闭包仍单独出现在 `closures` 和 `blockers`。实际采用时按提交的迁移规则重新检查。
 
+宿主闭包的阻塞信息保留交付时的位置和闭包号。例如 `pool::held.items[0]` 来自持久根，`2.sensor::Tag.notify` 来自出生号为 2 的对象，`closures::consume 参数[0].Some.items[0]` 来自外调实参。下标从 0 开始。释放原句柄、删除原数据或覆盖该位置不会自动释放已交付的闭包。
+
 `roots` 返回 `version`、`generation`、`resources` 和 `entities`。例如 `resources["service::total"]` 是 `"i32"`，`entities["2"]["sensor::Reading"]` 是该组件的布局名。枚举不复制值、不登记引用。`snapshot` 返回同样路径的 `resources` 和 `entities` 值。每次取快照都要单独释放其中的闭包号。只查一项可用 `track` 和 `read`。这两个只读视图都不包含挂起栈或恢复计划。
 
 注册与操作有不同寿命。宿主收件箱里的消息可以只保存注册号和实参。注册不持有旧程序，换版后第一次 `deliver` 会检查声明来源、同步约束、参数和返回值的全部嵌套布局。函数体被修订时仍按新逻辑执行。同名异源、入口撤下或嵌套布局改变时返回 `FAUX_STALE`。即使参数是空数组也会检查元素布局。只接受按值传参的独立同步函数，不能用消息携带旧闭包、帧快照或存档票。已接纳的异步操作使用 `begin` 和 `complete`，它们绑定原工作，未结算前阻塞换版。

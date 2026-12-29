@@ -429,20 +429,19 @@ impl<'p> Instance<'p> {
 
     pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
         let place = self.bound_place(handle)?;
-        let mut value = self.session.world.read(&place).map_err(|_| Error::Stale)?;
+        let value = self.session.world.read(&place).map_err(|_| Error::Stale)?;
         let (entity, name) = match &place.root {
             Root::Component(id, name, _) => (Some(*id), name),
             Root::Resource(name) => (None, name),
             Root::Local(..) => return Err(Error::Invalid),
         };
-        let ty = Closures::projected(
+        self.closures.copy_at(
             self.revision.loaded(),
             entity,
             name,
             place.path.iter().map(|(step, _)| step),
-        )?;
-        self.closures.encode(name, ty, &mut value)?;
-        Ok(value)
+            value,
+        )
     }
 
     /// 借用前复核完整位置，不复制内容。借用只阻止换版，后续读取仍需 resolve。

@@ -342,6 +342,24 @@ fn run(r:Reply)->i32 {
             assert_eq!(status["closures"], json!([]));
             call(host, json!({"release":{"id":id}})).unwrap();
         }
+        let outgoing = serde_json::from_value(invoke("outgoing", json!([]))).unwrap();
+        let response = host.dispatch(
+            outgoing,
+            Some(std::sync::Arc::new(|entry, args| {
+                assert_eq!(entry, "closures::consume");
+                assert!(args[0]["Some"]["items"][0]["$closure"].is_u64());
+                Some(Ok(json!(9)))
+            })),
+        );
+        assert_eq!(response.unwrap(), 9);
+        let status = call(host, json!("status")).unwrap();
+        let external = status["closures"][0].as_u64().unwrap();
+        let path = format!("closures::consume 参数[0].Some.items[0] → {external} →");
+        assert!(
+            status["blockers"][0].as_str().unwrap().contains(&path),
+            "{status}"
+        );
+        call(host, json!({"release":{"id":external}})).unwrap();
         let make = invoke("make", json!([4]));
         let old = call(host, make.clone()).unwrap();
         let id = old["$closure"].as_u64().unwrap();
@@ -387,9 +405,14 @@ fn run(r:Reply)->i32 {
             call(host, json!({"release":{"id":id}})).unwrap(),
             Value::Null
         );
-        for f in items {
+        for (index, f) in items.iter().enumerate() {
             let id = f["$closure"].as_u64().unwrap();
-            assert!(matches!(call(host, adopt.clone()), Err(Error::Blocked(_))));
+            let path = format!("closures::batch.Some.items[{index}] → {id} →");
+            let blocked = call(host, adopt.clone());
+            assert!(
+                matches!(&blocked, Err(Error::Blocked(paths)) if paths[0].contains(&path)),
+                "{blocked:?}"
+            );
             call(host, json!({"release":{"id":id}})).unwrap();
             assert_eq!(call(host, invoke("run", json!([batch]))), Err(Error::Stale));
         }
@@ -465,6 +488,13 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
         let status = call(host, json!("status")).unwrap();
         assert_eq!(status["stored_blockers"], json!([]));
         assert_eq!(status["closures"], json!([id, owned]));
+        for (index, code) in [id, owned].iter().enumerate() {
+            let path = format!("pool::held.items[0] → {code} →");
+            assert!(
+                status["blockers"][index].as_str().unwrap().contains(&path),
+                "{status}"
+            );
+        }
         let copied = json!({"invoke":{"entry":"pool::apply","args":[copy]}});
         assert_eq!(call(host, copied.clone()).unwrap(), 11);
         call(host, json!({"release":{"id":owned}})).unwrap();
@@ -704,7 +734,7 @@ fn attach(n:i32) {
         let closure = copied["$closure"].as_u64().unwrap();
         let blocked = call(host, remove.clone());
         assert!(
-            matches!(&blocked,Err(Error::Blocked(paths)) if paths.iter().any(|path| path.contains(&format!("→ {closure} →")))),
+            matches!(&blocked,Err(Error::Blocked(paths)) if paths.iter().any(|path| path.contains(&format!("rules::rules[0].callbacks[0] → {closure} →")))),
             "{blocked:?}"
         );
         assert_eq!(

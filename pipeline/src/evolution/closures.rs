@@ -191,41 +191,60 @@ impl Closures {
         Ok(ty)
     }
 
+    /// 解引用复制的闭包独立于原句柄。租约仍保留复制时的实际安装、投影及子路径。
+    pub fn copy_at<'a>(
+        &self,
+        loaded: &Loaded,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'a Projection> + Clone,
+        mut value: Value,
+    ) -> Result<Value, Error> {
+        let ty = Self::projected(loaded, entity, name, path.clone()).map_err(|_| Error::Stale)?;
+        if self.paths.contains_key(ty) {
+            let mut location = String::new();
+            Activity::append_location(&mut location, entity, name, path);
+            self.encode(&location, ty, &mut value)?;
+        }
+        Ok(value)
+    }
+
     fn walk(
         &self,
         ty: &str,
         value: &mut Value,
-        f: &mut impl FnMut(&str, &mut Value) -> Result<(), Error>,
+        path: &dyn Display,
+        f: &mut impl FnMut(&str, &mut Value, &dyn Display) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let Some(layout) = self.paths.get(ty) else {
             return Ok(());
         };
         if ty.starts_with("$fn:") {
-            return f(ty, value);
+            return f(ty, value, path);
         }
         // 缺失字段、额外分支和标量类型仍由执行器按原签名检查。
         match (layout, value) {
             (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(values)) => {
-                for v in values {
-                    self.walk(t, v, f)?;
+                for (i, v) in values.iter_mut().enumerate() {
+                    self.walk(t, v, &format_args!("{path}[{i}]"), f)?;
                 }
             }
             (Layout::Map(_, t), Value::Object(values)) => {
-                for v in values.values_mut() {
-                    self.walk(t, v, f)?;
+                for (k, v) in values {
+                    self.walk(t, v, &format_args!("{path}[{k:?}]"), f)?;
                 }
             }
             (Layout::Record(fields), Value::Object(values)) => {
                 for (k, t) in fields.iter() {
                     if let Some(v) = values.get_mut(k) {
-                        self.walk(t, v, f)?;
+                        self.walk(t, v, &format_args!("{path}.{k}"), f)?;
                     }
                 }
             }
             (Layout::Sum(cases), Value::Object(values)) => {
                 for (k, v) in values {
                     if let Some(t) = cases.get(k) {
-                        self.walk(t, v, f)?;
+                        self.walk(t, v, &format_args!("{path}.{k}"), f)?;
                     }
                 }
             }
@@ -235,7 +254,7 @@ impl Closures {
     }
 
     pub fn decode(&self, ty: &str, value: &mut Value) -> Result<(), Error> {
-        self.walk(ty, value, &mut |ty, v| {
+        self.walk(ty, value, &"", &mut |ty, v, _| {
             let id = v
                 .as_object()
                 .filter(|o| o.len() == 1)
@@ -282,7 +301,7 @@ impl Closures {
     }
 
     pub fn encode(&self, origin: &str, ty: &str, value: &mut Value) -> Result<(), Error> {
-        self.issue(origin, ty, value, &mut |_| {})
+        self.issue(&origin, ty, value, &mut |_| {})
     }
 
     /// 复制状态给宿主时封装函数值。返回的编号与工作结果使用同一释放约定。
@@ -306,12 +325,12 @@ impl Closures {
 
     fn issue(
         &self,
-        origin: &str,
+        origin: &dyn Display,
         ty: &str,
         value: &mut Value,
         track: &mut impl FnMut(u64),
     ) -> Result<(), Error> {
-        self.walk(ty, value, &mut |ty, v| {
+        self.walk(ty, value, origin, &mut |ty, v, path| {
             let id = reference_id()?;
             let name = v
                 .as_object()
@@ -319,7 +338,7 @@ impl Closures {
                 .map_or("?", String::as_str);
             let lease = self
                 .activity
-                .hold(Hold::Closure, format!("{origin} → {id} → {name}"));
+                .hold(Hold::Closure, format!("{path} → {id} → {name}"));
             let bound = Bound {
                 ty: ty.to_owned(),
                 value: v.take(),
@@ -345,8 +364,10 @@ impl Closures {
             .as_ref()
             .filter(|sig| sig.params.len() == args.len())
             .ok_or_else(|| Error::Failed(format!("外部声明 {name} 缺少唯一的调用布局")))?;
-        for (ty, arg) in signature.params.iter().zip(args) {
-            self.issue(name, ty, arg, &mut |id| ids.push(id))?;
+        for (index, (ty, arg)) in signature.params.iter().zip(args).enumerate() {
+            self.issue(&format_args!("{name} 参数[{index}]"), ty, arg, &mut |id| {
+                ids.push(id)
+            })?;
         }
         Ok(ids)
     }
