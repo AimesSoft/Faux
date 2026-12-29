@@ -187,6 +187,58 @@ fn run(listener:Listener)->i32 { 0 }
 }
 
 #[test]
+fn a_reintroduced_variant_cannot_receive_messages_bound_to_the_old_extension() {
+    let base = Release::compile(&[SourceFile {
+        path: "inventory.fx".into(),
+        text: r#"
+module inventory : sim
+enum Grade { Base, Plus(i32) }
+fn show(g:Grade)->i32 { match g { Grade.Base => 0, Grade.Plus(n) => n } }
+fn echo(items:[Grade])->[Grade] { items.clone() }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let extension =
+        "module extras : sim\nuse inventory.*\nextend Grade { Beta(x:i32) else Grade.Plus(x+3) }";
+    let original = base.edit(&json!([{"add":extension}])).unwrap();
+    let revise = original
+        .change(&json!([{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x+4) }"}]))
+        .unwrap();
+    let revised = original.derive(&revise).unwrap();
+    let replace = revised
+        .change(&json!([{"remove":"extras"},{"add":extension.replace("x+3","x+6")}]))
+        .unwrap();
+    let replaced = revised.derive(&replace).unwrap();
+    let origin =
+        |release: &Release| release.inspect("inventory::Grade.Beta").unwrap()["origin"].clone();
+    assert_eq!(origin(&original), origin(&revised));
+    assert_ne!(origin(&original), origin(&replaced));
+    profiles(&original, |host| {
+        let register = json!({"register":{"entry":"inventory::show","params":["inventory::Grade"],"result":"i32"}});
+        let direct = call(host, register.clone()).unwrap();
+        let list = "array<inventory::Grade>";
+        let nested = call(
+            host,
+            json!({"register":{"entry":"inventory::echo","params":[list],"result":list}}),
+        )
+        .unwrap();
+        let deliver = |id: &Value| json!({"deliver":{"id":id,"args":[{"Beta":7}]}});
+        let empty = json!({"deliver":{"id":nested,"args":[[]]}});
+        assert_eq!(call(host, deliver(&direct)).unwrap(), 10);
+        call(host, json!({"adopt":revise})).unwrap();
+        assert_eq!(call(host, deliver(&direct)).unwrap(), 11);
+        assert_eq!(call(host, empty.clone()).unwrap(), json!([]));
+        call(host, json!({"adopt":replace})).unwrap();
+        assert_eq!(call(host, deliver(&direct)), Err(Error::Stale));
+        assert_eq!(call(host, empty), Err(Error::Stale));
+        let fresh = call(host, register.clone()).unwrap();
+        assert_eq!(call(host, deliver(&fresh)).unwrap(), 13);
+    });
+}
+
+#[test]
 fn old_closures_cannot_be_reinterpreted_as_the_current_revision() {
     let base = Release::compile(&[SourceFile {
         path: "closures.fx".into(),

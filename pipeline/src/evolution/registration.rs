@@ -106,9 +106,10 @@ impl Contract {
                     }
                 };
                 record(ty);
-                if let Layout::Record(fields) = layout {
-                    for key in fields.keys() {
-                        record(&format!("{ty}.{key}"));
+                // 记录和变体均可由独立包扩展。相同的负载布局不能代替扩展的引入身份。
+                if let Some(decl) = loaded.linked.decls.get(ty) {
+                    for member in &decl.members {
+                        record(&format!("{ty}.{}", member.name));
                     }
                 }
             }
