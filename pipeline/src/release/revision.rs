@@ -152,8 +152,8 @@ fn discard_args(body: &Block, args: &mut std::collections::HashMap<ast::NodeId, 
     });
 }
 
-// 不能借由携带旧的引入记录使不同的类型、字段、根、参数或词法声明同源。
-fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
+// 只抹去 revise 能独立替换的部分。选择器和目标的对应需另行确认。
+pub(super) fn without_bodies(file: &File) -> File {
     let mut template = file.clone();
     template.nodes = 0;
     members::erase(&mut template);
@@ -177,15 +177,25 @@ fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
             }
             DeclKind::Generate { body, .. } => erase(body),
             DeclKind::Patch(patch) => {
-                patch.site = Site::Boundary;
-                if introduction.selectors.contains_key(&patch.name) {
-                    patch.target.clear();
-                }
                 for body in patch.advice.iter_mut().filter_map(advice_body) {
                     erase(body);
                 }
             }
             _ => {}
+        }
+    }
+    template
+}
+
+// 不能借由携带旧的引入记录使不同的类型、字段、根、参数或词法声明同源。
+fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
+    let mut template = without_bodies(file);
+    for decl in &mut template.decls {
+        if let DeclKind::Patch(patch) = &mut decl.kind {
+            patch.site = Site::Boundary;
+            if introduction.selectors.contains_key(&patch.name) {
+                patch.target.clear();
+            }
         }
     }
     serde_json::to_vec(&template).map_err(|e| e.to_string())
@@ -234,6 +244,13 @@ fn same_body(
     right: &Block,
     args: &std::collections::HashMap<ast::NodeId, ast::Type>,
 ) -> Check<bool> {
+    Ok(comparable_body(left, args)? == comparable_body(right, args)?)
+}
+
+pub(super) fn comparable_body(
+    block: &Block,
+    args: &std::collections::HashMap<ast::NodeId, ast::Type>,
+) -> Check<Value> {
     fn plain(tree: &mut Value) {
         match tree {
             Value::Object(fields) => {
@@ -245,18 +262,13 @@ fn same_body(
             _ => {}
         }
     }
-    let with_types = |block: &Block| {
-        let mut types = vec![];
-        faux::walk::block(block, &mut |_| {}, &mut |expr| {
-            types.push(args.get(&expr.id))
-        });
-        serde_json::to_value((block, types)).map_err(|e| e.to_string())
-    };
-    let mut left = with_types(left)?;
-    let mut right = with_types(right)?;
-    plain(&mut left);
-    plain(&mut right);
-    Ok(left == right)
+    let mut types = vec![];
+    faux::walk::block(block, &mut |_| {}, &mut |expr| {
+        types.push(args.get(&expr.id))
+    });
+    let mut tree = serde_json::to_value((block, types)).map_err(|e| e.to_string())?;
+    plain(&mut tree);
+    Ok(tree)
 }
 
 fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
