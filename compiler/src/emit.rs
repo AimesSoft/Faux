@@ -2440,9 +2440,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if number > 0 {
                 id.name = format!("{}@{}", id.name, number + 1)
             }
-            if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. } | ast::Advice::Case { .. }) {
-                return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
+            if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. }) {
+                return Err(format!("{path}:{}: 数值修改的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
             }
+            let mut condition = None;
             let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
                 let op = match op {
                     ast::Adjust::Add => Adjustment::Add,
@@ -2534,15 +2535,19 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 if let Some(when) = when {
                     let (ty, pos) = (tree.result.clone(), when.pos);
                     let test = tree.expr(when, false)?;
-                    let skip = match advice {
-                        Advice::Around | Advice::Replace => {
-                            advice = Advice::Around;
-                            tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
-                        }
-                        Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
-                        _ => tree.empty(pos),
-                    };
-                    root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
+                    if matches!(advice, Advice::ExtraCase { .. }) {
+                        condition = Some(tree.nodes[test].key.clone());
+                    } else {
+                        let skip = match advice {
+                            Advice::Around | Advice::Replace => {
+                                advice = Advice::Around;
+                                tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
+                            }
+                            Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
+                            _ => tree.empty(pos),
+                        };
+                        root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
+                    }
                 }
                 ctx.names.borrow_mut().extend(tree.locals);
                 (
@@ -2568,6 +2573,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 target: anchor.clone(),
                 api: api.clone(),
                 advice,
+                when: condition,
                 body,
                 after: ctx.predecessors(sym),
             });

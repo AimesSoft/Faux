@@ -1632,7 +1632,11 @@ impl Builder<'_> {
         }
     }
     // 新增分支与普通节点子句具有相同的词法作用域和独立的返回出口。
-    fn node_clause(&mut self, patch: &c::Patch, host: &Env, mut scope: Env) -> Check<String> {
+    fn node_clause(&mut self, patch: &c::Patch, host: &Env, scope: Env) -> Check<String> {
+        let root = &patch.body.as_ref().ok_or("节点子句没有体")?.root;
+        self.clause_expression(patch, root, host, scope)
+    }
+    fn clause_expression(&mut self, patch: &c::Patch, root: &str, host: &Env, mut scope: Env) -> Check<String> {
         let mut body = patch.body.clone().ok_or("节点子句没有体")?;
         instantiate_nodes(self.linked, &mut body.nodes, self.types)?;
         for (name, value) in host {
@@ -1643,7 +1647,7 @@ impl Builder<'_> {
             if matches!(patch.advice, c::Advice::Before | c::Advice::After) {
                 return Err("前后通知不能 return".into());
             }
-            let ty = add_layout(&node(&body.nodes, &body.root)?.ty, &mut self.pool.layouts)?;
+            let ty = add_layout(&node(&body.nodes, root)?.ty, &mut self.pool.layouts)?;
             let result = self.temp(Ty::Value(ty));
             self.node_exits.push(NodeExit {
                 owner: key(&patch.id), result, cleanups: self.cleanups.len(), jumps: vec![],
@@ -1653,7 +1657,7 @@ impl Builder<'_> {
             .position(|item| item.id == patch.id).ok_or("节点子句不在有效链中")?;
         let original = std::mem::replace(&mut self.source, key(&patch.id));
         self.path.push(json!({"patch":patch.id,"layer":layer}));
-        let produced = self.expr(&body.nodes, &body.root, &scope);
+        let produced = self.expr(&body.nodes, root, &scope);
         self.path.pop();
         self.source = original;
         if !exits { return produced; }
@@ -2946,7 +2950,8 @@ impl Builder<'_> {
         let ordered_total = patches.is_empty() && patterns.last().is_some_and(irrefutable);
         if let c::Ty::Named { id } = &input.ty
             && matches!(self.pool.layouts.get(&key(id)), Some(Layout::Sum(_)))
-            && (refutable_payload || self.linked.decls[&key(id)].members.iter().any(|member| member.fallback_tree.is_some()))
+            && (refutable_payload || patches.iter().any(|p| p.when.is_some())
+                || self.linked.decls[&key(id)].members.iter().any(|member| member.fallback_tree.is_some()))
         {
             return self.match_ordered(nodes, selection, patterns, &patches, &input.ty, value, env);
         }
@@ -3212,6 +3217,11 @@ impl Builder<'_> {
                 let c::Advice::ExtraCase { pattern } = &patch.advice else { unreachable!() };
                 let mut scope = Env::new();
                 self.match_pattern(anchor, pattern, input, &subject, &mut scope, &mut misses)?;
+                if let Some(root) = &patch.when {
+                    let test = self.clause_expression(patch, root, env, Env::new())?;
+                    misses.push((self.region.steps.len(), test.clone()));
+                    self.emit(anchor, Op::Branch(test, String::new(), String::new()));
+                }
                 self.node_clause(patch, env, scope)?
             };
             if !self.returned() {

@@ -258,6 +258,7 @@ pub fn load_program(
             layers.push(patch_id);
             let anchor = if patch.target.decl == decl.id { json!(patch.target.key) } else { json!(patch.target) };
             overlay.push(json!([patch.id, anchor, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
+            if let Some(test) = &patch.when { overlay.push(json!(["when", patch.id, test])); }
         }
         let mut causes = layers.iter().cloned().collect::<BTreeSet<_>>();
         // 区域形状已包含实际调用目标，此处保留派发变化与修改来源的对应。

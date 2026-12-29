@@ -512,6 +512,10 @@ fn default_key(owner: &str, root: &str) -> String {
     format!("$default({owner}@{root})")
 }
 
+fn guard_key(patch: &Patch) -> String {
+    format!("$when({})", key(&patch.id))
+}
+
 struct EffectPart<'a> {
     id: String,
     params: &'a [Slot],
@@ -611,6 +615,31 @@ impl Linked {
             }
             positions.insert((id.clone(), "$entry".into()), parts.len());
             parts.push(EffectPart { id, params, nodes, layers: vec![] });
+        }
+        for patch in &self.patches {
+            // 组合时还可能有另一包向条件调用的函数中织入代码。
+            // 单独闭合条件的效果，通知体本身仍可按其契约写入或让出。
+            let Some(root) = patch.when.as_deref() else { continue; };
+            let id = key(&patch.id);
+            let body = patch.body.as_ref().ok_or("条件缺类型图")?;
+            if !matches!(patch.advice, Advice::ExtraCase { .. })
+                || !matches!(&crate::stage::node(&body.nodes, root)?.ty, Ty::Prim { name } if name == "bool") {
+                return Err(format!("{id} 的条件接口不符"));
+            }
+            let index = body.nodes.iter().map(|n| (n.key.as_str(), n)).collect::<NamesRef<'_>>();
+            let mut pending = vec![root];
+            let mut visited = BTreeSet::new();
+            let mut nodes = vec![];
+            while let Some(k) = pending.pop() {
+                if !visited.insert(k) { continue; }
+                let node = *index.get(k).ok_or_else(|| format!("条件缺少节点 {id}@{k}"))?;
+                pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+                positions.insert((id.clone(), node.key.clone()), parts.len());
+                nodes.push(node);
+            }
+            parts.push(EffectPart { id: guard_key(patch), params: &[], nodes, layers: vec![] });
+            let parent = positions[&(id, "$entry".into())];
+            parts[parent].layers.push(guard_key(patch));
         }
         for patch in &self.patches {
             let owner = key(&patch.target.decl);
@@ -793,6 +822,12 @@ impl Linked {
             }
             if prev == effects && !spread {
                 break;
+            }
+        }
+        for patch in self.patches.iter().filter(|p| p.when.is_some()) {
+            let id = guard_key(patch);
+            if world_writes[&id] || effects[&id].suspend {
+                return Err(format!("{} 的 `when` 不能改世界或让出", key(&patch.id)));
             }
         }
         // 效果图里带"模组来源"的节点：补丁体本身、模组给和型加的 `else` 回退体、以及模组新增的接口实现方法。

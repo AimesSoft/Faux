@@ -514,6 +514,9 @@ fn selection(scope: Scope<'_>, n: &Node, patterns: &[Pattern], locals: &mut Loca
             let result = locals.within(host, |locals| {
                 if !bind(pattern, value.clone(), locals)? { return Ok(None); }
                 let arm = Scope { owner: &patch.id, body, next: None, ..scope };
+                if let Some(test) = &patch.when && evaluate(arm, test, locals)? != Value::Bool(true) {
+                    return Ok(None);
+                }
                 let slots = std::mem::take(&mut locals.slots);
                 locals.activation(slots, |locals| evaluate(arm, &body.root, locals)).map(Some)
             })?;

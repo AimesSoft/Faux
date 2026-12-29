@@ -216,6 +216,7 @@ fn renumber(artifact: &mut Artifact, prior: &Artifact, history: &[Revision], ste
         for node in &mut tree.body.nodes { update(&tree.decl, node); }
     }
     for patch in &mut artifact.patches {
+        if let Some(root) = &mut patch.when { rekey(&patch.id, root); }
         if let Some(body) = &mut patch.body {
             rekey(&patch.id, &mut body.root);
             for node in &mut body.nodes { update(&patch.id, node); }

@@ -715,6 +715,9 @@ pub struct Patch {
     pub target: Anchor,
     pub api: Interface,
     pub advice: Advice,
+    /// 需要在通知体以外判定的条件，在 body.nodes 内寻址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub body: Option<Body>,
     pub after: Vec<Id>,

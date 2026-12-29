@@ -334,3 +334,87 @@ patch cost on fees.total at #cost { around { let original = next(); return origi
     assert_eq!(run(&version, "fees::frozen"), 75);
     assert_eq!(run(&version, "fees::amount"), 75);
 }
+
+#[test]
+fn a_case_guard_runs_only_after_pattern_match_and_can_resume_matching_or_fall_back() {
+    let host = "module fees : sim
+enum Price { Free, Paid(i32) }
+fn total(p:Price)->i32 { match p { Price.Free=>0, Price.Paid(n)=>n } }
+fn show(n:i32)->Price { Price.Paid(n) }
+fn amount()->i32 { total(show(2)) }
+fn other()->i32 { total(Price.Free) }";
+    let extension = "module tax : sim
+use fees.*
+extend Price { Extra(n:i32) else Price.Paid(n+1) }
+patch issue on fees.show { replace(n){ Price.Extra(n) } }
+var flag:i32=0
+fn set(n:i32){ flag=n }
+fn check()->bool { 4/flag==2 }
+patch special when check() on fees.total at match Price { case Price.Extra(x) { return x*5 } }
+patch second when flag==1 on fees.total at match Price { case Price.Extra(x) { x*3 } }";
+    let program = edited(&base(host), json!([{"add":extension}]));
+    let mut service = program.instantiate().unwrap();
+    assert_eq!(service.invoke("fees::other", &[]).unwrap(), 0);
+    for (flag, result) in [(1, 6), (2, 10), (4, 3)] {
+        service.invoke("tax::set", &[json!(flag)]).unwrap();
+        assert_eq!(service.invoke("fees::amount", &[]).unwrap(), result);
+    }
+    let disabled = edited(
+        &program,
+        json!([{"revise":"tax::special","condition":true,"body":"{ false }"}]),
+    );
+    assert_eq!(run(&disabled, "fees::amount"), 3);
+}
+
+#[test]
+fn case_guards_use_the_same_selection_order_when_evaluating_a_constant() {
+    let host = "module fees : sim
+enum Price { Free, Paid(i32) }
+fn total(p:Price)->i32 { match p { Price.Free=>0, Price.Paid(n)=>n } }
+fn show(n:i32)->Price { Price.Paid(n) }
+fn amount()->i32 { total(show(2)) }
+const saved:i32=amount()
+fn frozen()->i32 { saved }";
+    let extension = "module tax : sim
+use fees.*
+extend Price { Extra(n:i32) else Price.Paid(n+1) }
+patch issue on fees.show { replace(n){ Price.Extra(n) } }
+fn enabled()->bool { true }
+patch special when enabled() on fees.total at match Price { case Price.Extra(x) { x*5 } }";
+    let program = edited(&base(host), json!([{"add":extension}]));
+    let disabled = edited(
+        &program,
+        json!([{"revise":"tax::enabled","body":"{ false }"}]),
+    );
+    for (version, result) in [(&program, 10), (&disabled, 3)] {
+        assert_eq!(run(version, "fees::amount"), result);
+        assert_eq!(run(version, "fees::frozen"), result);
+    }
+}
+
+#[test]
+fn a_separately_installed_module_cannot_make_a_case_guard_mutate_the_world() {
+    let host = "module fees : sim
+enum Price { Free, Paid(i32) }
+var count:i32=0
+fn enabled()->bool { count==0 }
+fn total(p:Price)->i32 { match p { Price.Free=>0, Price.Paid(n)=>n } }";
+    let guard = "module tax : sim
+use fees.*
+extend Price { Extra(n:i32) else Price.Paid(n+1) }
+patch special when enabled() on fees.total at match Price { case Price.Extra(x) { x*5 } }";
+    let update = "module late : sim
+patch count on fees.enabled { before { fees.count+=1 } }";
+    let mut graph = edited(&base(host), json!([{"add":guard}]))
+        .modules()
+        .to_vec();
+    graph.push(edited(&base(host), json!([{"add":update}])).modules()[1].clone());
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let error = faux_pipeline::load(graph, &script)
+        .err()
+        .expect("impure guard accepted");
+    assert!(
+        error.contains("when") && error.contains("tax::special"),
+        "{error}"
+    );
+}
