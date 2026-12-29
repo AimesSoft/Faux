@@ -174,11 +174,21 @@ impl Drop for World {
 pub struct Library(Symbols);
 
 enum Symbols {
+    Overlay(Rc<Library>, Names<Rc<crate::jit::Machine>>),
     Dynamic(*mut c_void),
     Linked(fn(&str) -> Option<*mut c_void>),
 }
 
 impl Library {
+    pub(crate) fn overlay(base: Rc<Self>, machines: Names<Rc<crate::jit::Machine>>) -> Rc<Self> {
+        if machines.is_empty() { base } else { Rc::new(Self(Symbols::Overlay(base, machines))) }
+    }
+
+    fn jit_sites(&self, index: usize) -> Option<Rc<[Site]>> {
+        let Symbols::Overlay(_, entries) = &self.0 else { return None };
+        entries.get(&format!("region{index}")).map(|machine| machine.sites.clone())
+    }
+
     /// 静态链接的镜像只从构建时生成的地址表取入口，不查进程的动态符号。
     ///
     /// # Safety
@@ -220,6 +230,10 @@ impl Library {
     }
     pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
         let handle = match self.0 {
+            Symbols::Overlay(ref base, ref machines) => return match machines.get(name) {
+                Some(machine) => machine.address(name).ok_or_else(|| format!("JIT 缺入口 {name}")),
+                None => base.symbol(name),
+            },
             Symbols::Linked(resolve) => {
                 return resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}"));
             }

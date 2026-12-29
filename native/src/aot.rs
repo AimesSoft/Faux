@@ -322,7 +322,7 @@ fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, Stri
 }
 
 /// 共享世界的签名和布局始终存在。只给计划中的解释入口生成指令。
-fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
+pub(crate) fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
     let native = native_regions(plan);
     let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
     if let Some(base) = image.base_ids() {
@@ -698,6 +698,28 @@ impl<'a> AotSession<'a> {
             }
             Err(failure) => Ok(Err(failure)),
         }
+    }
+
+    /// 以一次普通工作调用任意值签名，返回 None 表示工作已挂起。
+    pub fn invoke(&mut self, entry: &str, args: &[serde_json::Value], mut meter: FrameMeter)
+        -> Result<Result<Option<serde_json::Value>, Failure>, String>
+    {
+        self.ensure_entry(entry)?;
+        let linked = &self.entries[entry];
+        let frame = self.scheduler.frame();
+        let mut value = None;
+        let result = self.scheduler.step(vec![], &mut meter, 1, |active, _| {
+            let outcome = active.enter_values(linked, args, None)?;
+            if let Ok(faux_vm::MixedOutcome::Returned(v)) = &outcome { value = Some(v.clone()); }
+            Ok(outcome)
+        })?;
+        Ok(result.map(|(segments, effects)| {
+            self.last_segments = segments;
+            self.overlay.clear();
+            self.host_requests.clear();
+            self.commit_effects(effects, frame, false);
+            value
+        }))
     }
 
     /// 推进一帧模拟域系统。提交后清理上一帧的 `overlay` 与 `host_requests`，并收集本帧模拟域副作用。

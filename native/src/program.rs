@@ -454,11 +454,21 @@ impl Image {
         plan: &faux_exec::abi::SessionPlan,
         table: &BTreeMap<String, usize>,
     ) -> Result<Vec<(String, String)>, String> {
+        self.bind_with_delta(program, plan, table, &BTreeMap::new())
+    }
+
+    pub(crate) fn bind_with_delta(
+        &mut self,
+        program: &Program,
+        plan: &faux_exec::abi::SessionPlan,
+        table: &BTreeMap<String, usize>,
+        delta: &BTreeMap<String, usize>,
+    ) -> Result<Vec<(String, String)>, String> {
         use faux_exec::abi::Binding;
         let mut symbols = BTreeMap::new();
         for (key, binding) in &plan.entries {
             if let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding {
-                let index = self.symbols.get(&key.region).into_iter().chain(table.get(&key.region))
+                let index = self.symbols.get(&key.region).into_iter().chain(table.get(&key.region)).chain(delta.get(&key.region))
                     .find(|index| *symbol == format!("region{index}"))
                     .ok_or_else(|| format!("原生符号 {symbol} 不属于区域 {}", key.region))?;
                 if symbols.insert(key.region.clone(), *index).is_some_and(|old| old != *index) {
@@ -737,7 +747,7 @@ pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
 }
 
 pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &BTreeMap::new(), false)
+    lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &BTreeMap::new(), Scope::Standalone)
 }
 
 thread_local! {
@@ -937,7 +947,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             for reader in readers { callable.remove(&reader); }
             continue;
         }
-        let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls, false)?;
+        let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls, Scope::Standalone)?;
         image.hosted = lowered;
         image.hosted_data = hosted_data;
         image.fallbacks = fallbacks;
@@ -1069,7 +1079,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
     }
     let calls = versions.keys().filter(|name| !roots.contains(name))
         .enumerate().map(|(index, name)| (name.clone(), index)).collect();
-    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls, true)?;
+    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls, Scope::Shared)?;
     image.hosted = hosted;
     image.hosted_data = hosted_data;
     image.fallbacks = fallbacks;
@@ -1079,7 +1089,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
 
 /// 不带区域入口的共享世界镜像；仍记下本体编号，会话照样按本体段在前编号。
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
-    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new(), true)?;
+    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new(), Scope::Shared)?;
     image.shared = Some(SharedRegions {
         base: runtime_ids(program), versions: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(), patched: BTreeSet::new(),
     });
@@ -1102,7 +1112,7 @@ pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Resul
         interpreted_tasks(program).into_iter().filter(|name| !sealed.symbols.contains_key(name)).collect(),
         false,
         &BTreeMap::new(),
-        sealed.shared.is_some(),
+        if sealed.shared.is_some() { Scope::Shared } else { Scope::Standalone },
     )?;
     image.ll.push_str(&region::field_image());
     image.region_fields = true;
@@ -1147,13 +1157,22 @@ fn lower_image(
     table: Option<(usize, usize)>,
     ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
-    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program), false, &BTreeMap::new(), false)
+    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program), false, &BTreeMap::new(), Scope::Standalone)
 }
 
 /// `hosted_calls` 里的函数只发一个桥接桩：旧路径调用者照原 ABI 调它，桩经宿主桥进入同名区域入口。
+#[derive(PartialEq)]
+enum Scope { Standalone, Shared, Delta }
+
+/// 仅发射已失效的区域，所有跨区域引用由冻结的调用表链接。
+pub(crate) fn lower_delta(program: &Program, roots: &[String], start: usize) -> Result<Image, String> {
+    lower_plan(program, roots, "region", false, true, Some((start, 0)), None,
+        BTreeSet::new(), false, &BTreeMap::new(), Scope::Delta)
+}
+
 fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, patchable: bool,
     table: Option<(usize, usize)>, ids: Option<&faux_runtime::RuntimeIds>, interpreted: BTreeSet<String>,
-    sealed: bool, hosted_calls: &BTreeMap<String, usize>, shared: bool,
+    sealed: bool, hosted_calls: &BTreeMap<String, usize>, scope: Scope,
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
@@ -1185,7 +1204,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
     // 已发布的普通函数可作为显式入口，也可由后续版本第一次引用。
-    if shared { pending.extend(program.regions.keys().cloned()); }
+    if scope == Scope::Shared { pending.extend(program.regions.keys().cloned()); }
     pending.sort_unstable();
     while let Some(name) = pending.pop() {
         if interpreted.contains(&name) {
@@ -1918,7 +1937,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                         &metered,
                     ];
                     // 可挂起调用要分别保有每层的逻辑续体，避免依赖机器栈。
-                    let status = if table.is_some() || (shared && async_call) {
+                    let status = if table.is_some() || (scope == Scope::Shared && async_call) {
                         let packet = body.fun.words(4);
                         for (index, pointer) in [args[1], args[2], &window, &activation]
                             .into_iter()
@@ -1945,7 +1964,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                         body.fun.enter(done);
                     }
                     body.propagate(status, None);
-                    pending.push(target.clone());
+                    if scope != Scope::Delta { pending.push(target.clone()); }
                 }
                 Resource(dst, name) if resource_slots.is_some() => body.put(
                     dst,
@@ -2140,7 +2159,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     }
                     let metered = body.metered.clone().unwrap_or_else(|| word(0));
                     body.bridge_args(pc as i128, &delay, &metered, None, &scratch);
-                    pending.push(target.clone());
+                    if scope != Scope::Delta { pending.push(target.clone()); }
                 }
                 _ => return Err(format!("未支持执行形：{name} {} {:?}", step.site, step.op)),
             }

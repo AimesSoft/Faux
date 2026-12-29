@@ -10,7 +10,7 @@ use faux_pipeline::Loaded;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StaticBundle {
     format_version: u32,
     abi_version: String,
@@ -36,6 +36,9 @@ impl StaticBundle {
             .chain(kickoff.map(str::to_owned))
             .collect::<Vec<_>>();
         let mut image = lower_shared_hosted(&base.program, &roots, true)?;
+        if let Some((name, why)) = crate::program::publication::full_aot_unavailable(&base.program, &image).first_key_value() {
+            return Err(format!("AOT 缺少入口 {name}：{why}"));
+        }
         let table = lower_session_tables(base, &roots, &image)?.image;
         let candidates = collect_candidates(base, base, &image, Some(&table), domains, true)?;
         let symbols = table.symbols.clone();
@@ -53,6 +56,10 @@ impl StaticBundle {
     }
 
     /// 供静态链接器逐一引用。运行时不接受来自模组的符号名或地址。
+    pub(crate) fn indices(&self) -> Vec<usize> {
+        self.image.symbols.values().chain(self.table.values()).copied().collect()
+    }
+
     pub fn symbols(&self) -> BTreeSet<String> {
         self.image
             .symbols
@@ -76,10 +83,19 @@ impl StaticBundle {
 
     /// 复用动态库的选版与冻结检查。新函数没有候选；旧函数所有前提都在当前会话重验。
     pub fn publish(
-        mut self,
+        self,
         current: &mut Loaded,
         domains: &Names<Domain>,
     ) -> Result<Image, String> {
+        self.publish_with(current, domains, &Names::new()).map(|(image, _)| image)
+    }
+
+    pub(crate) fn publish_with(
+        mut self,
+        current: &mut Loaded,
+        domains: &Names<Domain>,
+        generated: &Names<(usize, Version)>,
+    ) -> Result<(Image, Vec<crate::selection::Rejection>), String> {
         if self.format_version != BUNDLE_FORMAT_VERSION || !super::accepts_abi(&self.abi_version) {
             return Err("静态制品格式或 ABI 版本不匹配".into());
         }
@@ -90,11 +106,15 @@ impl StaticBundle {
             .keys()
             .map(|name| {
                 let entry = call_entry(name, domains);
-                let candidates = catalog.remove(&entry).unwrap_or_default();
+                let mut candidates = catalog.remove(&entry).unwrap_or_default();
+                if let Some((_, version)) = generated.get(name) {
+                    candidates.push(version.symbol.clone());
+                    self.versions.insert(version.symbol.clone(), version.clone());
+                }
                 (entry, candidates)
             })
             .collect();
-        publish_candidates(
+        let (rejections, _) = publish_candidates(
             current,
             &self.image,
             &entries,
@@ -102,7 +122,8 @@ impl StaticBundle {
             &self.facts.into_iter().collect(),
         )?;
         let plan = current.backend_plan().ok_or("未发布入口表")?;
-        self.image.bind_shared_plan(&current.program, plan, &self.table)?;
-        Ok(self.image)
+        let delta = generated.iter().map(|(name, (index, _))| (name.clone(), *index)).collect();
+        self.image.bind_with_delta(&current.program, plan, &self.table, &delta)?;
+        Ok((self.image, rejections))
     }
 }

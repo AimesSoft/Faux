@@ -561,7 +561,7 @@ impl MixedTable<'_> {
             steps: plan.steps,
             callees: OnceCell::new(),
             fields: OnceCell::new(),
-            sites: self.sites.clone(),
+            sites: self.library.jit_sites(index).unwrap_or_else(|| self.sites.clone()),
             step_sites: self.program.regions[name].steps.iter().map(|step| step.site.clone()).collect(),
             itself: OnceCell::new(),
             hosted: OnceCell::new(),
