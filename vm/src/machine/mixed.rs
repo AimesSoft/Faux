@@ -669,6 +669,7 @@ impl SuspendedPath {
 #[derive(Clone)]
 pub struct MixedContinuation {
     path: SuspendedPath,
+    discarded: Rc<Cell<bool>>,
     session: Rc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
@@ -996,6 +997,32 @@ impl<'code> MixedSession<'code> {
         Ok(calls.join(" → "))
     }
 
+    /// 调度器决定放弃已提交的续体。释放跨原生边界的全部局部根，不推进帧或过期事件。
+    /// 同一 next 链共享一个激活。撤销一个续体同时使其全部副本失效。
+    pub fn discard_continuation(&mut self, continuation: MixedContinuation, others_pending: bool) -> Result<(), String> {
+        if !Rc::ptr_eq(&self.identity, &continuation.session) || !continuation.committed.get() {
+            return Err("不能取消其他会话或尚未提交的续体".into());
+        }
+        if continuation.discarded.replace(true) {
+            return Err("续体已取消".into());
+        }
+        let mut tail = Some(&continuation.path);
+        let mut previous = None;
+        let world = &mut self.driver.world;
+        world.begin();
+        while let Some(path) = tail {
+            for &(_, activation) in &path.calls {
+                if previous != Some(activation) {
+                    world.leave(activation);
+                    previous = Some(activation);
+                }
+            }
+            tail = path.child.as_deref();
+        }
+        world.commit_root(others_pending, &self.driver.code.cfg);
+        Ok(())
+    }
+
     pub fn launch_name(&self, launch: &MixedLaunch) -> Result<&str, String> {
         if !Rc::ptr_eq(&self.identity, &launch.session) { return Err("任务不属于此会话".into()); }
         Ok(&self.driver.code.funcs[launch.launch.target].name)
@@ -1208,6 +1235,9 @@ impl MixedFrame<'_, '_> {
     /// 恢复已提交帧的逻辑续体；借用原件以便调度器在回滚后重试。
     pub fn resume(&mut self, continuation: &MixedContinuation) -> Result<Result<MixedOutcome, Failure>, String> {
         self.check(&continuation.session)?;
+        if continuation.discarded.get() {
+            return Err("续体已取消".into());
+        }
         let driver = &mut self.session.driver;
         if !continuation.committed.get() || continuation.frame >= driver.frame {
             return Err("续体尚未提交或不在后续帧".into());
@@ -1361,6 +1391,7 @@ impl MixedFrame<'_, '_> {
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
                 path: SuspendedPath::capture(&stack),
+                discarded: Rc::new(Cell::new(false)),
                 saved: driver.sleep(stack),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
@@ -1386,4 +1417,39 @@ impl Drop for MixedFrame<'_, '_> {
         driver.active_timers.clear();
         driver.dropped_tasks = 0;
     }
+}
+
+#[test]
+fn cancelling_a_committed_stack_frees_only_its_locals_and_rejects_saved_copies() {
+    let code = crate::compile_text(r#"
+{"session":"cancel","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"p":{"Inout":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["n",7]
+main:1 - Local ["p","n"]
+main:2 - Yield
+main:3 ! Read ["n","p"]
+main:4 - Return "n"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let entry = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 4 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let mut run = || {
+        let MixedOutcome::Suspended(task) = frame.enter_root(&entry).unwrap().unwrap() else { panic!() };
+        task
+    };
+    let first = run();
+    let second = run();
+    frame.set_save_context(vec![], 2);
+    frame.commit().unwrap();
+    assert_eq!(session.driver.world.local_count(), 2);
+    let copy = first.clone();
+    assert!(code.mixed_session().discard_continuation(first.clone(), false).is_err());
+    session.discard_continuation(first, true).unwrap();
+    assert_eq!(session.driver.world.local_count(), 1);
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    assert!(frame.resume(&copy).is_err());
+    assert!(matches!(frame.resume(&second).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    frame.commit().unwrap();
+    assert_eq!(session.driver.world.local_count(), 0);
 }
