@@ -145,7 +145,13 @@ impl<'a> Simulation<'a> {
         let mut restored_timers = Vec::with_capacity(decoded.timers.len());
         for timer in &decoded.timers {
             let func = &self.driver.code.funcs[timer.target];
-            let mut args = Vec::with_capacity(timer.args.len());
+            // 到期提交会归还参数窗口。读档也从同一池借用，避免每次重放都多留一份。
+            let mut args = if timer.args.is_empty() {
+                vec![]
+            } else {
+                self.driver.launch_windows.pop().unwrap_or_default()
+            };
+            args.reserve_exact(timer.args.len());
             for (idx, (rt_val, layout_name)) in
                 timer.args.iter().zip(&timer.arg_layouts).enumerate()
             {
@@ -597,6 +603,32 @@ impl<'a> Simulation<'a> {
 mod tests {
     use super::*;
     use faux_exec::reference::Session;
+
+    #[test]
+    fn repeatedly_loading_and_running_a_timer_reuses_its_argument_window() {
+        use crate::save::{EncodedValue, SavedTimer};
+        let code = crate::compile_text(r#"
+{"session":"timers","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{"last":["i32",0]},"components":{},"installed":[],"budget":8,"fuel":4}
+region root {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+root:0 - Int ["n",0]
+root:1 - Return "n"
+region tick {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"out":{"Inout":"i32"}}}
+tick:0 - Resource ["out","last"]
+tick:1 ! Write ["out","n"]
+tick:2 - Return "n"
+"#).unwrap();
+        let mut simulation = code.simulation();
+        let mut save = simulation.export_save().unwrap();
+        save.timers.push(SavedTimer { due_frame: 0, func: "tick".into(), args: vec![], metered: false });
+        for n in 1..=100 {
+            save.timers[0].args = vec![EncodedValue::Int(n.to_string())];
+            simulation.import_save(&save).unwrap();
+            simulation.step::<true>(&[], vec![], FrameMeter { budget: 8, fuel: 4 }).unwrap().unwrap();
+            assert_eq!(simulation.resources()["last"], n);
+        }
+        assert_eq!(simulation.driver.launch_windows.len(), 1);
+        assert!(simulation.driver.launch_windows[0].is_empty());
+    }
 
     #[test]
     fn restored_tasks_allocate_fresh_activations() {
