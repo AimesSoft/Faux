@@ -103,6 +103,8 @@ impl Release {
                     origin["owner"] = json!(owner);
                     if let Some((parameter, _)) = syntax::argument_lambda(file, &id) {
                         origin["parameter"] = json!(parameter);
+                    } else if syntax::condition_lambda(file,&id).is_some() {
+                        origin["condition"] = json!(true);
                     }
                 }
                 origins.insert(key(&id), origin);
@@ -420,7 +422,7 @@ impl Release {
             "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
-            "condition":self.conditions.get(id),"order":order,"active":active,
+            "condition":self.inspect_condition(file,id)?,"order":order,"active":active,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )

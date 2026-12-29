@@ -288,6 +288,19 @@ fn expression_lambda<'a>(expr: &'a Expr, id: &Id) -> Option<&'a Block> {
     found
 }
 
+pub(super) fn condition<'a>(file: &'a File, id: &Id) -> Option<&'a Expr> {
+    let (name, _) = revision::clause(&id.name);
+    file.decls.iter().find_map(|d| match &d.kind {
+        DeclKind::Patch(patch) if patch.name == name => patch.when.as_ref(),
+        _ => None,
+    })
+}
+
+pub(super) fn condition_lambda<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
+    id.derivation()?;
+    expression_lambda(condition(file, &root(file, id))?, id)
+}
+
 pub(super) fn argument_lambda<'a>(file: &'a File, id: &Id) -> Option<(&'a str, &'a Block)> {
     id.derivation()?;
     let routine = routine(file, &root(file, id))?;
@@ -307,6 +320,7 @@ impl Release {
                 .body(file, &root)
                 .and_then(|outer| lambda(outer, id))
                 .or_else(|| argument_lambda(file, id).map(|(_, block)| block))
+                .or_else(|| condition_lambda(file, id))
                 .or_else(|| expression_lambda(self.value_expression(file, &root)?, id));
         }
         let (name, number) = revision::clause(&id.name);

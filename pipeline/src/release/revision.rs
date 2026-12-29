@@ -5,6 +5,7 @@ use ast::{Advice, Block, DeclKind, File, Site};
 
 mod choices;
 mod closures;
+mod condition;
 mod members;
 mod parameters;
 mod sources;
@@ -14,6 +15,8 @@ mod sources;
 pub(super) struct BodyEdit {
     revise: String,
     parameter: Option<String>,
+    #[serde(default)]
+    condition: bool,
     body: syntax::Input,
     #[serde(default)]
     targets: BTreeMap<String, String>,
@@ -310,6 +313,7 @@ impl Release {
         let groups = self.introduction_groups()?;
         let mut changed = BTreeSet::new();
         let mut changed_parameters = BTreeSet::new();
+        let mut changed_conditions = BTreeSet::new();
         let mut remember = |pkg: &str| -> Check<usize> {
             let index = files
                 .iter()
@@ -361,7 +365,15 @@ impl Release {
             if field.is_some() && !edit.targets.is_empty() {
                 return Err("成员修订不能改写其他子句的选择器".into());
             }
-            if let Some(parameter) = &edit.parameter {
+            if edit.condition {
+                if !self.conditions.contains_key(&id)
+                    || edit.parameter.is_some()
+                    || !edit.targets.is_empty()
+                    || !changed_conditions.insert(condition::owner(&id))
+                {
+                    return Err(format!("条件修订无效或重复：{}", edit.revise));
+                }
+            } else if let Some(parameter) = &edit.parameter {
                 if field.is_some() || !changed_parameters.insert((id.clone(), parameter.clone())) {
                     return Err(format!("目标参数无效或重复：{} {parameter}", edit.revise));
                 }
@@ -401,9 +413,16 @@ impl Release {
                 }
             }
         }
-        self.remember_closures(&changed, &changed_parameters, &mut introductions)?;
+        self.remember_closures(
+            &changed,
+            &changed_parameters,
+            &changed_conditions,
+            &mut introductions,
+        )?;
         for (index, id, field, edit) in prepared {
-            if let Some(parameter) = &edit.parameter {
+            if edit.condition {
+                condition::replace(&mut files[index].1, &id, edit)?;
+            } else if let Some(parameter) = &edit.parameter {
                 parameters::replace(&mut files[index].1, &id, parameter, edit)?;
             } else if let Some(field) = field {
                 field.replace(&mut files[index].1, edit)?;

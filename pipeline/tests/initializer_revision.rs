@@ -337,3 +337,100 @@ patch tweak when active on bill.total {
         assert_eq!(now["introducedBody"], original["editableBody"]);
     }
 }
+
+#[test]
+fn a_shared_when_expression_has_a_distinct_revision_and_checked_body() {
+    let conditional = "module sale : sim
+const active:bool=false
+var flag:bool=false
+fn allow()->bool { flag }
+fn force()->bool { flag=true; true }
+fn set() { flag=true }
+patch pair when active on bill.total { map(v) { v*2 }, map(v) { v+5 } }";
+    let initial = edited(&base(HOST), json!([{"add":conditional}]));
+    let original = initial.inspect("sale::pair").unwrap();
+    let peer = initial.inspect("sale::pair@2").unwrap();
+    assert!(original["condition"]["editableBody"].is_object());
+    assert_eq!(original["condition"], peer["condition"]);
+    let change = |owner: &str, body: &str| json!({"revise":owner,"condition":true,"body":body});
+    for invalid in [
+        json!([change("sale::pair", "{ active }")]),
+        json!([change("sale::pair", "{ 3 }")]),
+        json!([change("sale::pair", "{ force() }")]),
+        json!([
+            change("sale::pair", "{ true }"),
+            change("sale::pair@2", "{ false }")
+        ]),
+        json!([change("bill::total", "{ true }")]),
+        json!([{"revise":"sale::pair","condition":true,"parameter":"v","body":"{ true }"}]),
+    ] {
+        assert!(initial.edit(&invalid).is_err(), "{invalid}");
+    }
+    let switched = edited(&initial, json!([change("sale::pair@2", "{ true }")]));
+    assert_eq!(run(&initial, "bill::total"), 3);
+    assert_eq!(run(&switched, "bill::total"), 16);
+    assert_ne!(
+        original["revision"],
+        switched.inspect("sale::pair").unwrap()["revision"]
+    );
+    let dynamic = edited(
+        &switched,
+        json!([
+            change("sale::pair","{ allow() }"),
+            {"revise":"sale::pair@2","body":"{ v+6 }"}
+        ]),
+    );
+    let query = dynamic.inspect("sale::pair@2").unwrap();
+    assert_eq!(peer["origin"], query["origin"]);
+    assert_eq!(
+        peer["condition"]["editableBody"],
+        query["condition"]["introducedBody"]
+    );
+    assert!(query["condition"]["enabled"].is_null());
+    let mut instance = dynamic.instantiate().unwrap();
+    assert_eq!(instance.invoke("bill::total", &[]).unwrap(), 3);
+    instance.invoke("sale::set", &[]).unwrap();
+    assert_eq!(instance.invoke("bill::total", &[]).unwrap(), 18);
+    let off = edited(
+        &dynamic,
+        json!([{"revise":"sale::pair","condition":true,"body":query["condition"]["introducedBody"]}]),
+    );
+    assert_eq!(run(&off, "bill::total"), 3);
+    assert_eq!(
+        off.inspect("sale::pair").unwrap()["condition"]["enabled"],
+        false
+    );
+}
+
+#[test]
+fn a_lambda_in_a_when_expression_can_be_edited_separately_from_the_advice() {
+    let conditional = "module sale : sim
+fn accepted(f:fn(i32)->bool)->bool { f(1) }
+patch test when accepted(fn(n:i32) { n<0 }) on bill.total { map(v) { v+1 } }";
+    let initial = edited(&base(HOST), json!([{"add":conditional}]));
+    let user = initial.inspect("sale::test").unwrap();
+    let id = user["anonymous"][0].as_str().unwrap();
+    let lambda = initial.inspect(id).unwrap();
+    assert_eq!(lambda["origin"]["condition"], true);
+    assert!(lambda["editableBody"].is_object());
+    let update = json!({"revise":id,"body":"{ n>0 }"});
+    assert!(
+        initial
+            .edit(&json!([update,{"revise":"sale::test","condition":true,"body":"{ true }"}]))
+            .is_err()
+    );
+    let enabled = edited(
+        &initial,
+        json!([update, {"revise":"sale::test","body":"{ v+7 }"}]),
+    );
+    assert_eq!(run(&initial, "bill::total"), 3);
+    assert_eq!(run(&enabled, "bill::total"), 10);
+    let revised = enabled.inspect(id).unwrap();
+    assert_eq!(lambda["origin"], revised["origin"]);
+    assert_eq!(lambda["editableBody"], revised["introducedBody"]);
+    let restored = edited(
+        &enabled,
+        json!([{"revise":id,"body":revised["introducedBody"]}]),
+    );
+    assert_eq!(run(&restored, "bill::total"), 3);
+}

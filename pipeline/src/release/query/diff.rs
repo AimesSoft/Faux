@@ -119,6 +119,13 @@ impl Release {
             fields.remove("enabled");
             fields.remove("sourceAdvice");
         }
+        if self.conditions.contains_key(id) {
+            let (_, file) = self
+                .syntax()
+                .iter()
+                .find(|(_, file)| file.module.join(".") == id.pkg)?;
+            result["when"] = json!(syntax::condition(file, id)?);
+        }
         result["after"] = json!(after);
         if constraints.iter().any(|edge| !edge.after || edge.optional) {
             result["order"] = json!(constraints);

@@ -77,6 +77,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 补丁的 `order` 约束作用于整个声明。同一补丁的多条通知连续展开。按包序和声明序从就绪的声明中逐次选择，静态关闭的补丁参与排序但不执行。`inspect` 的 `order` 列出约束目标、方向 `after`、是否可选 `optional` 及当前是否绑定 `bound`，被引用方的 `uses` 列出写下该约束的补丁。仅在模块缺席时忽略显式可选的约束。
 
+`{"revise":"sale::adjust","condition":true,"body":"{ allow() }"}` 只修订现有的 `when`，按原声明位置检查布尔类型、效果与引用。同一补丁的多条通知共用 `condition.owner`，一批中仅能改一次条件，可与通知体分别修订。`condition.editableBody` 和 `condition.introducedBody` 分别是当前与引入时的结构化条件。条件中的匿名函数也可以独立查询和修订。
+
 查询返回的 `active` 表示该定义在本版执行图中保留。恒假条件下的子句、其内部的子句和匿名函数有类型化的 `sites` 和 `uses`，仍可编辑、显式重绑并在重发后启用。关闭期间它们没有执行入口。运行时条件是否满足取决于本次调用，不能从 `active` 推断。
 
 格式 1 模块的 `patchGroups` 表记录每个声明的身份、通知数和约束，独立装载时 `before` 随写下它的包生效。没有该表的旧模块沿用平铺通知的 `after`。完整发布物重开时从语法和绑定复核分组，旧发布物可补回缺失的整张表。见[子句组合与反例](tests/open_clauses.rs)。

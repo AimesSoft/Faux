@@ -8,6 +8,8 @@ pub(in crate::release) struct Source {
     owner: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parameter: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    condition: bool,
     body: Option<syntax::EditableBody>,
     bindings: BTreeMap<String, String>,
     retained: BTreeSet<Id>,
@@ -18,6 +20,7 @@ impl Source {
         let input = (change, &self.owner, &self.body, &self.bindings);
         let bytes = match &self.parameter {
             Some(parameter) => serde_json::to_vec(&(input, parameter)),
+            None if self.condition => serde_json::to_vec(&("when", input)),
             None => serde_json::to_vec(&input),
         }
         .map_err(|e| e.to_string())?;
@@ -44,6 +47,7 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
                 || !seen.insert(id)
                 || syntax::root(file, id) != source.owner
                 || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
+                || syntax::condition_lambda(file, id).is_some() != source.condition
                 || release.body(file, id).is_none()
                 || source.introduced_body(id).is_none()
             {
@@ -54,12 +58,13 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
     Ok(())
 }
 
-type Owner = (Id, Option<String>);
+type Owner = (Id, Option<String>, bool);
 
 fn enclosing(file: &File, id: &Id) -> Owner {
     (
         syntax::root(file, id),
         syntax::argument_lambda(file, id).map(|(p, _)| p.to_owned()),
+        syntax::condition_lambda(file, id).is_some(),
     )
 }
 
@@ -81,15 +86,17 @@ fn current(
         if saved.iter().any(|source| source.retained.contains(id)) {
             continue;
         }
-        let (owner, parameter) = enclosing(file, id);
-        let entry = match owners.entry((owner.clone(), parameter.clone())) {
+        let (owner, parameter, condition) = enclosing(file, id);
+        let entry = match owners.entry((owner.clone(), parameter.clone(), condition)) {
             std::collections::btree_map::Entry::Vacant(v) => v.insert(Source {
                 body: match parameter.as_deref() {
                     Some(name) => Some(parameters::body(file, &owner, name)?),
+                    None if condition => Some(condition::body(file, &owner)?),
                     None => release.editable_body(file, &owner)?,
                 },
                 owner,
                 parameter,
+                condition,
                 bindings: BTreeMap::new(),
                 retained: BTreeSet::new(),
             }),
@@ -125,7 +132,7 @@ fn current(
         let locations = parameters::locations(decl);
         for node in &decl.default_nodes {
             if let Some(parameter) = locations.get(node.key.as_str()) {
-                record(&(decl.id.clone(), Some(parameter.to_string())), node);
+                record(&(decl.id.clone(), Some(parameter.to_string()), false), node);
             }
         }
     }
@@ -171,6 +178,7 @@ impl Release {
         &self,
         changed: &BTreeSet<Id>,
         changed_parameters: &BTreeSet<(Id, String)>,
+        changed_conditions: &BTreeSet<Id>,
         introductions: &mut Introductions,
     ) -> Check<()> {
         let mut roots = BTreeMap::<String, BTreeSet<Owner>>::new();
@@ -189,6 +197,8 @@ impl Release {
                     changed.contains(current)
                 } else if let Some(name) = &root.1 {
                     changed_parameters.contains(&(root.0.clone(), name.clone()))
+                } else if root.2 {
+                    changed_conditions.contains(&root.0)
                 } else {
                     changed.contains(&root.0)
                 };

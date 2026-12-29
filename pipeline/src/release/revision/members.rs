@@ -169,6 +169,9 @@ pub(super) fn erase(file: &mut File) {
                 }
             }
             DeclKind::Patch(patch) => {
+                if let Some(expr) = &mut patch.when {
+                    clear(expr);
+                }
                 for advice in &mut patch.advice {
                     if let Advice::Adjust { amount, .. } = advice {
                         clear(amount)

@@ -73,7 +73,10 @@ impl Release {
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
                 Edit::Revise(edit) => {
-                    positions.insert((batch::target(&edit.revise)?, edit.parameter.clone()), at);
+                    if !edit.condition {
+                        positions
+                            .insert((batch::target(&edit.revise)?, edit.parameter.clone()), at);
+                    }
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
