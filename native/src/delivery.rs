@@ -95,18 +95,74 @@ pub struct Report {
     pub prepare_ns: u128,
 }
 
-/// 同一基础镜像派生的实例、候选、分支和调试引用共享活动批次。
-/// 这里只保留弱引用。地址只在本地联接时使用，后台拿到的是成立条件。
+// 机器码由发布线程持有。独立打开的目录只有在各自校验库和目录绑定后才共享候选。
+// 目录路径和当前定义都不是基础镜像的身份。
+thread_local! {
+    static JIT_POOLS: RefCell<BTreeMap<String, Weak<JitPool>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
 #[derive(Default)]
 struct JitPool {
+    binding: Option<String>,
     live: RefCell<Vec<Weak<Machine>>>,
     next: Arc<AtomicUsize>,
+}
+
+impl JitPool {
+    fn for_image(binding: String, profile: Profile) -> Rc<Self> {
+        if profile != Profile::Jit {
+            return Rc::default();
+        }
+        JIT_POOLS.with(|pools| {
+            let mut pools = pools.borrow_mut();
+            if let Some(pool) = pools.get(&binding).and_then(Weak::upgrade) {
+                return pool;
+            }
+            let pool = Rc::new(Self {
+                binding: Some(binding.clone()),
+                live: RefCell::default(),
+                next: Arc::default(),
+            });
+            pools.insert(binding, Rc::downgrade(&pool));
+            pool
+        })
+    }
+}
+
+impl Drop for JitPool {
+    fn drop(&mut self) {
+        if let Some(binding) = &self.binding {
+            // 线程析构时索引可能已先释放。
+            let _ = JIT_POOLS.try_with(|pools| pools.borrow_mut().remove(binding));
+        }
+    }
+}
+
+#[test]
+fn releasing_the_last_image_removes_its_weak_index() {
+    let size = || JIT_POOLS.with(|pools| pools.borrow().len());
+    let before = size();
+    let first = JitPool::for_image("one".into(), Profile::Jit);
+    let second = JitPool::for_image("one".into(), Profile::Jit);
+    assert!(Rc::ptr_eq(&first, &second));
+    drop(first);
+    for i in 0..128 {
+        let pool = JitPool::for_image(format!("other{i}"), Profile::Jit);
+        assert!(!Rc::ptr_eq(&pool, &second));
+        assert_eq!(size(), before + 2);
+        drop(pool);
+        assert_eq!(size(), before + 1);
+    }
+    let interpreter = JitPool::for_image("one".into(), Profile::Interpreter);
+    assert!(!Rc::ptr_eq(&interpreter, &second));
+    drop(second);
+    assert_eq!(size(), before);
 }
 
 type Retained = BTreeMap<usize, Rc<Machine>>;
 
 struct Baseline {
-    pool: JitPool,
+    pool: Rc<JitPool>,
     catalog: StaticBundle,
     library: Rc<Library>,
     path: Option<PathBuf>,
@@ -166,7 +222,7 @@ impl Executable {
         let artifact = compile_image(&image, cache, &catalog.indices(), true)?;
         package::verify(&artifact.library, &symbol)?;
         let base = Rc::new(Baseline {
-            pool: JitPool::default(),
+            pool: JitPool::for_image(symbol, profile),
             catalog,
             library: artifact.library,
             path: Some(artifact.path),
@@ -212,7 +268,7 @@ impl Executable {
     ) -> Result<Self, String> {
         let loaded = release.load_program(limits)?;
         let base = Rc::new(Baseline {
-            pool: JitPool::default(),
+            pool: Rc::default(),
             catalog,
             library: Rc::new(library),
             path: None,

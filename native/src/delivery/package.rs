@@ -143,12 +143,10 @@ impl Executable {
         let loaded = release.load_program(limits)?;
         let original = Release::decode(&pkg.base)?;
         let library = unsafe { Library::open(&path) }?;
-        verify(
-            &library,
-            &binding(&original, limits, pkg.depth, &pkg.catalog)?,
-        )?;
+        let symbol = binding(&original, limits, pkg.depth, &pkg.catalog)?;
+        verify(&library, &symbol)?;
         let base = Rc::new(Baseline {
-            pool: JitPool::default(),
+            pool: JitPool::for_image(symbol, profile),
             catalog: pkg.catalog,
             library: Rc::new(library),
             path: Some(path),

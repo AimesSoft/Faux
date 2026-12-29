@@ -5,6 +5,119 @@ use faux_pipeline::release::Release;
 use serde_json::json;
 
 #[test]
+fn reloading_a_delta_rebinds_live_code_to_the_new_library_and_releases_old_revisions() {
+    use faux_native::delivery::Instance;
+    use faux_pipeline::{ExecutionLimits, evolution::Error};
+    use std::{fs, rc::Rc};
+
+    let dir = std::env::temp_dir().join(format!("faux-reload-code-{}", std::process::id()));
+    let mut prior_dir = dir.join("build");
+    let initial = Release::compile(&[SourceFile {
+        path: "app.fx".into(),
+        text: "module app : sim
+var total:i32=0
+fn advance()->i32 { total+=1; total }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let mut target = initial
+        .edit(&json!([{"add":"module calc : sim
+fn scale(x:i32)->i32 { x*10 }
+fn call()->i32 { scale(app.advance()) }"}]))
+        .unwrap();
+    let first = target.version().to_owned();
+    let call = "calc::call";
+    let scale = "calc::scale";
+    let build = |release, limits, cache: &std::path::Path| {
+        Executable::build_program(release, limits, cache, Profile::Jit).unwrap()
+    };
+    let mut app = Instance::new(build(initial.clone(), Default::default(), &prior_dir)).unwrap();
+    let mut history = Vec::new();
+    for n in 10..=21 {
+        if n > 10 {
+            target = target
+                .edit(&json!([{"revise":scale,"body":format!("{{ x*{n} }}")}]))
+                .unwrap();
+        }
+        let plan = app.prepare(target.clone(), Default::default()).unwrap();
+        if n > 10 {
+            assert_eq!(plan.report().reused_from[call], first);
+            assert!(
+                plan.report()
+                    .compiled
+                    .iter()
+                    .map(String::as_str)
+                    .eq([scale])
+            );
+        }
+        app.adopt(plan).unwrap();
+        let current = dir.join(n.to_string());
+        app.executable().export(&current).unwrap();
+        let decoded = Release::decode(&target.encode().unwrap()).unwrap();
+        let full = build(decoded, Default::default(), &dir.join("full"));
+        let vm = Executable::load(&current, Profile::Interpreter).unwrap();
+        let reopened = Executable::load(&current, Profile::Jit).unwrap();
+        for candidate in [&full, &vm, &reopened] {
+            assert_eq!(
+                candidate.report().execution_id,
+                app.executable().report().execution_id
+            );
+            assert!(candidate.report().compiled.is_empty());
+        }
+        assert!(full.report().bytecode.is_empty());
+        assert!(vm.report().bytecode.contains_key(call));
+        assert!(vm.report().reused_jit.is_empty());
+        assert_eq!(reopened.report().reused_from[call], first);
+        assert_eq!(reopened.report().reused_from[scale], target.version());
+        assert_eq!(reopened.report().compile_ns, 0);
+        if n == 10 {
+            let mut limits = ExecutionLimits::default();
+            limits.budget += 1;
+            let separate = build(initial.clone(), limits, &dir.join("different"));
+            let mismatched = separate.prepare(target.clone()).unwrap();
+            assert!(mismatched.report().compiled.contains(scale));
+            assert!(matches!(
+                Instance::restore(Rc::new(mismatched), app.checkpoint().unwrap()),
+                Err(Error::Stale)
+            ));
+        }
+        let mut reference = Instance::restore(Rc::new(full), app.checkpoint().unwrap()).unwrap();
+        let mut interpreted = Instance::restore(Rc::new(vm), app.checkpoint().unwrap()).unwrap();
+        history.push(app.watch());
+        app = Instance::restore(Rc::new(reopened), app.checkpoint().unwrap()).unwrap();
+        fs::remove_dir_all(&prior_dir).unwrap();
+        prior_dir = current;
+        assert!(history.iter().all(|w| !w.alive()));
+        // 第一批仍提供 call。后续批次中只有本轮的 scale 仍被需要。
+        assert!(
+            history[..history.len() - 1]
+                .iter()
+                .all(|w| w.live_batches() == 1)
+        );
+        faux_vm::count::start();
+        let value = app.invoke(call, &[]).unwrap();
+        let counts = faux_vm::count::take();
+        if faux_vm::count::ENABLED {
+            assert_eq!((counts.ops, counts.jit_to_aot), (0, 1));
+        }
+        assert_eq!(value, n * (n - 9));
+        assert_eq!(value, reference.invoke(call, &[]).unwrap());
+        assert_eq!(value, interpreted.invoke(call, &[]).unwrap());
+    }
+    let removed = target.edit(&json!([{"remove":"calc"}])).unwrap();
+    assert_eq!(removed.encode().unwrap(), initial.encode().unwrap());
+    app.adopt(app.prepare(removed, Default::default()).unwrap())
+        .unwrap();
+    assert!(history.iter().all(|w| !w.alive() && w.live_batches() == 0));
+    assert!(app.executable().report().compiled.is_empty());
+    assert!(app.executable().report().reused_jit.is_empty());
+    assert_eq!(app.invoke("app::advance", &[]).unwrap(), 13);
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn lost_aot_candidates_trace_back_to_the_original_edit_after_another_edit_and_reload() {
     let root = std::env::temp_dir().join(format!("faux-revised-candidate-{}", std::process::id()));
     let initial = Release::compile(&[SourceFile {
@@ -189,12 +302,25 @@ fn quote(n:i32)->i32 { increase(cost(n)) }"}]))
                 }
             );
         }
-        // 独立重启没有原进程的 JIT 池。重发的基础原生镜像包含全部声明。
-        let dir = cache.join("delta");
-        app.executable().export(&dir).unwrap();
-        let mut reopened = Instance::new(Executable::load(&dir, profile).unwrap()).unwrap();
-        assert!(reopened.executable().report().reused_from.is_empty());
-        assert_eq!(query(&mut reopened, quote), three.version());
+        // 同一发布线程上的独立装载可以继续使用已核验、尚未释放的批次。
+        let delta = cache.join("delta");
+        app.executable().export(&delta).unwrap();
+        let mut reopened = Instance::new(Executable::load(&delta, profile).unwrap()).unwrap();
+        let report = reopened.executable().report();
+        assert_eq!(report.execution_id, app.executable().report().execution_id);
+        assert_eq!(report.compile_ns, 0);
+        assert!(report.compiled.is_empty());
+        if jit {
+            assert_eq!(report.reused_from[quote], one.version());
+            assert_eq!(report.reused_from[increase], two.version());
+            assert_eq!(report.reused_from["extra::discount"], three.version());
+        } else {
+            assert!(report.reused_from.is_empty());
+        }
+        assert_eq!(
+            query(&mut reopened, quote),
+            if jit { one.version() } else { three.version() }
+        );
         assert_eq!(query(&mut reopened, "ledger::cost"), source.version());
         let dir = cache.join("full");
         app.executable().republish(&dir, &cache).unwrap();
@@ -215,8 +341,17 @@ fn quote(n:i32)->i32 { increase(cost(n)) }"}]))
         app.adopt(app.prepare(source.clone(), Default::default()).unwrap())
             .unwrap();
         assert!(!active.alive());
+        assert_eq!(active.live_batches(), if jit { 3 } else { 0 });
+        assert_eq!(reopened.invoke(quote, &[json!(4)]).unwrap(), 18);
+        drop(reopened);
         assert_eq!(active.live_batches(), 0);
         assert!(app.executable().report().revisions.is_empty());
+        // 清空全部活动批次后，重启必须按当前版本重建。
+        let mut cold = Instance::new(Executable::load(&delta, profile).unwrap()).unwrap();
+        assert!(cold.executable().report().reused_from.is_empty());
+        assert_eq!(cold.executable().report().compiled.contains(quote), jit);
+        assert_eq!(query(&mut cold, quote), three.version());
+        assert_eq!(query(&mut cold, "ledger::cost"), source.version());
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
