@@ -26,6 +26,14 @@ fn revise(amount: i32) -> i32 {
 fn compose(edits: Text) -> i32 { apply(build_change(edits)) }
 fn fail(amount: i32) -> i32 { revise(amount); 1 / (amount - amount) }
 
+// 在当前工作的版本中查询一次使用，从结果里取得拥有它的定义和语义位置。
+fn adjust_use(id: Text, callee: Text, pointer: Text, amount: i32) -> i32 {
+    let site = read_property(inspect_definition(callee), pointer)
+    let owner = read_property(site, "/owner")
+    let key = read_property(site, "/key")
+    apply(patch_integer(id, owner, key, "add", amount))
+}
+
 fn status() -> Text { read_property(outcome(), "/status") }
 
 var after_resume: i32 = 0

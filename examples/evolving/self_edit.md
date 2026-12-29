@@ -30,6 +30,25 @@ JSON
 
 前三项 `result` 依次为 `2`、`"Adopted"`、`5`。每行的 `start` 是开始时的版本和发布代次，行末的 `version` 和 `generation` 是工作结算后的值。请求提出时 `observed` 中的状态是 `Pending`。旧工作结束后才采用，所以第一个返回值仍为 `2`。`notebook::report` 返回程序自己查询的影响报告，`report` 操作则列出各入口的实际执行方式和失效原因。
 
+## 程序自己修改先前子句中的一次调用
+
+这次仍从 `initial` 开始。先引入函数 `scale` 和子句 `wrap`。随后 `adjust_use` 读取当前版本中的 `growth::scale`，沿 `/uses/0` 取出它唯一一次使用的拥有者和位置。程序用这两个值构造子句 `bonus::tip`，分析影响并申请采用。这条指针只用于本次查询的结果。调用处的身份由结果里的 `owner` 和 `key` 给出。
+
+```sh
+faux_live --profile jit run initial <<'JSON'
+{"op":"call","entry":"notebook::compose","args":["[{\"add\":\"module growth : sim\\nfn scale(x:i32)->i32 { 2*x }\\npatch wrap on notebook.score { around(n) { scale(next(n)) } }\"}]"]}
+{"op":"call","entry":"notebook::adjust_use","args":["bonus::tip","growth::scale","/uses/0",3]}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"call","entry":"growth::scale","args":[2]}
+{"op":"call","entry":"notebook::compose","args":["[{\"remove\":\"growth\"}]"]}
+{"op":"call","entry":"notebook::status","args":[]}
+{"op":"call","entry":"notebook::compose","args":["[{\"remove\":\"growth\"},{\"remove\":\"bonus\"}]"]}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+```
+
+前两次申请仍分别返回旧评分 2、4。第三次调用读到新评分 7，单独调用 `scale(2)` 仍得 4。单独撤下 `growth` 时评分为 7，状态是 `Conflict`。同时撤下两个包的工作也返回 7，此后评分回到 2。换成 `--profile interpreter` 得到相同结果。测试还从导出的定义重建全量原生程序，对照评分和独立调用。
+
 ## 接单期间准备新版本
 
 `prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版，按需执行 JIT。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程准备解释指令、核对链接，返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。

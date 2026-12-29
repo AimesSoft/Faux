@@ -19,8 +19,9 @@ fn exercise(text: &str, test: impl Fn(&mut Host, &Release, &str)) {
     {
         use faux_native::delivery::{Executable, Profile};
         let dir = std::env::temp_dir().join(format!(
-            "faux-host-edit-{}-{}",
+            "faux-host-edit-{}-{}-{}",
             std::process::id(),
+            std::thread::current().name().unwrap_or("test"),
             base.version()
         ));
         for profile in [Profile::Interpreter, Profile::Jit] {
@@ -222,5 +223,88 @@ patch cents on meter.record { around(delta) { next(scale(delta)) } }"}]);
         assert_eq!(call(host, "meter::read", &[]), 700);
         call(host, "meter::record", &[json!(2)]);
         assert_eq!(call(host, "meter::read", &[]), 900);
+    });
+}
+
+#[test]
+fn a_program_can_change_one_use_inside_an_earlier_change_and_undo_both() {
+    let extension = json!([{"add":"
+module growth : sim
+fn scale(x:i32)->i32 { 2*x }
+patch wrap on notebook.score { around(n) { scale(next(n)) } }"}]);
+    exercise(NOTEBOOK, |host, base, backend| {
+        let score = |host: &mut Host| call(host, "notebook::score", &[json!(1)]);
+        let edit = |host: &mut Host, edits: &Value| {
+            call(host, "notebook::compose", &[json!(edits.to_string())])
+        };
+        let adjust = |host: &mut Host, pointer: &str| {
+            call(
+                host,
+                "notebook::adjust_use",
+                &[
+                    json!("bonus::tip"),
+                    json!("growth::scale"),
+                    json!(pointer),
+                    json!(3),
+                ],
+            )
+        };
+        assert_eq!(edit(host, &extension), 2);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        let first = base.edit(&extension).unwrap();
+        assert_eq!(call(host, "notebook::version", &[]), first.version());
+        let uses = first.inspect("growth::scale").unwrap()["uses"].clone();
+        assert_eq!(uses.as_array().unwrap().len(), 1);
+        assert_eq!(uses[0]["owner"], "growth::wrap");
+        assert_eq!(adjust(host, "/uses/1"), 4);
+        assert_eq!(call(host, "notebook::status", &[]), "Conflict");
+        assert_eq!(call(host, "notebook::version", &[]), first.version());
+        assert_eq!(adjust(host, "/uses/0"), 4);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(score(host), 7);
+        assert_eq!(call(host, "growth::scale", &[json!(2)]), 4);
+        let issued = Release::decode(&run(host, Command::Export).to_string()).unwrap();
+        let actual = issued.inspect("growth::wrap").unwrap();
+        assert_eq!(actual["layers"][0]["id"], "bonus::tip");
+        assert_eq!(actual["layers"][0]["key"], uses[0]["key"]);
+        let expected = first.edit(&json!([{"patch":"bonus::tip","target":"growth::wrap","key":uses[0]["key"],"op":"add","value":3}])).unwrap();
+        assert_eq!(issued.version(), expected.version());
+        #[cfg(feature = "native")]
+        if backend == "reference" {
+            use faux_native::delivery::{Executable, Profile};
+            let dir =
+                std::env::temp_dir().join(format!("faux-host-republished-{}", std::process::id()));
+            let executable = Executable::build_program(
+                issued.clone(),
+                Default::default(),
+                &dir,
+                Profile::Interpreter,
+            )
+            .unwrap();
+            assert!(executable.report().compiled.is_empty());
+            assert!(executable.report().bytecode.is_empty());
+            let mut rebuilt = Host::native(executable).unwrap();
+            assert_eq!(score(&mut rebuilt), 7);
+            assert_eq!(call(&mut rebuilt, "growth::scale", &[json!(2)]), 4);
+            drop(rebuilt);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        #[cfg(not(feature = "native"))]
+        let _ = backend;
+        assert_eq!(edit(host, &json!([{"remove":"growth"}])), 7);
+        assert_eq!(call(host, "notebook::status", &[]), "Conflict");
+        assert_eq!(call(host, "notebook::version", &[]), issued.version());
+        assert_eq!(
+            edit(host, &json!([{"remove":"growth"},{"remove":"bonus"}])),
+            7
+        );
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(score(host), 2);
+        assert_eq!(run(host, Command::Status)["generation"], 3);
+        assert_eq!(call(host, "notebook::version", &[]), base.version());
+        assert!(
+            host.dispatch(invoke("growth::scale", &[json!(2)]), None)
+                .is_err()
+        );
     });
 }
