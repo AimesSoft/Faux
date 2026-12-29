@@ -1,0 +1,101 @@
+//! “release” 处理单个完整版本，旧的模块目录接口保留。
+use super::read;
+use faux::SourceFile;
+use faux_pipeline::{
+    evolution::{Instance, Revision},
+    release::{Change, Release},
+};
+use serde_json::Value;
+use std::{fs, path::Path};
+
+fn sources(args: &[String], mut is_mod: bool) -> Result<Vec<SourceFile>, String> {
+    let mut files = Vec::new();
+    for path in args {
+        if path == "--mods" {
+            if is_mod || files.is_empty() {
+                return Err("无效的扩展模块分界".into());
+            }
+            is_mod = true;
+        } else {
+            files.push(SourceFile {
+                path: path.clone(),
+                is_mod,
+                text: read(Path::new(path))?,
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn open(path: &str) -> Result<Release, String> {
+    Release::decode(&read(Path::new(path))?)
+}
+
+fn write(path: &str, data: String) -> Result<(), String> {
+    fs::write(path, data).map_err(|e| format!("无法写入 {path}：{e}"))
+}
+
+fn json(path: &str) -> Result<Value, String> {
+    serde_json::from_str(&read(Path::new(path))?).map_err(|e| e.to_string())
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    match args {
+        [cmd, out, paths @ ..] if cmd == "pack" && !paths.is_empty() => {
+            let files = faux::library::complete(sources(paths, false)?);
+            write(out, Release::compile(&files)?.encode()?)
+        }
+        [cmd, base, out, paths @ ..] if cmd == "append" => {
+            write(out, open(base)?.append(&sources(paths, true)?)?.encode()?)
+        }
+        [cmd, base, out, names @ ..] if cmd == "remove" => {
+            let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+            write(out, open(base)?.remove(&names)?.encode()?)
+        }
+        [cmd, base, out, file] if cmd == "change" => {
+            let change = open(base)?.change(&json(file)?)?;
+            write(
+                out,
+                serde_json::to_string(&change).map_err(|e| e.to_string())?,
+            )
+        }
+        [cmd, base, out, file] if cmd == "derive" => {
+            let change: Change = serde_json::from_value(json(file)?).map_err(|e| e.to_string())?;
+            write(out, open(base)?.derive(&change)?.encode()?)
+        }
+        [cmd, base, out, edits] if cmd == "edit" => {
+            write(out, open(base)?.edit(&json(edits)?)?.encode()?)
+        }
+        [cmd, base, rest @ ..] if cmd == "inspect" && rest.len() <= 1 => {
+            println!(
+                "{}",
+                open(base)?.inspect(rest.first().map_or("", String::as_str))?
+            );
+            Ok(())
+        }
+        [cmd, base, next] if cmd == "impact" => {
+            println!("{}", open(base)?.impact(&open(next)?));
+            Ok(())
+        }
+        [cmd, base, name, values] if cmd == "reference" => {
+            let release = open(base)?;
+            let revision = Revision::from_modules(release.modules().to_vec(), release.hosts())
+                .map_err(|e| e.to_string())?;
+            let args: Vec<Value> = serde_json::from_str(values).map_err(|e| e.to_string())?;
+            let result = Instance::new(&revision)
+                .and_then(|mut instance| instance.invoke(name, &args))
+                .map_err(|e| e.to_string())?;
+            println!("{result}");
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+const USAGE: &str = "用法：faux-pipeline release pack 输出 源文件… [--mods 扩展…]
+  append|remove 版本 输出 扩展文件或模块名…
+  change|edit 版本 输出 编辑.json
+  derive 版本 输出 变更.json
+  inspect 版本 [模块::定义]
+  impact 版本 候选
+  reference 版本 模块::函数 参数数组";

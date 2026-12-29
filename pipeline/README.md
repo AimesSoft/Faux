@@ -29,6 +29,34 @@ cargo build --release --manifest-path pipeline/Cargo.toml
 python3 pipeline/compare.py
 ```
 
-## 当前状态
+## 可再次编辑的发布物
 
-可运行的一致性用例已全部与参考解释器逐帧一致；示范游戏加模组的组合对照已跑完一部分，其余组合仍在运行。详细进度见 [docs/src/status.md](../docs/src/status.md)。
+从仓库根目录执行。下面的 `reference` 命令每次创建一个新参考实例。
+
+```sh
+cargo build --locked --offline --manifest-path pipeline/Cargo.toml
+tool="${CARGO_TARGET_DIR:-pipeline/target}/debug/faux-pipeline"
+out=$(mktemp -d)
+"$tool" release pack "$out/p" examples/evolving/service.fx
+"$tool" release append "$out/p" "$out/pa" examples/evolving/rule.fx
+"$tool" release inspect "$out/pa" rule::double
+"$tool" release append "$out/pa" "$out/pab" examples/evolving/correction.fx
+"$tool" release impact "$out/pa" "$out/pab"
+"$tool" release reference "$out/pab" service::receive '["two"]'
+"$tool" release remove "$out/pab" "$out/restored" correction rule
+```
+
+`pack` 固定标准库依赖、模块顺序、语言版本、结构化语法和织入前的类型图。后续作者只需上次输出和自己的扩展。`correction` 选择 `rule.double` 子句中的一次 `weight` 调用。参考调用输出 5。单独撤销 `rule` 会导致 `correction` 失去目标。
+
+`inspect` 省略名称时列出定义。指定名称时返回来源、修订、使用位置、位置引用的目标、按组合顺序排列的子句及未知范围。下面的结构化编辑给一个函数结果加 1。
+
+```sh
+printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","value":1}]' > "$out/edits"
+"$tool" release change "$out/pab" "$out/delta" "$out/edits"
+"$tool" release derive "$out/pab" "$out/next" "$out/delta"
+"$tool" release reference "$out/next" service::receive '["two"]'
+```
+
+这次输出 6。`change` 检查整批编辑并绑定基础版本，`derive` 核对版本后重新检查并发布。仅编辑当前版本可用 `release edit 输入 输出 编辑文件`。操作还支持 `scale`、`replace`、`atLeast`、`atMost`。指定 `key` 可以选中 `inspect` 返回的值表达式。调用节点保留实参求值，具名调用的 `$expr` 节点包含整个表达式。
+
+同一编辑数组可包含 `{"add":"模块源码"}`、`{"module":语法树}` 和 `{"remove":"扩展模块名"}`。Rust 接口见 `faux_pipeline::release`。发布格式目前使用项目内部 AST 编码，读取时会重新检查完整语法图，不读取来源路径。仅使用普通格式 1 模块目录时不包含上述语法图。

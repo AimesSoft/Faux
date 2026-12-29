@@ -158,3 +158,59 @@ fn value(n: i32) -> i32 { let x = #site op(touch(n))\n x + count }";
         assert_eq!(run(&patched, "order::value", 1), expected);
     }
 }
+
+#[test]
+fn cli_edits_without_the_project_files() {
+    use std::{fs, process::Command};
+    let dir = std::env::temp_dir().join(format!("release-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+            .current_dir(&dir)
+            .arg("release")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (file, code) in [("base.fx", BASE), ("a.fx", A), ("b.fx", B)] {
+        fs::write(dir.join(file), code).unwrap();
+    }
+    run(&["pack", "p", "base.fx"]);
+    fs::remove_file(dir.join("base.fx")).unwrap();
+    run(&["append", "p", "pa", "a.fx"]);
+    fs::remove_file(dir.join("a.fx")).unwrap();
+    run(&["append", "pa", "pab", "b.fx"]);
+    fs::remove_file(dir.join("b.fx")).unwrap();
+    assert_eq!(run(&["reference", "pab", "counter::step", "[1]"]), "7\n");
+    let bonus: Value = serde_json::from_str(&run(&["inspect", "pab", "bonus::tip"])).unwrap();
+    let anchor = bonus["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["op"]["lit"]["v"] == 3)
+        .unwrap();
+    let edits = json!([{"patch":"third::update","target":"bonus::tip","key":anchor["key"],"op":"replace","value":5}]);
+    fs::write(dir.join("edits"), edits.to_string()).unwrap();
+    run(&["change", "pab", "delta", "edits"]);
+    run(&["derive", "pab", "pabc", "delta"]);
+    assert_eq!(run(&["reference", "pabc", "counter::step", "[1]"]), "9\n");
+    let impact: Value = serde_json::from_str(&run(&["impact", "pab", "pabc"])).unwrap();
+    assert!(
+        impact["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("counter::step"))
+    );
+    run(&["remove", "pabc", "restored", "growth", "bonus", "third"]);
+    assert_eq!(
+        fs::read(dir.join("p")).unwrap(),
+        fs::read(dir.join("restored")).unwrap()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

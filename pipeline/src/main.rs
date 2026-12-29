@@ -1,3 +1,4 @@
+mod release_cli;
 use faux_pipeline::{Control, Script, load_modules_with_ledger};
 use std::{
     fs,
@@ -9,6 +10,7 @@ fn read(path: &Path) -> Result<String, String> {
 }
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "release") { return release_cli::run(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "compat") { return compat(&args[1..]); }
     let [dir, script, rest @ ..] = args.as_slice() else {
         return Err("用法：faux-pipeline 制品目录 脚本.json [--facts] [--counts 输出.json] 本体模块 [--mods 模组模块…]".into());
