@@ -575,6 +575,14 @@ impl Live {
                         (Error::Invalid, Some((input, message))) => {
                             json!({"status":"Invalid","input":input,"error":message})
                         }
+                        (error @ Error::Fault(_), _) => {
+                            // 试验可能只移动了源码。故障属于执行它的分支，即使程序版本相同。
+                            let release = match branch.as_ref().and_then(|n| self.trials.get(n)) {
+                                Some(b) => b.trial.current_release(),
+                                None => self.instance.current_release(),
+                            };
+                            error.diagnostic_at(release)
+                        }
                         (error, _) => error.diagnostic(),
                     }
                 }

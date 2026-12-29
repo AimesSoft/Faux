@@ -264,6 +264,77 @@ fn prepare_checks_program_text_and_generation_and_offline_checkout_preserves_the
 }
 
 #[test]
+fn faults_use_the_source_of_the_running_trial_or_live_instance() {
+    let base = Release::compile_project(&[SourceFile {
+        path: "rate.fx".into(),
+        text: "module rate : sim\nfn quote(d:i32)->i32 { 9 / d }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let app = App::import("faults", &base);
+    let mut files = base.project_files().unwrap();
+    let index = files.iter().position(|f| f.path == "rate.fx").unwrap();
+    let file = &mut files[index];
+    file.path = "lib/费率.fx".into();
+    file.text = format!("// 调整位置\r\n{}", file.text.replace('\n', "\r\n"));
+    let moved = base
+        .with_project_files(&files, &Default::default(), &json!([]))
+        .unwrap();
+    assert_eq!(moved.version(), base.version());
+    assert_ne!(moved.project_revision(), base.project_revision());
+    app.save("moved.json", &moved);
+    files[index].text = files[index].text.replace("9 / d", "27 / d");
+    let edited = moved
+        .with_project_files(&files, &Default::default(), &json!([]))
+        .unwrap();
+    assert_ne!(edited.version(), base.version());
+    app.save("edited.json", &edited);
+    let origin = &base.inspect("rate::quote").unwrap()["origin"];
+    let call = json!({"op":"call","entry":"rate::quote","args":[0]});
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            &["run", "base"],
+            &[
+                call.clone(),
+                prepare("moved.json", &base, 0),
+                json!({"op":"trial","name":"lab"}),
+                json!({"op":"trialCall","name":"lab","entry":"rate::quote","args":[0]}),
+                json!({"op":"discardTrial","name":"lab"}),
+                json!({"op":"adopt"}),
+                call.clone(),
+                prepare("edited.json", &moved, 1),
+                json!({"op":"adopt"}),
+                call.clone(),
+            ],
+            false,
+        );
+        check_version(&rows[3], &base);
+        check_version(&rows[3]["trial"], &moved);
+        for (i, release, line, expression) in [
+            (0, &base, 2, "9 / d"),
+            (3, &moved, 3, "9 / d"),
+            (6, &moved, 3, "9 / d"),
+            (9, &edited, 3, "27 / d"),
+        ] {
+            let row = &rows[i];
+            assert_eq!(row["status"], "Fault", "{row}");
+            let fault = &row["fault"];
+            check_version(fault, release);
+            assert_eq!(fault["kind"], "DivideZero");
+            assert_eq!(fault["line"], line);
+            assert_eq!(&fault["origin"], origin);
+            let file = &release.project_files().unwrap()[index];
+            let start = file.text.find(expression).unwrap();
+            assert_eq!(
+                fault["projectSource"],
+                json!({"path":file.path,"range":{"start":start,"end":start+expression.len()}})
+            );
+        }
+    }
+}
+
+#[test]
 fn migration_fault_keeps_the_old_project_and_its_checkpoint_usable() {
     let base = Release::compile_project(&[SourceFile {
         path: "counter.fx".into(),
