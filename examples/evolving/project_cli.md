@@ -159,6 +159,8 @@ cd "$repo"
 - `publish` 不会覆盖已签出的文件。旧草稿直接提交返回 `Stale`，可用 `merge 仓库 旧草稿 新草稿` 三方比较。合并后会重新检查，仍需显式发布新草稿。冲突报告中的 `files` 和 `publishedFiles` 分别显示草稿和当前发布物相对共同基础的差异。
 - `build`、`publish` 和 `import` 会在取得仓库写锁后复核本次输入，包括另行传入的移动表、附加编辑或导入归档。等锁时又保存了文件，原命令可能返回 `Stale`。确认整批保存完成后再预览、提交。写锁只协调仓库发布，编辑器仍可继续保存草稿。
 - 使用通配导入的函数可能在其他文件修改后解析到另一模块。若旧代码仍写着 `rate()`，实际提供者却要从 `a` 换成 `b`，提交会报告绑定冲突。可以在同一批中将调用改为 `b.rate()`。见[跨模块调用测试](../../pipeline/tests/project_delta.rs)。
+- 新增补丁也可能改变先后顺序。若 `order after tip` 原来指向 `b.tip`，在更靠前引入的模块中追加同名补丁会触发冲突。要保留原目标，可明确写成 `order after b.tip`。
+- 新写的 `@行:列` 或节点号按草稿中的目标声明定位。可以用同一批 `--edits` 修订其他函数，检查以整批结果为准。若要选中结构化修订才会新增的调用，可在草稿中直接写出该调用，或使用能在最终候选上唯一命中的调用选择器。见[混合编辑测试](../../pipeline/tests/project_selectors.rs)。
 - `preview`、`merge` 和 `publish` 可附加 `--moves 移动.json`，内容如 `{"rule.fx":"pricing.fx"}`。用 `--edits 编辑.json` 将结构化编辑和文件变更一同检查。合并过期草稿时，要先核对附加编辑在当前版本上的含义，传入 `{"base":"当前程序版本","projectRevision":"当前工程修订","edits":[…]}`。两个选项都只用于本次命令。合并输出的是文件草稿，下一次发布仍须传入相同选项。
 - 在 `--edits` 中写 `[{"remove":"rule"}]`，同时让草稿清单保留 `rule.fx`，表示显式撤下再重交。即使名称和内容不变，新声明也有新来源。仍引用它的 `correction::premium` 须在同一批中用 `retarget` 确认目标。核对预检报告中候选的 `projectSource`，把选定候选的 `operation` 追加到该编辑数组。原地修改函数体或用编辑器的临时文件替换原文件都会保留声明来源。
 - 把原有的 `weight(1)` 调用拆成两处时，查看错误报告的 `error.selectors`。若新源码显式标记 `#two` 和 `#four`，作者可通过 `[{"retarget":"correction::premium","target":"rule::double","key":"four"}]` 选择后者。检查通过后再发布，详见[命令行回归](../../pipeline/tests/project_cli.rs)。
