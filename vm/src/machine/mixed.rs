@@ -18,6 +18,8 @@
 use super::*;
 use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}, reference::{Event, FrameMeter}};
 use std::{cell::Cell, collections::BTreeMap};
+mod location;
+pub use location::MixedLocation;
 mod reenter;
 mod words;
 pub use reenter::{MixedCode, MixedCodeArg, MixedReturn};
