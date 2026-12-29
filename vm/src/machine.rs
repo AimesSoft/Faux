@@ -34,6 +34,25 @@ pub struct HostRequest {
     /// 产生本次请求的执行形。泛型外调以调用点的实例化参数为准。
     #[serde(default)]
     pub params: Arc<[String]>,
+    /// 早期请求缺少结果布局。只有签名唯一时才能从程序补全。
+    #[serde(default)]
+    pub result: std::borrow::Cow<'static, str>,
+}
+
+impl HostRequest {
+    pub fn new(
+        call: String,
+        args: Vec<faux_runtime::Value>,
+        params: Arc<[String]>,
+        result: &str,
+    ) -> Self {
+        // 常见的无返回值通知不需要为结果布局分配字符串。
+        let result = match result {
+            "unit" => std::borrow::Cow::Borrowed("unit"),
+            other => std::borrow::Cow::Owned(other.to_owned()),
+        };
+        Self { call, args, params, result }
+    }
 }
 
 /// 通用同步外部函数回调（按全限定函数名分发，返回 `None` 表示未拦截）。
@@ -2152,11 +2171,9 @@ impl Driver<'_> {
                             None => {
                                 if matches!(cfg.layouts.get(dst_layout), Some(Layout::Record(fields)) if fields.is_empty())
                                 {
-                                    self.effects.push(Effect::HostRequest(HostRequest {
-                                        call: name.clone(),
-                                        args: arg_values,
-                                        params: params.clone(),
-                                    }));
+                                    self.effects.push(Effect::HostRequest(HostRequest::new(
+                                        name.clone(), arg_values, params.clone(), dst_layout,
+                                    )));
                                     store!(dst, Slot::object(Value::Object(Default::default())));
                                 } else {
                                     return Err(Fault::HostError);

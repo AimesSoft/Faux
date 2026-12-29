@@ -47,7 +47,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | 请求 | 含义 |
 | --- | --- |
 | `"report"` | 查看当前程序版本、执行身份和配置。原生宿主另列基础入口和实际编译的增量 |
-| `"requests"` | 取走未注册同步处理器的已提交无返回值请求 |
+| `"requests"` | 取走未注册同步处理器的已提交外调请求，返回 `call` 和 `args` |
+| `"typed_requests"` | 取走同一个队列中的请求，每项另有发出时的 `version`、`generation` 和调用点的 `layout` |
 | `"output"` | 按提交顺序取走线上 `print` 文本数组，再次领取返回空数组 |
 | `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、注册、闭包、句柄和借用 |
 | `"roots"` | 按版本和代次枚举持久根、实体出生号和实际安装的组件，返回布局名 |
@@ -112,9 +113,11 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 可选的同步回调接收 `{"entry":"service::bonus","args":[1]}`，在返回前调用一次写入器复制结果 JSON。返回非零状态会让当前工作产生宿主故障，已提交给外部服务的动作不回滚。上下文仅借到本次 `call` 结束，写入器和目标仅在本次回调内有效。原生实例在自己的执行线程创建和释放。同步外部回调由发起调用的线程执行。外部线程可以使用同一实例，正在执行另一项同步工作时重入得到 `FAUX_BLOCKED`。调用方可在工作结束后再请求。
 
-同一个泛型外调可以在旧机器码和新增代码中使用不同布局。执行器按本次调用的参数类型解码，按本次返回类型检查写回值。宿主仍收 `entry` 和 `args`。例如 [泛型回调测试](tests/generic_external.rs) 中，整数 `1` 与布尔 `true` 在同名入口分别往返。整数调用写回布尔值会产生 `FAUX_FAULT`，本段托管写入作废。未拦截的无返回值请求也保留各自的参数布局，跨换版后仍能按发出时的类型领取。
+同一个泛型外调可以在旧机器码和新增代码中使用不同布局。执行器按本次调用的参数类型解码，按本次返回类型检查写回值。宿主仍收 `entry` 和 `args`。例如 [泛型回调测试](tests/generic_external.rs) 中，整数 `1` 与布尔 `true` 在同名入口分别往返。整数调用写回布尔值会产生 `FAUX_FAULT`，本段托管写入作废。
 
-当不同签名的参数有相同的 JSON 表示时，可用函数表末尾的 `call_typed`。先检查 `api->size >= offsetof(FauxHostApi, call_typed) + sizeof(api->call_typed)`。旧版 `call` 的回调格式保持不变。新入口额外提供与[试验记录](../../examples/evolving/trial.md)相同的 `layout`，包括本次调用的具体参数和结果类型。以下两次外调都收到整数 1，[C 客户端](tests/abi.c)分别写回 5 和 2147483648。
+未拦截的无返回值外调和返回空记录的外调在本段提交后进入同一队列。`typed_requests` 和 `requests` 二选一按提交顺序取走，下一次领取为空。前者的 `layout` 包含 `params` 和 `result`，可区分 JSON 相同的参数或不同的空记录结果。例如 `{"args":[1],"call":"log::post","generation":1,"layout":{"params":["i64"],"result":"unit"},"version":"…"}`。即使工作提交时自行申请换版，或领取前撤下了外调声明，仍按发出时的版本解释布局。未领取的请求阻止保存检查点。
+
+当不同签名的参数有相同的 JSON 表示时，可用函数表中的 `call_typed`。先检查 `api->size >= offsetof(FauxHostApi, call_typed) + sizeof(api->call_typed)`。旧版 `call` 的回调格式保持不变。新入口额外提供与[试验记录](../../examples/evolving/trial.md)相同的 `layout`，包括本次调用的具体参数和结果类型。以下两次外调都收到整数 1，[C 客户端](tests/abi.c)分别写回 5 和 2147483648。
 
 ```jsonl
 {"entry":"service::reflect","args":[1],"layout":{"params":["i32"],"result":"i32"}}

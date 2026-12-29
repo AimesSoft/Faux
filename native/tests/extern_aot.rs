@@ -243,6 +243,7 @@ fn requests_to_oracle(reqs: &[HostRequest], ids: &RuntimeIds) -> Vec<OracleReque
             call: req.call.clone(),
             args: req.args.iter().map(|v| rt_to_oracle_json(v, ids)).collect(),
             params: req.params.clone(),
+            result: req.result.to_string(),
         })
         .collect()
 }

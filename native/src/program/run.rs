@@ -2218,11 +2218,10 @@ impl HostedFrame<'_> {
                             Some(Err(_)) => return Err(22),
                             None => {
                                 if plan.is_unit {
-                                    structure.push_host_request(faux_vm::HostRequest {
-                                        call: plan.name.clone(),
-                                        args: arg_values,
-                                        params: source.request_params[args.index].clone(),
-                                    });
+                                    structure.push_host_request(faux_vm::HostRequest::new(
+                                        plan.name.clone(), arg_values,
+                                        source.request_params[args.index].clone(), &plan.ret_layout,
+                                    ));
                                 } else {
                                     return Err(22);
                                 }
@@ -3037,11 +3036,10 @@ impl Context<'_> {
                                 self.codec.layouts.get(dst_ty),
                                 Some(Layout::Record(fields)) if fields.is_empty()
                             ) {
-                                self.host_requests.push(faux_vm::HostRequest {
-                                    call: name.clone(),
-                                    args: arg_values,
-                                    params: args.iter().map(|arg| ty(arg).to_owned()).collect(),
-                                });
+                                self.host_requests.push(faux_vm::HostRequest::new(
+                                    name.clone(), arg_values,
+                                    args.iter().map(|arg| ty(arg).to_owned()).collect(), dst_ty,
+                                ));
                                 self.value(rt::Value::Record(BTreeMap::new()))
                             } else {
                                 return Err(super::HOST_ERROR);

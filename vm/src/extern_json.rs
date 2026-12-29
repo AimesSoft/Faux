@@ -41,12 +41,17 @@ impl JsonExtern {
         let signature = self
             .signatures
             .get(entry)
-            .and_then(|signatures| match params {
-                Some(params) => signatures
+            .and_then(|signatures| match (params, result) {
+                (Some(params), Some(result)) => signatures
                     .iter()
-                    .find(|sig| sig.params == params && result.is_none_or(|ty| sig.result == ty)),
-                None => match &signatures[..] {
-                    [single] => Some(single),
+                    .find(|sig| sig.params == params && sig.result == result),
+                (Some(params), None) => {
+                    let mut matches = signatures.iter().filter(|sig| sig.params == params);
+                    let signature = matches.next()?;
+                    matches.next().is_none().then_some(signature)
+                }
+                (None, result) => match &signatures[..] {
+                    [single] if result.is_none_or(|ty| single.result == ty) => Some(single),
                     _ => None,
                 },
             })
@@ -67,7 +72,8 @@ impl JsonExtern {
         // 老请求可能只携带参数值。这种情况下仍须有唯一的签名。
         let params = (request.args.is_empty() || !request.params.is_empty())
             .then_some(request.params.as_ref());
-        let (args, signature) = self.arguments(&request.call, &request.args, params, None)?;
+        let result = (!request.result.is_empty()).then_some(request.result.as_ref());
+        let (args, signature) = self.arguments(&request.call, &request.args, params, result)?;
         Ok(reference::HostRequest {
             call: request.call.clone(),
             args,
@@ -76,6 +82,7 @@ impl JsonExtern {
             } else {
                 signature.params.clone().into()
             },
+            result: signature.result.clone(),
         })
     }
 

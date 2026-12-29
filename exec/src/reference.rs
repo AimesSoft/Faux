@@ -87,7 +87,7 @@ pub fn initial_serial(config: &Config) -> u64 {
     activation_seed(config.installed.iter().map(|(born, _, _)| *born).max().unwrap_or(1))
 }
 
-/// 无返回值外部调用（`unit`）未注册同步回调时，由执行器收集的通用宿主请求。
+/// 无返回值或返回空记录的外调未注册同步回调时，由执行器收集的通用宿主请求。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostRequest {
     pub call: String,
@@ -95,6 +95,16 @@ pub struct HostRequest {
     /// 宿主领取前按本次调用布局登记闭包。对外 JSON 仍只有调用名和实参。
     #[serde(skip)]
     pub params: Arc<[String]>,
+    /// 只看参数不能区分返回不同空记录的泛型外调。
+    #[serde(skip)]
+    pub result: String,
+}
+
+impl HostRequest {
+    /// 旧的请求 JSON 只有 call 和 args。需要签名的宿主可一并取走调用点布局。
+    pub fn layout(&self) -> Value {
+        json!({"params":self.params.as_ref(),"result":self.result})
+    }
 }
 
 struct Driver<'a, 'p> {
@@ -1460,6 +1470,7 @@ impl Driver<'_, '_> {
                                         call: name.clone(),
                                         args: arg_values.clone(),
                                         params,
+                                        result: dst_layout.to_owned(),
                                     });
                                     self.outbox.overlay.push(json!({
                                         "call": name,

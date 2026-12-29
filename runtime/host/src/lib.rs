@@ -40,6 +40,7 @@ pub enum Command {
     Snapshot,
     Report,
     Requests,
+    TypedRequests,
     Output,
     Checkpoint,
     Inspect {
@@ -192,6 +193,12 @@ struct Borrow {
     lease: Lease,
 }
 
+struct RequestBatch {
+    version: String,
+    generation: u64,
+    items: Vec<faux_exec::reference::HostRequest>,
+}
+
 fn work_result(value: Option<Value>) -> Value {
     match value {
         Some(value) => json!({"status":"Completed","value":value}),
@@ -203,7 +210,7 @@ pub struct Host {
     release: Release,
     instance: Backend,
     entries: BTreeMap<String, Entry>,
-    requests: Vec<faux_exec::reference::HostRequest>,
+    requests: Vec<RequestBatch>,
     output: Vec<String>,
     operations: BTreeMap<u64, Pending>,
     registrations: BTreeMap<u64, Registration>,
@@ -360,18 +367,38 @@ impl Host {
         // 工作发出的请求仍按原版布局解码。工作内部也可以申请并采用变更。
         // 从执行会话移出已提交的输出，避免后续工作复制尚未领取的历史。
         self.output.extend(self.instance.take_output());
-        let requests = self.instance.take_requests();
+        let requests = self.collect_requests(generation);
         if generation != self.instance.generation() {
             self.instance.synchronize(&mut self.release);
             self.entries = self.instance.entries(&self.release);
         }
         self.plans.refresh(&self.instance);
-        self.requests.extend(requests?);
+        requests?;
         if returns_status {
             result.map(|_| self.status())
         } else {
             result
         }
+    }
+
+    // 同一项工作可以在结算时换版。同步宿主持有的定义之前，按发送代次保存版本。
+    fn collect_requests(&mut self, generation: u64) -> Result<(), Error> {
+        let items = self.instance.take_requests()?;
+        if items.is_empty() {
+            return Ok(());
+        }
+        if let Some(batch) = self.requests.last_mut()
+            && batch.generation == generation
+        {
+            batch.items.extend(items);
+        } else {
+            self.requests.push(RequestBatch {
+                version: self.release.version().to_owned(),
+                generation,
+                items,
+            });
+        }
+        Ok(())
     }
 
     fn adopt(&mut self, change: Change, migration: Migration) -> Result<Value, Error> {
@@ -388,7 +415,24 @@ impl Host {
             Command::Roots => Ok(self.instance.root_index()),
             Command::Snapshot => self.instance.snapshot(),
             Command::Report => Ok(self.instance.report()),
-            Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
+            Command::Requests | Command::TypedRequests => {
+                let typed = matches!(command, Command::TypedRequests);
+                let mut values = Vec::new();
+                for batch in self.requests.drain(..) {
+                    for item in batch.items {
+                        let mut value = json!({});
+                        if typed {
+                            value["version"] = json!(batch.version);
+                            value["generation"] = json!(batch.generation);
+                            value["layout"] = item.layout();
+                        }
+                        value["call"] = Value::String(item.call);
+                        value["args"] = Value::Array(item.args);
+                        values.push(value);
+                    }
+                }
+                Ok(Value::Array(values))
+            }
             Command::Output => Ok(Value::Array(
                 std::mem::take(&mut self.output).into_iter().map(Value::String).collect(),
             )),

@@ -1219,3 +1219,82 @@ fn committed_prints_are_delivered_once_across_publication_and_stay_out_of_trials
         assert_eq!(output(host), json!([]));
     });
 }
+
+#[test]
+fn queued_generic_calls_keep_their_signature_and_sending_version_until_collection() {
+    let text = r#"
+module log : sim
+use std.program.*
+extern fn post<T>(x:T)
+extern fn empty<T>()->T
+struct First {}
+struct Second {}
+fn revise(change:Text) {
+    post(1)
+    let _=request_adoption(change)
+}
+fn fail(n:i32)->i32 { post(7); 1/n }
+"#;
+    exercise(text, |host, base, backend| {
+        let edit = json!([{"add":"module more : sim
+use log.*
+task later(n:i64) {
+    post(n)
+    let a:First=empty()
+    yield
+    let b:Second=empty()
+}"}]);
+        let patch = base.change(&edit).unwrap();
+        let next = base.derive(&patch).unwrap();
+        let undo = next.change(&json!([{"remove":"more"}])).unwrap();
+        call(host, "log::revise", &[json!(json!(patch).to_string())]);
+        assert_eq!(run(host, Command::Status)["version"], next.version());
+        assert_eq!(
+            run(
+                host,
+                Command::Work {
+                    entry: "more::later".into(),
+                    args: vec![json!(1)],
+                }
+            )["status"],
+            "Suspended"
+        );
+        assert!(
+            host.dispatch(invoke("log::fail", &[json!(0)]), None)
+                .is_err()
+        );
+        run(host, Command::Drain);
+        run(host, Command::Adopt(undo));
+        assert_eq!(run(host, Command::Status)["generation"], 2);
+        if backend != "reference" {
+            assert!(matches!(
+                host.dispatch(Command::Checkpoint, None),
+                Err(faux_pipeline::evolution::Error::Blocked(_))
+            ));
+        }
+        let typed = || serde_json::from_value(json!("typed_requests")).unwrap();
+        assert_eq!(
+            run(host, typed()),
+            json!([
+                {"generation":0,"version":base.version(),"call":"log::post","args":[1],
+                 "layout":{"params":["i32"],"result":"unit"}},
+                {"generation":1,"version":next.version(),"call":"log::post","args":[1],
+                 "layout":{"params":["i64"],"result":"unit"}},
+                {"generation":1,"version":next.version(),"call":"log::empty","args":[],
+                 "layout":{"params":[],"result":"log::First"}},
+                {"generation":1,"version":next.version(),"call":"log::empty","args":[],
+                 "layout":{"params":[],"result":"log::Second"}},
+            ])
+        );
+        assert_eq!(run(host, Command::Requests), json!([]));
+        if backend != "reference" {
+            run(host, Command::Checkpoint);
+        }
+        assert_eq!(call(host, "log::fail", &[json!(1)]), 1);
+        assert_eq!(
+            run(host, Command::Requests),
+            json!([{"call":"log::post","args":[7]}])
+        );
+        assert_eq!(run(host, typed()), json!([]));
+    });
+}

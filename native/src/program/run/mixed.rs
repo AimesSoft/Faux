@@ -1813,11 +1813,9 @@ unsafe extern "C" fn bridge(
                 None => {
                     if *is_unit {
                         call.context
-                            .effect(MixedEffect::HostRequest(faux_vm::HostRequest {
-                                call: name.clone(),
-                                args: arg_values,
-                                params: params.clone(),
-                            }));
+                            .effect(MixedEffect::HostRequest(faux_vm::HostRequest::new(
+                                name.clone(), arg_values, params.clone(), dst_layout,
+                            )));
                         call.value(rt::Value::Record(BTreeMap::new()))
                     } else {
                         return super::super::HOST_ERROR;
