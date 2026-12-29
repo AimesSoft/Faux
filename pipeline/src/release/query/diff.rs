@@ -158,10 +158,9 @@ impl Release {
     // 消去这些编号，保留目标、类型、求值次序和用户表达式的全部位置信息。
     pub(super) fn registration_revision(&self, decl: &faux::core::Decl) -> Option<Value> {
         let mut result;
-        if let Some(registration) = self.entries.get(&decl.id) {
-            if registration.value == decl.id {
-                return None;
-            }
+        let form = self.form_index(&decl.id);
+        let registration = self.entries.get(&decl.id);
+        if form.is_some() || registration.is_some_and(|r| r.value != decl.id) {
             result = decl.clone();
             let body = result.body.as_mut()?;
             let positions = body
@@ -177,7 +176,17 @@ impl Release {
                 node.key = positions.get(&node.key)?.clone();
             }
             body.root = positions.get(&body.root)?.clone();
-        } else if self.entry_values.contains_key(&decl.id) {
+            if let Some(index) = form {
+                // 表达式、数组和登记路径也有展开时分配的节点。上面仅在
+                // 比较时归一化。原始实参仍保留源码位置及被省去的可选项。
+                let file = &self.syntax().iter()
+                    .find(|(_, file)| file.module.join(".") == decl.id.pkg)?.1;
+                let (_, app) = file.applications.get(index)?;
+                let mut value = json!(result);
+                value["formArguments"] = json!(app.clauses);
+                return Some(value);
+            }
+        } else if registration.is_none() && self.entry_values.contains_key(&decl.id) {
             result = decl.clone();
             let body = result.body.as_mut()?;
             let root = body.nodes.iter_mut().find(|node| node.key == body.root)?;

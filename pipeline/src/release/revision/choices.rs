@@ -163,9 +163,12 @@ impl Release {
         owner: &Id,
         parameter: Option<&str>,
         condition: bool,
+        form_argument: Option<usize>,
         field: Option<&fields::Field<'_>>,
     ) -> Check<Option<syntax::EditableBody>> {
-        if let Some(name) = parameter {
+        if let Some(index) = form_argument {
+            self.form_body(file, owner, index).map(Some)
+        } else if let Some(name) = parameter {
             parameters::body(file, owner, name).map(Some)
         } else if condition {
             condition::body(file, owner).map(Some)
@@ -191,7 +194,7 @@ impl Release {
                         .and_then(fields::Field::body_owner)
                         .cloned()
                         .unwrap_or(edit.owner(&batch::target(&edit.revise)?));
-                    positions.insert((owner, edit.parameter.clone(), edit.condition), at);
+                    positions.insert((owner, edit.parameter.clone(), edit.condition, edit.form_argument), at);
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
@@ -274,8 +277,9 @@ impl Release {
             }
             let parameter = self.parameter(anchor);
             let condition = self.in_condition(anchor);
+            let form_argument = self.form_argument(anchor);
             let Some(&at) =
-                positions.get(&(anchor.decl.clone(), parameter.map(str::to_owned), condition))
+                positions.get(&(anchor.decl.clone(), parameter.map(str::to_owned), condition, form_argument))
             else {
                 continue;
             };
@@ -295,12 +299,12 @@ impl Release {
             let mut candidates = vec![];
             let mut keys = Vec::new();
             // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
-            for (_, dest, _) in positions
+            for (_, dest, _, position) in positions
                 .keys()
-                .filter(|(owner, _, test)| owner == &anchor.decl && *test == condition)
+                .filter(|(owner, _, test, _)| owner == &anchor.decl && *test == condition)
             {
                 let Some(body) =
-                    self.candidate_body(file, &anchor.decl, dest.as_deref(), condition, field)?
+                    self.candidate_body(file, &anchor.decl, dest.as_deref(), condition, *position, field)?
                 else {
                     continue;
                 };
@@ -318,6 +322,7 @@ impl Release {
                     }
                     let mut item =
                         json!({"key":proposed,"position":pos,"parameter":dest,"targets":targets});
+                    if position.is_some() { item["formArgument"] = json!(position); }
                     match self.check_choice(&batch) {
                         Ok((_, next)) => {
                             solved |= !supplied.contains_key(id);
@@ -355,6 +360,7 @@ impl Release {
             let mut item = json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
                 "target":target,"targetOrigin":self.origins[&target],
                 "key":anchor.key,"node":old,"captures":captures,"candidates":candidates});
+            if form_argument.is_some() { item["formArgument"] = json!(form_argument); }
             query::describe_callee(old, &self.nodes(&anchor.decl), &mut item);
             selectors.push(item);
         }
@@ -398,6 +404,7 @@ impl Release {
                     &original.decl,
                     self.parameter(original),
                     self.in_condition(original),
+                    self.form_argument(original),
                     self.fields().get(&target),
                 )
             {
@@ -452,6 +459,7 @@ impl Release {
                     if candidate.key != current.key
                         && self.parameter(current) == self.parameter(&candidate)
                         && self.in_condition(current) == self.in_condition(&candidate)
+                        && self.form_argument(current) == self.form_argument(&candidate)
                     {
                         choices.push(Some(Destination {
                             owner: Some(owner.clone()),

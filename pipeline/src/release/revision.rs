@@ -18,6 +18,8 @@ pub(super) use retarget::Retarget;
 pub(super) struct BodyEdit {
     revise: String,
     parameter: Option<String>,
+    #[serde(rename = "formArgument")]
+    form_argument: Option<usize>,
     #[serde(default)]
     condition: bool,
     body: syntax::Input,
@@ -382,6 +384,7 @@ impl Release {
         let mut changed = BTreeSet::new();
         let mut changed_parameters = BTreeSet::new();
         let mut changed_conditions = BTreeSet::new();
+        let mut changed_arguments = BTreeSet::new();
         let mut remember = |pkg: &str| -> Check<usize> {
             let index = files
                 .iter()
@@ -434,7 +437,13 @@ impl Release {
             if field.is_none() && !self.origins.contains_key(&edit.revise) {
                 return Err(format!("目标没有可修订的体：{}", edit.revise));
             }
-            if edit.condition {
+            if let Some(index) = edit.form_argument {
+                if edit.condition || edit.parameter.is_some() || self.form_index(&id).is_none()
+                    || !changed_arguments.insert((id.clone(), index))
+                {
+                    return Err(format!("登记实参无效或重复：{} {index}", edit.revise));
+                }
+            } else if edit.condition {
                 if !self.conditions.contains_key(&id)
                     || edit.parameter.is_some()
                     || !changed_conditions.insert(condition::owner(&id))
@@ -461,6 +470,7 @@ impl Release {
                     .ok_or_else(|| format!("{} 没有作用于 {}", key(&dependent), edit.revise))?;
                 if self.parameter(old) != edit.parameter.as_deref()
                     || self.in_condition(old) != edit.condition
+                    || self.form_argument(old) != edit.form_argument
                 {
                     return Err(format!("{} 的目标不在被修订的体中", key(&dependent)));
                 }
@@ -489,10 +499,13 @@ impl Release {
             &changed,
             &changed_parameters,
             &changed_conditions,
+            &changed_arguments,
             &mut introductions,
         )?;
         for (index, id, field, edit) in prepared {
-            if edit.condition {
+            if let Some(position) = edit.form_argument {
+                self.replace_form_argument(&mut files[index].1, &id, position, edit)?;
+            } else if edit.condition {
                 condition::replace(&mut files[index].1, &id, edit)?;
             } else if let Some(parameter) = &edit.parameter {
                 parameters::replace(&mut files[index].1, &id, parameter, edit)?;
@@ -569,7 +582,9 @@ impl Release {
             };
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
-                if self.parameter(old) != next.parameter(now) {
+                if self.parameter(old) != next.parameter(now)
+                    || self.form_argument(old) != next.form_argument(now)
+                {
                     return false;
                 }
                 let old_node = operation(self, old);

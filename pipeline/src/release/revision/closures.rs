@@ -227,6 +227,7 @@ impl Release {
         changed: &BTreeSet<Id>,
         changed_parameters: &BTreeSet<(Id, String)>,
         changed_conditions: &BTreeSet<Id>,
+        changed_arguments: &BTreeSet<(Id, usize)>,
         introductions: &mut Introductions,
     ) -> Check<()> {
         let mut roots = BTreeMap::<String, BTreeSet<Owner>>::new();
@@ -245,6 +246,8 @@ impl Release {
                     changed.contains(current)
                 } else if let Some(name) = &root.parameter {
                     changed_parameters.contains(&(root.id.clone(), name.clone()))
+                } else if let Some(position) = root.form_argument {
+                    changed_arguments.contains(&(root.id.clone(), position))
                 } else if root.condition {
                     changed_conditions.contains(&root.id)
                 } else {

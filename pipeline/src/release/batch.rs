@@ -202,6 +202,13 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
         {
             faux::walk::expr(&registration.value, &mut check_stmt, &mut check);
         }
+        if let Some(i) = release.form_index(target)
+            && let Some((_, app)) = file.applications.get(i)
+        {
+            for (_, expr) in app.clauses.iter().flat_map(|(_, args)| args) {
+                faux::walk::expr(expr, &mut check_stmt, &mut check);
+            }
+        }
         if let Some(app) = syntax::application(file, target) {
             for expr in app.routine.params.iter().filter_map(|p| p.default.as_ref()) {
                 faux::walk::expr(expr, &mut check_stmt, &mut check);

@@ -352,3 +352,93 @@ fn change_field(reapply:bool)->Text {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_running_program_moves_a_structured_form_argument_and_revises_its_sibling_callback() {
+    let source = r#"module offers : sim
+use std.program.*
+struct Group {}
+registry Groups:Group
+define Groups.edit = Group {}
+struct Action { inc:i32, apply:sim fn(i32)->i32, deps:[Id<Groups>] }
+registry Actions:Action
+form rule for Actions { needs:deps, using:apply, fee:inc }
+rule save using fn(n:i32) { n+1 } fee 4 needs optional missing, optional edit
+var ticket:i64=0
+fn status()->Text { read_property(adoption_result(ticket), "/status") }
+fn scale(n:i32)->i32 { n*10 }
+fn value()->i32 {
+    let row=Actions[Actions.save]
+    var total=row.inc+row.apply(2)
+    for dep in row.deps { total += 10 }
+    total
+}
+fn change()->i32 {
+    let table = inspect_definition("offers::Actions")
+    let owner = read_property(table,"/registrations/0/valueOwner")
+    let contents = inspect_definition(owner)
+    let child = read_property(contents, "/anonymous/0")
+    let body = read_property(inspect_definition("offers::scale"), "/editableBody")
+    let first = "{\"revise\":" + quote_text(child) + ",\"body\":" + body + "}"
+    let replacement = read_property(contents, "/formArguments/3/editableBody")
+    let second = "{\"revise\":" + quote_text(owner) + ",\"formArgument\":2,\"body\":" + replacement + "}"
+    ticket = request_adoption(build_change("[" + first + "," + second + "]"))
+    value()
+}
+"#;
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "offers.fx".into(), is_mod: false, text: source.into(),
+    }])).unwrap();
+    let root = std::env::temp_dir().join(format!("faux-form-arguments-{}", std::process::id()));
+    let cache = root.join("cache");
+    let app = root.join("app");
+    Executable::build_program(base.clone(), Default::default(), &cache, Profile::default()).unwrap()
+        .export(&app).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    let mut reference = base.instantiate().unwrap();
+    assert_eq!(reference.invoke("offers::change", &[]).unwrap(), 17);
+    assert_eq!(reference.invoke("offers::status", &[]).unwrap(), "Adopted");
+    assert_eq!(reference.invoke("offers::value", &[]).unwrap(), 44);
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut live = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let old = live.current_release().inspect("offers::Actions").unwrap();
+        let owner = old["registrations"][0]["valueOwner"].as_str().unwrap();
+        let start = live.current_release().inspect(owner).unwrap();
+        assert_eq!(start["registryChecks"][0]["present"], false);
+        let child = start["anonymous"][0].as_str().unwrap();
+        let first = live.current_release().inspect(child).unwrap();
+        assert_eq!(first["origin"]["formArgument"], 0);
+        assert_eq!(live.invoke("offers::change", &[]).unwrap(), 17);
+        assert_eq!(live.invoke("offers::status", &[]).unwrap(), "Adopted");
+        assert_eq!(live.invoke("offers::value", &[]).unwrap(), 44);
+        let report = live.executable().report();
+        match profile {
+            Profile::Interpreter => assert!(!report.bytecode.is_empty()),
+            Profile::Jit => assert!(!report.compiled.is_empty() || !report.reused_jit.is_empty()),
+        }
+        let next = live.current_release().inspect(owner).unwrap();
+        assert_eq!(start["origin"], next["origin"]);
+        assert_eq!(next["registryChecks"][0]["entry"], "edit");
+        for i in 0..2 {
+            assert_eq!(next["registryChecks"][i]["present"], true);
+        }
+        let second = live.current_release().inspect(child).unwrap();
+        assert_eq!(first["origin"], second["origin"]);
+        assert_eq!(first["editableBody"], second["introducedBody"]);
+        let package = root.join(format!("{profile:?}"));
+        live.executable().republish(&package, &cache).unwrap();
+        let full = Executable::load(&package, profile).unwrap();
+        assert_eq!(full.release().version(), live.current_release().version());
+        assert!(full.report().compiled.is_empty() && full.report().bytecode.is_empty());
+        let mut rebuilt = Instance::new(full).unwrap();
+        assert_eq!(rebuilt.invoke("offers::value", &[]).unwrap(), 44);
+        let restore = rebuilt.current_release().edit(&json!([
+            {"revise":owner, "formArgument":2, "body":next["formArguments"][2]["introducedBody"]},
+            {"revise":child, "body":second["introducedBody"]}
+        ])).unwrap();
+        let plan = rebuilt.prepare(restore, Default::default()).unwrap();
+        rebuilt.adopt(plan).unwrap();
+        assert_eq!(rebuilt.invoke("offers::value", &[]).unwrap(), 17);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

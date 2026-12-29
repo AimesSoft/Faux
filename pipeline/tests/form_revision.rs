@@ -409,6 +409,15 @@ fn a_form_dependency_tracks_imported_definitions_across_republication() {
         }
     }
     assert_eq!(withdrawn.version(), other.version());
+    let owner = base.inspect("menu::Items").unwrap()["registrations"][0]["valueOwner"].clone();
+    let alternate = restore(base.edit(&json!([
+        {"revise":owner,"formArgument":0,"body":"{ logout }"}
+    ])).unwrap());
+    assert_eq!(run(&alternate, "menu::count", &[]), 0);
+    let query = alternate.inspect(owner.as_str().unwrap()).unwrap();
+    assert_eq!(query["registryChecks"][0]["entry"], "logout");
+    assert_eq!(query["registryChecks"][0]["present"], false);
+    assert!(base.impact(&alternate)["changed"].as_array().unwrap().contains(&owner));
 }
 
 #[test]
@@ -626,6 +635,17 @@ fn anonymous_functions_in_separate_form_arguments_keep_their_source_when_revised
         ids[index]=id.to_owned();
     }
     let [plus, step] = ids;
+    assert!(base.edit(&json!([
+        {"revise":owner,"formArgument":1,"body":"{ fn(n:i32){ n+3 } }"},
+        {"revise":step,"body":"{ n+1 }"}
+    ])).err().unwrap().contains("重叠"));
+    let partial = restore(base.edit(&json!([
+        {"revise":owner,"formArgument":0,"body":"{ fn(n:i32){ n*4 } }"},
+        {"revise":step,"body":"{ n+1 }"}
+    ])).unwrap());
+    assert!(partial.inspect(&plus).is_err());
+    assert_eq!(run(&partial,"flow::read",&[json!(3)]),16);
+    assert_eq!(partial.inspect(&step).unwrap()["origin"],base.inspect(&step).unwrap()["origin"]);
     let revised = restore(base.edit(&json!([{"revise":step,"body":"{ n+7 }"}])).unwrap());
     let updated = restore(revised.edit(&json!([{"revise":plus,"body":"{ n*5 }"}])).unwrap());
     for id in [&plus, &step] {
@@ -638,4 +658,73 @@ fn anonymous_functions_in_separate_form_arguments_keep_their_source_when_revised
     for (program, expected) in [(&base, 11), (&revised, 12), (&updated, 50)] {
         assert_eq!(run(program, "flow::read", &[json!(3)]), expected);
     }
+}
+
+#[test]
+fn editing_form_arguments_tracks_the_original_position_and_requires_explicit_moves() {
+    let base = restore(Release::compile(&[SourceFile {
+        path: "tax.fx".into(),
+        is_mod: false,
+        text: "module tax : sim
+            struct Invoice { rates:[i32], charge:i32 }
+            registry Invoices:Invoice
+            fn one(n:i32)->i32 { n+1 }
+            form bill for Invoices { prices:rates, fee:charge }
+            bill regular fee #f one(7) prices #r1 one(8), #r2 one(9)
+            fn value()->i32 {
+                let invoice=Invoices[Invoices.regular]
+                invoice.charge*10000+invoice.rates[0]*100+invoice.rates[1]
+            }".into(),
+    }]).unwrap());
+    let raw = base.inspect("tax::Invoices").unwrap();
+    let name = raw["registrations"][0]["valueOwner"].as_str().unwrap();
+    let values = base.inspect(name).unwrap();
+    let args = &values["formArguments"];
+    for (i, (clause, label)) in [("fee", "f"), ("prices", "r1"), ("prices", "r2")].into_iter().enumerate() {
+        assert_eq!(args[i]["clause"], clause);
+        assert_eq!(args[i]["index"], i);
+        assert_eq!(args[i]["editableBody"], args[i]["introducedBody"]);
+        let site = values["sites"].as_array().unwrap().iter().find(|s| s["key"] == label).unwrap();
+        assert_eq!(site["formArgument"], i);
+    }
+    assert_eq!(run(&base, "tax::value", &[]), 80910);
+    let unrelated = restore(base.edit(&json!([{"revise":"tax::value","body":"{ 9 }"}])).unwrap());
+    assert_eq!(base.impact(&unrelated)["changed"],json!(["tax::value"]));
+    assert_eq!(unrelated.inspect(name).unwrap()["revision"], values["revision"]);
+    let first = restore(base.edit(&json!([
+        {"patch":"delivery::first","target":name,"key":"r2","op":"add","value":3}
+    ])).unwrap());
+    assert_eq!(run(&first, "tax::value", &[]), 80913);
+    let mut batch = json!([
+        {"revise":name,"formArgument":1,"body":"{ #r2 one(13) }"},
+        {"revise":name,"formArgument":2,"body":"{ #left one(10) + #right one(12) }"}
+    ]);
+    let report = first.preview_with_conflicts(&batch).err().unwrap();
+    let choice = &report["selectors"][0];
+    assert_eq!(choice["formArgument"], 2);
+    assert_eq!(choice["edit"], 1);
+    for (key, index, expected) in [("r2",1,81724), ("left",2,81427), ("right",2,81427)] {
+        let pick = choice["candidates"].as_array().unwrap().iter()
+            .find(|item| item["key"] == key).unwrap();
+        assert_eq!(pick["valid"], true);
+        assert_eq!(pick["formArgument"], index);
+        batch[1]["targets"] = pick["targets"].clone();
+        let edited = restore(first.edit(&batch).unwrap());
+        assert_eq!(run(&edited, "tax::value", &[]), expected);
+        let current = edited.inspect(name).unwrap();
+        assert_eq!(values["origin"], current["origin"]);
+        assert_eq!(current["formArguments"][2]["introducedBody"], args[2]["editableBody"]);
+        assert_eq!(current["formArguments"][0], args[0]);
+    }
+    for bad in [
+        json!([{"revise":name,"formArgument":3,"body":"{ 6 }"}]),
+        json!([{"revise":name,"formArgument":2,"body":"{ true }"}]),
+        json!([{"revise":name,"formArgument":1,"condition":true,"body":"{ 7 }"}]),
+        json!([{"revise":name,"formArgument":2,"body":"{ 4 }"},
+               {"revise":name,"formArgument":2,"body":"{ 5 }"}]),
+        json!([{"revise":name,"formArgument":1,"body":"{ 4 }","targets":{"delivery::first":"r2"}}]),
+    ] {
+        assert!(first.edit(&bad).is_err(),"{bad}");
+    }
+    assert_eq!(run(&first, "tax::value", &[]), 80913);
 }

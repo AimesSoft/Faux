@@ -579,6 +579,7 @@ impl Release {
             .unwrap();
         let file = &self.syntax()[at].1;
         let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
+        let form_arguments = self.form_arguments(file, id, &mut sites)?;
         let active = self.modules()[at].decls.iter().any(|decl| &decl.id == id)
             || self.order.contains(id);
         let normalized = self.modules()[at].decls.iter().find(|d| &d.id == id)
@@ -593,6 +594,9 @@ impl Release {
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,
             "stateRoots":roots,"unknown":unknown});
+        if !form_arguments.is_empty() {
+            info["formArguments"] = Value::Array(form_arguments);
+        }
         if let Some((_, target)) = self.selectors().find(|(patch, _)| *patch == id) {
             info["editableTarget"] = fields::editable_target(target, &member_bodies);
             self.introduced_target(id, &mut info);

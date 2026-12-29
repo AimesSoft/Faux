@@ -2381,6 +2381,10 @@ pub struct FormRegistration {
     pub callback: bool,
     pub registry: Id,
     pub checks: Vec<FormCheck>,
+    /// 记录构造节点，各原实参在展开后写入的字段和列表下标。省去的
+    /// 可选编号没有运行位置，后续列表下标也随本版实际命中情况变化。
+    pub record: ast::NodeId,
+    pub arguments: BTreeMap<ast::NodeId, (String, Option<usize>)>,
 }
 
 #[derive(Default)]

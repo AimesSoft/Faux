@@ -128,6 +128,7 @@ fn apply(
     registrations: Option<&mut Vec<FormRegistration>>,
 ) -> Result<Vec<Decl>, String> {
     let mut checks = vec![];
+    let mut arguments = std::collections::BTreeMap::new();
     let pos = app.pos;
     let decl = |kind| Decl { pos, was: None, private: false, external: false, kind };
     let name = &app.routine.name[0];
@@ -143,6 +144,7 @@ fn apply(
         } else {
             for (_, args) in app.clauses.iter_mut().filter(|(k, _)| k == &spec.keyword) {
                 for (optional, mut arg) in args.drain(..) {
+                    let source = arg.id;
                     if optional && (!spec.list || spec.registry.is_none()) {
                         return Err("optional 需要注册表编号列表".into());
                     }
@@ -170,6 +172,9 @@ fn apply(
                         }
                         arg = path_expr(nodes, arg.pos, &path)?;
                     }
+                    if registrations.is_some() {
+                        arguments.insert(source, (spec.name.clone(), spec.list.then_some(values.len())));
+                    }
                     values.push(arg);
                 }
             }
@@ -186,13 +191,13 @@ fn apply(
         return Err(format!("声明形式没有子句 `{keyword}`"));
     }
     let target = path_expr(nodes, pos, &full(&schema.registry, name))?;
+    let value = node(nodes, pos, ExprKind::Record { ty: schema.record.clone(), fields })?;
     if let Some(registrations) = registrations {
         registrations.push(FormRegistration {
-            file: owner, pos, target: target.id, form: schema.form.clone(),
+            file: owner, pos, target: target.id, form: schema.form.clone(), record: value.id, arguments,
             name: name.clone(), callback: has_body, registry: declaration_id(&schema.registry), checks,
         });
     }
-    let value = node(nodes, pos, ExprKind::Record { ty: schema.record.clone(), fields })?;
     let mut result = vec![];
     if has_body { result.push(decl(DeclKind::Routine(app.routine))); }
     result.push(decl(DeclKind::Define(Define { target, value })));
