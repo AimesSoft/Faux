@@ -15,7 +15,8 @@ fn current()->i32 { progress }
 
 fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }
 fn apply(f:escaping fn(i32)->i32,x:i32)->i32 { f(x) }
-extern fn reflect(f:escaping fn(i32)->i32)->escaping fn(i32)->i32
+extern fn reflect<T>(x:T)->T
+fn number(n:i32)->i32 { reflect(n) }
 fn roundtrip()->i32 { let f=reflect(make(8)); f(2) }
 
 enum Grade { Base, Plus }

@@ -66,6 +66,27 @@ static uint32_t reflect(void *context, FauxSpan json, FauxWrite write, void *des
     return write(dest, span(token));
 }
 
+/* Scalars and closures use the same declaration, including new instantiations after adoption. */
+static uint32_t scalar(void *context, FauxSpan json, FauxWrite write, void *dest) {
+    char text[256] = {0};
+    assert(context == host && json.len < sizeof(text));
+    memcpy(text, json.data, json.len);
+    assert(strstr(text, "service::reflect"));
+    const char *start = strchr(text, '[');
+    char *end = strrchr(text, ']');
+    assert(start && end && end > start + 1);
+    *end = 0;
+    return write(dest, span(start + 1));
+}
+
+static void new_instantiations(void) {
+    expect("{\"invoke\":{\"entry\":\"service::number\",\"args\":[1]}}", FAUX_OK, "1", scalar);
+    expect("{\"invoke\":{\"entry\":\"adjust::enabled\",\"args\":[true]}}", FAUX_OK, "true", scalar);
+    expect("{\"invoke\":{\"entry\":\"adjust::text\",\"args\":[\"ok\"]}}", FAUX_OK, "\"ok\"", scalar);
+    expect("{\"invoke\":{\"entry\":\"service::roundtrip\",\"args\":[]}}", FAUX_OK, "10", reflect);
+    position("release", callback_closure, FAUX_OK, "null");
+}
+
 static void closures(void) {
     FauxBuffer result;
     const char *make = "{\"invoke\":{\"entry\":\"service::make\",\"args\":[4]}}";
@@ -97,6 +118,7 @@ static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, vo
 
 static void exercise(void) {
     closures();
+    expect("{\"invoke\":{\"entry\":\"service::number\",\"args\":[-3]}}", FAUX_OK, "-3", scalar);
     contains("\"roots\"", "\"service::total\":\"i32\"", 1);
     contains("\"snapshot\"", "\"service::total\":0", 1);
     expect("{}", FAUX_INVALID, NULL, NULL);
@@ -217,6 +239,7 @@ static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan un
     api->close(host);
 
     open_revision(base, view(edited), catalog, FAUX_OK);
+    new_instantiations();
     char *after = selection();
     assert(strcmp(before, after) == 0);
     free(before);
@@ -276,6 +299,7 @@ static void update(FauxBuffer change, FauxBuffer request, FauxBuffer rollback, c
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
     position("promote", trial, FAUX_STALE, NULL);
+    new_instantiations();
     deliver(entry, 2, FAUX_OK, "22");
     position("read", handle, FAUX_OK, "22");
     assert(api->call(host,span("\"report\""),NULL,NULL,&report) == FAUX_OK);
@@ -321,6 +345,7 @@ int main(int argc, char **argv) {
     exercise();
     uint64_t trial = branch(request);
     position("promote", trial, FAUX_OK, NULL);
+    new_instantiations();
     position("promote", trial, FAUX_STALE, NULL);
     position("release", trial, FAUX_OK, "null");
     position("trial_status", trial, FAUX_STALE, NULL);
