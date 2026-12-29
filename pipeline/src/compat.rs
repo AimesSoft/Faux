@@ -326,7 +326,8 @@ fn anchored_api(hosts: &[Publication], decl: Subject<'_>, anchor: Option<&str>) 
         return Some(Interface { params: vec![], result, captures: vec![] });
     };
     let node = decl.nodes().find(|node| node.key == anchor)?;
-    let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. } | Op::Mark { .. }) {
+    let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. } | Op::Mark { .. })
+        && lineage::temporary_projection(node, |id| decl.nodes().find(|n| n.key == id)).is_none() {
         Ty::Prim { name: "unit".into() }
     } else { node.ty.clone() };
     let mut params = vec![];

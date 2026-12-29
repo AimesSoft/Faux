@@ -106,6 +106,22 @@ fn named(node: &Node) -> bool {
         })
 }
 
+/// 在临时值上取字段或下标时，发射器用一次局部绑定保存基值。
+/// 独立编译的本体可能没有外层整式块，这个 Bind 自身就是值锚点。
+pub fn temporary_projection<'a>(node: &Node, find: impl Fn(&str) -> Option<&'a Node>) -> Option<&'a Node> {
+    use crate::core::{Mode, Use};
+    let Op::Bind { slot } = &node.op else { return None; };
+    if slot.mode != Mode::Val || !slot.key.starts_with("record$") { return None; }
+    let [_, rest] = node.edges.as_slice() else { return None; };
+    let read = find(&rest.child)?;
+    let [edge] = read.edges.as_slice() else { return None; };
+    if read.op != Op::Load || edge.r#use != Use::Forward { return None; }
+    let part = find(&edge.child)?;
+    if !matches!(part.op, Op::Field { .. } | Op::Index) { return None; }
+    let root = find(&part.edges.first()?.child)?;
+    matches!(&root.op, Op::LocalPos { slot: key } if *key == slot.key).then_some(part)
+}
+
 pub fn publish(mut artifact: Artifact, base: String, prior: Option<Publication>, manual: Vec<Move<Anchor>>) -> Result<Publication, String> {
     publish_with_keys(&mut artifact, base, prior, manual).map(|(revisions, _)| Publication { artifact, revisions })
 }
@@ -481,11 +497,8 @@ fn correspondence(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> 
                 step.anchors.push(entry.clone());
                 continue;
             }
-            let destination = after.and_then(|decl| {
-                let Some(source) = source else { return Some(key); };
-                if named(source) {
-                    nodes(decl).find(|node| node.key == key && named(node)).map(|node| node.key.as_str())
-                } else { unchanged.get(key).copied() }
+            let destination = after.and_then(|_| {
+                if source.is_none() { Some(key) } else { unchanged.get(key).copied() }
             });
             step.anchors.push(Move { from, to: destination.map(|key| Anchor {
                 decl: after.unwrap().id.clone(), key: key.into(),
@@ -626,8 +639,7 @@ fn map_fallback(tree: &VariantFallback, next: Option<&VariantFallback>, old: &Ar
             continue;
         }
         let to = next.and_then(|next| {
-            let key = if named(node) { next.body.nodes.iter().find(|other| named(other) && other.key == node.key)?.key.as_str() }
-                else { *matched.get(node.key.as_str())? };
+            let key = *matched.get(node.key.as_str())?;
             Some(Anchor { decl: next.decl.clone(), key: key.into() })
         });
         anchors.push(Move { from, to: to.into_iter().collect() });

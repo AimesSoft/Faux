@@ -74,20 +74,11 @@ pub(super) fn read_place<'a>(node: &'a Node, nodes: &[&'a Node]) -> Option<&'a N
     } else {
         node
     };
-    let (read, temporary) = match &root.op {
-        Op::Bind { slot } => (input(root, 1)?, Some(slot)),
-        Op::Load => (root, None),
+    let place = match &root.op {
+        Op::Bind { .. } => faux::lineage::temporary_projection(root, |id| nodes.iter().copied().find(|n| n.key == id))?,
+        Op::Load if root.edges.first()?.r#use == faux::core::Use::Forward => input(root, 0)?,
         _ => return None,
     };
-    if read.op != Op::Load || read.edges.first()?.r#use != faux::core::Use::Forward {
-        return None;
-    }
-    let place = input(read, 0)?;
-    if let Some(slot) = temporary
-        && (!internal(read) || !matches!(&input(place, 0)?.op, Op::LocalPos { slot: local } if *local == slot.key))
-    {
-        return None;
-    }
     matches!(place.op, Op::Field { .. } | Op::Resource { .. } | Op::Component { .. }).then_some(place)
 }
 

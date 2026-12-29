@@ -1525,7 +1525,8 @@ impl Builder<'_> {
                 .collect::<Vec<_>>();
             let n = node(nodes, id)?;
             let op = &n.op;
-            if !patches.is_empty() && matches!(op, c::Op::Bind { .. } | c::Op::Alias { .. }) {
+            if !patches.is_empty() && matches!(op, c::Op::Bind { .. } | c::Op::Alias { .. })
+                && faux::lineage::temporary_projection(n, |id| node(nodes, id).ok()).is_none() {
                 let (slot, alias) = match op {
                     c::Op::Bind { slot } => (slot, false),
                     c::Op::Alias { slot } => (slot, true),

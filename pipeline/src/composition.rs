@@ -295,7 +295,8 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             .find_map(|nodes| nodes.iter().find(|node| node.key == patch.target.key)
                 .map(|node| (nodes, node)))
             .ok_or("锚点不存在")?;
-        if matches!(anchor.op, Op::Bind { .. } | Op::Alias { .. }) {
+        if matches!(anchor.op, Op::Bind { .. } | Op::Alias { .. })
+            && faux::lineage::temporary_projection(anchor, |id| crate::stage::node(nodes, id).ok()).is_none() {
             if patch.api.result != (Ty::Prim { name: "unit".into() }) || !patch.api.params.is_empty() {
                 return Err("绑定整句锚点没有参数或结果".into());
             }

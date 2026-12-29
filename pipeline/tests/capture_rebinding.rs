@@ -208,3 +208,176 @@ patch tip on quote.Status.Extra at #cost {around(x){next(x)+host.n+host.fee}}";
     );
     assert!(Ledgers(&now).translate(module, "2").is_err());
 }
+
+#[test]
+fn publication_requires_a_mapping_when_a_named_read_or_call_changes_target() {
+    let base = "module counters : sim
+var left:i32=2
+var right:i32=8
+var count<T>:i32=3
+struct Row { n:i32, m:i32 }
+struct Another { n:i32 }
+var row:Row=Row{n:5,m:9}
+var other:Another=Another{n:1}
+fn get()->Row {row}
+fn one(n:i32)->i32 {n+1}
+fn two(n:i32)->i32 {n+2}
+fn read(f:fn(i32)->i32,g:fn(i32)->i32)->i32 {#amount HERE}";
+    let mut accepted = vec![];
+    for (expression, changed, same) in [
+        ("left", "right", "left"),
+        ("count<i32>", "count<bool>", "count<i32>"),
+        ("row.n", "row.m", "row.n"),
+        ("row.n", "other.n", "row.n"),
+        ("get().n", "get().m", "get().n"),
+        ("one(1)", "two(1)", "one(2)"),
+        ("f(1)", "g(1)", "f(2)"),
+    ] {
+        let host = base.replace("HERE", expression);
+        let patch = "module bonus : sim\npatch fee on counters.read at #amount {map(v){v+3}}";
+        let mut modules = faux::emit_artifacts(&files(&[&host, patch])).unwrap();
+        let layer = modules.pop().unwrap();
+        let old = published(modules, &[]);
+        let later = |code: &str| {
+            let input = base
+                .replace("HERE", code)
+                .replace("fn read", "fn offset()->i32{0}\nfn read");
+            let graph = faux::emit_artifacts(&files(&[&input])).unwrap();
+            published(graph, &old)
+        };
+        let same = later(same);
+        let report = report_modules(&old, &same, layer.clone());
+        assert!(
+            report.shape.is_empty(),
+            "{expression} {}",
+            serde_json::to_string(&report).unwrap()
+        );
+        report
+            .composition
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{expression} {e}"));
+        let new = later(changed);
+        if Ledgers(&new).translate(layer.clone(), "2").is_ok() {
+            accepted.push(expression);
+        }
+        let target = &layer.patches[0].target;
+        let named = faux::lineage::Move {
+            from: target.clone(),
+            to: vec![target.clone()],
+        };
+        let mut graph = faux::emit_artifacts(&files(&[&base.replace("HERE", changed)])).unwrap();
+        let selected = vec![
+            publish(
+                graph.remove(0),
+                "2".into(),
+                Some(old[0].clone()),
+                vec![named],
+            )
+            .unwrap(),
+        ];
+        let mapped = Ledgers(&selected).translate(layer.clone(), "2").unwrap();
+        assert_eq!(mapped.patches[0].target, *target);
+        report_modules(&old, &selected, layer)
+            .composition
+            .unwrap()
+            .unwrap();
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn a_whole_call_and_its_application_follow_declaration_renames_but_not_changed_targets() {
+    let source = "module counters : sim
+struct Row { n:i32 }
+fn get()->Row{Row{n:4}}
+fn one(n:i32)->i32 {n+1}
+fn two(n:i32)->i32 {n+2}
+fn read()->i32 {#amount one(1)+#price get().n}";
+    let patch = "module bonus : sim
+patch fee on counters.read at #amount {map(v){v+3}}
+patch all on counters.read at expr #amount {map(v){v*2}}
+patch cost on counters.read at #price {map(v){v*10}}";
+    let mut graph = faux::emit_artifacts(&files(&[source, patch])).unwrap();
+    let layer = graph.pop().unwrap();
+    let old = published(graph, &[]);
+    let renamed = source
+        .replace("fn one(", "was one fn renamed(")
+        .replace("#amount one(1)", "#amount renamed(2)")
+        .replace("{ n:i32 }", "{ new_price was n:i32 }")
+        .replace("Row{n:4}", "Row{new_price:4}")
+        .replace("get().n", "get().new_price");
+    let new = published(faux::emit_artifacts(&files(&[&renamed])).unwrap(), &old);
+    let report = report_modules(&old, &new, layer.clone());
+    assert!(
+        report.shape.is_empty(),
+        "{}",
+        serde_json::to_string(&report).unwrap()
+    );
+    report.composition.unwrap().unwrap();
+    let moved = source.replace("#amount one(1)", "#amount two(2)");
+    let new = published(faux::emit_artifacts(&files(&[&moved])).unwrap(), &old);
+    let report = report_modules(&old, &new, layer.clone());
+    assert!(report.composition.is_none());
+    for site in ["amount", "amount$expr"] {
+        assert!(
+            report
+                .shape
+                .iter()
+                .any(|s| s.target == format!("counters::read @ {site}")),
+            "{}",
+            serde_json::to_string(&report).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_host_built_separately_treats_a_temporary_field_read_as_a_value_in_both_stages() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let source = "module price : sim
+struct Row { cost:i32 }
+fn new_row()->Row {Row{cost:5}}
+fn get()->i32 {#amount new_row().cost}
+const frozen:i32=get()
+fn total()->i32 {frozen*100+get()}";
+    for (advice, expected) in [
+        ("map(v){v+3}", 808),
+        ("around{next()*2}", 1010),
+        ("replace{7}", 707),
+    ] {
+        let hook = format!("module rule : sim\npatch tip on price.get at #amount {{{advice}}}");
+        let mut initial = faux::emit_artifacts(&files(&[source, &hook])).unwrap();
+        let layer = initial.pop().unwrap();
+        let old = published(initial, &[]);
+        let moved = source.replace("fn get", "fn dummy()->i32{1}\nfn get");
+        let new = published(faux::emit_artifacts(&files(&[&moved])).unwrap(), &old);
+        let report = report_modules(&old, &new, layer.clone());
+        assert!(
+            report.shape.is_empty(),
+            "{}",
+            serde_json::to_string(&report).unwrap()
+        );
+        report.composition.unwrap().unwrap();
+        let graph = vec![
+            new[0].artifact.clone(),
+            Ledgers(&new).translate(layer, "2").unwrap(),
+        ];
+        let script = serde_json::from_value(json!({"frames":0})).unwrap();
+        let loaded = faux_pipeline::load(graph, &script).unwrap();
+        let mut session = Session::new(&loaded.program).unwrap();
+        let actual = session
+            .root_values(
+                "price::total",
+                &[],
+                0,
+                false,
+                FrameMeter {
+                    budget: 100000,
+                    fuel: 100000,
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}

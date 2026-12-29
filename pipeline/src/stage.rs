@@ -282,6 +282,10 @@ fn evaluate(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
     } else if n.op == Op::CallFn {
         apply_fn(scope, n, &layers, locals)
     } else if let Op::Bind { slot } | Op::Alias { slot } = &n.op {
+        if !layers.is_empty()
+            && faux::lineage::temporary_projection(n, |id| node(&scope.body.nodes, id).ok()).is_some() {
+            return layered(scope, &layers, locals, None, &|locals, _| binding(scope, n, &slot.key, &[], locals));
+        }
         binding(scope, n, &slot.key, &layers, locals)
     } else if layers.is_empty() {
         evaluate_node(scope, n, locals)
