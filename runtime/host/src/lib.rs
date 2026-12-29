@@ -32,6 +32,8 @@ mod lifetime;
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status,
+    Roots,
+    Snapshot,
     Report,
     Requests,
     Inspect {
@@ -97,6 +99,9 @@ pub enum Command {
         replay: Replay,
     },
     TrialStatus {
+        id: u64,
+    },
+    TrialRoots {
         id: u64,
     },
     TrialSnapshot {
@@ -314,6 +319,8 @@ impl Host {
     fn execute(&mut self, command: Command) -> Result<Value, Error> {
         match command {
             Command::Status => Ok(self.status()),
+            Command::Roots => Ok(self.instance.root_index()),
+            Command::Snapshot => self.instance.snapshot(),
             Command::Report => Ok(self.instance.report()),
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
             Command::Inspect { name } => self.instance.inspect(&name),
@@ -440,6 +447,9 @@ impl Host {
                 Ok(json!(id))
             }
             Command::TrialStatus { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.status()),
+            Command::TrialRoots { id } => {
+                Ok(self.trials.get(&id).ok_or(Error::Stale)?.root_index())
+            }
             Command::TrialSnapshot { id } => self.trials.get(&id).ok_or(Error::Stale)?.snapshot(),
             Command::TrialWork { id, entry, args } => self
                 .trials

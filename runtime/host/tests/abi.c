@@ -52,16 +52,21 @@ static uint64_t begin(void) {
     return request_id("{\"begin\":{\"entry\":\"service::step\"}}");
 }
 
-static void callback_status(uint64_t id, int live) {
+static void contains(const char *query, const char *part, int expected) {
     FauxBuffer result;
-    assert(api->call(host, span("\"status\""), NULL, NULL, &result) == FAUX_OK);
-    char *text = calloc(result.len + 1, 1), chain[96];
+    assert(api->call(host, span(query), NULL, NULL, &result) == FAUX_OK);
+    char *text = calloc(result.len + 1, 1);
     assert(text);
     memcpy(text, result.data, result.len);
     api->release(result);
-    snprintf(chain, sizeof(chain), "service::step@0 → service::step #%" PRIu64 "\"", id);
-    assert((strstr(text, chain) != NULL) == live);
+    assert((strstr(text, part) != NULL) == expected);
     free(text);
+}
+
+static void callback_status(uint64_t id, int live) {
+    char chain[96];
+    snprintf(chain, sizeof(chain), "service::step@0 → service::step #%" PRIu64 "\"", id);
+    contains("\"status\"", chain, live);
 }
 
 static uint64_t register_step(void) {
@@ -138,6 +143,8 @@ static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, vo
 
 static void exercise(void) {
     closures();
+    contains("\"roots\"", "\"service::total\":\"i32\"", 1);
+    contains("\"snapshot\"", "\"service::total\":0", 1);
     expect("{}", FAUX_INVALID, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":1}]}}", FAUX_OK, "20", NULL);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":-1}]}}", FAUX_FAILED, NULL, NULL);
@@ -192,6 +199,7 @@ static uint64_t branch(FauxBuffer request) {
     snprintf(query, sizeof(query), "{\"trial_work\":{\"id\":%" PRIu64 ",\"entry\":\"service::external\",\"args\":[]}}", id);
     expect(query, FAUX_OK, "{\"output\":[],\"status\":\"Completed\",\"value\":23}", bonus);
     position("trial_status", id, FAUX_OK, NULL);
+    position("trial_roots", id, FAUX_OK, NULL);
     position("trial_snapshot", id, FAUX_OK, NULL);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[0]}}", FAUX_OK, "10", NULL);
     return id;
@@ -262,6 +270,8 @@ static void update(FauxBuffer change, FauxBuffer request, FauxBuffer rollback, c
     api->release(result);
     deliver(entry, 2, FAUX_OK, "24");
     position("read", handle, FAUX_OK, "24");
+    contains("\"roots\"", "\"generation\":2", 1);
+    contains("\"snapshot\"", "\"service::total\":24", 1);
     position("release", trial, FAUX_OK, "null");
     position("release", entry, FAUX_OK, "null");
     position("release", handle, FAUX_OK, "null");

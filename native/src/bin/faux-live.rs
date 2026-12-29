@@ -76,6 +76,9 @@ enum Action {
     TrialSnapshot {
         name: String,
     },
+    TrialRoots {
+        name: String,
+    },
     TrialRelease {
         name: String,
         id: u64,
@@ -88,6 +91,7 @@ enum Action {
     },
     Adopt,
     Drain,
+    Roots,
     Snapshot,
     Checkpoint {
         path: PathBuf,
@@ -110,6 +114,7 @@ impl Action {
             | Self::TrialCall { name, .. }
             | Self::TrialDrain { name }
             | Self::TrialSnapshot { name }
+            | Self::TrialRoots { name }
             | Self::TrialRelease { name, .. }
             | Self::Promote { name }
             | Self::DiscardTrial { name } => Some(name),
@@ -235,6 +240,10 @@ impl Live {
                 let branch = self.trials.get_mut(&name).ok_or(Error::Invalid)?;
                 ("Drained", json!(branch.trial.drain_once()?))
             }
+            Action::TrialRoots { name } => {
+                let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
+                ("Roots", trial.root_index())
+            }
             Action::TrialSnapshot { name } => {
                 let trial = &self.trials.get(&name).ok_or(Error::Invalid)?.trial;
                 let mut snapshot = trial.json_snapshot()?;
@@ -267,13 +276,9 @@ impl Live {
                 instance.checkpoint()?.write(&path)?;
                 ("Checkpointed", json!(path))
             }
+            Action::Roots => ("Roots", instance.root_index()),
             Action::Snapshot => {
-                let state = instance.snapshot();
-                let mut snapshot = instance.closures().export_snapshot(
-                    instance.loaded(),
-                    state.resources,
-                    state.entities,
-                )?;
+                let mut snapshot = instance.json_snapshot()?;
                 snapshot["blockers"] = json!(instance.blockers());
                 snapshot["closures"] = json!(instance.closures().ids());
                 ("Snapshot", snapshot)

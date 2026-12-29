@@ -111,6 +111,14 @@ impl Branch {
         json!(output)
     }
 
+    pub fn root_index(&self) -> Value {
+        match &self.engine {
+            Engine::Reference(t) => t.root_index(),
+            #[cfg(feature = "native")]
+            Engine::Native(t) => t.root_index(),
+        }
+    }
+
     pub fn snapshot(&self) -> Result<Value, Error> {
         match &self.engine {
             Engine::Reference(t) => t.json_snapshot(),

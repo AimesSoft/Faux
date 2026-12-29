@@ -51,6 +51,22 @@ pub(super) enum Backend {
 }
 
 impl Backend {
+    pub fn root_index(&self) -> Value {
+        match self {
+            Self::Reference(i, _) => i.root_index(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.root_index(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<Value, Error> {
+        match self {
+            Self::Reference(i, _) => i.json_snapshot(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.json_snapshot(),
+        }
+    }
+
     pub fn closures(&self) -> &Closures {
         match self {
             Self::Reference(i, _) => i.closures(),

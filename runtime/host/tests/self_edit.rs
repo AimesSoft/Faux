@@ -721,6 +721,10 @@ fn attach() { saved.hooks=[make(9)] }
         run(host, step(&id, "attach", json!([])));
         let stored = run(host, status(&id));
         assert_eq!(stored["closures"], json!([]));
+        let roots = run(host, cmd(json!({"trial_roots":{"id":id}})));
+        assert_eq!(roots["version"], stored["version"]);
+        assert_eq!(roots["resources"]["client::saved"], "client::Box");
+        assert_eq!(run(host, status(&id)), stored);
         assert!(
             stored["stored_blockers"][0]
                 .as_str()

@@ -388,6 +388,9 @@ fn the_host_can_use_and_release_returned_closures_before_adoption() {
 struct Rule { run:escaping fn(i32)->i32 }
 fn calc(x:i32,n:i32)->i32 { x+n }
 fn make(n:i32)->Rule { Rule { run:fn(x:i32) { calc(x,n) } } }
+var stored:[Rule]=[]
+fn save() { stored=[make(8)] }
+fn clear() { stored=[] }
 fn apply(rule:Rule,x:i32)->i32 { rule.run(x) }"#,
     );
     for profile in ["interpreter", "jit"] {
@@ -410,6 +413,23 @@ fn apply(rule:Rule,x:i32)->i32 { rule.run(x) }"#,
         let make = json!({"op":"call","entry":"transforms::make","args":[4]});
         let apply = |rule: &Value| json!({"op":"call","entry":"transforms::apply","args":[rule,3]});
         let list = json!({"op":"closures"});
+        send(json!({"op":"call","entry":"transforms::save"}), "Returned");
+        for _ in 0..3 {
+            let roots = send(json!({"op":"roots"}), "Roots");
+            assert_eq!(
+                roots["resources"]["transforms::stored"],
+                "array<transforms::Rule>"
+            );
+            assert_eq!(send(list.clone(), "Closures"), json!([]));
+        }
+        let copied = send(json!({"op":"snapshot"}), "Snapshot")["resources"]["transforms::stored"]
+            [0]
+        .clone();
+        let copy = copied["run"]["$closure"].as_u64().unwrap();
+        send(json!({"op":"call","entry":"transforms::clear"}), "Returned");
+        assert_eq!(send(apply(&copied), "Returned"), 11);
+        send(json!({"op":"releaseClosure","id":copy}), "Released");
+        assert_eq!(send(list.clone(), "Closures"), json!([]));
         let old = send(make.clone(), "Returned");
         let id = old["run"]["$closure"].as_u64().unwrap();
         assert_eq!(send(list.clone(), "Closures"), json!([id]));
@@ -509,7 +529,9 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
                 record(4),
                 json!({"op":"promote","name":"other"}),
                 json!({"op":"trialSnapshot","name":"good"}),
+                json!({"op":"trialRoots","name":"other"}),
                 json!({"op":"discardTrial","name":"other"}),
+                json!({"op":"trialRoots","name":"other"}),
             ],
             false,
         );
@@ -537,7 +559,11 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
         assert_eq!(rows[16]["result"], 16);
         assert_eq!(rows[17]["status"], "Stale");
         assert_eq!(rows[18]["status"], "Invalid");
-        assert_eq!(rows[19]["status"], "Discarded");
+        assert_eq!(rows[19]["status"], "Roots");
+        assert_eq!(rows[19]["result"]["version"], rows[19]["trial"]["version"]);
+        assert_eq!(rows[19]["result"]["resources"]["readings::total"], "i32");
+        assert_eq!(rows[20]["status"], "Discarded");
+        assert_eq!(rows[21]["status"], "Invalid");
         for row in rows {
             assert_eq!(row["requests"], json!([]));
         }

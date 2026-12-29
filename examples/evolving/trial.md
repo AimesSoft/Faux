@@ -31,4 +31,4 @@ done
 
 每个分支独立消耗自己的记录。外调的顺序、入口、实参和结果布局必须匹配，缺失或不符时报告 `Unavailable`。该分支不能再试算或采用。分支命令的顶层版本属于线上实例，`trial` 中另有分支版本、代次、打印输出与剩余记录数 `remaining`。可同时运行多条命名分支。线上代次改变或分支自行采用了新的变更，原试验的 `promote` 返回 `Stale`。
 
-`trialSnapshot` 也列出分支内的阻塞者和宿主持有的闭包编号。用 `{"op":"trialRelease","name":"double","id":1}` 释放对应编号。成功采用时移除分支。其余情况可用 `{"op":"discardTrial","name":"double"}` 单独结束试验。
+`{"op":"trialRoots","name":"double"}` 可在分支中枚举根和组件的布局名，不取得闭包引用。`trialSnapshot` 复制值，列出分支内的阻塞者和宿主持有的闭包编号。用 `{"op":"trialRelease","name":"double","id":1}` 释放对应编号。成功采用时移除分支。其余情况可用 `{"op":"discardTrial","name":"double"}` 单独结束试验。

@@ -436,6 +436,14 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
         let stored = &status["stored_blockers"];
         assert_eq!(stored.as_array().unwrap().len(), 1);
         assert!(stored[0].as_str().unwrap().contains("pool::held.items.0"));
+        for _ in 0..3 {
+            let roots = call(host, json!("roots")).unwrap();
+            assert_eq!(roots["version"], base.version());
+            assert_eq!(roots["generation"], 0);
+            assert_eq!(roots["resources"], json!({"pool::held":"pool::Box"}));
+            assert_eq!(roots["entities"], json!({}));
+            assert_eq!(call(host, json!("status")).unwrap(), status);
+        }
         let adopt = json!({"adopt":change});
         assert!(
             matches!(call(host, adopt.clone()), Err(Error::Blocked(paths)) if json!(paths) == *stored)
@@ -449,10 +457,18 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
         let read = json!({"read":{"id":handle}});
         let value = call(host, read.clone()).unwrap();
         let id = value["$closure"].as_u64().unwrap();
+        let copy =
+            call(host, json!("snapshot")).unwrap()["resources"]["pool::held"]["items"][0].clone();
+        let owned = copy["$closure"].as_u64().unwrap();
+        assert_ne!(owned, id);
         call(host, json!({"invoke":{"entry":"pool::clear","args":[]}})).unwrap();
         let status = call(host, json!("status")).unwrap();
         assert_eq!(status["stored_blockers"], json!([]));
-        assert_eq!(status["closures"], json!([id]));
+        assert_eq!(status["closures"], json!([id, owned]));
+        let copied = json!({"invoke":{"entry":"pool::apply","args":[copy]}});
+        assert_eq!(call(host, copied.clone()).unwrap(), 11);
+        call(host, json!({"release":{"id":owned}})).unwrap();
+        assert_eq!(call(host, copied), Err(Error::Stale));
         assert_eq!(call(host, read), Err(Error::Stale));
         let apply = json!({"invoke":{"entry":"pool::apply","args":[value]}});
         assert_eq!(call(host, apply.clone()).unwrap(), 11);
