@@ -13,7 +13,7 @@ use crate::{
     },
     selection::Rejection,
 };
-use faux_exec::abi::{Binding, Names, SessionPlan, Version};
+use faux_exec::abi::{Binding, Fact, Names, Premise, SessionPlan, Version};
 use faux_pipeline::{
     Loaded, Script,
     premises::Flavor,
@@ -194,10 +194,15 @@ impl Executable {
             let mut required = Vec::new();
             for name in &todo {
                 let entry = call_entry(name, &domains);
-                let requires: Vec<_> = premises[name]
+                let mut requires: Vec<_> = premises[name]
                     .iter()
                     .map(|item| item.premise.clone())
                     .collect();
+                // 增量代码把整数字面量嵌入指令。形状相同而常量不同的版本不能共享该入口。
+                requires.push(Premise::new(
+                    Fact::Region(name.clone()),
+                    faux_exec::resume::region_schema(&loaded.program.regions[name]),
+                ));
                 let old = previous.and_then(|p| p.generated.get(name));
                 if let Some(old) = old.filter(|v| {
                     v.version.entry == entry

@@ -63,7 +63,7 @@ impl Operand {
     }
 }
 
-fn encode_word(layout: &Layout, value: &Value) -> u64 {
+pub(crate) fn encode_word(layout: &Layout, value: &Value) -> u64 {
     if *layout == Layout::Bool {
         return value.as_bool().unwrap().into();
     }

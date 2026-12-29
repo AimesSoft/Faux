@@ -132,6 +132,7 @@ pub(crate) struct Machine {
     api: Api,
     jit: Handle,
     pub(crate) sites: Rc<[Site]>,
+    pub(crate) leaves: std::collections::BTreeSet<usize>,
     addresses: BTreeMap<String, Handle>,
 }
 
@@ -156,6 +157,7 @@ impl Machine {
             api,
             jit,
             sites: image.sites.into(),
+            leaves: image.leaves,
             addresses: BTreeMap::new(),
         };
         let a = &machine.api;

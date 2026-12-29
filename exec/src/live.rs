@@ -453,6 +453,26 @@ pub fn analyze(program: &Program, region: &Region) -> Liveness {
 }
 
 /// 操作读的槽。
+/// 排除只在无用复制链中出现的读。对全区域取并集，保守保留各分支上的同名写入。
+/// 可用于删除无副作用的字面量和 Copy，不能据此删除可能失败或计费的操作。
+pub fn observed_slots(region: &Region) -> BTreeSet<&Id> {
+    let mut copies = BTreeMap::<&Id, Vec<&Id>>::new();
+    let mut pending = Vec::new();
+    for step in &region.steps {
+        match &step.op {
+            Op::Copy(dst, src) => copies.entry(dst).or_default().push(src),
+            op => pending.extend(reads(op)),
+        }
+    }
+    let mut observed = BTreeSet::new();
+    while let Some(slot) = pending.pop() {
+        if observed.insert(slot) && let Some(inputs) = copies.remove(slot) {
+            pending.extend(inputs);
+        }
+    }
+    observed
+}
+
 fn reads(op: &Op) -> Vec<&Id> {
     use Op::*;
     match op {

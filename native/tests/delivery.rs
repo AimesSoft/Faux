@@ -171,3 +171,61 @@ patch call on base.target { around(x) { base.other(x) } }";
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scalar_jit_rechecks_literals_and_preserves_fault_sites_and_fuel() {
+    let dir = std::env::temp_dir().join(format!("faux-jit-words-{}", std::process::id()));
+    let source = "module chain : sim
+fn step(x:i32)->i32 { x }
+fn caller(x:i32)->i32 { step(x) + 1 }";
+    let p = Release::compile(&[SourceFile {
+        path: "chain.fx".into(),
+        text: source.into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let patch = |n| {
+        format!(
+            "module math : sim
+patch adjust on chain.step {{ replace(x) {{
+    var value = x
+    for i in 0..4 {{ value = value + {n} }}
+    480 / value
+}} }}"
+        )
+    };
+    let a = p.edit(&json!([{"add":patch(2)}])).unwrap();
+    let b = a
+        .edit(&json!([{"remove":"math"},{"add":patch(3)}]))
+        .unwrap();
+    let script = || serde_json::from_value(json!({"frames":0})).unwrap();
+    let base = Executable::build(p, script(), &dir, Profile::Jit).unwrap();
+    let x = base.prepare(a).unwrap();
+    let y = x.prepare(b.clone()).unwrap();
+    assert!(y.report().compiled.contains("chain::step"));
+    assert!(y.report().aot.contains("chain::caller"));
+    assert_eq!(invoke(&x, "chain::caller", 0), 61);
+    assert_eq!(invoke(&y, "chain::caller", 0), 41);
+    let full = Executable::build(b, script(), &dir, Profile::Interpreter).unwrap();
+    for (input, budget, fuel) in [
+        (-12, 100, 100),
+        (i32::MAX, 100, 100),
+        (0, 2, 100),
+        (0, 100, 2),
+    ] {
+        let call = |app: &Executable| {
+            app.session(None)
+                .unwrap()
+                .invoke(
+                    "chain::caller",
+                    &[json!(input)],
+                    FrameMeter { budget, fuel },
+                )
+                .unwrap()
+        };
+        let reference = call(&full);
+        assert!(reference.is_err(), "{input} {budget} {fuel}");
+        assert_eq!(call(&y), reference);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

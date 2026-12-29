@@ -344,6 +344,9 @@ fn adjacent_projection<'a>(
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     pub ll: String,
+    /// 只在生成 JIT 代码时记录。允许区域调用者使用无宿主回调的字窗口。
+    #[serde(skip)]
+    pub(crate) leaves: BTreeSet<usize>,
     pub symbols: BTreeMap<String, usize>,
     pub sites: Vec<Site>,
     direct_ids: Option<faux_runtime::RuntimeIds>,
@@ -1194,6 +1197,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     }
     let mut faults = vec![];
     let mut sealed_pairs = false;
+    let mut leaves = BTreeSet::new();
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
     // 已发布的普通函数可作为显式入口，也可由后续版本第一次引用。
@@ -1341,6 +1345,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             scratch,
             activation,
             region_index: symbols[&name],
+            needs_host: false,
             direct,
             metered,
         };
@@ -1394,6 +1399,8 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         } else {
             immediate_words(program, region, &predecessors)
         };
+        let observed = (scope == Scope::Delta && !sleepers.contains(&name))
+            .then(|| faux_exec::live::observed_slots(region));
         let mut reads = BTreeMap::new();
         let mut field_reads = BTreeMap::<(String, String), Val>::new();
         for pc in reachable {
@@ -1663,12 +1670,19 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     }
                 }
                 Jump(_) | Mark => {}
-                Int(dst, _) if table.is_some() => {
+                Int(dst, _) | Const(dst, _) | Copy(dst, _)
+                    if observed.as_ref().is_some_and(|live| !live.contains(dst)) => {}
+                Int(dst, _) if table.is_some() && scope != Scope::Delta => {
                     let out = body.slots[dst].clone();
                     body.bridge(pc as i128, &word(0), &word(0), Some(&out));
                 }
                 Int(dst, value) => body.put(dst, &int(64, i128::from(*value))),
-                // 常量由桥按布局平铺：标量与聚合走同一条 `dispatch`，不会失败。
+                Const(dst, value) if scope == Scope::Delta && scalar(body.layout(dst))
+                    && !matches!(body.layout(dst), Layout::RegistryId(_)) => {
+                    let bits = run::encode_word(body.layout(dst), value);
+                    body.put(dst, &int(64, i128::from(bits)));
+                }
+                // 注册表编号和聚合仍由会话桥按布局解析。
                 Const(dst, _) => {
                     let out = body.slots[dst].clone();
                     body.bridge(pc as i128, &word(0), &word(0), Some(&out));
@@ -2158,6 +2172,13 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             }
             body.fun.jump(blocks[&next[0]]);
         }
+        if scope == Scope::Delta && !body.needs_host
+            && region.header.signature.params.iter().all(|(_, ty)|
+                matches!(ty, Ty::Value(layout) if scalar(&program.config.layouts[layout])))
+            && scalar(&program.config.layouts[&region.header.signature.result])
+        {
+            leaves.insert(body.region_index);
+        }
         module.add(body.fun);
     }
     if direct {
@@ -2186,6 +2207,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     }
     Ok(Image {
         ll: module.finish(),
+        leaves,
         symbols: symbols
             .into_iter()
             .filter(|(name, _)| emitted.contains(name))
@@ -2259,6 +2281,7 @@ struct Body<'a> {
     scratch: Val,
     activation: Val,
     region_index: usize,
+    needs_host: bool,
     direct: bool,
     metered: Option<Val>,
 }
@@ -2605,6 +2628,7 @@ impl Body<'_> {
         out: Option<&Cell>,
         extra: &Val,
     ) -> Val {
+        self.needs_host |= pc != LEAVE;
         let out = out.map_or(&self.scratch, Cell::address);
         let context = self.fun.arg(0);
         let region = word(self.region_index);

@@ -3,6 +3,8 @@ mod interpreted;
 mod inputs;
 mod mixed;
 mod scheduler;
+mod scalar;
+pub(crate) use mixed::encode_word;
 mod value_vm;
 #[cfg(test)]
 mod hosted_tests;
@@ -344,6 +346,7 @@ pub unsafe fn play_linked(
         return Err("静态镜像编号与会话不符".into());
     }
     let image = Image {
+        leaves: Default::default(),
         ll: String::new(),
         symbols: spec.symbols,
         sites: spec.sites,
@@ -1362,6 +1365,7 @@ struct Interpreted {
     /// `id` 是它在会话解释函数表里的下标。
     _data: Box<super::hosted::Entry>,
     code: faux_vm::MixedCode,
+    scalar: Option<scalar::Leaf>,
     /// 参数的布局、字宽，以及是不是位置。
     params: Vec<(String, usize, bool)>,
     result: (String, usize),
@@ -1385,7 +1389,7 @@ impl Interpreted {
     fn link(data: Box<super::hosted::Entry>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
         widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
     {
-        Self { _data: data, code,
+        Self { _data: data, code, scalar: None,
             params: signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
@@ -1441,7 +1445,7 @@ struct HostedSession {
     spare_plans: RefCell<Vec<rt::RegionPlanV2>>,
     pristine: rt::RegionPlanV2,
     interpreted: Vec<Interpreted>,
-    foreign_fault: Cell<Option<faux_vm::Failure>>,
+    foreign_fault: Cell<Option<(Fault, Site)>>,
     entries: Vec<HostedEntry>,
     data: super::hosted::StaticData,
     literals: HashMap<String, u64>,
@@ -1557,7 +1561,9 @@ impl HostedSession {
                                 components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
                                 buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
                             let entry = ptr::from_ref(&*data);
-                            interpreted.push(Interpreted::link(data, interpret(name)?, signature, &widths));
+                            let mut target = Interpreted::link(data, interpret(name)?, signature, &widths);
+                            target.scalar = scalar::Leaf::link(library, image, name);
+                            interpreted.push(target);
                             stubs.insert(name.clone(), entry);
                             entry
                         }
@@ -1577,7 +1583,9 @@ impl HostedSession {
                         let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
                             components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
                             buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
-                        interpreted.push(Interpreted::link(data, interpret(name)?, &program.regions[name].header.signature, &widths));
+                        let mut target = Interpreted::link(data, interpret(name)?, &program.regions[name].header.signature, &widths);
+                        target.scalar = scalar::Leaf::link(library, image, name);
+                        interpreted.push(target);
                         guarded.insert(name.clone(), interpreted.len() as u64);
                         interpreted.len() as u64
                     }
@@ -1793,10 +1801,21 @@ impl HostedFrame<'_> {
         let mut locations = access::Locations::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            let args = unsafe { &*data.cast::<Operands>() };
+            if operation == INTERPRET && let Some(leaf) = &session.interpreted[args.index].scalar {
+                // 与解释回调使用相同的实时预算，参数与返回字已经按本版签名链接。
+                return match unsafe { leaf.call(args, live_budget, _live_fuel) } {
+                    Ok(()) => 0,
+                    Err(fault) => {
+                        session.foreign_fault.set(Some(fault));
+                        fault_out.kind = FOREIGN_FAULT;
+                        rt::REGION_V2_FAULT
+                    }
+                };
+            }
             let HostedScratch { storage, borrowed, dynamic_texts, .. } =
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
-            let args = unsafe { &*data.cast::<Operands>() };
             // 与 `faux_runtime` 的只读操作号一致；其余操作都可能搬动嵌套数组的页。
             if !rt::region_v2_reads_only(operation) { unsafe { (*session.heap).version += 1 }; }
             if matches!(operation, INTERPRET | INTERPRET_PLACES) {
@@ -1809,7 +1828,7 @@ impl HostedFrame<'_> {
                 return match structure.interpret(target, args.install != 0, args.input, places, args.output, &mut texts) {
                     Ok(()) => 0,
                     Err(failure) => {
-                        session.foreign_fault.set(Some(failure));
+                        session.foreign_fault.set(Some((failure.kind, failure.site)));
                         fault_out.kind = FOREIGN_FAULT;
                         rt::REGION_V2_FAULT
                     }
@@ -2177,8 +2196,7 @@ impl HostedFrame<'_> {
         session.spare_plans.borrow_mut().extend(spare);
         if status == 0 { return Ok(()); }
         if fault.kind == FOREIGN_FAULT {
-            let faux_vm::Failure { kind, site, .. } = session.foreign_fault.take().unwrap();
-            return Err((kind, site));
+            return Err(session.foreign_fault.take().unwrap());
         }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);
