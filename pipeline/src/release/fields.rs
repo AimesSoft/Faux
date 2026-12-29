@@ -11,11 +11,27 @@ use faux_exec::{
 };
 
 pub(super) struct Field<'a> {
+    id: Id,
     pub owner: &'a Id,
     pub member: &'a Member,
     pub package: usize,
     pub ordinal: (usize, usize),
     pub extension: bool,
+}
+
+// row.n 与 row.n() 可以合法地出现在同一表达式。方法用声明的原名，
+// 只有本来会覆盖方法的成员才需要额外的路径段。归档中仍使用原始声明。
+pub(super) fn aliases(modules: &[Artifact]) -> BTreeMap<String, Id> {
+    let mut aliases = BTreeMap::new();
+    for id in modules.iter().flat_map(|m| &m.decls).map(|d| &d.id) {
+        if id.derivation().is_none()
+            && let Some((owner, member)) = id.name.split_once('.')
+            && !owner.starts_with('$') && !member.contains('.')
+        {
+            aliases.insert(key(id), Id::named(id.pkg.clone(), format!("{owner}.#member.{member}")));
+        }
+    }
+    aliases
 }
 
 // 执行图按默认值或回退树的内部声明定位，编辑接口按拥有它的成员定位。
@@ -36,10 +52,7 @@ impl<'a> Field<'a> {
             .or_else(|| self.member.initial.as_ref()?.from.as_ref())
     }
     pub(super) fn id(&self) -> Id {
-        Id::named(
-            self.owner.pkg.clone(),
-            format!("{}.{}", self.owner.name, self.member.name),
-        )
+        self.id.clone()
     }
 }
 
@@ -130,6 +143,7 @@ fn field_use(node: &Node, nodes: &[&Node]) -> Option<String> {
 
 // 逐层按已绑定的枚举和负载类型展开。不同枚举的同名分支不能混用。
 fn pattern_members(
+    release: &Release,
     pattern: &faux::core::Pattern,
     ty: &Ty,
     fields: &BTreeMap<String, Field<'_>>,
@@ -139,21 +153,21 @@ fn pattern_members(
     let tuple = |items: &[Pattern], ty: &Ty, uses: &mut Vec<String>| {
         if let Some(types) = crate::lower::tuple_items(ty) {
             for (pattern, ty) in items.iter().zip(types) {
-                pattern_members(pattern, ty, fields, uses);
+                pattern_members(release, pattern, ty, fields, uses);
             }
         }
     };
     match (pattern, ty) {
         (Pattern::Tuple { items }, ty) => tuple(items, ty, uses),
         (Pattern::Tag { name, payload }, Ty::Named { id }) => {
-            let member = format!("{}.{name}", key(id));
+            let member = release.member_key(&key(id), name);
             let Some(field) = fields.get(&member) else {
                 return;
             };
             uses.push(member);
             match payload.as_slice() {
                 [] => (),
-                [item] => pattern_members(item, &field.member.ty, fields, uses),
+                [item] => pattern_members(release, item, &field.member.ty, fields, uses),
                 many => tuple(many, &field.member.ty, uses),
             }
         }
@@ -162,6 +176,15 @@ fn pattern_members(
 }
 
 impl Release {
+    /// 按执行形的布局名和成员名取得字段或变体的编辑地址。
+    pub fn member_key(&self, layout: &str, member: &str) -> String {
+        self.member_address(format!("{layout}.{member}"))
+    }
+
+    pub(super) fn member_address(&self, name: String) -> String {
+        self.member_aliases.get(&name).map(key).unwrap_or(name)
+    }
+
     // 遍历节点只保留游标。循槽绑定回到这次打开的序列或注册表，得到行类型。
     fn row_members(
         &self,
@@ -188,7 +211,7 @@ impl Release {
         };
         match source {
             CursorSource::Inputs { id } => {
-                pattern_members(pattern, &Ty::Named { id: id.clone() }, fields, uses);
+                pattern_members(self, pattern, &Ty::Named { id: id.clone() }, fields, uses);
             }
             CursorSource::Registry { id } => {
                 let Pattern::Tuple { items } = pattern else {
@@ -199,7 +222,7 @@ impl Release {
                     .iter()
                     .flat_map(|m| &m.decls)
                     .find(|d| d.id == *id)?;
-                pattern_members(items.get(1)?, &registry.api.result, fields, uses);
+                pattern_members(self, items.get(1)?, &registry.api.result, fields, uses);
             }
             CursorSource::Sequence => {
                 let Ty::App { head, arg } = &first(open)?.ty else {
@@ -207,17 +230,17 @@ impl Release {
                 };
                 match &**head {
                     Ty::App { head, arg: element } if matches!(&**head, Ty::Prim { name } if name == "fixedArray") => {
-                        pattern_members(pattern, element, fields, uses)
+                        pattern_members(self, pattern, element, fields, uses)
                     }
                     Ty::App { head, arg: key } if matches!(&**head, Ty::Prim { name } if name == "orderedMap") =>
                     {
                         let Pattern::Tuple { items } = pattern else {
                             return None;
                         };
-                        pattern_members(items.first()?, key, fields, uses);
-                        pattern_members(items.get(1)?, arg, fields, uses);
+                        pattern_members(self, items.first()?, key, fields, uses);
+                        pattern_members(self, items.get(1)?, arg, fields, uses);
                     }
-                    _ => pattern_members(pattern, arg, fields, uses),
+                    _ => pattern_members(self, pattern, arg, fields, uses),
                 }
             }
             CursorSource::Rows { .. } => (),
@@ -240,7 +263,7 @@ impl Release {
                 .and_then(|matched| matched.edges.first())
                 .and_then(|e| nodes.iter().find(|n| n.key == e.child))
             {
-                pattern_members(pattern, &subject.ty, fields, &mut uses);
+                pattern_members(self, pattern, &subject.ty, fields, &mut uses);
             }
         }
         uses
@@ -260,13 +283,13 @@ impl Release {
         match &node.op {
             Op::Construct { form, names } if matches!(form.as_str(), "record" | "variant") => {
                 if let Ty::Named { id } = &node.ty {
-                    uses.extend(names.iter().map(|name| format!("{}.{name}", key(id))));
+                    uses.extend(names.iter().map(|name| self.member_key(&key(id), name)));
                 }
             }
             Op::MatchOn { patterns } => {
                 if let Some(ty) = subject(0) {
                     for pattern in patterns {
-                        pattern_members(pattern, ty, fields, &mut uses);
+                        pattern_members(self, pattern, ty, fields, &mut uses);
                     }
                 }
             }
@@ -281,14 +304,14 @@ impl Release {
                             }
                             _ => ty,
                         };
-                        pattern_members(pattern, inner, fields, &mut uses);
+                        pattern_members(self, pattern, inner, fields, &mut uses);
                     }
                 }
             }
             Op::AdvanceRow { pattern, .. } => {
                 let _ = self.row_members(pattern, node, nodes, fields, &mut uses);
             }
-            _ => uses.extend(field_use(node, nodes)),
+            _ => uses.extend(field_use(node, nodes).map(|name| self.member_address(name))),
         }
         uses
     }
@@ -401,7 +424,7 @@ fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &Owners<'_>) -> R
     found
 }
 
-fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
+fn resources(release: &Release, cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
     let place = &write.place;
     let mut layout = match &place.root {
         Root::Resource(root) => &cfg.resources.get(root)?.0,
@@ -412,7 +435,7 @@ fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
     for (projection, _) in &place.path {
         layout = match (cfg.layouts.get(layout)?, projection) {
             (Layout::Record(fields), Projection::Field(name)) => {
-                names.insert(format!("{layout}.{name}"));
+                names.insert(release.member_key(layout, name));
                 fields.get(name)?
             }
             (Layout::Array(element) | Layout::FixedArray(element, _), Projection::Index(_)) => {
@@ -420,14 +443,14 @@ fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
             }
             (Layout::Map(_, value), Projection::Key(_)) => value,
             (Layout::Sum(variants), Projection::Case(tag)) => {
-                names.insert(format!("{layout}.{tag}"));
+                names.insert(release.member_key(layout, tag));
                 variants.get(tag)?
             }
             _ => return None,
         };
     }
     for (layout, member) in &write.members {
-        names.insert(format!("{layout}.{member}"));
+        names.insert(release.member_key(layout, member));
     }
     Some(names)
 }
@@ -451,9 +474,12 @@ impl Release {
                     if member.api.is_some() {
                         continue;
                     }
+                    let id = Id::named(owner.pkg.clone(), format!("{}.{}", owner.name, member.name));
+                    let id = self.member_aliases.get(&key(&id)).cloned().unwrap_or(id);
                     fields.insert(
-                        format!("{}.{}", key(owner), member.name),
+                        key(&id),
                         Field {
+                            id,
                             owner,
                             member,
                             package,
@@ -535,7 +561,7 @@ impl Release {
         let mut observations = vec![];
         let mut key_membership = true;
         for write in writes {
-            let Some(fields) = resources(config, &write) else {
+            let Some(fields) = resources(self, config, &write) else {
                 continue;
             };
             key_membership &= !write.unknown_keys;
@@ -566,10 +592,11 @@ impl Release {
         {
             unknown.push(json!({"kind":"unobservedMembership","source":"reference"}));
         }
-        let (owner, member) = name.rsplit_once('.').unwrap();
-        let key_member = json!([owner, member]);
+        let key_member = json!([report["owner"], report["definition"]["name"]]);
         let writes = observed.writes.iter().filter_map(|w| {
-            let value = w["fields"].as_array()?.iter().any(|id| id == name);
+            // 既有观察记录中的字段可能仍是物理布局名。
+            let value = w["fields"].as_array()?.iter().filter_map(Value::as_str)
+                .any(|id| id == name || self.member_aliases.get(id).is_some_and(|alias| key(alias) == name));
             let mut actions = vec![];
             for (field, action) in [("removedKeys", "remove"), ("insertedKeys", "insert")] {
                 if w["write"][field].as_array().is_some_and(|items| items.contains(&key_member)) {
@@ -602,6 +629,7 @@ impl Release {
             return Err(format!("声明或成员不存在：{name}"));
         };
         let layout = key(field.owner);
+        let storage = format!("{layout}.{}", field.member.name);
         let owners = enclosing(field, &fields);
         let mut in_components = Roles::default();
         let mut mutators = BTreeSet::new();
@@ -672,13 +700,13 @@ impl Release {
                     let changes = match &node.op {
                         Op::Install { id } | Op::Remove { id } => owners.get(id).copied().unwrap_or_default(),
                         Op::Destroy => in_components,
-                        Op::Store | Op::Insert | Op::InsertKey => assigns(&nodes, node, name, &owners),
+                        Op::Store | Op::Insert | Op::InsertKey => assigns(&nodes, node, &storage, &owners),
                         // 这些标准操作直接写接收者。按执行图中的调用点报告，保留借用未知项。
                         Op::Apply { plan } if plan.receiver
                             && matches!(&plan.target, faux::core::PlanTarget::Decl(id) if mutators.contains(id)) => {
                             node.edges.first()
                                 .and_then(|arg| nodes.iter().find(|n| n.key == arg.child))
-                                .map(|args| assigns(&nodes, args, name, &owners))
+                                .map(|args| assigns(&nodes, args, &storage, &owners))
                                 .unwrap_or_default()
                         }
                         _ => Roles::default(),

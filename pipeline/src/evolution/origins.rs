@@ -71,7 +71,7 @@ impl Origins {
             for extension in &module.extensions {
                 let target = key(&extension.target);
                 for member in &extension.members {
-                    let field = format!("{target}.{}", member.name);
+                    let field = release.member_key(&target, &member.name);
                     edges.entry(target.clone()).or_default().push(field.clone());
                     dependencies(&member.ty, edges.entry(field).or_default());
                 }

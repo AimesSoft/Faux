@@ -46,9 +46,14 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
             return Err("匿名函数的引入绑定无效".into());
         }
         for id in &source.retained {
+            let owner = release.closure_owner(file, id);
+            // 较早的发布物只存了未区分同名方法的字段名。仍需按匿名函数所在
+            // 表达式核对它确实属于该成员，保留原始记录与整个发布物的版本。
+            let same_owner = owner == source.owner
+                || release.member_aliases.get(&key(&source.owner)) == Some(&owner);
             if id.pkg != file.module.join(".")
                 || !seen.insert(id)
-                || release.closure_owner(file, id) != source.owner
+                || !same_owner
                 || syntax::argument_lambda(file, id).map(|(p, _)| p) != source.parameter.as_deref()
                 || syntax::condition_lambda(file, id).is_some() != source.condition
                 || release.form_lambda(file, id).map(|(i, _)| i) != source.form_argument

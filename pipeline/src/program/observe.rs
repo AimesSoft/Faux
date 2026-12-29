@@ -234,6 +234,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> Capture {
                 .field
                 .strip_prefix(owner)
                 .and_then(|tail| tail.strip_prefix('.'))
+                .map(|tail| tail.strip_prefix("#member.").unwrap_or(tail))
                 == Some(name)
             {
                 if self.captured.values.len() == MAX_LOCATIONS {

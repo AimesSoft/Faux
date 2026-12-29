@@ -277,13 +277,14 @@ pub(super) fn apply(
         let member = lexical_member(release, &target);
         let lexical = member.as_ref().unwrap_or(&target);
         let site = site(release, files, lexical, &anchor);
+        let path = path(files, lexical);
         let file = &mut files
             .iter_mut()
             .rev()
             .find(|(_, file)| file.module.join(".") == id.pkg)
             .unwrap()
             .1;
-        let decl = declaration(file, &id, lexical, &op, value, site)?;
+        let decl = declaration(file, &id, path, &op, value, site)?;
         if before {
             let at = offsets.entry(id.pkg.clone()).or_default();
             file.decls.insert(*at, decl);
@@ -339,12 +340,30 @@ pub(super) fn lexical_member(release: &Release, target: &Id) -> Option<Id> {
     release.fields().contains_key(&key(&owner)).then_some(owner)
 }
 
-pub(super) fn path(target: &Id) -> ast::Path {
+pub(super) fn path(files: &[Syntax], target: &Id) -> ast::Path {
     let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
     let parent = target.name.split('@').next().unwrap();
     // 登记值的生成函数是一个完整符号。它的名字本身包含点。
     if parent.starts_with('$') {
         path.push(parent.into());
+    } else if parent.contains('.') && files.iter().any(|(_, file)| {
+        file.module == path && file.decls.iter().any(|decl| {
+            matches!(&decl.kind, DeclKind::Routine(r) if r.name.len() > 1 && r.name.join(".") == parent)
+        })
+    }) {
+        // 采用声明模块和完整的方法名。类型可能来自别处，也可能在以后被扩展。
+        path.push("#method".into());
+        path.push(parent.into());
+    } else if let Some((owner, member)) = parent.split_once('.')
+        && !member.contains('.')
+        && files.iter().any(|(_, file)| {
+            file.module == path && file.decls.iter().any(|decl| {
+                matches!(&decl.kind, DeclKind::Record { name, .. } | DeclKind::Enum { name, .. } if name == owner)
+            })
+        })
+    {
+        // 扩展方法的声明包可与此类型不同。按地址选成员时不能落到该方法上。
+        path.extend([owner.into(), "#member".into(), member.into()]);
     } else {
         path.extend(parent.split('.').map(str::to_owned));
     }
@@ -392,7 +411,7 @@ pub(super) fn site(release: &Release, files: &[Syntax], target: &Id, anchor: &st
 fn declaration(
     file: &mut ast::File,
     id: &Id,
-    target: &Id,
+    target: ast::Path,
     op: &str,
     value: Value,
     site: ast::Site,
@@ -456,7 +475,7 @@ fn declaration(
     };
     let patch = ast::Patch {
         name: id.name.clone(),
-        target: path(target),
+        target,
         site,
         when: None,
         order: vec![],

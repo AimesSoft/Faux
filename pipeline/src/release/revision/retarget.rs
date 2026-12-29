@@ -249,6 +249,7 @@ impl Release {
             let member = batch::lexical_member(self, &target);
             let lexical = member.as_ref().unwrap_or(&target);
             let site = batch::site(self, files, lexical, &edit.key);
+            let path = batch::path(files, lexical);
             let patch = files
                 .iter_mut()
                 .find(|(_, f)| f.module.join(".") == id.pkg)
@@ -260,7 +261,7 @@ impl Release {
                 })
                 .ok_or_else(|| format!("子句来源丢失：{}", key(&id)))?;
             remember(&id, old)?;
-            patch.target = batch::path(lexical);
+            patch.target = path;
             patch.site = site;
             for (peer, _) in self
                 .selectors()

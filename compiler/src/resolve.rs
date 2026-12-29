@@ -1360,7 +1360,23 @@ impl<'a> Resolver<'a> {
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         // 对注册表条目打补丁，就是对算出这一项内容的函数打补丁。
         // on 的完整定义名是编辑地址。既不把内部名字引入补丁模块，也不放宽通知体的名字查找。
-        let address = self.lookup_path(ctx, &patch.target).or_else(|| {
+        // 结构化编辑的完整地址可区分同名方法与变体。字段默认值已在
+        // default_fields 中解析。普通表达式和文本选择器仍按原来的作用域查找。
+        let address = match patch.target.as_slice() {
+            [pkg @ .., marker, name] if marker == "#method" => {
+                let module = pkg.join(".");
+                self.out.methods.values().find_map(|&id| {
+                    let symbol = &self.out.symbols[id.0];
+                    (symbol.module == module && symbol.name == *name).then_some(Target::Method(id))
+                })
+            }
+            [pkg @ .., ty, marker, member] if marker == "#member" => {
+                self.modules.get(&pkg.join(".")).and_then(|names| names.get(ty))
+                    .and_then(|id| self.fallbacks.get(&(*id, member.clone())))
+                    .copied().map(Target::Sym)
+            }
+            _ => self.lookup_path(ctx, &patch.target),
+        }.or_else(|| {
             let name = patch.target.join(".");
             if let Some((tag, prefix)) = patch.target.split_last() {
                 let owner = prefix.join(".");

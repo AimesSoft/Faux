@@ -50,6 +50,8 @@ pub struct Release {
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
     forms: Arc<faux::emit::FormBindings>,
     folded_initializers: Arc<BTreeMap<Id, faux::core::Body>>,
+    // 同名方法保留执行身份。只在编辑索引内区分字段和变体。
+    member_aliases: Arc<BTreeMap<String, Id>>,
     extension_uses: Arc<BTreeMap<String, BTreeMap<Id, String>>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
@@ -216,6 +218,10 @@ impl Release {
             introductions,
         };
         let version = archive.version()?;
+        let aliases = fields::aliases(&archive.modules);
+        let folded_initializers = bindings.folded_initializers.into_iter()
+            .map(|(id, body)| (aliases.get(&key(&id)).cloned().unwrap_or(id), body))
+            .collect();
         let mut release = Self {
             archive: Arc::new(archive),
             order,
@@ -227,7 +233,8 @@ impl Release {
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
             forms: Arc::new(bindings.forms),
-            folded_initializers: Arc::new(bindings.folded_initializers),
+            folded_initializers: Arc::new(folded_initializers),
+            member_aliases: Arc::new(aliases),
             extension_uses: Arc::new(bindings.extension_uses),
             version,
             origins: Arc::default(),
@@ -522,7 +529,7 @@ impl Release {
             {
                 for (member, provider) in previous {
                     if removed.contains(provider) && let Some(next) = current.get(member) {
-                        return Err(format!("{} 仍依赖已撤销的 {provider}，成员 {} 由 {next} 重新引入", old.pkg, key(member)));
+                        return Err(format!("{} 仍依赖已撤销的 {provider}，成员 {} 由 {next} 重新引入", old.pkg, self.member_address(key(member))));
                     }
                 }
             }

@@ -59,6 +59,11 @@ pub(crate) fn expand(program: &mut Program) -> Result<(), Vec<String>> {
             continue;
         }
         let (member, prefix) = path.split_last().unwrap();
+        let prefix = match prefix {
+            [.., marker] if marker == "#method" => continue,
+            [owner @ .., marker] if marker == "#member" => owner,
+            _ => prefix,
+        };
         let visible = r.lookup_path(&ctx, &prefix.to_vec());
         for &(at, decl, field) in &defaults[member] {
             let key = (at, decl);

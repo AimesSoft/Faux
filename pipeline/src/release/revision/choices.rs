@@ -129,7 +129,7 @@ fn describe(next: &Release, id: &Id, item: &mut Value) {
             item["node"] = json!(node);
             let mut refs = query::references(node).0;
             let nodes = next.nodes(&patch.target.decl);
-            refs.extend(fields::projected(node, &nodes));
+            refs.extend(fields::projected(node, &nodes).map(|name| next.member_address(name)));
             query::describe_callee(next, &patch.target.decl, node, item);
             item["references"] = json!(refs);
         }

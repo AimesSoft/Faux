@@ -257,6 +257,8 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 ## 字段、来源和写入者
 
+同一个类型允许字段与方法同名。例如 `row.n` 读字段，`row.n()` 调用方法。在查询与结构化编辑中，方法保留声明名 `cart::Row.n`，重名字段用 `cart::Row.#member.n`。变体与方法重名时也按此规则区分。没有重名时，成员地址仍为 `模块::类型.成员`。程序可以从类型查询的 `members` 取得实际地址。见[同名成员的修订、来源与观察](tests/member_names.rs)和[运行中的程序区分字段与方法](../native/tests/member_names.rs)。
+
 字段的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
 
 常量、状态显式初值、字段默认值即使已折叠为一个值，查询 `sites` 仍能取得各个子表达式。程序可用该处的 `key` 修改一个字面量。重发后新实例按新的初值初始化，原实例保留旧对象和状态。见[已折叠初值](tests/folded_sites.rs)和[程序内查询与采用](../native/tests/extension_bindings.rs)。

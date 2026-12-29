@@ -3,11 +3,11 @@
 use super::{Fact, Loaded, Names, Release, Report};
 use faux_pipeline::premises::definition;
 
-fn source(loaded: &Loaded, fact: &Fact) -> String {
+fn source(base: &Release, loaded: &Loaded, fact: &Fact) -> String {
     match fact {
         Fact::Region(id) | Fact::Shape(id) | Fact::Recursive(id) => definition(&loaded.program, id),
         Fact::Direct(entry) | Fact::Callee(entry) => definition(&loaded.program, &entry.region),
-        Fact::Field(id, field) | Fact::Offset(id, field) => format!("{id}.{field}"),
+        Fact::Field(id, field) | Fact::Offset(id, field) => base.member_key(id, field),
         Fact::Layers(id) => id.split('/').next().unwrap().into(),
         Fact::Body(id)
         | Fact::Effects(id)
@@ -40,7 +40,7 @@ impl Report {
         let diff = base.revision_diff(next)?;
         let mut paths = Names::new();
         for rejection in &mut self.rejected {
-            let id = source(loaded, &rejection.fact);
+            let id = source(base, loaded, &rejection.fact);
             let related = paths.entry(id.clone()).or_insert_with(|| diff.paths(&id));
             if !related.is_empty() {
                 rejection.revision_source = Some(id);
