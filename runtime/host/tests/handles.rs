@@ -1553,3 +1553,127 @@ fn independent_host_resources_hold_the_publishing_boundary_until_each_is_release
         assert_eq!(call(host, record).unwrap(), 11);
     });
 }
+
+#[test]
+fn committed_saves_are_bound_to_the_original_version_and_claimed_once() {
+    let base = Release::compile(&[SourceFile {
+        path: "storage.fx".into(),
+        text: include_str!("storage.fx").to_owned(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"add":r#"module producer : sim
+        use std.shell.*
+        fn extra()->i32 { archive("daily",1) }"#}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let save =
+        |slot: &str, n: i32| json!({"invoke":{"entry":"std.shell::archive","args":[slot,n]}});
+    profiles(&base, |host| {
+        let native = call(host, json!("report")).unwrap()["profile"] != "Reference";
+        assert_eq!(call(host, save("daily", 1)).unwrap(), 11);
+        assert!(matches!(call(host, save("daily", 0)), Err(Error::Fault(_))));
+        assert_eq!(call(host, save("weekly", 1)).unwrap(), 22);
+        let branch = call(
+            host,
+            json!({"trial":{"generation":0,"change":change,"replay":[]}}),
+        )
+        .unwrap();
+        let test = json!({"trial_work":{"id":branch,"entry":"producer::extra","args":[]}});
+        assert!(
+            matches!(call(host,test),Err(Error::Unavailable(reason)) if reason.contains("write_save"))
+        );
+        assert!(matches!(
+            call(host, json!({"promote":{"id":branch}})),
+            Err(Error::Unavailable(_))
+        ));
+        call(host, json!({"release":{"id":branch}})).unwrap();
+        call(host, json!({"adopt":change})).unwrap();
+        assert_eq!(
+            call(
+                host,
+                json!({"invoke":{"entry":"producer::extra","args":[]}})
+            )
+            .unwrap(),
+            33
+        );
+        assert_eq!(call(host, json!("output")).unwrap(), json!([]));
+        assert_eq!(call(host, json!("requests")).unwrap(), json!([]));
+        if native {
+            assert!(
+                matches!(call(host,json!("checkpoint")), Err(Error::Blocked(paths))
+                if paths.iter().any(|s|s.contains("存档请求")))
+            );
+        }
+        let saves = call(host, json!("saves")).unwrap();
+        assert_eq!(saves.as_array().unwrap().len(), 3);
+        assert_eq!(call(host, json!("saves")).unwrap(), json!([]));
+        for (i, n) in [(0, 1), (2, 23)] {
+            let item = &saves[i];
+            assert_eq!(item["commit"], i + 1);
+            assert_eq!(item["index"], 0);
+            assert_eq!(
+                item["version"],
+                if i == 0 {
+                    base.version()
+                } else {
+                    next.version()
+                }
+            );
+            assert_eq!(item["generation"], if i == 0 { 0 } else { 1 });
+            assert!(item["error"].is_null());
+            let snapshot = item["snapshot"].as_str().unwrap();
+            assert!(!snapshot.contains("scratch") && !snapshot.contains("$literal:"));
+            if native {
+                assert_eq!(item["format"], "fauxsave-v1");
+                #[cfg(feature = "native")]
+                {
+                    use faux_vm::save;
+                    let state: save::SaveData = serde_json::from_str(snapshot).unwrap();
+                    let dir = std::env::temp_dir()
+                        .join(format!("faux-test-saves-{}", std::process::id()));
+                    let path =
+                        save::write_slot_to_dir(&dir, item["slot"].as_str().unwrap(), &state)
+                            .unwrap();
+                    let stored = save::read_save_file(&path).unwrap();
+                    assert_eq!(state, stored);
+                    let value = &stored
+                        .resources
+                        .iter()
+                        .find(|r| r.name == "std.shell.sequence")
+                        .unwrap()
+                        .value;
+                    assert_eq!(json!(value), json!({"Int":n.to_string()}));
+                    std::fs::remove_dir_all(dir).unwrap();
+                }
+            } else {
+                assert_eq!(item["format"], "reference-values");
+                let value: Value = serde_json::from_str(snapshot).unwrap();
+                assert_eq!(value["world"]["resources"]["std.shell::sequence"], n);
+            }
+        }
+        assert_eq!(saves[1]["issued"], "daily");
+        assert_eq!(saves[1]["slot"], "weekly");
+        assert!(saves[1]["error"].is_string() && saves[1]["snapshot"].is_null());
+        if native {
+            assert!(call(host, json!("checkpoint")).is_ok());
+        }
+        call(
+            host,
+            json!({"work":{"entry":"std.shell::suspended","args":[]}}),
+        )
+        .unwrap();
+        assert_eq!(call(host, save("daily", 1)).unwrap(), 44);
+        call(host, json!("drain")).unwrap();
+        let rejected = call(host, json!("saves")).unwrap();
+        let items = rejected.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert!(item["snapshot"].is_null());
+            assert!(item["error"].as_str().unwrap().contains("任务"));
+        }
+        assert_eq!(call(host, save("daily", 1)).unwrap(), 66);
+        assert!(call(host, json!("saves")).unwrap()[0]["snapshot"].is_string());
+    });
+}

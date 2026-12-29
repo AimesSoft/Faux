@@ -285,6 +285,14 @@ impl Backend {
         }
     }
 
+    pub fn take_saves(&mut self) -> Vec<faux_pipeline::evolution::SaveRequest> {
+        match self {
+            Self::Reference(i, _) => i.take_saves(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.take_saves(),
+        }
+    }
+
     pub fn take_output(&mut self) -> Vec<String> {
         match self {
             Self::Reference(i, _) => i.take_output(),

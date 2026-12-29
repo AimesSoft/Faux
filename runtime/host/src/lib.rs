@@ -42,6 +42,7 @@ pub enum Command {
     Report,
     Requests,
     TypedRequests,
+    Saves,
     Output,
     Checkpoint,
     Inspect {
@@ -464,6 +465,7 @@ impl Host {
                 }
                 Ok(Value::Array(values))
             }
+            Command::Saves => Ok(json!(self.instance.take_saves())),
             Command::Output => Ok(Value::Array(
                 std::mem::take(&mut self.output).into_iter().map(Value::String).collect(),
             )),

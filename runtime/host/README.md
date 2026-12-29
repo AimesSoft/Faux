@@ -49,6 +49,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `"report"` | 查看当前程序版本、执行身份和配置。原生宿主另列基础入口和实际编译的增量 |
 | `"requests"` | 取走未注册同步处理器的已提交外调请求，返回 `call` 和 `args` |
 | `"typed_requests"` | 取走同一个队列中的请求，每项另有发出时的 `version`、`generation` 和调用点的 `layout` |
+| `"saves"` | 按提交顺序取走存档请求及拒绝原因，第二次领取返回空数组 |
 | `"output"` | 按提交顺序取走线上 `print` 文本数组，再次领取返回空数组 |
 | `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、调试引用、注册、闭包、句柄和借用 |
 | `"roots"` | 按版本和代次枚举持久根、实体出生号和实际安装的组件，返回布局名 |
@@ -87,6 +88,10 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
 `work` 在挂起时提交本段写入。恢复时仍运行原来版本，排空前阻止采用和导出。恢复失败会丢弃本次推进的写入，修正条件后可再次 `drain`。宿主通过 `output` 主动领取已提交各段的文本。故障段不交付，之前的输出保留到领取为止，换版和领取 `requests` 都不会清空它。试验输出只随分支命令返回。`invoke` 和回调入口在执行前检查传递挂起。
+
+应用调用 `std.shell.write_save` 时，宿主用 `"saves"` 领取已提交的存档请求。宿主选择存储位置并负责写入。每项的 `issued` 和 `slot` 分别是票据绑定的槽和请求槽，`version`、`generation` 来自发出请求的工作。用实例身份、`commit` 和段内从 0 起的 `index` 区分不同请求。领取不会重复交付。恢复检查点后继续提交计数，复制检查点产生的不同实例应分别识别。
+
+`snapshot` 是调用 `snapshot()` 当时捕获的 JSON 字符串，不含 `transient` 变量。原生交付的 `format` 为 `fauxsave-v1`，可以用 [v1 存档接口](../../vm/src/save.rs) 履行。参考执行的 `reference-values` 只提供值与定时动作供比对。票槽不符、快照失效或仍有无法保存的任务时只交付 `error`，`snapshot` 为空。故障段不产生请求，已提交工作不因写入失败而回滚。换版后仍能领取旧版请求，领取前不能生成检查点。分支没有存档模拟，尝试提交存档返回 `Unavailable`，不能提升。
 
 无负载且没有回退表达式的枚举按声明顺序从零编号。例如 `enum Grade { Base, Plus }` 的 `Plus` 使用 `{"$tag":1}`。编号越界时拒绝接纳工作。其余和型按分支名和负载传递，例如 `{"Some":7}`。宿主回调也须按此约定交付结果。
 
