@@ -78,6 +78,21 @@ enum Action {
         #[serde(default)]
         background: bool,
     },
+    PrepareRelease {
+        path: PathBuf,
+        version: String,
+        #[serde(rename = "projectRevision")]
+        project_revision: Option<String>,
+        generation: u64,
+        #[serde(rename = "targetVersion")]
+        target_version: String,
+        #[serde(rename = "targetProjectRevision")]
+        target_project_revision: Option<String>,
+        #[serde(default)]
+        migration: Migration,
+        #[serde(default)]
+        background: bool,
+    },
     Prepare {
         change: Value,
         #[serde(default)]
@@ -201,6 +216,15 @@ impl HeldPlan {
     }
 }
 
+// 从当前工程派生的请求和宿主按完整身份选择的历史归档分开处理。
+enum Target {
+    Derived,
+    Published {
+        version: String,
+        project_revision: Option<String>,
+    },
+}
+
 struct Live {
     instance: Instance,
     plan: HeldPlan,
@@ -235,21 +259,57 @@ impl Live {
         ("Prepared", result)
     }
 
+    fn read_archive(
+        &mut self,
+        path: &Path,
+        version: &str,
+        project_revision: Option<&str>,
+        generation: u64,
+    ) -> Result<Release, Error> {
+        self.pending = None;
+        self.plan = HeldPlan::Empty;
+        let current = self.instance.current_release();
+        if generation != self.instance.generation()
+            || version != current.version()
+            || project_revision != current.project_revision()
+        {
+            return Err(Error::Stale);
+        }
+        let bytes =
+            fs::read(path).map_err(|e| Error::Failed(format!("{}：{e}", path.display())))?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| Error::Conflict(e.to_string()))?;
+        Release::decode(text).map_err(Error::Conflict)
+    }
+
     fn prepare(
         &mut self,
         next: Release,
+        target: Target,
         migration: Migration,
         background: bool,
     ) -> Result<(&'static str, Value), Error> {
         let instance = &self.instance;
         let release = instance.current_release();
+        let direct = match target {
+            Target::Derived => release.project_revision().is_some(),
+            Target::Published {
+                version,
+                project_revision,
+            } => {
+                if version != next.version()
+                    || project_revision.as_deref() != next.project_revision()
+                {
+                    return Err(Error::Stale);
+                }
+                false
+            }
+        };
         let mut impact = release.impact(&next);
         if release.project_revision().is_some() && next.project_revision().is_some() {
             impact["projectDiff"] = project_diff(release, &next).map_err(Error::Conflict)?;
         }
-        // 已有工程的实例要求直接后继。只有显式选择完整归档才能给无工程实例附上源码。
         if background {
-            let job = if release.project_revision().is_some() {
+            let job = if direct {
                 instance.prepare_project_async(release, &next, migration)?
             } else {
                 instance.prepare_release_async(next, migration)?
@@ -257,7 +317,7 @@ impl Live {
             self.pending = Some((job, impact.clone()));
             return Ok(("Preparing", impact));
         }
-        let plan = if release.project_revision().is_some() {
+        let plan = if direct {
             instance.prepare_project(release, &next, migration)?
         } else {
             instance.prepare_release(next, migration)?
@@ -325,18 +385,27 @@ impl Live {
                 migration,
                 background,
             } => {
-                self.pending = None;
-                self.plan = HeldPlan::Empty;
-                if generation != instance.generation()
-                    || version != release.version()
-                    || project_revision.as_deref() != release.project_revision()
-                {
-                    return Err(Error::Stale);
-                }
-                let contents = fs::read_to_string(&path)
-                    .map_err(|e| Error::Failed(format!("{}：{e}", path.display())))?;
-                let next = Release::decode(&contents).map_err(Error::Conflict)?;
-                return self.prepare(next, migration, background);
+                let next =
+                    self.read_archive(&path, &version, project_revision.as_deref(), generation)?;
+                return self.prepare(next, Target::Derived, migration, background);
+            }
+            Action::PrepareRelease {
+                path,
+                version,
+                project_revision,
+                generation,
+                target_version,
+                target_project_revision,
+                migration,
+                background,
+            } => {
+                let next =
+                    self.read_archive(&path, &version, project_revision.as_deref(), generation)?;
+                let target = Target::Published {
+                    version: target_version,
+                    project_revision: target_project_revision,
+                };
+                return self.prepare(next, target, migration, background);
             }
             Action::Prepare {
                 change,
@@ -353,7 +422,7 @@ impl Live {
                     release.derive(&bound)
                 }
                 .map_err(Error::Conflict)?;
-                return self.prepare(next, migration, background);
+                return self.prepare(next, Target::Derived, migration, background);
             }
             Action::Ready => {
                 let (worker, _) = self.pending.as_ref().ok_or(Error::Invalid)?;

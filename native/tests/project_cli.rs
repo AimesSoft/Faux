@@ -399,3 +399,141 @@ fn convert(x:i32)->i32 { x }"
         assert_eq!(restarted[0]["result"], 2);
     }
 }
+
+#[test]
+fn select_a_published_archive_across_missed_versions_and_roll_back_without_losing_state() {
+    let base = Release::compile_project(&[SourceFile {
+        path: "counter.fx".into(),
+        text: "module counter : sim
+var n:i32 = 0
+fn tick()->i32 { n+=1; n }
+fn convert(x:i32)->i32 { x }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let revise = |parent: &Release, from: &str, to: &str| {
+        let mut files = parent.project_files().unwrap();
+        let counter = files
+            .iter_mut()
+            .find(|file| file.path == "counter.fx")
+            .unwrap();
+        counter.text = counter.text.replace(from, to);
+        parent
+            .with_project_files(&files, &Default::default(), &json!([]))
+            .unwrap()
+    };
+    let intermediate = revise(&base, "n+=1", "n+=5");
+    let target = revise(&intermediate, "{ x }", "{ x/(x-1) }");
+    let app = App::import("select", &base);
+    app.save("old.json", &base);
+    app.save("latest.json", &target);
+    app.save("bare.json", &base.without_project());
+    fs::write(app.0.join("bad.json"), b"{").unwrap();
+
+    let choose = |path, from: &Release, generation, to: &Release| {
+        let mut action = prepare(path, from, generation);
+        action["op"] = json!("prepareRelease");
+        action["targetVersion"] = json!(to.version());
+        action["targetProjectRevision"] = json!(to.project_revision());
+        action
+    };
+    let select = choose("latest.json", &base, 0, &target);
+    let mut attempts = vec![];
+    for (field, value) in [
+        ("version", json!(target.version())),
+        ("projectRevision", json!(target.project_revision())),
+        ("generation", json!(1)),
+        ("targetVersion", json!(base.version())),
+        (
+            "targetProjectRevision",
+            json!(intermediate.project_revision()),
+        ),
+    ] {
+        let mut wrong = select.clone();
+        wrong[field] = value;
+        attempts.push(wrong);
+    }
+    let mut missing = select.clone();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("targetProjectRevision");
+    attempts.push(missing);
+    let mut background = select.clone();
+    background["background"] = json!(true);
+    let mut failed = select.clone();
+    failed["migration"] = json!([{"convert":["counter::n","counter::n","counter::convert"]}]);
+    let attached = choose("bare.json", &base, 2, &base);
+    let mut detach = attached.clone();
+    detach
+        .as_object_mut()
+        .unwrap()
+        .remove("targetProjectRevision");
+    let adopt = json!({"op":"adopt"});
+    let tick = json!({"op":"call","entry":"counter::tick"});
+    for profile in ["interpreter", "jit"] {
+        let denied = app.run(profile, &["run", "base"], &attempts, false);
+        for row in denied {
+            assert_eq!(row["status"], "Stale", "{row}");
+            assert_eq!(row["generation"], 0);
+            check_version(&row, &base);
+        }
+        let rows = app.run(
+            profile,
+            &["run", "base"],
+            &[
+                tick.clone(),
+                prepare("latest.json", &base, 0),
+                choose("bad.json", &base, 0, &target),
+                failed.clone(),
+                adopt.clone(),
+                background.clone(),
+                json!({"op":"finish"}),
+                json!({"op":"preview"}),
+                adopt.clone(),
+                tick.clone(),
+                choose("old.json", &target, 1, &base),
+                adopt.clone(),
+                tick.clone(),
+                select.clone(),
+                prepare("bare.json", &base, 2),
+                attached.clone(),
+                detach.clone(),
+                adopt.clone(),
+                tick.clone(),
+            ],
+            false,
+        );
+        assert_eq!(rows[0]["result"], 1);
+        assert_eq!(rows[1]["status"], "Conflict");
+        assert_eq!(rows[2]["status"], "Conflict");
+        assert_eq!(rows[3]["status"], "Prepared");
+        assert_eq!(rows[4]["status"], "Failed", "{}", rows[4]);
+        assert!(rows[4]["error"].as_str().unwrap().contains("DivideZero"));
+        assert_eq!(rows[5]["status"], "Preparing");
+        assert_eq!(rows[6]["status"], "Prepared");
+        assert_eq!(rows[7]["status"], "Previewed");
+        for row in &rows[..8] {
+            check_version(row, &base);
+            assert_eq!(row["generation"], 0);
+        }
+        check_version(&rows[8], &target);
+        assert_eq!(rows[8]["generation"], 1);
+        assert_eq!(rows[9]["result"], 6);
+        assert_eq!(rows[10]["status"], "Prepared");
+        assert_eq!(rows[10]["result"]["report"]["compiled"], json!([]));
+        assert_eq!(rows[10]["result"]["report"]["bytecode"], json!({}));
+        check_version(&rows[11], &base);
+        assert_eq!(rows[11]["generation"], 2);
+        assert_eq!(rows[12]["result"], 7);
+        assert_eq!(rows[13]["status"], "Stale");
+        assert_eq!(rows[14]["status"], "Conflict");
+        assert_eq!(rows[15]["status"], "Stale");
+        assert_eq!(rows[16]["status"], "Prepared");
+        assert_eq!(rows[17]["status"], "Adopted");
+        assert_eq!(rows[17]["generation"], 3);
+        assert!(rows[17].get("projectRevision").is_none());
+        assert_eq!(rows[18]["result"], 8);
+    }
+}
