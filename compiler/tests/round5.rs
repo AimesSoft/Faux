@@ -120,6 +120,29 @@ generate again in seed { define Stock["seed"] = Item { n: 6 } }
 }
 
 #[test]
+fn generator_order_requires_a_contributor_to_the_resolved_stage() {
+    let absent = "module reader : sim\nuse t.*\ngenerate follow in seed after optional producer.seed {}";
+    load("stage seed", &[absent]);
+    for direction in ["before", "after"] {
+        for required in ["", "optional "] {
+            let reader = format!("module reader : sim\nuse t.*\ngenerate follow in seed {direction} {required}producer.seed {{}}");
+            for producer in [
+                "module producer : sim\nfn unrelated() {}",
+                "module producer : sim\nstage seed\ngenerate supply in seed {}",
+            ] {
+                let files = sources("stage seed", &[&reader, producer]);
+                let reference = rejection(&files);
+                assert!(reference.contains("mod_0.fx:3:") && reference.contains("producer.seed"), "{reference}");
+                let syntax = faux::parse_sources(&files).unwrap();
+                assert_eq!(faux::emit_release(syntax).err().unwrap().join("\n"), reference);
+            }
+            let producer = "module producer : sim\nuse t.*\ngenerate supply in seed {}";
+            load("stage seed", &[&reader, producer]);
+        }
+    }
+}
+
+#[test]
 fn declaration_order_cycles_are_rejected() {
     let diagnostic = reject("stage alpha after beta\nstage beta after alpha", &[]);
     assert!(diagnostic.contains("成环") && diagnostic.contains("alpha") && diagnostic.contains("beta"), "{diagnostic}");

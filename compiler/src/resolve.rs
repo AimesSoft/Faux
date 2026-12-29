@@ -736,23 +736,30 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        for (file, (_, ast)) in program.files.iter().enumerate() {
-            for (decl_index, decl) in ast.decls.iter().enumerate() {
-                let DeclKind::Generate { order, .. } = &decl.kind else { continue };
-                for constraint in order {
-                    let (stage, module) = constraint.target.split_last().unwrap();
-                    for (index, symbol) in self.out.symbols.iter().enumerate() {
-                        if symbol.kind != SymKind::Generate || program.files[symbol.file].1.module != module {
-                            continue;
-                        }
-                        if let Some(id) = self.out.phases.get(&SymId(index))
-                            && &self.out.symbols[id.0].name == stage
-                        {
-                            let owner = self.out.decl_syms[&(file, decl_index)];
-                            self.out.orders.entry(owner).or_default().push((constraint.after, SymId(index)));
-                        }
-                    }
-                }
+        // 等所有生成器都确定阶段后再连边。按阶段声明匹配，不能混用其他模块
+        // 的同名阶段。已安装模块没有相应贡献时，optional 也不能忽略（W-3）。
+        let mut contributors = HashMap::<_, Vec<SymId>>::new();
+        for (index, symbol) in self.out.symbols.iter().enumerate() {
+            if symbol.kind == SymKind::Generate && let Some(&stage) = self.out.phases.get(&SymId(index)) {
+                let module = program.files[symbol.file].1.module.as_slice();
+                contributors.entry((module, stage)).or_default().push(SymId(index));
+            }
+        }
+        for &(owner, index, stage) in &self.out.order_targets {
+            let symbol = &self.out.symbols[owner.0];
+            let decl = &program.files[symbol.file].1.decls[symbol.decl];
+            let DeclKind::Generate { order, .. } = &decl.kind else { continue };
+            let constraint = &order[index];
+            let (_, module) = constraint.target.split_last().unwrap();
+            if let Some(targets) = contributors.get(&(module, stage)) {
+                self.out.orders.entry(owner).or_default()
+                    .extend(targets.iter().map(|&id| (constraint.after, id)));
+            } else {
+                self.out.diagnostics.push(Diagnostic {
+                    file: symbol.file,
+                    pos: decl.pos,
+                    message: format!("先后约束里找不到数据生成器 `{}`", constraint.target.join(".")),
+                });
             }
         }
     }
