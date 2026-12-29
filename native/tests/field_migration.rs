@@ -170,6 +170,150 @@ fn tick() { store.rows[0].amount+=3; store.entries["qty"].amount+=4 }
 }
 
 #[test]
+fn failed_conversion_keeps_a_cycle_and_its_aliases_bound_to_the_original_graph() {
+    let (base, change, next) = versions(
+        vec![support::runner()],
+        "module host : sim\nuse std.game.*\nfn ready()->bool {true}",
+        r#"
+module source : sim
+use std.game.*
+struct Edge { dest:Entity, value:i32 }
+struct Vertex { link:Edge }
+impl Component for Vertex {}
+struct Cost { n:i32 }
+impl Component for Cost {}
+var head:Entity=default
+var cursor:Entity=default
+fn build()->Entity {
+    let first=spawn()
+    let hole=spawn()
+    let last=spawn()
+    destroy(hole)
+    first.add(Vertex {link:Edge{dest:last,value:7}})
+    last.add(Vertex {link:Edge{dest:first,value:10}})
+    first.add(Cost {n:1})
+    last.add(Cost {n:2})
+    head=first
+    cursor=first
+    last
+}
+"#,
+        r#"
+module target : sim
+use std.game.*
+struct Link { to:Entity, score:i32, visits:i32=1 }
+struct Node { edge:Link }
+impl Component for Node {}
+struct OldCost { n:i32 }
+struct Price { n:i32 }
+impl Component for Price {}
+var first:Entity=default
+var cursor:Entity=default
+fn fail(c:OldCost)->Price { Price{n:20/(2-c.n)} }
+fn scale(c:OldCost)->Price { Price{n:c.n*10} }
+fn step()->i32 {
+    let selected=cursor
+    var n=0
+    for (id,node) in query1::<&Node>() {
+        if id==selected {
+            node.edge.score+=node.edge.visits
+            n=node.edge.score
+            cursor=node.edge.to
+        }
+    }
+    n
+}
+"#,
+    );
+    let revision = Revision::from_release(&next).unwrap();
+    let old = "source::Vertex";
+    let cost = "source::Cost";
+    let plan = |converter| {
+        Migration::default()
+            .relocate("source::head", "target::first")
+            .relocate("source::cursor", "target::cursor")
+            .relocate(old, "target::Node")
+            .relocate_field(old, "link", "edge")
+            .relocate("source::Edge", "target::Link")
+            .relocate_field("source::Edge", "dest", "to")
+            .relocate_field("source::Edge", "value", "score")
+            .convert(cost, "target::Price", converter)
+    };
+    let dir = std::env::temp_dir().join(format!("faux-move-cycle-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let last = live.invoke("source::build", &[]).unwrap().as_u64().unwrap();
+        assert_eq!(reference.invoke("source::build", &[]).unwrap(), last);
+        let before = live.snapshot();
+        let first = before.resources["source::head"].as_u64().unwrap();
+        assert!(last > first + 1);
+        let aliases = [
+            (first, old, vec![field("link"), field("value")]),
+            (last, old, vec![field("link"), field("dest")]),
+            (first, cost, vec![field("n")]),
+        ]
+        .map(|(id, name, path)| {
+            (
+                live.component_handle(id, name, &path).unwrap(),
+                reference.component_handle(id, name, &path).unwrap(),
+            )
+        });
+        for converter in ["target::fail", "target::scale"] {
+            let migration = plan(converter);
+            let other = reference
+                .prepare_change(&base, &change, &revision, migration.clone())
+                .unwrap();
+            let ready = live
+                .prepare_async(next.clone(), migration)
+                .unwrap()
+                .finish()
+                .unwrap();
+            let left = live.adopt(ready);
+            let right = reference.adopt(&other);
+            if converter == "target::fail" {
+                for outcome in [left, right] {
+                    assert!(
+                        matches!(&outcome, Err(Error::Failed(why))
+                            if why.contains("DivideZero") && why.contains(&format!("{last}.{cost}"))),
+                        "{outcome:?}"
+                    );
+                }
+                assert_eq!((live.generation(), reference.generation()), (0, 0));
+                let after = live.snapshot();
+                assert_eq!(before.resources, after.resources);
+                assert_eq!(before.entities, after.entities);
+                for ((a, b), v) in aliases.iter().zip([7, first, 1]) {
+                    assert_eq!(live.resolve(a).unwrap(), v);
+                    assert_eq!(reference.resolve(b).unwrap(), v);
+                }
+            } else {
+                left.unwrap();
+                right.unwrap();
+            }
+        }
+        assert_eq!(live.resolve(&aliases[2].0), Err(Error::Stale));
+        assert_eq!(reference.resolve(&aliases[2].1), Err(Error::Stale));
+        assert_eq!(live.snapshot().entities[&last]["target::Price"]["n"], 20);
+        let mut restarted =
+            Instance::restore(live.executable().clone(), live.checkpoint().unwrap()).unwrap();
+        for expected in [8, 11, 9] {
+            assert_eq!(live.invoke("target::step", &[]).unwrap(), expected);
+            assert_eq!(reference.invoke("target::step", &[]).unwrap(), expected);
+            assert_eq!(restarted.invoke("target::step", &[]).unwrap(), expected);
+        }
+        for ((a, b), v) in aliases[..2].iter().zip([9, first]) {
+            assert_eq!(live.resolve(a).unwrap(), v);
+            assert_eq!(reference.resolve(b).unwrap(), v);
+        }
+        assert_eq!(live.snapshot().entities, restarted.snapshot().entities);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rename_preserves_references_in_records_lists_and_map_values() {
     let (base, change, next) = versions(vec![], HOST, OLD, NEW);
     let revision = Revision::from_release(&next).unwrap();
