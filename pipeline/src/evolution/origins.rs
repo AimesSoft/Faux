@@ -224,6 +224,18 @@ impl Instance<'_> {
             .current_release()
             .ok_or_else(|| Error::Conflict("实例没有完整发布物".into()))?;
         current.check_project_target(base, next)?;
+        self.prepare_release(next, migration)
+    }
+
+    /// 显式选择完整归档，包括历史版本。按当前实例重新检查迁移并绑定采用计划。
+    pub fn prepare_release(
+        &self,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<Plan<'static>, Error> {
+        let current = self
+            .current_release()
+            .ok_or_else(|| Error::Conflict("实例没有完整发布物".into()))?;
         let revision = Revision::from_release(next)?;
         let migration = migration.bind_origins(current, next)?;
         Ok(self.plan(&revision, migration).into_owned())

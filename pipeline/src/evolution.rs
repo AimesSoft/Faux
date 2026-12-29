@@ -551,9 +551,13 @@ impl<'p> Instance<'p> {
         if next.parent_len != self.revision.modules().len() || !next.extends(&self.revision) {
             return Err(Error::Conflict("目标必须从当前版本直接派生".into()));
         }
-        if let (Some(base), Some(target)) = (self.current_release(), next.release())
-            && base.project_revision().is_some()
+        if let Some(target) = next.release()
+            && (target.project_revision().is_some()
+                || self.current_release().and_then(Release::project_revision).is_some())
         {
+            let base = self
+                .current_release()
+                .ok_or_else(|| Error::Conflict("实例没有源码工程".into()))?;
             target.check_project_base(base).map_err(Error::Conflict)?;
         }
         Ok(self.plan(next, migration))

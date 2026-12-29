@@ -342,10 +342,25 @@ impl Instance {
         migration: Migration,
     ) -> Result<Plan, Error> {
         self.current_release().check_project_target(base, next)?;
-        self.prepare(next.clone(), migration)
+        self.prepare_release(next.clone(), migration)
     }
 
+    fn check_derivation(&self, next: &Release) -> Result<(), Error> {
+        let current = self.current_release();
+        if current.project_revision().is_some() || next.project_revision().is_some() {
+            next.check_project_base(current).map_err(Error::Conflict)?;
+        }
+        Ok(())
+    }
+
+    /// 采用当前工程的直接派生。选择独立归档或恢复历史版本请用 prepare_release。
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
+        self.check_derivation(&next)?;
+        self.prepare_release(next, migration)
+    }
+
+    /// 宿主显式选择已核验的完整归档，允许跨版或回退。仍固定当前实例、发布记录及代次。
+    pub fn prepare_release(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
         let migration = migration.bind_origins(self.current_release(), &next)?;
         let candidate = self
             .executable()

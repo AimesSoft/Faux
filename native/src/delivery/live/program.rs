@@ -37,12 +37,7 @@ impl LiveProgram for Instance {
         self.executable().report().backend(entry)
     }
     fn publish(&mut self, _: &Change, next: Release, migration: Migration) -> Result<(), Error> {
-        let base = self.current_release();
-        let plan = if base.project_revision().is_some() {
-            self.prepare_project(base, &next, migration)?
-        } else {
-            self.prepare(next, migration)?
-        };
+        let plan = self.prepare(next, migration)?;
         self.adopt(plan)
     }
 }

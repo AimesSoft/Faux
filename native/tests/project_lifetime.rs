@@ -422,3 +422,87 @@ fn save()->i32 {
     }
     fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn direct_preparation_checks_source_ancestry_and_an_explicit_archive_can_restore_history() {
+    let [base, text, _, _] = versions();
+    let extra = [SourceFile {
+        path: "bonus.fx".into(),
+        text: "module bonus : sim\nfn fixed()->i32 { 4 }".into(),
+        is_mod: true,
+    }];
+    let stale = base.append(&extra).unwrap();
+    let right = text.append(&extra).unwrap();
+    assert_eq!(stale.version(), right.version());
+    assert_ne!(stale.project_revision(), right.project_revision());
+    let old = Revision::from_release(&stale).unwrap();
+    let current = Revision::from_release(&text).unwrap();
+    let added = Revision::from_release(&right).unwrap();
+    let mut live = text.instantiate().unwrap();
+    assert!(matches!(live.prepare(&old), Err(Error::Conflict(_))));
+    let plan = live.prepare(&added).unwrap();
+    live.adopt(&plan).unwrap();
+    same(live.current_release().unwrap(), &right);
+    let rollback = live
+        .prepare_rollback(&current, Migration::default())
+        .unwrap();
+    live.adopt(&rollback).unwrap();
+    same(live.current_release().unwrap(), &text);
+    let archive = live.prepare_release(&base, Migration::default()).unwrap();
+    live.adopt(&archive).unwrap();
+    same(live.current_release().unwrap(), &base);
+    assert_eq!(live.adopt(&archive), Err(Error::Stale));
+
+    let cache = std::env::temp_dir().join(format!("faux-project-history-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let app =
+            Executable::build_program(text.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(app).unwrap();
+        for invalid in [&stale, &base, &text.without_project()] {
+            assert!(matches!(
+                live.prepare(invalid.clone(), Migration::default()),
+                Err(Error::Conflict(_))
+            ));
+            assert!(matches!(
+                live.prepare_async(invalid.clone(), Migration::default()),
+                Err(Error::Conflict(_))
+            ));
+        }
+        let plan = live
+            .prepare_async(right.clone(), Migration::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        live.adopt(plan).unwrap();
+        same(live.current_release(), &right);
+        let rollback = live
+            .prepare_release_async(text.clone(), Migration::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        live.adopt(rollback).unwrap();
+        same(live.current_release(), &text);
+        let archive = live
+            .prepare_release(base.clone(), Migration::default())
+            .unwrap();
+        live.adopt(&archive).unwrap();
+        same(live.current_release(), &base);
+        assert_eq!(live.adopt(&archive), Err(Error::Stale));
+        let detached = live
+            .prepare_release(base.without_project(), Migration::default())
+            .unwrap();
+        live.adopt(detached).unwrap();
+        assert!(live.current_release().project_revision().is_none());
+        assert!(matches!(
+            live.prepare(base.clone(), Migration::default()),
+            Err(Error::Conflict(_))
+        ));
+        let attach = live
+            .prepare_release(base.clone(), Migration::default())
+            .unwrap();
+        live.adopt(attach).unwrap();
+        same(live.current_release(), &base);
+        assert_eq!(live.invoke("counter::step", &[]).unwrap(), 2);
+    }
+    fs::remove_dir_all(cache).unwrap();
+}

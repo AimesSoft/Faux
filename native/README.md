@@ -6,6 +6,8 @@
 
 `faux-live` 可以运行、检查、预演和采用变更，导出新发布物，或从排空后的检查点恢复。见[程序自己发起更新](../examples/evolving/self_edit.md)、[按已安装组件迁移与回滚](../examples/evolving/sensors.md)和[迁移操作表](../pipeline/README.md#给活动实例迁移数据)。
 
+随应用交付[源码工程](../examples/evolving/project_cli.md)时，编辑器用 `Instance::prepare_project` 或 `prepare_project_async` 提交签出时的基础发布物、候选和迁移。实例核对程序版本和工程修订，只改注释也会使旧草稿过期。普通 `prepare` 和 `prepare_async` 同样要求工程候选是当前快照或其直接派生。宿主明确选择完整归档跨版、回退或脱离工程时，用 `prepare_release` 或 `prepare_release_async`。参考实例提供同名同步接口。各入口在采用时仍核对目标实例、代次和预演依赖，检查点恢复也核对原工程修订。见[工程版本与实例测试](tests/project_lifetime.rs)。
+
 动态装载的实例和派生版本共用一份只读基础镜像文件。即使编译缓存已被清理，或者原目录已切换版本，仍可用 `Executable::export` 写出独立副本。目标目录中同名镜像必须是内容一致的普通文件，冲突时保留已有清单。静态链接的应用单独保存定义，重开时仍用原应用内的镜像。见[导出测试](tests/export_lifetime.rs)。
 
 较早的 `AotModule` 接口也按内容给动态库命名，以便同一进程同时使用新旧两版。用 `bundle.json` 的 `library_file` 找到当前库。已有清单里的旧文件名仍可读取。新镜像先写好再切换清单，导出不会删除目录中其他版本的文件。见[连续发布测试](tests/bundle_lifetime.rs)。

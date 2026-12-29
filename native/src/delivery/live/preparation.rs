@@ -52,12 +52,22 @@ impl Instance {
         migration: Migration,
     ) -> Result<Preparation, Error> {
         self.current_release().check_project_target(base, next)?;
-        self.prepare_async(next.clone(), migration)
+        self.prepare_release_async(next.clone(), migration)
     }
 
-    /// 固定提交者和基础版本，后台检查事件窗口。只有既有闭包存储又在移动类型时
-    /// 丢弃字段才携带存储快照。计划不保留快照，采用时按最新值重查阻塞者。
+    /// 先按 prepare 的规则核对工程派生关系，再启动后台准备。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
+        self.check_derivation(&next)?;
+        self.prepare_release_async(next, migration)
+    }
+
+    /// 后台准备宿主选定的完整归档。只有既有闭包存储又在移动类型时
+    /// 丢弃字段才携带存储快照。计划不保留快照，采用时按最新值重查阻塞者。
+    pub fn prepare_release_async(
+        &self,
+        next: Release,
+        migration: Migration,
+    ) -> Result<Preparation, Error> {
         let migration = migration.bind_origins(self.current_release(), &next)?;
         let (mut blockers, state) = self.preparation_blockers(&migration);
         let current = self.executable();
