@@ -1363,6 +1363,9 @@ impl<'a> Resolver<'a> {
         // 结构化编辑的完整地址可区分同名方法与变体。字段默认值已在
         // default_fields 中解析。普通表达式和文本选择器仍按原来的作用域查找。
         let address = match patch.target.as_slice() {
+            [pkg @ .., name] if !pkg.is_empty() && name.starts_with('$') => {
+                self.modules.get(&pkg.join(".")).and_then(|names| names.get(name)).copied().map(Target::Sym)
+            }
             [pkg @ .., marker, name] if marker == "#method" => {
                 let module = pkg.join(".");
                 self.out.methods.values().find_map(|&id| {

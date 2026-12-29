@@ -711,8 +711,18 @@ impl Parser {
                     return self.fail("方法地址需要包含类型和方法名");
                 }
                 target.extend(["#method".into(), method.join(".")]);
+            } else if self.eat("generated") {
+                self.expect(".")?;
+                let Tok::Str(symbol) = self.bump() else { return self.fail("生成的符号名须写成字符串") };
+                // 生成声明名中的点属于同一段。例如 "$Stock.item" 和 "$impl.0.apply"。
+                if !symbol.strip_prefix('$').is_some_and(|name| name.contains('.')
+                    && name.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c == '_' || c.is_alphanumeric())))
+                {
+                    return self.fail("生成的符号名须以 `$` 开头并包含以点分隔的名字");
+                }
+                target.push(symbol);
             } else {
-                return self.fail("补丁目标只支持 #member 或 #method");
+                return self.fail("补丁目标只支持 #member、#method 或 #generated");
             }
         }
         self.mark(start, |r, span| { r.patch_targets.insert(r.decls.len(), span); });
@@ -739,8 +749,15 @@ impl Parser {
         if self.eat("#") {
             return Ok(Site::Anchor { name: self.name()?, whole });
         }
+        if self.eat("node") {
+            // 指向目标文件的节点。不能在补丁所在文件分配新号。
+            return Ok(Site::Node { id: NodeId(self.selector_number()?), whole });
+        }
         if whole {
-            return self.fail("`at expr` 后面应当是 `#名`");
+            return self.fail("`at expr` 后面应当是 `#名` 或 `node 编号`");
+        }
+        if self.eat("clause") {
+            return Ok(Site::Clause((self.selector_number()? - 1) as usize));
         }
         if self.eat("@") {
             let line = self.selector_number()?;

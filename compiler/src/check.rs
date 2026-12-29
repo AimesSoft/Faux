@@ -2948,6 +2948,12 @@ impl<'a> Checker<'a> {
             }
         };
 
+        // 源码中的编号也可能指向直接调用的被调者名等无独立求值步骤的节点。
+        if matches!(site, Site::Node { .. }) && !self.types.contains_key(&(host, expr.id)) {
+            self.error(pos, format!("节点 {} 没有可织入的值", expr.id.0));
+            return None;
+        }
+
         // 节点收到什么：一次调用（不是取整个表达式时）收到被调函数的各个参数；其余什么也不收。
         let call = if whole {
             None
