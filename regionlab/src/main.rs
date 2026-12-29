@@ -1,6 +1,6 @@
-use faux_native::program::lower;
+use faux_native::program::lower_all_native;
 use faux_native::program::run::{Library, Session};
-use faux_pipeline::{Script, load_modules};
+use faux_pipeline::load_program;
 use serde_json::json;
 use std::time::Instant;
 use std::{env, fs, path::Path};
@@ -22,8 +22,15 @@ fn main() {
         .filter(|value| value.get("decls").is_some())
         .map(|value| serde_json::from_value(value).unwrap())
         .collect();
-    let script: Script = serde_json::from_value(json!({"frames":1})).unwrap();
-    let mut loaded = load_modules(modules.clone(), modules.len(), &script).unwrap();
+    let hosts = modules.len();
+    let mut loaded = load_program(
+        modules,
+        hosts,
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     if let Ok(count) = env::var("REGIONLAB_COUNT") {
         let settings = &mut loaded
             .program
@@ -35,7 +42,7 @@ fn main() {
         settings["count"] = json!(count.parse::<i32>().unwrap());
         settings["kind"] = json!(env::var("REGIONLAB_KIND").unwrap().parse::<i32>().unwrap());
     }
-    let image = lower(&loaded.program, roots).unwrap();
+    let image = lower_all_native(&loaded.program, roots).unwrap();
     if let Ok(variants) = env::var("REGIONLAB_VARIANTS") {
         assert_eq!(
             fs::read_to_string(output.join("image.ll")).unwrap(),
@@ -48,9 +55,8 @@ fn main() {
             .map(|v| v.parse().unwrap())
             .unwrap_or(2000000000);
         for mode in env::var("REGIONLAB_ORDER").unwrap().split(',') {
-            let library =
-                unsafe { Library::open(&Path::new(&variants).join(format!("{mode}.dylib"))) }
-                    .unwrap();
+            let path = Path::new(&variants).join(format!("{mode}.{}", env::consts::DLL_EXTENSION));
+            let library = unsafe { Library::open(&path) }.unwrap();
             let mut session = unsafe { Session::new(&loaded.program, &image, &library) }.unwrap();
             let mut samples = vec![];
             let clock = env::var_os("REGIONLAB_CLOCK").map(|_| {
@@ -70,6 +76,7 @@ fn main() {
                 let before = clock.map(|(_, visits)| unsafe { visits.read() });
                 let start = Instant::now();
                 let result = session.root(&target, budget, 2000000000);
+                assert_eq!(session.interpreted_segments, 0, "区域实验进入了解释执行");
                 samples.push(match clock {
                     Some((duration, visits)) => unsafe {
                         assert_eq!(visits.read(), before.unwrap() + 1, "被测函数调用次数不符");

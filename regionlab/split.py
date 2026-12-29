@@ -54,6 +54,8 @@ def render(module, symbol, steps, nodes, root, patch_pc, mode, edit, *, site_key
     lookup = {node['key']: node for node in nodes}
     parent = {edge['child']: node['key'] for node in nodes for edge in node['edges']}
     def ancestry(key):
+        # 游标、调用和复合赋值拆出的执行步仍属于同一源码节点。
+        key = re.split(r'\$(?:callFn:|cursor:|target:|read)', key, maxsplit=1)[0]
         while key in lookup:
             yield key
             if key == root:
@@ -72,7 +74,10 @@ def render(module, symbol, steps, nodes, root, patch_pc, mode, edit, *, site_key
             layers.update(chain[:-1])
     layers = sorted(layers,key=lambda key:(-len(list(ancestry(key))),key))
 
-    offset = 6
+    # 按本次生成的入口保存参数，旧样本只有指针，现有 ABI 还传递 i64。
+    arguments = re.findall(r'(ptr|i64) %a(\d+)', header)
+    assert [int(index) for _,index in arguments] == list(range(header.count('%a')))
+    offset = len(arguments)
     slots = []
     def alloc(match):
         nonlocal offset
@@ -86,7 +91,7 @@ def render(module, symbol, steps, nodes, root, patch_pc, mode, edit, *, site_key
     selected = []
     order = []
     for key in layers:
-        group = {label for label, pc in owners.items() if key in ancestry(json.loads(steps[pc][0]['node'])[1].split('$read')[0])}
+        group = {label for label, pc in owners.items() if key in ancestry(json.loads(steps[pc][0]['node'])[1])}
         if site_key==key and not group:
             raise ValueError('该子树没有独立执行步')
         if not group or group in selected:
@@ -117,8 +122,8 @@ def render(module, symbol, steps, nodes, root, patch_pc, mode, edit, *, site_key
             parts.append(f'  ]\nleave{index}:\n  ret i32 %exit{index}\n')
         for dest in exits:
             parts.append(f'b{dest}:\n  ret i32 {dest + 16}\n')
-        prologue = ''.join(argument(index) + (f'  %a{index} = load ptr, ptr %arg{index}\n' if inner else
-                           f'  store ptr %a{index}, ptr %arg{index}\n') for index in range(6))
+        prologue = ''.join(argument(index) + (f'  %a{index} = load {ty}, ptr %arg{index}\n' if inner else
+                           f'  store {ty} %a{index}, ptr %arg{index}\n') for ty,index in arguments)
         return ('entry:\n' + ('' if inner else f'  %frame = alloca i64, i64 {offset}\n') +
                 prologue + ''.join(slots) + f'  br label %b{entry}\n' + ''.join(parts))
     for index, (key, group, entry, exits) in enumerate(order):

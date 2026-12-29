@@ -1,40 +1,48 @@
-import collections
+import argparse
 import csv
 import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 LLVM = Path('/opt/homebrew/opt/llvm/bin')
-CORE = Path('../native/generated/program/demo')
-GAME = Path('../demo/src/game')
+CORE = Path('fixture-core')  # 旧版 families.py 等只读取封存的核心形。
 KINDS = ('function', 'task', 'system', 'action')
 
 
-def text_sizes():
-    directory = Path('products/demo')
-    bitcode = directory / 'optimized.bc'
+def text_sizes(directory):
     obj = directory / 'sealed.o'
-    subprocess.run([LLVM / 'opt', '-passes=default<O3>', '-mtriple=arm64-apple-darwin',
-                    '-mcpu=apple-m5', directory / 'image.ll', '-o', bitcode], check=True)
-    subprocess.run([LLVM / 'llc', '-mcpu=apple-m5', '-filetype=obj', bitcode, '-o', obj], check=True)
-    listing = subprocess.check_output([LLVM / 'llvm-nm', '-n', obj], text=True)
-    offsets = [(int(address, 16), symbol) for address, symbol in re.findall(
-        r'^([\da-f]+) T (_region\d+)$', listing, re.M)]
-    sections = subprocess.check_output([LLVM / 'llvm-objdump', '-h', obj], text=True)
-    end = int(re.search(r'__text\s+([\da-f]+)', sections)[1], 16)
-    counts = {symbol: following - address for (address, symbol), (following, _) in
-              zip(offsets, offsets[1:] + [(end, '')])}
-    return {name: counts[f'_region{index}'] for name, (index, _) in
+    subprocess.run(['clang', '-O3', '-Wno-override-module', '-c', directory / 'image.ll',
+                    '-o', obj], check=True)
+    if sys.platform == 'darwin':
+        listing = subprocess.check_output(['nm', '-n', obj], text=True)
+        offsets = [(int(address, 16), symbol) for address, symbol in re.findall(
+            r'^([\da-f]+) T _(region\d+)$', listing, re.M)]
+        sections = subprocess.check_output(['xcrun', 'llvm-objdump', '-h', obj], text=True)
+        end = int(re.search(r'__text\s+([\da-f]+)', sections)[1], 16)
+        counts = {symbol: following - address for (address, symbol), (following, _) in
+                  zip(offsets, offsets[1:] + [(end, '')])}
+    else:
+        listing = subprocess.check_output(['nm', '-S', '--defined-only', obj], text=True)
+        counts = {name: int(size, 16) for size, name in
+                  re.findall(r'^\w+ ([\da-f]+) T (region\d+)$', listing, re.M)}
+    return {name: counts[f'region{index}'] for name, (index, _) in
             json.loads((directory / 'map.json').read_text()).items()}
 
 
-def trees():
-    for path in sorted(CORE.glob('tidegarden.*.json')):
+def trees(core=CORE, sources=()):
+    anchors = {}
+    for source in sources:
+        text = source.read_text()
+        module = re.search(r'^module\s+([\w.]+)', text, re.M)[1]
+        anchors[module] = set(re.findall(r'#(\w+)', text))
+    for path in sorted(core.glob('*.json')):
         module = json.loads(path.read_text())
-        source = (GAME / (module['pkg'].split('.')[-1] + '.fx')).read_text()
-        names = set(re.findall(r'#(\w+)', source))
+        if 'decls' not in module or module['pkg'].startswith('std.'):
+            continue
+        names = anchors.get(module['pkg'], set())
         for decl in module['decls']:
             if decl['kind'] not in KINDS:
                 continue
@@ -48,10 +56,12 @@ def trees():
                     yield name + '/default/' + param['key'], param['defaultRoot'], defaults, names, False
 
 
-def main():
-    actual = text_sizes()
+def report(core, directory, sources):
+    actual = text_sizes(directory)
     groups = []
-    for name, root, nodes, anchors, body in trees():
+    for name, root, nodes, anchors, body in trees(core, sources):
+        if name not in actual:
+            continue
         lookup = {node['key']: node for node in nodes}
         rows = []
 
@@ -72,11 +82,12 @@ def main():
         for row in rows:
             row['nest_nodes'] = sizes.get(row['outer'], 0)
         groups.append((name, size, rows))
-    with open('nodes.csv', 'w') as stream:
+    with (directory / 'nodes.csv').open('w') as stream:
         writer = csv.DictWriter(stream, list(groups[0][2][0]))
         writer.writeheader()
         for _, _, rows in groups:
             writer.writerows(rows)
+    actual = {name: actual[name] for name, _, _ in groups}
     slope = sum(actual.values()) / sum(size for name, size, _ in groups if name in actual)
     base = sum(actual.get(name, size * slope) for name, size, _ in groups)
     result = {}
@@ -116,10 +127,15 @@ def main():
                             compact_shell_assumption=[dict(extra_versions=count,ratio=length/base) for count,length in totals])
     output = dict(functions=len(groups), nodes=sum(size for _, size, _ in groups), text_bytes=actual,
                   extrapolated_bytes_per_node=slope, estimated_base=base, estimates=result,
-                  artifact_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in CORE.glob('*.json') if p.name!='script.json'})
-    Path('census.json').write_text(json.dumps(output, indent=2))
-    print(result, actual)
+                  artifact_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in core.glob('*.json') if p.name!='script.json'})
+    (directory / 'census.json').write_text(json.dumps(output, indent=2))
+    return output
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('core', type=Path)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('sources', type=Path, nargs='+')
+    args = parser.parse_args()
+    print(json.dumps(report(args.core, args.directory, args.sources)))
