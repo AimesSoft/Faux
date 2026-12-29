@@ -492,3 +492,68 @@ fn charge(n:i32)->i32 { #amount full(n) }"]);
         serde_json::to_value(next.observe("prices::charge", &[json!(10)]).unwrap()).unwrap();
     assert_eq!(answer["result"], 6);
 }
+
+#[test]
+fn structured_module_state_arguments_must_address_a_name_expression() {
+    let base = release(&[COUNTER]);
+    let original = "module table : sim
+var items<T>: i32 = 0
+fn value(x:i32) -> i32 { items<bool> + x }";
+    let (_, mut module) = faux::parse_sources(&[source(original, 1)])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let entry = base.edit(&json!([{"module":module}])).unwrap();
+    let change = base
+        .change(&json!([{"add":original, "path":"table.fx"}]))
+        .unwrap();
+    let persisted = serde_json::from_str(&serde_json::to_string(&change).unwrap()).unwrap();
+    assert_eq!(
+        entry.version(),
+        restore(base.derive(&persisted).unwrap()).version()
+    );
+    let value = serde_json::to_value(entry.observe("table::value", &[json!(3)]).unwrap()).unwrap();
+    assert_eq!(value["result"], 3);
+    let (_, ty) = module.state_args.drain().next().unwrap();
+    let raw = json!(module);
+    let routine = &raw["decls"][1]["kind"]["Routine"];
+    for target in [
+        &routine["params"][0]["binder"]["id"],
+        &routine["params"][0]["ty"]["Named"]["id"],
+        &routine["body"]["stmts"][0]["id"],
+        &routine["body"]["id"],
+    ] {
+        let mut malformed = raw.clone();
+        malformed["state_args"][target.as_u64().unwrap().to_string()] = json!(ty);
+        let err = base.edit(&json!([{"module":malformed}])).err().unwrap();
+        assert!(err.contains("状态实参没有绑定到名字表达式"), "{err}");
+    }
+}
+
+#[test]
+fn structured_registration_must_have_room_for_generated_syntax() {
+    let base = release(&[COUNTER]);
+    for text in [
+        "module p : sim
+struct Item { rank:i32 }
+registry Items: Item
+form item for Items { by: rank }
+item one by 1",
+        "module p : sim
+struct Item { rank:i32 }
+registry Items: Item
+define Items.one = Item { rank: 1 }",
+    ] {
+        let (_, mut file) = faux::parse_sources(&[source(text, 1)])
+            .unwrap()
+            .pop()
+            .unwrap();
+        base.edit(&json!([{"module":file}])).unwrap();
+        for left in [0, 1, 4] {
+            file.nodes = u32::MAX - left;
+            let err = base.edit(&json!([{"module":file}])).err().unwrap();
+            assert!(err.contains("节点号耗尽"), "{err}");
+        }
+    }
+    assert_eq!(call(&base), 2);
+}

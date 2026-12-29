@@ -67,17 +67,17 @@ fn schema(file: &File, form: &Form) -> Result<Schema, String> {
     Ok(Schema { registry, record, fields })
 }
 
-fn node(nodes: &mut u32, pos: Pos, kind: ExprKind) -> Expr {
-    *nodes += 1;
-    Expr { pos, id: NodeId(*nodes), kind }
+fn node(nodes: &mut u32, pos: Pos, kind: ExprKind) -> Result<Expr, String> {
+    *nodes = nodes.checked_add(1).ok_or("节点号耗尽")?;
+    Ok(Expr { pos, id: NodeId(*nodes), kind })
 }
 
-fn path_expr(nodes: &mut u32, pos: Pos, path: &[Name]) -> Expr {
-    let mut expr = node(nodes, pos, ExprKind::Name(path[0].clone()));
+fn path_expr(nodes: &mut u32, pos: Pos, path: &[Name]) -> Result<Expr, String> {
+    let mut expr = node(nodes, pos, ExprKind::Name(path[0].clone()))?;
     for name in &path[1..] {
-        expr = node(nodes, pos, ExprKind::Field { base: Box::new(expr), name: name.clone() });
+        expr = node(nodes, pos, ExprKind::Field { base: Box::new(expr), name: name.clone() })?;
     }
-    expr
+    Ok(expr)
 }
 
 fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashSet<Path>) -> Result<Vec<Decl>, String> {
@@ -92,7 +92,7 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
     for spec in &schema.fields {
         let mut values = vec![];
         if spec.keyword == "body" {
-            values.push(node(nodes, pos, ExprKind::Name(name.clone())));
+            values.push(node(nodes, pos, ExprKind::Name(name.clone()))?);
         } else {
             for (_, args) in app.clauses.iter_mut().filter(|(k, _)| k == &spec.keyword) {
                 for (optional, mut arg) in args.drain(..) {
@@ -106,14 +106,14 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
                             _ => path,
                         };
                         if optional && !entries.contains(&path) { continue; }
-                        arg = path_expr(nodes, arg.pos, &path);
+                        arg = path_expr(nodes, arg.pos, &path)?;
                     }
                     values.push(arg);
                 }
             }
         }
         if spec.list {
-            fields.push((spec.name.clone(), node(nodes, pos, ExprKind::Array(values))));
+            fields.push((spec.name.clone(), node(nodes, pos, ExprKind::Array(values))?));
         } else if values.len() == 1 {
             fields.push((spec.name.clone(), values.pop().unwrap()));
         } else if !values.is_empty() {
@@ -123,8 +123,8 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
     if let Some((keyword, _)) = app.clauses.iter().find(|(_, args)| !args.is_empty()) {
         return Err(format!("声明形式没有子句 `{keyword}`"));
     }
-    let target = path_expr(nodes, pos, &full(&schema.registry, name));
-    let value = node(nodes, pos, ExprKind::Record { ty: schema.record.clone(), fields });
+    let target = path_expr(nodes, pos, &full(&schema.registry, name))?;
+    let value = node(nodes, pos, ExprKind::Record { ty: schema.record.clone(), fields })?;
     let mut result = vec![];
     if has_body { result.push(decl(DeclKind::Routine(app.routine))); }
     result.push(decl(DeclKind::Define(Define { target, value })));
@@ -180,8 +180,8 @@ pub fn expand(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
 
 /// 每个有名字的条目，内容由一个没有参数的函数算出，登记时只调用它。
 /// 于是条目和函数一样可以打补丁，补丁不必等到登记以后再改数据。
-pub fn entries(files: &mut [(String, File)]) {
-    for (_, file) in files {
+pub fn entries(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
+    for (path, file) in files {
         let mut names = HashSet::new();
         let mut added = vec![];
         for decl in &mut file.decls {
@@ -194,12 +194,15 @@ pub fn entries(files: &mut [(String, File)]) {
                 name = format!("${}.{key}", registry.join("."));
                 if !names.insert(name.clone()) { continue; }
             }
-            let (pos, nodes) = (decl.pos, &mut file.nodes);
-            let callee = node(nodes, pos, ExprKind::Name(name.clone()));
-            let call = node(nodes, pos, ExprKind::Call { callee: Box::new(callee), const_args: None, args: vec![] });
+            let pos = decl.pos;
+            let start = file.nodes;
+            file.nodes = start.checked_add(5)
+                .ok_or_else(|| vec![format!("{path}:{}:{}: 节点号耗尽", pos.line, pos.col)])?;
+            let callee = Expr { pos, id: NodeId(start + 1), kind: ExprKind::Name(name.clone()) };
+            let call = Expr { pos, id: NodeId(start + 2),
+                kind: ExprKind::Call { callee: Box::new(callee), const_args: None, args: vec![] } };
             let value = std::mem::replace(&mut define.value, call);
-            let result = node(nodes, pos, ExprKind::Name(String::new())).id;
-            let (stmt, block) = (node(nodes, pos, ExprKind::Name(String::new())).id, node(nodes, pos, ExprKind::Name(String::new())).id);
+            let (result, stmt, block) = (NodeId(start + 3), NodeId(start + 4), NodeId(start + 5));
             added.push(Decl { pos, was: None, external: false, kind: DeclKind::Routine(Routine {
                 implementation: None,
                 name_pos: pos,
@@ -218,4 +221,5 @@ pub fn entries(files: &mut [(String, File)]) {
         }
         file.decls.extend(added);
     }
+    Ok(())
 }

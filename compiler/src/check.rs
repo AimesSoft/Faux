@@ -1674,8 +1674,11 @@ impl<'a> Checker<'a> {
             };
         }
         for (name, ty) in &path.steps {
-            self.node_counts[self.file] += 1;
-            let id = NodeId(self.node_counts[self.file]);
+            let Some(next) = self.node_counts[self.file].checked_add(1) else {
+                return self.bad(pos, "节点号耗尽");
+            };
+            self.node_counts[self.file] = next;
+            let id = NodeId(next);
             let key = (self.file, id);
             let kind = if let Some(base) = store {
                 ExprKind::Field { base: Box::new(base), name: name.clone() }

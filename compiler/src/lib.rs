@@ -123,7 +123,7 @@ fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program
     framework::imports(&mut files)?;
     forms::expand(&mut files)?;
     framework::registrations(&mut files)?;
-    forms::entries(&mut files);
+    forms::entries(&mut files)?;
     let mut program = resolve::Program { files };
     let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {

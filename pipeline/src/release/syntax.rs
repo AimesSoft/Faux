@@ -20,16 +20,21 @@ pub(super) enum Input {
 
 // AST 线协议的 id 均是文件内定义，只有 Site::Node 是另一份文件里的目标号。
 // 语法树中同号复用会破坏类型与名称解析对节点的唯一索引。
-fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId) -> Check<NodeId>) -> Check<()> {
+fn nodes(value: &mut Value, visit: &mut impl FnMut(NodeId, bool) -> Check<NodeId>) -> Check<()> {
     match value {
         Value::Object(fields) => {
+            // 状态根的类型实参只允许附着到名字或限定名。其余节点
+            // （包括绑定、类型和语句）不会进入名称解析器的表达式检查。
+            let path = fields
+                .get("kind")
+                .is_some_and(|kind| kind.get("Name").is_some() || kind.get("Field").is_some());
             if let Some(id) = fields.get_mut("id") {
                 let number: NodeId =
                     serde_json::from_value(id.clone()).map_err(|e| e.to_string())?;
                 if number.0 == 0 {
                     return Err("节点号必须为正".into());
                 }
-                *id = json!(visit(number)?);
+                *id = json!(visit(number, path)?);
             }
             for (key, value) in fields {
                 if key == "Node" && value.get("whole").is_some() {
@@ -93,9 +98,12 @@ pub(super) fn validate(file: &File) -> Check<()> {
     }
     let mut used = BTreeSet::new();
     let mut tree = serde_json::to_value(file).map_err(|e| e.to_string())?;
-    nodes(&mut tree, &mut |id| {
+    nodes(&mut tree, &mut |id, path| {
         if id.0 > file.nodes || !used.insert(id) {
             return Err(format!("节点号重复或越界：{}", id.0));
+        }
+        if file.state_args.contains_key(&id) && !path {
+            return Err(format!("状态实参没有绑定到名字表达式：{}", id.0));
         }
         Ok(id)
     })?;
@@ -157,7 +165,7 @@ impl Input {
             Input::Structured(body) => {
                 let mut tree = serde_json::to_value(body).map_err(|e| e.to_string())?;
                 let mut mapped = BTreeMap::new();
-                nodes(&mut tree, &mut |old| {
+                nodes(&mut tree, &mut |old, _| {
                     file.nodes = file.nodes.checked_add(1).ok_or("节点号耗尽")?;
                     let new = NodeId(file.nodes);
                     if mapped.insert(old, new).is_some() {

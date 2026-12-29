@@ -80,6 +80,7 @@ enum Edit {
         path: Option<String>,
     },
     Module {
+        #[serde(deserialize_with = "module_syntax")]
         module: Box<ast::File>,
         path: Option<String>,
     },
@@ -93,6 +94,12 @@ enum Edit {
         op: String,
         value: Value,
     },
+}
+
+// untagged 会把 JSON 对象的键先存成普通字符串。再按 JSON 读取一次，
+// 保留 state_args 中节点号的数字键规则，与直接解码发布物相同。
+fn module_syntax<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Box<ast::File>, D::Error> {
+    serde_json::from_value(Value::deserialize(input)?).map_err(serde::de::Error::custom)
 }
 
 fn parsed(sources: &[SourceFile]) -> Check<Vec<Syntax>> {
