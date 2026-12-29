@@ -152,6 +152,7 @@ fn render_params_table(
 fn render_site(site: &Site, ctx: &LinkContext) -> String {
     match site {
         Site::Boundary => "声明边界".to_string(),
+        Site::Clause(index) => format!("第 {} 个子句入口", index + 1),
         Site::Anchor { name, whole } => {
             if *whole {
                 inline_code(&format!("expr #{name}"))
@@ -1035,4 +1036,11 @@ pub fn render_index(modules: &[ParsedModule], index: &SymbolIndex) -> String {
     }
 
     out
+}
+
+#[test]
+fn structured_clause_sites_use_the_public_one_based_ordinal() {
+    let index = SymbolIndex::build(&[]);
+    let ctx = LinkContext::new(&index, "host", &[]);
+    assert_eq!(render_site(&Site::Clause(1), &ctx), "第 2 个子句入口");
 }
