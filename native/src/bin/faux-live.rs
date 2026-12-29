@@ -404,10 +404,30 @@ impl Live {
             let generation = self.instance.generation();
             let mut branch = None;
             let mut sample = None;
+            let mut missing = None;
             let result = faux_pipeline::release::decode_document::<Action>(line.as_bytes())
                 .map_err(Error::Failed)
                 .and_then(|action| {
                     branch = action.branch().map(str::to_owned);
+                    // 这些命令使用本会话持有的对象。缺失时保留 Invalid 类别并说明具体前提。
+                    missing = match &action {
+                        Action::Ready | Action::Finish if self.pending.is_none() => {
+                            Some(("preparation", "没有待领取的后台准备结果"))
+                        }
+                        Action::Adopt | Action::Preview | Action::DrainAndAdopt { .. }
+                        | Action::Trial { .. } if matches!(self.plan, HeldPlan::Empty) => {
+                            Some(("plan", if self.pending.is_some() {
+                                "请先用 finish 领取后台准备的计划"
+                            } else {
+                                "没有待采用的计划，请先用 prepare 准备变更"
+                            }))
+                        }
+                        Action::Trial { .. } => None,
+                        _ if branch.as_ref().is_some_and(|n| !self.trials.contains_key(n)) => {
+                            Some(("trial", "试验尚未创建或已经关闭"))
+                        }
+                        _ => None,
+                    };
                     let input = match &action {
                         Action::Call {
                             entry,
@@ -450,7 +470,12 @@ impl Live {
                 Ok((status, value)) => json!({"status":status,"result":value}),
                 Err(error) => {
                     failures += 1;
-                    error.diagnostic()
+                    match (error, missing) {
+                        (Error::Invalid, Some((input, message))) => {
+                            json!({"status":"Invalid","input":input,"error":message})
+                        }
+                        (error, _) => error.diagnostic(),
+                    }
                 }
             };
             if let Some(data) = sample {

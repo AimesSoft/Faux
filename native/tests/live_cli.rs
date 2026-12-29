@@ -1361,3 +1361,40 @@ task wait() { tick(); yield; tick(); yield; tick(); n+=8/divisor }",
         assert_eq!(rows[10]["result"]["resources"]["counter::n"], 170);
     }
 }
+
+#[test]
+fn missing_session_objects_do_not_claim_a_plan_belongs_to_another_instance() {
+    let app = App::from_source("missing", "module calc : sim\nfn step()->i32 { 1 }");
+    let actions = [
+        json!({"op":"ready"}),
+        json!({"op":"finish"}),
+        json!({"op":"preview"}),
+        json!({"op":"trial","name":"lost"}),
+        json!({"op":"trialCall","name":"lost","entry":"calc::step","sample":true}),
+        json!({"op":"promote","name":"lost"}),
+        json!({"op":"prepare","background":true,"change":[{"revise":"calc::step","body":"{ 9 }"}]}),
+        json!({"op":"adopt"}),
+        json!({"op":"finish"}),
+        json!({"op":"adopt"}),
+        json!({"op":"call","entry":"calc::step"}),
+    ];
+    for profile in ["jit", "interpreter"] {
+        let rows = app.run(profile, "base", &actions, false);
+        for (i, input) in [
+            (0, "preparation"), (1, "preparation"), (2, "plan"), (3, "plan"),
+            (4, "trial"), (5, "trial"), (7, "plan"),
+        ] {
+            assert_eq!(rows[i]["status"], "Invalid");
+            assert_eq!(rows[i]["input"], input);
+            assert_eq!(rows[i]["generation"], 0);
+            assert!(!rows[i]["error"].as_str().unwrap().contains("另一个实例"));
+        }
+        assert!(rows[3]["error"].as_str().unwrap().contains("prepare"));
+        assert_eq!(rows[4]["trial"], json!({"name":"lost","closed":true}));
+        assert!(rows[4].get("sample").is_none());
+        assert!(rows[7]["error"].as_str().unwrap().contains("finish"));
+        assert_eq!(rows[8]["status"], "Prepared");
+        assert_eq!(rows[9]["status"], "Adopted");
+        assert_eq!(rows[10]["result"], 9);
+    }
+}
