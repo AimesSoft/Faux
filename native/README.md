@@ -119,3 +119,14 @@ FAUX_VERIFY_PROFILE=release python3 -B native/program_verify.py --delivery --req
 `counts.jit_regions` 按当前区域分别记录进入次数 `calls` 和挂起后的恢复次数 `resumes`。它也包含宿主根和 JIT 内部调用。两侧跨界计数只统计普通调用及 next，单独执行新增任务时可以为零。校验器检查实际进入的 JIT 区域都在计划内，并核对两种配置是否都执行了增量。解释器可在同一增量内内联，区域内部的调用次数无需与 JIT 相同。
 
 修改后程序的性能和复现步骤见 [演化成本实验](../bench/evolution/README.md)。
+
+### 生成程序差分
+
+沿用上面的 `CARGO_TARGET_DIR` 和带计数的 `program`，再编译仓库中的[程序生成器](../fuzz/differential/src/main.rs)。
+
+```sh
+cargo build --locked --offline --manifest-path fuzz/differential/Cargo.toml
+python3 -B native/test_generated.py "$CARGO_TARGET_DIR/debug/faux-differential" "$CARGO_TARGET_DIR/release/program"
+```
+
+普通组和扩展组默认各取种子 0 至 95。可用 `--start` 和 `--count` 指定其他连续区间。脚本逐个核对生成器的源码、装载管线和 VM 结果，再将相同文件按原顺序交给 `compare-delivery`。每例最多执行三帧，遇故障停在相应帧。两种策略逐帧与执行形参考比较，最终快照再与生成器的源码执行比较。含扩展的用例另有修改后全量原生对照。定点数移位应在前端拒绝，单独统计。
