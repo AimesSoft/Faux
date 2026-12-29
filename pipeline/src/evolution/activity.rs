@@ -57,4 +57,33 @@ impl Activity {
         });
         paths
     }
+
+    /// 记录实际解析到的声明和投影。重命名后新借用显示当前声明。
+    pub fn borrow<'a>(
+        &self,
+        origin: impl Into<String>,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'a faux_exec::model::Projection>,
+    ) -> Lease {
+        use faux_exec::model::Projection;
+        use std::fmt::Write;
+        let mut label = origin.into();
+        label.push_str(" → ");
+        if let Some(id) = entity {
+            write!(&mut label, "{id}.").unwrap();
+        }
+        label.push_str(name);
+        for step in path {
+            match step {
+                Projection::Field(field) | Projection::Case(field) => {
+                    write!(&mut label, ".{field}")
+                }
+                Projection::Index(index) => write!(&mut label, "[{index}]"),
+                Projection::Key(key) => write!(&mut label, "[{key:?}]"),
+            }
+            .unwrap();
+        }
+        self.hold(Hold::Borrow, label)
+    }
 }

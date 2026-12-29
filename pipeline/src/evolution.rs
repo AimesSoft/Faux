@@ -20,7 +20,7 @@ use faux_exec::{
     reference::{Event, EventWindow, ExecutionFault, FrameMeter, Session},
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -345,7 +345,7 @@ impl<'p> Instance<'p> {
         })
     }
 
-    pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
+    fn bound_place<'a>(&mut self, handle: &'a Handle) -> Result<Cow<'a, Place>, Error> {
         if !Arc::ptr_eq(&self.owner, &handle.owner) {
             return Err(Error::Invalid);
         }
@@ -358,7 +358,7 @@ impl<'p> Instance<'p> {
             .cell(&root)
             .is_ok_and(|cell| cell.stamp() == handle.root_stamp)
         {
-            return world.read(&handle.place).map_err(|_| Error::Stale);
+            return Ok(Cow::Borrowed(&handle.place));
         }
         // 名字可以显式迁移。仅同一根见证允许重定位，全部子路径仍需逐步核对。
         let mut place = handle.place.clone();
@@ -367,7 +367,33 @@ impl<'p> Instance<'p> {
             .find(|(_, cell)| cell.stamp() == handle.root_stamp)
             .map(|(root, _)| root.clone())
             .ok_or(Error::Stale)?;
-        world.read(&place).map_err(|_| Error::Stale)
+        Ok(Cow::Owned(place))
+    }
+
+    pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
+        let place = self.bound_place(handle)?;
+        self.session.world.read(&place).map_err(|_| Error::Stale)
+    }
+
+    /// 借用前复核完整位置，不复制内容。借用只阻止换版，后续读取仍需 resolve。
+    pub fn borrow_handle(
+        &mut self,
+        handle: &Handle,
+        origin: impl Into<String>,
+    ) -> Result<Lease, Error> {
+        let place = self.bound_place(handle)?;
+        self.session.world.cell(&place).map_err(|_| Error::Stale)?;
+        let (entity, name) = match &place.root {
+            Root::Component(id, name, _) => (Some(*id), name),
+            Root::Resource(name) => (None, name),
+            Root::Local(..) => return Err(Error::Invalid),
+        };
+        Ok(self.activity.borrow(
+            origin,
+            entity,
+            name,
+            place.path.iter().map(|(step, _)| step),
+        ))
     }
 
     pub fn prepare<'r>(&self, next: &'r Revision) -> Result<Plan<'r>, Error> {
