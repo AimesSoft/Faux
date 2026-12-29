@@ -10,8 +10,7 @@ pub struct Preparation {
     current: Rc<Executable>,
     retained: crate::delivery::Retained,
     migration: Migration,
-    blockers: Vec<String>,
-    worker: thread::JoinHandle<Result<(Release, Selected), String>>,
+    worker: thread::JoinHandle<Result<(Release, Selected, Vec<String>), String>>,
 }
 
 impl Preparation {
@@ -20,7 +19,7 @@ impl Preparation {
     }
 
     pub fn finish(self) -> Result<Plan, Error> {
-        let (release, selected) = self
+        let (release, selected, blockers) = self
             .worker
             .join()
             .map_err(|_| Error::Unavailable("后台编译线程异常退出".into()))?
@@ -35,24 +34,35 @@ impl Preparation {
             migration: self.migration,
             candidate: Rc::new(candidate),
             observed: None,
-            blockers: self.blockers,
+            blockers,
         })
     }
 }
 
 impl Instance {
-    /// 固定提交者和基础版本。准备不保留状态快照，采用时按最新值迁移并重查阻塞者。
+    /// 固定提交者和基础版本。仅把本次事件窗口复制到后台检查目标布局。
+    /// 计划不保留这份窗口，采用时按最新值迁移并重查阻塞者。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
         migration.validate_origins(self.current_release(), &next)?;
-        let blockers = self.preparation_blockers(&migration, &next);
+        let (mut blockers, events) = self.preparation_blockers(&migration);
         let current = self.executable().clone();
+        let old = current.loaded.clone();
+        let before = self.current_release().clone();
+        let check = migration.clone();
         let (selection, retained) = Selection::new(&current.base, current.report().profile);
         let worker = thread::Builder::new()
             .name("faux-prepare".into())
             .spawn(move || {
                 let loaded = next.load_program(selection.limits)?;
+                blockers.extend(check.event_blockers(
+                    &old,
+                    &loaded,
+                    Some((&before, &next)),
+                    &events,
+                ));
+                drop(events);
                 let selected = selection.compute(&next, loaded)?;
-                Ok((next, selected))
+                Ok((next, selected, blockers))
             })
             .map_err(|e| Error::Unavailable(e.to_string()))?;
         Ok(Preparation {
@@ -61,7 +71,6 @@ impl Instance {
             current,
             retained,
             migration,
-            blockers,
             worker,
         })
     }

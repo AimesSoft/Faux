@@ -486,6 +486,7 @@ impl<'p> Instance<'p> {
         let mut blockers = self.blockers();
         blockers.extend(migration.event_blockers(
             &self.revision.loaded,
+            &next.loaded,
             self.current_release().zip(next.release.as_deref()),
             &self.session.events,
         ));
@@ -545,6 +546,7 @@ impl<'p> Instance<'p> {
         let mut blockers = migration.stored_blockers(old, &resources, &components);
         blockers.extend(migration.event_blockers(
             old,
+            next,
             self.current_release().zip(plan.next.release.as_deref()),
             &self.session.events,
         ));

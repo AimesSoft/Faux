@@ -65,6 +65,7 @@ impl Instance {
             let mut blockers = self.blockers();
             let events = plan.migration.event_blockers(
                 self.loaded(),
+                plan.candidate.loaded(),
                 Some((self.current_release(), plan.candidate.release())),
                 &self.bound.session.scheduler.session().committed_events(),
             );

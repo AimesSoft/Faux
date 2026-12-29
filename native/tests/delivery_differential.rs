@@ -620,3 +620,123 @@ fn capture(bias:i32) {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pending_event_fields_are_checked_before_converters_and_can_expire_while_draining() {
+    use faux_native::delivery::Instance;
+    use faux_pipeline::evolution::{Error, Migration, Revision};
+    use std::time::{Duration, Instant};
+    let base = Release::compile(&[
+        SourceFile {
+            path: "game.fx".into(),
+            text: include_str!("../../std/game.fx").into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "notice.fx".into(),
+            text: r#"
+module notice : sim
+use std.game.*
+var count:i32=3
+struct Mark { value:i32 }
+impl Event for Mark {}
+task post() { emit(Mark { value:7 }) }
+fn queue() { start post() }
+fn send() { emit(Mark { value:8 }) }
+fn fail(n:i32)->i32 { 1/(n-3) }
+"#
+            .into(),
+            is_mod: false,
+        },
+    ])
+    .unwrap();
+    let current = base
+        .edit(&json!([{"add":
+        "module extra : sim\nuse notice.*\nextend Mark { code:i32 = 4 }"}]))
+        .unwrap();
+    let remove = current.change(&json!([{"remove":"extra"}])).unwrap();
+    let next = current.derive(&remove).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let conversion = Migration::default().convert("notice::count", "notice::count", "notice::fail");
+    let blocked = |r: Result<(), Error>| {
+        assert!(
+            matches!(&r, Err(Error::Blocked(paths))
+            if paths.iter().any(|p| p.contains("notice::Mark.code"))),
+            "{r:?}"
+        );
+    };
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let mut reference = current.instantiate().unwrap();
+    let fail = reference
+        .prepare_change(&current, &remove, &revision, conversion.clone())
+        .unwrap();
+    reference.call("notice::queue").unwrap();
+    reference.drain_once().unwrap();
+    blocked(reference.adopt(&fail));
+    reference.drain_once().unwrap();
+    assert!(matches!(reference.adopt(&fail), Err(Error::Failed(_))));
+    reference.call("notice::send").unwrap();
+    blocked(reference.adopt(&fail));
+    let events = reference.events().to_vec();
+    let dir = std::env::temp_dir().join(format!("faux-event-drop-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe = Executable::build(current.clone(), script(), &dir, profile).unwrap();
+        let mut instance = Instance::new(exe).unwrap();
+        let fail = instance.prepare(next.clone(), conversion.clone()).unwrap();
+        instance.invoke("notice::queue", &[]).unwrap();
+        instance.drain_once().unwrap();
+        faux_vm::count::start();
+        blocked(instance.adopt(&fail));
+        let stats = faux_vm::count::take();
+        assert_eq!((stats.native_calls, stats.ops), (0, 0));
+        instance.drain_once().unwrap();
+        assert!(matches!(instance.adopt(&fail), Err(Error::Failed(_))));
+        instance.invoke("notice::send", &[]).unwrap();
+        blocked(instance.adopt(&fail));
+        assert_eq!(instance.snapshot().events, events);
+        assert_eq!(instance.generation(), 0);
+        let mut explicit = instance
+            .prepare(
+                next.clone(),
+                Migration::default().discard_field("notice::Mark", "code"),
+            )
+            .unwrap();
+        assert!(explicit.blockers().is_empty());
+        assert_eq!(
+            instance.preview(&mut explicit).unwrap().events[0].value,
+            json!({"value":8})
+        );
+        assert_eq!(instance.snapshot().events, events);
+        let plan = instance
+            .prepare_async(next.clone(), Migration::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(
+            plan.blockers()
+                .iter()
+                .any(|p| p.contains("notice::Mark.code"))
+        );
+        instance
+            .drain_and_adopt(&plan, deadline(), |_| Ok(()))
+            .unwrap();
+        assert!(instance.snapshot().events.is_empty());
+        assert_eq!(instance.snapshot().resources["notice::count"], 3);
+        assert_eq!(instance.generation(), 1);
+    }
+    let plan = reference
+        .prepare_change(&current, &remove, &revision, Migration::default())
+        .unwrap();
+    assert!(
+        plan.blockers()
+            .iter()
+            .any(|p| p.contains("notice::Mark.code"))
+    );
+    reference
+        .drain_and_adopt(&plan, deadline(), |_| Ok(()))
+        .unwrap();
+    assert!(reference.events().is_empty());
+    assert_eq!(reference.value("notice::count"), Some(json!(3)));
+    assert_eq!(reference.generation(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

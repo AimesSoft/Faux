@@ -117,6 +117,7 @@ impl Migration {
     pub fn event_blockers(
         &self,
         old: &Loaded,
+        next: &Loaded,
         versions: Option<(&Release, &Release)>,
         events: &[Event],
     ) -> Vec<String> {
@@ -139,21 +140,15 @@ impl Migration {
                 }
             }
         }
-        if old
-            .program
-            .config
-            .layouts
-            .keys()
-            .any(|ty| ty.starts_with("$fn:"))
-        {
-            for (i, event) in events.iter().enumerate() {
-                let ty = &event.layout;
-                let path = format!("已提交事件[{i}] {ty}");
-                if let Err(Error::Blocked(paths)) =
-                    self.transfer(old, old, ty, ty, &event.value, &path)
-                {
-                    blockers.extend(paths);
-                }
+        // 已经发布的事件即使没有旧闭包，也可能使用了即将撤下的扩展字段。
+        // 先按候选布局检查，确保排空能推进，且根或组件转换故障不会掩盖阻塞者。
+        for (i, event) in events.iter().enumerate() {
+            let ty = &event.layout;
+            let path = format!("已提交事件[{i}] {ty}");
+            if let Err(Error::Blocked(paths)) =
+                self.transfer(old, next, ty, ty, &event.value, &path)
+            {
+                blockers.extend(paths);
             }
         }
         blockers

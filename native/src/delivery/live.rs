@@ -259,21 +259,15 @@ impl Instance {
     pub(super) fn preparation_blockers(
         &self,
         migration: &Migration,
-        next: &Release,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<faux_exec::reference::Event>) {
         let mut blockers = self.blockers();
         let state = self.snapshot();
-        blockers.extend(migration.event_blockers(
-            self.loaded(),
-            Some((self.current_release(), next)),
-            &state.events,
-        ));
         blockers.extend(migration.stored_blockers(
             self.loaded(),
             &state.resources,
             &state.entities,
         ));
-        blockers
+        (blockers, state.events)
     }
 
     pub fn prepare(&self, next: Release, migration: Migration) -> Result<Plan, Error> {
@@ -282,7 +276,13 @@ impl Instance {
             .executable()
             .prepare(next)
             .map_err(Error::Unavailable)?;
-        let blockers = self.preparation_blockers(&migration, candidate.release());
+        let (mut blockers, events) = self.preparation_blockers(&migration);
+        blockers.extend(migration.event_blockers(
+            self.loaded(),
+            candidate.loaded(),
+            Some((self.current_release(), candidate.release())),
+            &events,
+        ));
         Ok(Plan {
             owner: self.owner.clone(),
             generation: self.generation,
@@ -324,6 +324,7 @@ impl Instance {
         let mut blockers = migration.stored_blockers(old, &state.resources, &state.entities);
         blockers.extend(migration.event_blockers(
             old,
+            next,
             Some((self.current_release(), plan.candidate.release())),
             &state.events,
         ));

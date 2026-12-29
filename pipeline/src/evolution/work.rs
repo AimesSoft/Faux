@@ -240,6 +240,7 @@ impl Instance<'_> {
                 let mut blockers = self.blockers();
                 let events = plan.migration.event_blockers(
                     self.revision.loaded(),
+                    plan.next.loaded(),
                     self.current_release().zip(plan.next.release.as_deref()),
                     self.events(),
                 );
