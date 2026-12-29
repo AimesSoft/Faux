@@ -179,7 +179,13 @@ impl Release {
     }
 
     pub fn load_program(&self, limits: ExecutionLimits) -> Check<Loaded> {
-        load_program(self.modules().to_vec(), self.hosts(), limits, None, &Default::default())
+        load_program(
+            self.modules().to_vec(),
+            self.hosts(),
+            limits,
+            None,
+            &Default::default(),
+        )
     }
 
     /// 创建独立的参考执行实例。应用选择要调用的函数以及下一次工作的时机。
@@ -225,7 +231,8 @@ impl Release {
     pub fn edit(&self, edits: &Value) -> Check<Self> {
         let edits: Vec<Edit> =
             serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
-        let mut added = Vec::new();
+        let mut added = Vec::<Syntax>::new();
+        let mut generated = BTreeMap::<String, usize>::new();
         let mut removed = BTreeSet::new();
         let mut anchors = Vec::new();
         for edit in edits {
@@ -258,9 +265,31 @@ impl Release {
                     value,
                 } => {
                     let id = qualified(&patch)?;
-                    let target = qualified(&target)?;
+                    let target = self
+                        .modules()
+                        .iter()
+                        .flat_map(|module| {
+                            module
+                                .decls
+                                .iter()
+                                .map(|d| &d.id)
+                                .chain(module.patches.iter().map(|p| &p.id))
+                        })
+                        .find(|id| crate::link::key(id) == target)
+                        .ok_or_else(|| format!("不存在的目标：{target}"))?
+                        .clone();
                     let anchor = key.unwrap_or_else(|| "$entry".into());
-                    added.push(self.patch_module(&id, &target, &anchor, &op, value)?);
+                    let prior = generated.get(&id.pkg).copied();
+                    let offset = prior.map_or(0, |index| added[index].1.nodes);
+                    let mut file = self.patch_module(&id, &target, &anchor, &op, value, offset)?;
+                    if let Some(index) = prior {
+                        let module = &mut added[index].1;
+                        module.decls.append(&mut file.1.decls);
+                        module.nodes = file.1.nodes;
+                    } else {
+                        generated.insert(id.pkg.clone(), added.len());
+                        added.push(file);
+                    }
                     anchors.push((id, target, anchor));
                 }
             }
@@ -321,6 +350,7 @@ impl Release {
         anchor: &str,
         op: &str,
         value: Value,
+        offset: u32,
     ) -> Check<Syntax> {
         use ast::{
             Advice, BinOp, Block, Decl, DeclKind, Expr, ExprKind, NodeId, Site, Stmt, StmtKind,
@@ -365,24 +395,31 @@ impl Release {
             };
             (site, arity)
         };
-        let pos = Pos { line: 1, col: 1 };
+        let nodes = u32::try_from(arity)
+            .ok()
+            .and_then(|len| offset.checked_add(6)?.checked_add(len))
+            .ok_or("变更节点过多")?;
+        let pos = Pos {
+            line: offset + 1,
+            col: 1,
+        };
         let value = Expr {
-            id: NodeId(1),
+            id: NodeId(offset + 1),
             pos,
             kind: literal(value)?,
         };
         let body = |e: Expr| Block {
-            id: NodeId(2),
+            id: NodeId(offset + 2),
             pos,
             stmts: vec![Stmt {
-                id: NodeId(3),
+                id: NodeId(offset + 3),
                 pos,
                 label: None,
                 kind: StmtKind::Expr(e),
             }],
         };
         let binder = |i: usize| ast::Binder {
-            id: NodeId(i as u32 + 6),
+            id: NodeId(offset + i as u32 + 6),
             name: format!("arg{i}"),
         };
         let advice = match op {
@@ -393,12 +430,12 @@ impl Release {
             "add" | "scale" => Advice::Map {
                 result: binder(0),
                 body: body(Expr {
-                    id: NodeId(4),
+                    id: NodeId(offset + 4),
                     pos,
                     kind: ExprKind::Binary {
                         op: if op == "add" { BinOp::Add } else { BinOp::Mul },
                         left: Box::new(Expr {
-                            id: NodeId(5),
+                            id: NodeId(offset + 5),
                             pos,
                             kind: ExprKind::Name(binder(0).name),
                         }),
@@ -434,7 +471,7 @@ impl Release {
             uses: vec![],
             forms: vec![],
             applications: vec![],
-            nodes: 6 + arity as u32,
+            nodes,
             state_args: Default::default(),
             decls: vec![Decl {
                 pos,

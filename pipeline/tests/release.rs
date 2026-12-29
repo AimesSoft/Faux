@@ -242,3 +242,51 @@ fn inline_frames_point_to_the_woven_clause_and_original_call() {
     assert_eq!(tip["clause"]["target"]["decl"]["name"], "wrap");
     assert_eq!(tip["origin"]["module"], "bonus");
 }
+
+#[test]
+fn same_package_edits_have_distinct_nodes_and_preserve_advice_order() {
+    let release = base();
+    let edits = json!([
+        {"patch":"adjust::first","target":"counter::step","op":"scale","value":3},
+        {"patch":"adjust::second","target":"counter::step","op":"add","value":5}
+    ]);
+    let next = restored(release.edit(&edits).unwrap());
+    assert_eq!(next.modules().len(), 2);
+    assert_eq!(run(&next, "counter::step", 1), 21);
+    let second = next.inspect("adjust::second").unwrap();
+    let value = second["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["op"]["lit"]["v"] == 5)
+        .unwrap();
+    let third = next.edit(&json!([{"patch":"final::correct", "target":"adjust::second","key":value["key"],"op":"replace","value":2}])).unwrap();
+    assert_eq!(run(&third, "counter::step", 1), 12);
+    let repeat = json!([edits[0], edits[0]]);
+    assert!(release.edit(&repeat).is_err());
+    assert_eq!(run(&release, "counter::step", 1), 2);
+}
+
+#[test]
+fn select_an_expression_of_a_derived_function_by_its_reported_identity() {
+    let code = "module closure : sim
+fn apply(n:i32) -> i32 { let f = fn(x:i32) { x + 1 }; f(n) }";
+    let release = Release::compile(&[source(code, false)]).unwrap();
+    let all = release.inspect("").unwrap();
+    let target = all["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|name| name.as_str().filter(|name| name.contains("#derived")))
+        .unwrap();
+    let closure = release.inspect(target).unwrap();
+    let literal = closure["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|site| site["op"]["lit"]["v"] == 1)
+        .unwrap();
+    let revised = restored(release.edit(&json!([{"patch":"extension::adjust", "target":target, "key":literal["key"],"op":"replace","value":5}])).unwrap());
+    assert_eq!(run(&revised, "closure::apply", 2), 7);
+    assert_eq!(run(&release, "closure::apply", 2), 3);
+}
