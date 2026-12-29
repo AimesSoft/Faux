@@ -161,6 +161,12 @@ pub struct RegionContextV2 {
 }
 
 impl RegionContextV2 {
+    /// 本进程内的 JIT 生成同步标量调用入口时使用。目标地址仅在两次回调之间有效。
+    pub const METER_OFFSETS: [usize; 2] = [
+        std::mem::offset_of!(Self, budget),
+        std::mem::offset_of!(Self, fuel),
+    ];
+
     /// 仅用于同一同步区域中嵌套的原生入口，在不同 ABI 的两本账之间交接。
     ///
     /// # Safety

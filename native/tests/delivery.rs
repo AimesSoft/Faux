@@ -361,3 +361,89 @@ fn caller(x:i32)->i32 {{ 2 * step(x) }}"
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn optimized_leaf_windows_match_rebuilt_and_reference_work_with_both_meters() {
+    use faux_exec::reference::Session;
+    let cache = std::env::temp_dir().join(format!("faux-leaf-windows-{}", std::process::id()));
+    let base = Release::compile(&[SourceFile {
+        path: "leaf.fx".into(),
+        text: "module arithmetic : sim
+var history:i32 = 0
+fn term(x:i32, n:i32, divisor:i32)->i32 { x + n + divisor }
+fn work(x:i32, n:i32, divisor:i32)->i32 {
+    history += 1
+    let first = term(x,n,divisor)
+    let second = term(first,n,divisor)
+    history += second
+    second
+}"
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let release = base
+        .edit(&json!([{"add":"module formula : sim
+patch change on arithmetic.term { replace(x,n,divisor) {
+    var y = x
+    for i in 0..n { y = y * 3 + i }
+    y / divisor
+} }"}]))
+        .unwrap();
+    let loaded = release.load_program(Default::default()).unwrap();
+    let mut oracle = Session::new(&loaded.program).unwrap();
+    let build = |release: &Release, profile| {
+        Executable::build_program(release.clone(), Default::default(), &cache, profile).unwrap()
+    };
+    let full = build(&release, Profile::Interpreter);
+    let jit = build(&base, Profile::Jit).prepare(release.clone()).unwrap();
+    let vm = build(&base, Profile::Interpreter)
+        .prepare(release.clone())
+        .unwrap();
+    assert!(jit.report().compiled.contains("arithmetic::term"));
+    assert!(jit.report().aot.contains("arithmetic::work"));
+    let mut sessions = [&full, &vm, &jit].map(|app| app.session(None).unwrap());
+    for (x, n, divisor) in [
+        (5, 0, 2),
+        (2, 3, 2),
+        (3, 4, 0),
+        (i32::MAX, 1, 1),
+        (300_000_000, 1, 1),
+        (-9, 3, -2),
+    ] {
+        for budget in [0, 1, 2, 4, 7, 12, 32, 1000] {
+            for fuel in [0, 1, 3, 8, 16, 1000] {
+                let meter = || FrameMeter { budget, fuel };
+                let args = [json!(x), json!(n), json!(divisor)];
+                let id = "arithmetic::work";
+                let expected = oracle
+                    .root_values(id, &args, 0, false, meter())
+                    .unwrap()
+                    .map_err(|e| (e.kind, e.site, e.frame, e.segment));
+                for (i, session) in sessions.iter_mut().enumerate() {
+                    faux_vm::count::start();
+                    let actual = session
+                        .invoke(id, &args, meter())
+                        .unwrap()
+                        .map_err(|e| (e.kind, e.site, e.frame, e.segment));
+                    let count = faux_vm::count::take();
+                    assert_eq!(
+                        actual, expected,
+                        "mode={i} {args:?} budget={budget} fuel={fuel}"
+                    );
+                    assert_eq!(
+                        session.snapshot().resources,
+                        oracle.world.resource_snapshot()
+                    );
+                    if i != 1 {
+                        assert_eq!(count.ops, 0);
+                    }
+                    if i == 2 && expected.is_ok() && faux_vm::count::ENABLED {
+                        assert_eq!((count.aot_to_jit, count.jit_to_aot), (2, 0));
+                    }
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

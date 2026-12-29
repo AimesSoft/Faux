@@ -12,6 +12,8 @@ pub(super) const FAULT: u32 = 44;
 #[repr(C)]
 pub(super) struct Stub {
     data: hosted::Entry,
+    edge: extern "C" fn() -> u32,
+    failure: extern "C" fn(*const rt::RegionContextV2, *const Stub, u64, u32) -> u32,
     bridge: Option<Bridge>,
 }
 
@@ -33,13 +35,15 @@ impl Stub {
                 queries: 0,
                 literal_count: 0,
             },
+            edge: record_edge,
+            failure: report_failure,
             bridge,
         })
     }
 
     pub(super) fn slot(self: &Rc<Self>) -> (rt::RegionEntryV2, *const hosted::Entry) {
-        let code: rt::RegionEntryV2 = if self.bridge.is_some() {
-            enter
+        let code: rt::RegionEntryV2 = if let Some(bridge) = &self.bridge {
+            bridge.leaf.unwrap_or(enter)
         } else {
             super::interpreted_entry
         };
@@ -49,6 +53,7 @@ impl Stub {
 
 pub(super) struct Bridge {
     entry: Entry,
+    leaf: Option<rt::RegionEntryV2>,
     machine: Rc<crate::jit::Machine>,
     targets: Vec<Option<(rt::RegionEntryV2, hosted::Entry)>>,
 }
@@ -128,8 +133,13 @@ impl Bridge {
         }
         // SAFETY: 仅能指向同一编译批次中以 Entry ABI 发射且已物化的入口。
         let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(machine.address(&symbol)?) };
+        // leaf 与普通入口由同一批次物化，只有无下游调用的标量叶提供 RegionEntryV2。
+        let leaf = machine
+            .address(&format!("leaf{index}"))
+            .map(|p| unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(p) });
         Some(Self {
             entry,
+            leaf,
             machine: machine.clone(),
             targets,
         })
@@ -207,6 +217,19 @@ extern "C" fn enter(context: *const rt::RegionContextV2, data: *mut c_void) -> u
         if status == 0 || active.nested_status != 0 {
             return status;
         }
+        report_failure(context, caller.entry.cast(), site, status)
+    }
+}
+
+extern "C" fn report_failure(
+    context: *const rt::RegionContextV2,
+    stub: *const Stub,
+    site: u64,
+    status: u32,
+) -> u32 {
+    // SAFETY: 当前会话持有 Stub 和与该故障位点表同批物化的机器码。
+    unsafe {
+        let bridge = (*stub).bridge.as_ref().unwrap();
         let kind = match status {
             1 => Fault::Overflow,
             2 => Fault::DivideZero,
@@ -223,4 +246,74 @@ extern "C" fn enter(context: *const rt::RegionContextV2, data: *mut c_void) -> u
         let mut fault = Some((kind, bridge.machine.sites[site as usize].clone()));
         rt::region_v2_host(context, FAULT, ptr::from_mut(&mut fault).cast())
     }
+}
+
+/// 标量叶没有下一跳或宿主指令。为其发射直接符合 RegionEntryV2 的调用窗口，
+/// 与原入口在同一 ORC 模块优化。普通入口仍然供根工作和通用调用使用。
+pub(in crate::program) fn leaf_adapter(index: usize) -> crate::ir::Fun {
+    use crate::{
+        ir::{self, Fun, Sig, Val, int},
+        program::{PTR, STATUS, WORD, abi, word},
+    };
+    use std::mem::offset_of;
+    fn load(fun: &mut Fun, base: &Val, offset: usize, ty: ir::Ty) -> Val {
+        let address = fun.byte_offset(base, &word(offset), ty);
+        fun.read(&address)
+    }
+
+    let mut fun = Fun::new(&format!("leaf{index}"), Sig(STATUS, vec![PTR, PTR]));
+    let ctx = fun.arg(0);
+    let call = fun.arg(1);
+    let stub = load(&mut fun, &call, offset_of!(hosted::Call, entry), PTR);
+    if faux_vm::count::ENABLED {
+        let edge = load(&mut fun, &stub, offset_of!(Stub, edge), PTR);
+        fun.indirect(&edge, &Sig(STATUS, vec![]), &[]);
+    }
+    let args = load(&mut fun, &call, offset_of!(hosted::Call, params), PTR);
+    let out = load(&mut fun, &call, offset_of!(hosted::Call, result), PTR);
+    let metered = load(&mut fun, &call, offset_of!(hosted::Call, metered), STATUS);
+    let metered = fun.cast("zext", &metered, WORD);
+    let meter = fun.words(2);
+    let site = fun.words(1);
+    let mut counters = vec![];
+    for (i, offset) in rt::RegionContextV2::METER_OFFSETS.into_iter().enumerate() {
+        let ptr = load(&mut fun, &ctx, offset, PTR);
+        let active = fun.offset(&ptr, &word(0));
+        let local = fun.offset(&meter, &word(i));
+        let value = fun.read(&active);
+        fun.store(&local, &value);
+        counters.push((active, local));
+    }
+    // 传非空父激活跳过 LEAVE。只有无需宿主桥和 TABLE_CALL 的叶能进入此入口。
+    let null = ir::null();
+    let status = fun.call(
+        &format!("region{index}"),
+        &abi(),
+        &[&null, &meter, &site, &null, &out, &args, &site, &metered],
+    );
+    for (active, local) in counters {
+        let value = fun.read(&local);
+        fun.store(&active, &value);
+    }
+    let success = fun.block();
+    let failure = fun.block();
+    let ok = fun.cmp("eq", &status, &int(32, 0));
+    fun.branch(&ok, success, failure);
+    fun.enter(success);
+    fun.ret(&status);
+    fun.enter(failure);
+    let report = load(&mut fun, &stub, offset_of!(Stub, failure), PTR);
+    let site = load(&mut fun, &site, 0, WORD);
+    let result = fun.indirect(
+        &report,
+        &Sig(STATUS, vec![PTR, PTR, WORD, STATUS]),
+        &[&ctx, &stub, &site, &status],
+    );
+    fun.ret(&result);
+    fun
+}
+
+extern "C" fn record_edge() -> u32 {
+    faux_vm::count::machine_edge(true);
+    0
 }

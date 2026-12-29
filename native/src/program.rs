@@ -346,7 +346,7 @@ pub struct Image {
     pub ll: String,
     /// 只在生成 JIT 代码时记录。候选只需要标量调用窗口，实际目标须在会话链接时核实。
     #[serde(skip)]
-    pub(crate) scalar_entries: BTreeSet<usize>,
+    pub(crate) scalar_entries: BTreeMap<usize, bool>,
     pub symbols: BTreeMap<String, usize>,
     pub sites: Vec<Site>,
     direct_ids: Option<faux_runtime::RuntimeIds>,
@@ -1197,7 +1197,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     }
     let mut faults = vec![];
     let mut sealed_pairs = false;
-    let mut scalar_entries = BTreeSet::new();
+    let mut scalar_entries = BTreeMap::new();
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
     // 已发布的普通函数可作为显式入口，也可由后续版本第一次引用。
@@ -2177,7 +2177,12 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 matches!(ty, Ty::Value(layout) if scalar(&program.config.layouts[layout])))
             && scalar(&program.config.layouts[&region.header.signature.result])
         {
-            scalar_entries.insert(body.region_index);
+            // 未使用宿主桥也没有嵌套调用的叶可直接接收区域窗口。
+            let leaf = !region.steps.iter().any(|s| matches!(s.op, Op::Call(..) | Op::Next(..)));
+            if leaf {
+                module.add(run::leaf_adapter(body.region_index));
+            }
+            scalar_entries.insert(body.region_index, leaf);
         }
         module.add(body.fun);
     }

@@ -4,6 +4,7 @@ mod inputs;
 mod mixed;
 mod scheduler;
 mod scalar;
+pub(super) use scalar::leaf_adapter;
 pub(crate) use mixed::encode_word;
 mod value_vm;
 #[cfg(test)]

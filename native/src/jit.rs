@@ -202,11 +202,22 @@ impl Machine {
         let api = Api::open()?;
         let mut jit = ptr::null_mut();
         api.check(unsafe { (api.LLVMOrcCreateLLJIT)(&mut jit, ptr::null_mut()) })?;
+        let leaf_symbols = image
+            .scalar_entries
+            .iter()
+            .filter(|(_, leaf)| **leaf)
+            .map(|(index, _)| format!("leaf{index}"));
+        let symbols = image
+            .symbols
+            .values()
+            .map(|index| format!("region{index}"))
+            .chain(leaf_symbols)
+            .collect::<Vec<_>>();
         let mut machine = Batch {
             api,
             jit,
             sites: image.sites,
-            scalar_entries: image.scalar_entries,
+            scalar_entries: image.scalar_entries.into_keys().collect(),
             addresses: BTreeMap::new(),
         };
         let a = &machine.api;
@@ -269,8 +280,7 @@ impl Machine {
             (a.LLVMOrcDisposeThreadSafeContext)(tsc);
             a.check((a.LLVMOrcLLJITAddLLVMIRModule)(jit, dylib, wrapped))?;
             // 准备阶段强制物化，首个用户调用不会再触发编译。
-            for index in image.symbols.values() {
-                let symbol = format!("region{index}");
+            for symbol in symbols {
                 let name = CString::new(symbol.as_bytes()).unwrap();
                 let mut address = 0;
                 a.check((a.LLVMOrcLLJITLookup)(jit, &mut address, name.as_ptr()))?;
