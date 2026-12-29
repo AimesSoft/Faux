@@ -1067,5 +1067,7 @@ pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
         frozen = next;
         history.extend(batch.into_iter().map(|(_, rows)| (stage.clone(), rows)));
     }
+    // 链接时尚无完整登记表，部分初值只能延后求出。发布物检查和装载都须完成这一步。
+    initials(linked, &frozen, true)?;
     Ok((frozen, order))
 }

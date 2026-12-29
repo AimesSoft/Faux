@@ -229,7 +229,6 @@ pub fn load_program(
 ) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
     let (tables, stages) = stage::freeze(&mut linked)?;
-    stage::initials(&mut linked, &tables, true)?;
     let pool = lower::config(
         &linked,
         &tables,

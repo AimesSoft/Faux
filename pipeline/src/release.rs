@@ -183,7 +183,9 @@ impl Release {
         if files.len() != modules.len() {
             return Err("模块与语法图不对应".into());
         }
-        let linked = link_modules(modules.clone(), hosts, None)?;
+        let mut linked = link_modules(modules.clone(), hosts, None)?;
+        // 数据阶段的冲突属于整批定义，与执行设备和实例无关。保留档案中的未织入图。
+        crate::stage::freeze(&mut linked)?;
         let order = linked.patches.into_iter().map(|p| p.id).collect();
         let mut archive = Archive {
             format: FORMAT.into(),
