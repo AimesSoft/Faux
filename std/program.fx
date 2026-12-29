@@ -1,0 +1,13 @@
+// 版本和变更编码为可保存的文本。查询及影响报告使用发布工具的 JSON 结构。
+// 检查失败返回含 error 的对象。请求提交到当前工作，工作结束后才能采用。
+module std.program : sim
+extern fn current_program() -> Text
+extern fn inspect_definition(id: Text) -> Text
+extern fn build_change(edits: Text) -> Text
+extern fn patch_integer(id: Text, target: Text, site: Text, operation: Text, value: i32) -> Text
+extern fn analyze_change(change: Text) -> Text
+extern fn request_adoption(change: Text) -> i64
+extern fn adoption_result(request: i64) -> Text
+extern fn forget_result(request: i64)
+// 从结构化结果中取 JSON Pointer 指向的值；文本直接返回，其余值返回 JSON。
+extern fn read_property(document: Text, pointer: Text) -> Text

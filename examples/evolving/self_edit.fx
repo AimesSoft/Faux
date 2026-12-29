@@ -1,0 +1,36 @@
+module notebook : sim
+use std.program.*
+
+var ticket: i64 = 0
+var last_report: Text = ""
+var observed: Text = ""
+
+fn score(n: i32) -> i32 { n + 1 }
+fn version() -> Text { current_program() }
+fn describe(id: Text) -> Text { inspect_definition(id) }
+fn report() -> Text { last_report }
+fn outcome() -> Text { adoption_result(ticket) }
+fn release_ticket() { forget_result(ticket) }
+
+fn apply(change: Text) -> i32 {
+    last_report = analyze_change(change)
+    ticket = request_adoption(change)
+    observed = adoption_result(ticket)
+    score(1)
+}
+
+fn revise(amount: i32) -> i32 {
+    apply(patch_integer("extra::bonus", "notebook::score", "$entry", "add", amount))
+}
+
+fn compose(edits: Text) -> i32 { apply(build_change(edits)) }
+fn fail(amount: i32) -> i32 { revise(amount); 1 / (amount - amount) }
+
+fn status() -> Text { read_property(outcome(), "/status") }
+
+var after_resume: i32 = 0
+task change_after_wait(amount: i32) {
+    let before = revise(amount)
+    yield
+    after_resume = score(1) + before
+}

@@ -1,4 +1,5 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
+mod program;
 use super::{Executable, ExternHandler, Loaded, Release, Report};
 use crate::aot::AotSession;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
@@ -55,6 +56,7 @@ pub struct Instance {
     bound: Bound,
     activity: Activity,
     handler: Option<ExternHandler>,
+    mail: program::Inbox,
 }
 
 fn fault(f: Failure) -> Error {
@@ -72,11 +74,14 @@ impl Instance {
     }
 
     pub fn shared(executable: Rc<Executable>) -> Result<Self, Error> {
+        let mail = program::Inbox::default();
+        let handler = program::bind(executable.release(), &mail, None);
         Ok(Self {
+            mail,
             owner: Rc::new(()),
             generation: 0,
             revision: 0,
-            bound: Bound::new(executable, None)?,
+            bound: Bound::new(executable, handler)?,
             activity: Activity::default(),
             handler: None,
         })
@@ -101,7 +106,8 @@ impl Instance {
         self.bound.session.runtime_ids()
     }
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        self.bound.session.set_extern_handler(handler.clone());
+        let bound = program::bind(self.current_release(), &self.mail, handler.clone());
+        self.bound.session.set_extern_handler(bound);
         self.handler = handler;
     }
 
@@ -157,7 +163,8 @@ impl Instance {
         let next = plan.candidate.loaded();
         let migration = &plan.migration;
         let roots = migration.migrate(old, next, &self.snapshot().resources)?;
-        let mut bound = Bound::new(plan.candidate.clone(), self.handler.clone())?;
+        let handler = program::bind(plan.candidate.release(), &self.mail, self.handler.clone());
+        let mut bound = Bound::new(plan.candidate.clone(), handler)?;
         let mut error = None;
         bound
             .session
@@ -218,10 +225,13 @@ impl Instance {
             .bound
             .session
             .invoke(name, args, self.meter())
-            .map_err(Error::Failed)?
-            .map_err(fault)?;
-        self.revision = next;
-        Ok(result)
+            .map_err(Error::Failed)
+            .and_then(|r| r.map_err(fault));
+        if result.is_ok() {
+            self.revision = next;
+        }
+        self.settle(result.is_ok(), matches!(result, Ok(None)), false);
+        result
     }
 
     /// 同步宿主入口。挂起任务用 work 接纳，以 drain_once 恢复。
@@ -239,9 +249,13 @@ impl Instance {
         let count = self
             .bound
             .session
-            .step(&[], vec![], self.meter())?
-            .map_err(|e| fault(e).to_string())?;
-        self.revision = next;
-        Ok(count)
+            .step(&[], vec![], self.meter())
+            .and_then(|r| r.map_err(|e| fault(e).to_string()));
+        if count.is_ok() {
+            self.revision = next;
+        }
+        let waiting = self.bound.session.task_count() > 0;
+        self.settle(count.is_ok(), waiting, !waiting);
+        count
     }
 }
