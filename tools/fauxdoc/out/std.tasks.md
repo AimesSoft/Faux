@@ -12,6 +12,7 @@
   - [`poll_child`](#fn-poll_child)（`extern`）
   - [`cancel_child`](#fn-cancel_child)（`extern`）
   - [`on_cancel`](#fn-on_cancel)（`extern`）
+  - [`forget_child`](#fn-forget_child)（`extern`）
 
 <a id="section-enum"></a>
 ## 枚举
@@ -148,5 +149,23 @@ extern fn on_cancel(entry: Text, arguments: Text) -> bool
 | --- | --- | --- | --- |
 | `entry` | 值 | `Text` | — |
 | `arguments` | 值 | `Text` | — |
+
+- 返回：`bool`
+
+<a id="fn-forget_child"></a>
+### `extern fn` `forget_child`
+
+放弃一次领取权，可在子任务完成前调用。随本段提交，不取消任务或解除换版阻塞。
+编号未知、结果已领取或已经放弃时返回 false。
+
+```fx
+extern fn forget_child(id: i64) -> bool
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `id` | 值 | `i64` | — |
 
 - 返回：`bool`

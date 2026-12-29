@@ -15,6 +15,14 @@ fn release() -> Release {
 fn fail(n:i32)->i32 { total += 100; submit(); 1 / n }
 fn lose(id:i64,n:i32)->i32 { poll_child(id); 1 / n }
 fn abort_cancel(id:i64,n:i32)->i32 { cancel_child(id); 1 / n }
+fn abort_forget(id:i64,n:i32)->i32 { forget_child(id); 1 / n }
+fn twice(id:i64)->bool { forget_child(id) and not forget_child(id) }
+fn parent()->bool {
+    match start_child("batches::fail","[0]") {
+        Child.Ok(id) => forget_child(id),
+        Child.Error(_) => false
+    }
+}
 fn wait() { yield }
 enum Grade { Base, Plus }
 fn grade(g:Grade)->i32 { 2 }
@@ -124,6 +132,92 @@ fn discarding_a_ticket_releases_its_future_result_without_cancelling_adoption() 
         // 释放尚未签发的编号不得影响下一份申请。
         r.invoke("submit_observed", &[]).unwrap();
         assert_eq!(r.invoke("status", &[]).unwrap(), "Conflict");
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn releasing_child_results_keeps_the_work_and_propagates_failures() {
+    let cache = std::env::temp_dir().join(format!("faux-task-release-{}", std::process::id()));
+    for mut r in runners(&release(), &cache) {
+        assert_eq!(r.invoke("forget", &[json!(1)]).unwrap(), false);
+        assert_eq!(r.invoke("revise", &[]).unwrap(), json!({"Ok":1}));
+        r.step();
+        // 父项已返回，仍等子孙。故障撤销放弃，随后释放两项都不能提前换版。
+        for id in [1, 2] {
+            assert!(matches!(
+                r.invoke("abort_forget", &[json!(id), json!(0)]),
+                Err(Error::Fault(_))
+            ));
+            assert_eq!(
+                r.invoke("result", &[json!(id)]).unwrap(),
+                json!({"Pending":id})
+            );
+            assert_eq!(r.invoke("twice", &[json!(id)]).unwrap(), true);
+            assert_eq!(
+                r.invoke("result", &[json!(id)]).unwrap(),
+                json!({"Unknown":id})
+            );
+        }
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(r.invoke("value", &[]).unwrap(), 3);
+
+        // 忽略后代返回值不能吞掉应传播给父项的故障。
+        let args = [json!("batches::parent"), json!("[]")];
+        assert_eq!(r.invoke("launch", &args).unwrap(), json!({"Ok":3}));
+        r.step();
+        r.step();
+        let fault = r.invoke("result", &[json!(3)]).unwrap();
+        assert!(
+            fault["Failed"].as_str().unwrap().contains("DivideZero"),
+            "{fault}"
+        );
+        assert_eq!(
+            r.invoke("result", &[json!(4)]).unwrap(),
+            json!({"Unknown":4})
+        );
+
+        // 放弃结果并不取消，仍可以通过原编号取消旧工作。
+        assert_eq!(r.invoke("submit_slow", &[]).unwrap(), json!({"Ok":6}));
+        r.step();
+        assert_eq!(r.invoke("forget", &[json!(6)]).unwrap(), true);
+        assert_eq!(r.invoke("cancel", &[json!(6)]).unwrap(), true);
+        r.step();
+        assert_eq!(r.invoke("value", &[]).unwrap(), 8);
+        assert_eq!(r.invoke("submit", &[]).unwrap(), json!({"Ok":7}));
+        r.step();
+        assert!(matches!(
+            r.invoke("abort_forget", &[json!(7), json!(0)]),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(r.invoke("forget", &[json!(7)]).unwrap(), true);
+        for _ in 0..128 {
+            assert_eq!(r.invoke("submit_untracked_result", &[]).unwrap(), true);
+            r.step();
+        }
+        assert!(r.blocking().is_empty());
+        assert_eq!(r.invoke("value", &[]).unwrap(), 15 + 128 * 7);
+        if let Runner::Native(i) = &mut r {
+            let checkpoint = i.checkpoint().unwrap();
+            let tasks = &serde_json::to_value(&checkpoint).unwrap()["tasks"];
+            assert_eq!(tasks, &json!({"last":135,"results":{}}));
+            *i = Instance::restore(i.executable().clone(), checkpoint).unwrap();
+        }
+        for id in [1, 2, 6, 7, 135] {
+            assert_eq!(
+                r.invoke("result", &[json!(id)]).unwrap(),
+                json!({"Unknown":id})
+            );
+        }
+        assert_eq!(r.invoke("submit", &[]).unwrap(), json!({"Ok":136}));
+        r.step();
+        assert_eq!(
+            r.invoke("result", &[json!(136)]).unwrap(),
+            json!({"Done":"918"})
+        );
+        assert_eq!(r.invoke("forget", &[json!(136)]).unwrap(), false);
     }
     std::fs::remove_dir_all(cache).unwrap();
 }

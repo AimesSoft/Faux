@@ -133,6 +133,21 @@ JOBS
 
 支持 LLVM ORC 的平台可把 `interpreter` 换成 `jit`。两种配置先收到编号 1 和换版状态 `Pending`。第一次排空后，快照列出从 revise 到 submit 再到 add 的阻塞链。第二次排空后才切到代次 1。1 号任务返回 2 号任务的编号，2 号任务按旧公式加 3。再次提交后按新公式加 7，总值为 10。未结束的任务阻止保存检查点，未领取的终态随检查点恢复。
 
+### 放弃不需要的返回值
+
+长期运行的服务如果只关心累计值，可以调用 `batches::submit_untracked_result`。它提交任务后立刻用 `forget_child` 放弃该编号的结果。任务照常执行，换版仍等它和子孙结束，故障和取消仍传给父项。也可以用 `batches::forget` 释放已结束任务的结果。
+
+放弃和领取一样随本段提交，故障会撤销。放弃后 `poll_child` 返回 `Unknown`，再次放弃返回 `false`。在途任务仍可用原编号取消。以下命令从新实例开始，两次调用分别返回 `true` 和 `3`，最后查 1 号结果得到 `Unknown`。
+
+```sh
+"$tool" --profile interpreter run "$work/app" <<'JOBS'
+{"op":"call","entry":"batches::submit_untracked_result"}
+{"op":"drain"}
+{"op":"call","entry":"batches::value"}
+{"op":"call","entry":"batches::result","args":[1]}
+JOBS
+```
+
 ### 取消一个挂起的子任务
 
 继续使用上面构建的初版，重新启动两个进程。给 paused 增加一个调用下层的子句，同时启动两份计算。

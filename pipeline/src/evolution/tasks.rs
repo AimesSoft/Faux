@@ -58,6 +58,7 @@ struct Node<V> {
     cleaning: Option<Work<V>>,
     children: usize,
     outcome: Option<Outcome>,
+    discard_result: bool,
 }
 
 impl<V> Node<V> {
@@ -198,21 +199,24 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                     }
                     json!(can_cancel)
                 }
+                ("forget_child", [id]) => {
+                    let id = id.as_i64()?;
+                    let available = state.observable(id);
+                    if available {
+                        state.actions.push(Action::Take(id));
+                    }
+                    json!(available)
+                }
                 ("poll_child", [id]) => {
                     let id = id.as_i64()?;
-                    if state.pending(id) {
-                        json!({"Pending":id})
-                    } else if let Some(result) = state.saved.results.get(&id)
-                        && !state
-                            .actions
-                            .iter()
-                            .any(|a| matches!(a,Action::Take(n) if *n==id))
-                    {
+                    if !state.observable(id) {
+                        json!({"Unknown":id})
+                    } else if let Some(result) = state.saved.results.get(&id) {
                         let value = result.value(id);
                         state.actions.push(Action::Take(id));
                         value
                     } else {
-                        json!({"Unknown":id})
+                        json!({"Pending":id})
                     }
                 }
                 _ => return None,
@@ -307,6 +311,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                             cleaning: None,
                             children: 0,
                             outcome: None,
+                            discard_result: false,
                         },
                     );
                     state.ready.push_back(id);
@@ -321,6 +326,13 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 }
                 Action::Take(id) => {
                     state.saved.results.remove(&id);
+                    if let Some(node) = state.nodes.get_mut(&id) {
+                        // 父项可能已返回，正在等子孙。释放其返回值，仍向上传播故障和取消。
+                        node.discard_result = true;
+                        if let Some(Outcome::Done(value)) = &mut node.outcome {
+                            *value = String::new();
+                        }
+                    }
                 }
             }
         }
@@ -366,7 +378,11 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 return true;
             }
             Ok(Some(value)) if node.outcome.is_none() => {
-                node.outcome = Some(Outcome::Done(value.to_string()));
+                node.outcome = Some(Outcome::Done(if node.discard_result {
+                    String::new()
+                } else {
+                    value.to_string()
+                }));
             }
             Ok(Some(_)) => {}
             Err(Error::Cancelled) => node.record(Outcome::Cancelled),
@@ -404,7 +420,9 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                     parent.record(result.clone());
                 }
             }
-            state.saved.results.insert(id, result);
+            if !node.discard_result {
+                state.saved.results.insert(id, result);
+            }
         }
         state.queue_turn = !state.ready.is_empty();
         true
@@ -428,6 +446,16 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
 }
 
 impl<V> State<V> {
+    // 同段内先启动后放弃也有效。取消和清理按任务寿命判断，独立于领取权。
+    fn observable(&self, id: i64) -> bool {
+        !self
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Take(n) if *n == id))
+            && !self.nodes.get(&id).is_some_and(|job| job.discard_result)
+            && (self.saved.results.contains_key(&id) || self.pending(id))
+    }
+
     fn pending(&self, id: i64) -> bool {
         self.nodes.contains_key(&id)
             || self

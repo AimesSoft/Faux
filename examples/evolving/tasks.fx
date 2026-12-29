@@ -14,6 +14,15 @@ fn submit() -> Child { start_child("batches::add", "[3]") }
 fn launch(entry: Text, arguments: Text) -> Child { start_child(entry, arguments) }
 fn result(id: i64) -> ChildResult { poll_child(id) }
 fn cancel(id: i64) -> bool { cancel_child(id) }
+fn forget(id: i64) -> bool { forget_child(id) }
+
+// 只关心累计值。任务仍跟随父项，调用方不必保存每次提交的编号。
+fn submit_untracked_result() -> bool {
+    match submit() {
+        Child.Ok(id) => forget_child(id),
+        Child.Error(_) => false
+    }
+}
 
 fn revise() -> Child {
     let submitted = start_batch()

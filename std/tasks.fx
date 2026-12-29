@@ -12,3 +12,7 @@ extern fn cancel_child(id: i64) -> bool
 // 在当前子任务登记取消时的同步收尾，参数是按值复制的 JSON 数组。
 // 登记随本段提交。取消后先结束子孙，再按登记的逆序逐段执行。
 extern fn on_cancel(entry: Text, arguments: Text) -> bool
+
+/// 放弃一次领取权，可在子任务完成前调用。随本段提交，不取消任务或解除换版阻塞。
+/// 编号未知、结果已领取或已经放弃时返回 false。
+extern fn forget_child(id: i64) -> bool
