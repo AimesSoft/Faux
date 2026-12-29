@@ -136,25 +136,41 @@ fn describe(next: &Release, id: &Id, item: &mut Value) {
     }
 }
 
+type CheckChoice<'a> = dyn Fn(&Value) -> Check<(Option<Change>, Release)> + 'a;
+
 impl Release {
     /// 有冲突时带回实际来源和重绑目标。简易接口 preview 仍只返回错误文字。
     pub fn preview_with_conflicts(&self, edits: &Value) -> Result<(Change, Self), Value> {
-        self.preview(edits).map_err(|error| {
-            let mut report = json!({"error":error,"version":self.version(),"selectors":[]});
-            if let Ok((selectors, groups)) = self.choices(edits) {
-                if groups.len() > 1 {
-                    self.combinations(edits, groups, &mut report);
-                }
-                report["selectors"] = Value::Array(selectors);
-            }
-            report
-        })
+        self.preview(edits).map_err(|error| self.conflict_report(edits, error, None))
     }
 
-    fn check_choice(&self, batch: &Value) -> Check<(Change, Self)> {
-        let (change, next) = self.preview(batch)?;
-        crate::evolution::Revision::from_release(&next).map_err(|e| e.to_string())?;
-        Ok((change, next))
+    pub(in crate::release) fn conflict_report(
+        &self,
+        edits: &Value,
+        error: String,
+        layout: Option<(&[String], usize)>,
+    ) -> Value {
+        // 文件草稿中的模块顺序和角色也参与核对。缺少该清单的独立 Change
+        // 不能重现这种候选，因此只列出可在原草稿上提交的对应。
+        let check = |batch: &Value| -> Check<_> {
+            let (change, next) = if layout.is_some() {
+                let pinned = self.pinned_edits(batch)?;
+                (None, self.apply_edits_with_layout(&pinned, layout)?)
+            } else {
+                let (change, next) = self.preview(batch)?;
+                (Some(change), next)
+            };
+            crate::evolution::Revision::from_release(&next).map_err(|e| e.to_string())?;
+            Ok((change, next))
+        };
+        let mut report = json!({"error":error,"version":self.version(),"selectors":[]});
+        if let Ok((selectors, groups)) = self.choices(edits, &check) {
+            if groups.len() > 1 {
+                self.combinations(edits, groups, &mut report, &check);
+            }
+            report["selectors"] = Value::Array(selectors);
+        }
+        report
     }
 
     fn candidate_body(
@@ -179,7 +195,7 @@ impl Release {
         }
     }
 
-    fn choices(&self, edits: &Value) -> Check<(Vec<Value>, Vec<Alternatives<'_>>)> {
+    fn choices(&self, edits: &Value, check: &CheckChoice<'_>) -> Check<(Vec<Value>, Vec<Alternatives<'_>>)> {
         let fields = self.fields();
         let mut positions = BTreeMap::new();
         let mut revisions = Vec::new();
@@ -260,6 +276,7 @@ impl Release {
                     &members,
                     id,
                     anchor,
+                    check,
                 );
                 if let Some(group) = group {
                     solved |= item["candidates"]
@@ -323,7 +340,7 @@ impl Release {
                     let mut item =
                         json!({"key":proposed,"position":pos,"parameter":dest,"targets":targets});
                     if position.is_some() { item["formArgument"] = json!(position); }
-                    match self.check_choice(&batch) {
+                    match check(&batch) {
                         Ok((_, next)) => {
                             solved |= !supplied.contains_key(id);
                             item["valid"] = json!(true);
@@ -380,6 +397,7 @@ impl Release {
         members: &BTreeMap<String, String>,
         id: &'a Id,
         original: &'a Anchor,
+        check: &CheckChoice<'_>,
     ) -> (Value, Option<Alternatives<'a>>) {
         let owner = |target: &Anchor| {
             let raw = key(&target.decl);
@@ -484,11 +502,13 @@ impl Release {
             let owner = dest.owner.as_ref().unwrap();
             let mut candidate = json!({"owner":owner,"key":dest.key,
                 "operation":batch.as_array().unwrap().last()});
-            match self.check_choice(&batch) {
+            match check(&batch) {
                 Ok((change, next)) => {
                     candidate["targetOrigin"] = json!(next.origins.get(owner));
                     candidate["valid"] = json!(true);
-                    candidate["change"] = json!(change);
+                    if let Some(change) = change {
+                        candidate["change"] = json!(change);
+                    }
                     candidate["version"] = json!(next.version());
                     describe(&next, id, &mut candidate);
                 }
@@ -503,7 +523,7 @@ impl Release {
         (item, Some(group))
     }
 
-    fn combinations(&self, edits: &Value, mut groups: Vec<Alternatives<'_>>, report: &mut Value) {
+    fn combinations(&self, edits: &Value, mut groups: Vec<Alternatives<'_>>, report: &mut Value, check: &CheckChoice<'_>) {
         // 只限制自动建议的工作量。作者可先明确某些对应后继续预检，
         // 也可直接提交完整 targets，正常派生没有这个枚举上限。
         const LIMIT: usize = 64;
@@ -532,7 +552,7 @@ impl Release {
                 for (g, anchor) in &selections {
                     g.apply(&mut batch, anchor);
                 }
-                if let Ok((change, next)) = self.check_choice(&batch)
+                if let Ok((change, next)) = check(&batch)
                     && selections.len() <= best
                 {
                     if selections.len() < best {
@@ -552,8 +572,11 @@ impl Release {
                             item
                         })
                         .collect::<Vec<_>>();
-                    choices
-                        .push(json!({"target":next.version(),"change":change,"choices":selected}));
+                    let mut item = json!({"target":next.version(),"choices":selected});
+                    if let Some(change) = change {
+                        item["change"] = json!(change);
+                    }
+                    choices.push(item);
                 }
             }
             // 迭代推进位置组合，不预先分配整个笛卡尔积。
