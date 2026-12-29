@@ -933,6 +933,18 @@ alt:1 - Return "n"
     let capture = session.link("capture").unwrap();
     let grouped = session.link("grouped").unwrap();
     let alt = session.link("alt").unwrap();
+    // 旧定时器指向的函数也可能改过返回值或只在空集合内携带快照。
+    for (func, args) in [
+        ("capture", vec![]),
+        ("grouped", vec![faux_vm::save::EncodedValue::Array { r#gen: 0, items: vec![] }]),
+    ] {
+        let timer = faux_vm::save::SavedTimer { due_frame: 2, func: func.into(), args, metered: false };
+        assert!(session.decode_timer(&timer).is_err(), "{func}");
+        let mut saved = session.export_save(0, &[]).unwrap();
+        saved.timers.push(timer);
+        let error = session.import_save(&saved).unwrap_err();
+        assert!(error.contains("快照"), "{error}");
+    }
     let mut meter = FrameMeter { budget:8, fuel:8 };
     let mut frame = session.begin(0, vec![], &mut meter).unwrap();
     assert!(frame.enter_root(&capture).is_err());

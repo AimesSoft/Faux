@@ -885,6 +885,7 @@ impl<'code> MixedSession<'code> {
     pub fn decode_timer(&self, timer: &crate::save::SavedTimer) -> Result<MixedLaunch, String> {
         let target = self.target(&timer.func)?;
         let func = &self.driver.code.funcs[target];
+        crate::save::check_timer_handles(func, &self.local_layouts)?;
         if timer.args.len() != func.params {
             return Err(format!(
                 "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
@@ -1103,10 +1104,7 @@ impl<'code> MixedSession<'code> {
             Ty::Value(_) => Ok(None),
             _ => Err("区域参数不能跨原生边界".to_owned()),
         }).collect::<Result<_, _>>()?;
-        let signature = Signature {
-            params: function.names.iter().cloned().zip(function.types.iter().cloned()).take(function.params).collect(),
-            result: function.result.clone(),
-        };
+        let signature = function.signature();
         let view_only = self.view_only.get(target).copied().unwrap_or(false);
         let local_handles = signature.has_local_handles(&self.local_layouts);
         Ok(MixedEntry { session: self.identity.clone(), target, view_only, local_handles, signature, places })

@@ -207,6 +207,15 @@ pub(crate) struct Function {
     #[serde(default)]
     pub resume: Vec<crate::opt::Resume>,
 }
+impl Function {
+    pub(crate) fn signature(&self) -> faux_exec::abi::Signature {
+        faux_exec::abi::Signature {
+            params: self.names.iter().cloned().zip(self.types.iter().cloned()).take(self.params).collect(),
+            result: self.result.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Code {

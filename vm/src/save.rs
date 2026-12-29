@@ -108,6 +108,18 @@ pub struct SavedTimer {
     pub metered: bool,
 }
 
+/// 读档时函数名仍可解析，签名却可能已经改变。先按本版检查全部参数和返回值，
+/// 避免空集合绕过单项解码或让延时动作返回临时快照。
+pub(crate) fn check_timer_handles(
+    func: &crate::code::Function,
+    local: &BTreeSet<String>,
+) -> Result<(), String> {
+    if !local.is_empty() && func.signature().has_local_handles(local) {
+        return Err(format!("定时器函数 `{}` 不能传递快照或存档票据", func.name));
+    }
+    Ok(())
+}
+
 /// 读档成功后的报告与兼容告警。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadReport {
@@ -1535,6 +1547,7 @@ pub fn decode_world_for_restore(
     let mut restored_timers = Vec::with_capacity(save.timers.len());
     let mut valid_timers = Vec::with_capacity(save.timers.len());
 
+    let local = if save.timers.is_empty() { BTreeSet::new() } else { cfg.work_local_layouts() };
     for saved_timer in &save.timers {
         if saved_timer.func.is_empty() {
             return Err("定时器目标函数名不能为空".into());
@@ -1554,6 +1567,7 @@ pub fn decode_world_for_restore(
             .position(|f| f.name == matched_name)
             .ok_or_else(|| format!("找不到函数 `{matched_name}`"))?;
         let func = &code.funcs[target];
+        check_timer_handles(func, &local)?;
         if saved_timer.args.len() != func.params {
             return Err(format!(
                 "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
