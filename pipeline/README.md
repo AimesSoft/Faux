@@ -118,9 +118,17 @@ JSON
 "$tool" release inspect "$out/revised" rule::weight
 ```
 
-输出为 7。对比修订前的 `inspect`，`origin` 保持原值，`revision` 改变。旧子句要从原有调用移到新位置时，用 `targets` 把依赖它的子句明确对应到新块里的具名位置。若旧目标丢失、选择不唯一或调用绑定改变，缺少明确对应时整批失败。也可以在同一批撤销旧子句所在的扩展。程序内的 `std.program.build_change` 接受相同的编辑数组文本。
+输出为 7。对比修订前的 `inspect`，`origin` 保持原值，`revision` 改变。旧子句要从原有调用移到新位置时，用 `targets` 把依赖它的子句明确对应到新块里的标签或表达式编号。若旧目标丢失、选择不唯一或调用绑定改变，缺少明确对应时整批失败。也可以在同一批撤销旧子句所在的扩展。程序内的 `std.program.build_change` 接受相同的编辑数组文本。
 
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
+
+## 检查候选对应
+
+`release preview 版本 编辑文件` 只读。成功时输出 `version`、`change` 和 `impact`。派生失败时输出 `version`、`error` 和 `selectors`。同一个失败报告可从 LSP 的 `faux.preview` 响应 `error.data`、程序内的 `build_change` 或 `revise_definition` 取得。
+
+`selectors` 列出修订体上依然存在的内部选择器，以及子句和目标的来源、原位置和候选位置。预检从新体中查找同类语法位置，保留整表达式调用的 `$expr` 后缀。每次只改一个补丁组的对应，重新检查完整编辑数组。若还有另一处冲突，`valid` 可能全为假，原因在各候选的 `error`。无可列出的对应时数组为空。检查通过也不自动决定作者的意图。
+
+从报告中选取一项，把它的 `targets` 放入 `edit` 指定下标的修订，再次预检。选择只能用于同一基础版本和相同编辑顺序，重新编号会影响未命名表达式。见[服务内的选择示例](../examples/evolving/rebind.md)和[LSP 交互测试](tests/release_lsp.rs)。
 
 ## 字段、来源和写入者
 
