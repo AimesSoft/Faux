@@ -82,6 +82,7 @@ impl Definition {
 pub struct Change {
     base_len: usize,
     definition: Definition,
+    additions: Vec<SourceFile>,
 }
 
 impl Change {
@@ -94,6 +95,7 @@ impl Change {
         Ok(Self {
             base_len: definition.modules.len() - 1,
             definition,
+            additions: sources[sources.len() - 1..].to_vec(),
         })
     }
 
@@ -104,6 +106,7 @@ impl Change {
             return Err(Error::Conflict("变更模块数不符".into()));
         }
         change.base_len = change.definition.modules.len() - count;
+        change.additions = sources[change.base_len..].to_vec();
         Ok(change)
     }
 }
@@ -177,15 +180,20 @@ impl Revision {
 
     /// 从发布物采用一批追加模块，仍需验证基础定义与当前版本的完整前缀相同。
     pub fn derive_release(&self, release: &Release) -> Result<Self, Error> {
-        let mut next = self.derive(&Change {
-            base_len: self.modules().len(),
-            definition: Definition {
-                hosts: release.hosts(),
-                modules: release.modules().to_vec(),
-            },
-        })?;
-        next.release = Some(Arc::new(release.clone()));
+        let mut next = Self::from_release(release)?;
+        if !next.extends(self) {
+            return Err(Error::Conflict("发布物预期的基础版本不符".into()));
+        }
+        next.parent_len = self.modules().len();
         Ok(next)
+    }
+
+    fn extends(&self, base: &Revision) -> bool {
+        match (self.release.as_deref(), base.release.as_deref()) {
+            (Some(next), Some(base)) => next.extends(base),
+            (None, Some(_)) => false,
+            (_, None) => self.definition.extends(&base.definition),
+        }
     }
 
     pub fn derive(&self, change: &Change) -> Result<Self, Error> {
@@ -193,6 +201,13 @@ impl Revision {
             || !change.definition.extends(&self.definition)
         {
             return Err(Error::Conflict("变更预期的基础版本不符".into()));
+        }
+        if let Some(base) = &self.release {
+            let appended = base.append(&change.additions).map_err(Error::Conflict)?;
+            if appended.modules() != change.definition.modules {
+                return Err(Error::Conflict("增量与发布物组合的类型图不符".into()));
+            }
+            return self.derive_release(&appended);
         }
         let mut next = Self::load(Definition {
             hosts: self.definition.hosts,
@@ -405,9 +420,7 @@ impl<'p> Instance<'p> {
         next: &'r Revision,
         migration: Migration,
     ) -> Result<Plan<'r>, Error> {
-        if next.parent_len != self.revision.modules().len()
-            || !next.definition.extends(&self.revision.definition)
-        {
+        if next.parent_len != self.revision.modules().len() || !next.extends(&self.revision) {
             return Err(Error::Conflict("目标必须从当前版本直接派生".into()));
         }
         Ok(self.plan(next, migration))
@@ -419,7 +432,9 @@ impl<'p> Instance<'p> {
         next: &'r Revision,
         migration: Migration,
     ) -> Result<Plan<'r>, Error> {
-        if !self.revision.definition.extends(&next.definition) {
+        if (self.current_release().is_some() && next.release.is_none())
+            || !self.revision.extends(next)
+        {
             return Err(Error::Conflict("撤销目标不是当前制品的精确前缀".into()));
         }
         Ok(self.plan(next, migration))

@@ -49,6 +49,19 @@ out=$(mktemp -d)
 
 `pack` 固定标准库依赖、模块顺序、语言版本、结构化语法和织入前的类型图。后续作者只需上次输出和自己的扩展。`correction` 选择 `rule.double` 子句中的一次 `weight` 调用。参考调用输出 5。单独撤销 `rule` 会导致 `correction` 失去目标。
 
+完整发布物的参考实例与两种原生交付配置共用 `std.program`。下面第一项调用返回发布物版本，第二项由程序查询自己的定义，第三项申请修改 `score`，发起请求的旧工作仍返回 2。
+
+```sh
+"$tool" release pack "$out/notebook" examples/evolving/self_edit.fx
+"$tool" release reference "$out/notebook" notebook::version '[]'
+"$tool" release reference "$out/notebook" notebook::describe '["notebook::score"]'
+"$tool" release reference "$out/notebook" notebook::revise '[3]'
+```
+
+`release reference` 调用完就退出，输入文件保持原样。要继续读取采用结果或再次发布，可在[宿主](../runtime/host/README.md)中打开同一发布物并保留实例。依次调用 `notebook::revise(3)`、`notebook::status()`、`notebook::score(1)` 得到 2、`Adopted`、5，再用 `export` 取得新的定义图。观察窗口只记入成功提交的工作，采用新版本时清空。挂起任务的采用请求等到排空才结算，试验分支若自行换版，原晋升计划就会过期。
+
+Rust 的 `Release::instantiate` 和 `Revision::from_release` 保留完整定义图。追加和撤销会核对原有语法、类型图和引入记录。只有类型化模块的 `Revision::from_modules` 没有可编辑发布物，不自动绑定 `std.program`。参考执行示例与反例见 [program.rs](tests/program.rs)，三种执行的相同工作历史见 [self_edit.rs](../runtime/host/tests/self_edit.rs)。
+
 `frames` 展示全速中端内联后的帧、原始子句、调用点及生效层。帧号仅适用于此版本的指定函数，不表示运行时机器地址。
 
 `inspect` 省略名称时列出定义。指定名称时返回来源、修订、使用位置、位置引用的目标、按组合顺序排列的子句及未知范围。下面的结构化编辑给一个函数结果加 1。

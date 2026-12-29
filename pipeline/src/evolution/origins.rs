@@ -142,10 +142,11 @@ impl Instance<'_> {
             return Err(Error::Conflict("实例的基础发布物不符".into()));
         }
         let target = base.derive(change).map_err(Error::Conflict)?;
-        if next
-            .release
-            .as_ref()
-            .is_some_and(|r| r.version() != target.version())
+        if (self.current_release().is_some() && next.release.is_none())
+            || next
+                .release
+                .as_ref()
+                .is_some_and(|r| r.version() != target.version())
             || target.modules() != next.modules()
             || target.hosts() != next.definition.hosts
         {

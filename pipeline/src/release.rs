@@ -198,6 +198,26 @@ impl Release {
         self.archive.hosts
     }
 
+    /// 类型图相同的两个模块仍可有不同的引入记录。追加和撤销都要核对归档前缀。
+    pub(crate) fn extends(&self, base: &Release) -> bool {
+        let count = base.modules().len();
+        if self.hosts() != base.hosts()
+            || self.modules().len() <= count
+            || !self.modules().starts_with(base.modules())
+        {
+            return false;
+        }
+        let prefix = |release: &Release| {
+            let introductions = base
+                .modules()
+                .iter()
+                .map(|module| release.archive.introductions.get(&module.pkg))
+                .collect::<Vec<_>>();
+            serde_json::to_vec(&(&release.syntax()[..count], introductions))
+        };
+        matches!((prefix(self), prefix(base)), (Ok(a), Ok(b)) if a == b)
+    }
+
     pub fn load(&self, script: &Script) -> Check<Loaded> {
         self.load_program(script.into())
     }
