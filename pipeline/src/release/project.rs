@@ -21,6 +21,9 @@ const FORMAT: &str = "faux.project.1";
 pub(super) struct Snapshot {
     revision: String,
     version: String,
+    // 只有程序转换才推进引入上下文。仅改注释不能改变下一次添加模块的来源，
+    // 已撤销的定义在同一物理路径重新出现时也不能复用原身份。
+    lineage: String,
     parent: Option<(String, String)>,
     files: Vec<Document>,
 }
@@ -37,10 +40,28 @@ struct Document {
 }
 
 impl Snapshot {
+    pub(super) fn prefix(&self) -> String {
+        format!("project/{}/", self.lineage)
+    }
+
+    fn successor(&self, version: &str) -> String {
+        if self.version == version {
+            self.lineage.clone()
+        } else {
+            digest(format!("{}:{version}", self.lineage).as_bytes())
+        }
+    }
+
     fn identity(&self) -> Check<String> {
-        let bytes =
-            serde_json::to_vec(&(FORMAT, LANGUAGE, &self.version, &self.parent, &self.files))
-                .map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&(
+            FORMAT,
+            LANGUAGE,
+            &self.version,
+            &self.lineage,
+            &self.parent,
+            &self.files,
+        ))
+        .map_err(|e| e.to_string())?;
         Ok(digest(&bytes))
     }
     fn sources(&self) -> Vec<SourceFile> {
@@ -119,7 +140,8 @@ impl Release {
             });
         }
         files.extend_from_slice(sources);
-        release.attach(files, None, &BTreeSet::new())
+        let lineage = release.version.clone();
+        release.attach(files, None, lineage, &BTreeSet::new())
     }
 
     pub fn project_revision(&self) -> Option<&str> {
@@ -138,7 +160,8 @@ impl Release {
     pub fn check_project_base(&self, base: &Release) -> Check<()> {
         let pair = (base.version(), base.snapshot()?.revision.as_str());
         if pair != (self.version(), self.snapshot()?.revision.as_str())
-            && self.project_parent() != Some(pair)
+            && (self.project_parent() != Some(pair)
+                || self.snapshot()?.lineage != base.snapshot()?.successor(self.version()))
         {
             return Err("基础程序版本或工程修订已过期".into());
         }
@@ -292,7 +315,7 @@ impl Release {
         let mut result = vec![];
         let mut ids = BTreeMap::new();
         let mut positions = vec![];
-        let prefix = format!("project/{}/", previous.revision);
+        let prefix = previous.prefix();
         for (i, (logical, syntax)) in next.syntax().iter().enumerate() {
             let path = logical.strip_prefix(&prefix).unwrap_or(logical);
             let pkg = &next.modules()[i].pkg;
@@ -326,6 +349,7 @@ impl Release {
             ids.insert(pkg.clone(), map);
             result.push(file);
         }
+        positions::supplement_generated(&next, None, &result, &mut ids, &mut positions)?;
         for (file, (_, syntax)) in result.iter_mut().zip(next.syntax()) {
             let relocated = relocate(&next, syntax, &ids, &positions)?;
             if draft && !selected.is_empty() {
@@ -339,9 +363,11 @@ impl Release {
         if next.version() == self.version() && result == previous.sources() {
             return Ok(self.clone());
         }
+        let lineage = previous.successor(next.version());
         next.attach(
             result,
             Some((self.version.clone(), previous.revision.clone())),
+            lineage,
             &reconstructed,
         )
     }
@@ -393,6 +419,7 @@ impl Release {
         mut self,
         sources: Vec<SourceFile>,
         parent: Option<(String, String)>,
+        lineage: String,
         reconstructed: &BTreeSet<String>,
     ) -> Check<Self> {
         inventory(sources.iter().map(|f| f.path.as_str()))?;
@@ -414,6 +441,16 @@ impl Release {
             ids.insert(self.modules()[i].pkg.clone(), map);
             parsed.push((file, ranges));
         }
+        let (expanded, resolution) = faux::resolve_explicit_syntax(self.syntax().to_vec())
+            .map_err(|errors| errors.join("\n"))?;
+        let mut lexical = mapping::lexical(&self, &resolution, &ids, &parsed);
+        positions::supplement_generated(
+            &self,
+            Some(&expanded),
+            &sources,
+            &mut ids,
+            &mut positions,
+        )?;
         let origins = self.source_identities()?;
         let mut files = vec![];
         for (i, (source, (file, ranges))) in sources.into_iter().zip(parsed).enumerate() {
@@ -424,6 +461,7 @@ impl Release {
                 return Err(format!("{}:补丁指向的源码位置与定义不符", source.path));
             }
             let mut index = mapping::index(&self, i, &file, &ranges, &ids[pkg])?;
+            index["lexical"] = std::mem::take(&mut lexical[i]);
             index["module"] = json!(pkg);
             index["origin"] = json!(origins[i]);
             index["sourcePath"] = json!(logical);
@@ -443,6 +481,7 @@ impl Release {
         let mut snapshot = Snapshot {
             version: self.version.clone(),
             parent,
+            lineage,
             files,
             revision: String::new(),
         };
@@ -454,6 +493,9 @@ impl Release {
     pub(super) fn open_project(mut self, snapshot: Arc<Snapshot>) -> Check<Self> {
         if snapshot.version != self.version()
             || snapshot.revision != snapshot.identity()?
+            || snapshot.lineage.len() != 64
+            || !snapshot.lineage.bytes().all(|b| b.is_ascii_hexdigit())
+            || snapshot.parent.is_none() && snapshot.lineage != self.version()
             || snapshot.files.len() != self.syntax().len()
         {
             return Err("工程修订与程序版本、内容或对应记录不符".into());
@@ -473,7 +515,12 @@ impl Release {
             }
         }
         if faux::HAS_SOURCE_FRONTEND {
-            self = self.attach(snapshot.sources(), snapshot.parent.clone(), &reconstructed)?;
+            self = self.attach(
+                snapshot.sources(),
+                snapshot.parent.clone(),
+                snapshot.lineage.clone(),
+                &reconstructed,
+            )?;
             if self.project_revision() != Some(&snapshot.revision) {
                 return Err("工程重建结果与发布记录不符".into());
             }

@@ -539,11 +539,9 @@ impl Release {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
         let (mut added, patches) = added.split();
-        // 文件编辑与程序内增补使用同一份工程修订作为引入上下文。
-        // 插件撤销后即使 P 回到了先前的版本，也不会将新声明当成旧来源。
-        if let Some(revision) = self.project_revision() {
+        if let Some(snapshot) = &self.archive.project {
             for (path, _) in &mut added {
-                *path = format!("project/{revision}/{path}");
+                *path = format!("{}{}", snapshot.prefix(), path);
             }
         }
         if layout.is_none() && added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
@@ -565,6 +563,7 @@ impl Release {
             let positions = order.iter().enumerate()
                 .map(|(index, pkg)| (pkg.as_str(), index))
                 .collect::<BTreeMap<_, _>>();
+            self.retain_layout_sources(&positions, &removed, &mut introductions)?;
             // 初次引入的随附依赖和同时追加的扩展仍按普通变更的先后排列。
             files.sort_by_key(|(_, file)| {
                 positions.get(file.module.join(".").as_str()).copied().unwrap_or(order.len())
@@ -578,11 +577,12 @@ impl Release {
         } else {
             self.hosts()
         };
+        let generated = self.relocate_generated(&mut files, &removed, &moved, &targets)?;
         let result = Self::checked(files, host_count, introductions)?;
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
-        self.check_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets)?;
+        self.check_generated_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets, &generated)?;
         if self.version == result.version {
             return Err("重复变更".into());
         }
