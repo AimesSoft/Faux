@@ -238,7 +238,7 @@ fn expression_patches_wrap_reads_without_recursion() {
 fn suspension_paths_include_woven_calls() {
     let errors = reject("fn helper() { yield }\nfn middle() {}\nfn boundary() nosuspend { middle() }",
         &["module m : sim\nuse t.*\npatch inject on middle { before { helper() } }"]);
-    assert!(errors.contains("t.boundary → t.middle → t.helper → yield"), "{errors}");
+    assert!(errors.contains("t.boundary → t.middle → m.inject → t.helper → yield"), "{errors}");
     assert!(reject("stage seed\nfn helper() { yield }\ngenerate data in seed { helper() }", &[]).contains("生成器不能让出"));
     assert!(reject("fn helper() -> bool { yield; true }\nconst value: bool = helper()", &[]).contains("初值不能让出"));
     assert!(reject("fn helper() -> bool { yield; true }\nfn target() {}",

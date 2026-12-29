@@ -509,6 +509,7 @@ impl Linked {
         // 真正碰到世界的写：写调用者交来的可写形参不算，把世界里的位置交给可写形参才算。
         let mut world_writes = Names::new();
         let mut yields = Names::new();
+        let mut callbacks = BTreeSet::new();
         for (id, body, params) in self
             .decls
             .iter()
@@ -622,6 +623,13 @@ impl Linked {
                                     });
                                 }
                             }
+                            // 实参包可能交给 Start 或 Schedule。只有 Apply 在当前工作进入被调者。
+                            if matches!(node.op, Op::Arguments { .. }) {
+                                edges.truncate(first);
+                            }
+                        }
+                        Op::MakeFn { target } | Op::MakeFnInstance { target, .. } => {
+                            callbacks.insert(key(target));
                         }
                         Op::CallFn => {
                             let callee = node.edges.first().and_then(|edge| positions.get(edge.child.as_str())).ok_or("函数值调用缺目标")?;
@@ -744,10 +752,8 @@ impl Linked {
         let sources = EffectSources::new(&graph, &local, &origins);
         for (id, d) in &self.decls {
             let fx = &effects[id];
-            if d.id.derivation().is_some() && d.kind == Kind::Function && !permits(&d.effects, fx) {
-                return Err(format!("派生函数超出效果上限：{id}"));
-            }
             if (d.nosuspend
+                || callbacks.contains(id)
                 || matches!(d.kind, Kind::Generator | Kind::Entry)
                 || self.domains[&d.id.pkg] == Domain::View)
                 && fx.suspend
@@ -771,7 +777,10 @@ impl Linked {
                         }
                     }
                 }
-                unreachable!();
+                return Err(format!("让出到达不可挂起入口：{id} → 未知间接调用"));
+            }
+            if d.id.derivation().is_some() && d.kind == Kind::Function && !permits(&d.effects, fx) {
+                return Err(format!("派生函数超出效果上限：{id}"));
             }
             if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write && world_writes[id]) {
                 return Err(format!("数据阶段有世界效果：{id}"));

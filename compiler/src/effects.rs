@@ -108,6 +108,7 @@ struct Analysis<'src> {
     parameters: HashSet<LocalId>,
     captures: HashMap<(usize, NodeId), LocalId>,
     wrapped_calls: HashSet<(usize, NodeId)>,
+    queued: HashSet<(usize, NodeId)>,
     defaults: HashMap<(SymId, &'src str), (usize, &'src Expr)>,
     fallbacks: HashMap<SymId, Vec<Key>>,
 }
@@ -133,7 +134,7 @@ pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Exp
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
     let mut analysis = Analysis {
         program, res, checked, aliases, expressions: HashMap::new(), parameters: HashSet::new(),
-        captures: HashMap::new(), wrapped_calls: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
+        captures: HashMap::new(), wrapped_calls: HashSet::new(), queued: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
     };
     let mut graph = HashMap::<Key, Fragment>::new();
     let mut parts = Vec::new();
@@ -214,7 +215,10 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         Key::Decl(binding.target)
                     };
                     // 以补丁声明为词法宿主的节点变更也必须向外传播。
-                    graph.entry(key).or_default().edges.push(Edge { key: Key::Decl(sym()), args: None });
+                    let host_part = graph.entry(key).or_default();
+                    if patch.when.as_ref().and_then(|expr| known(program, res, file, expr)) != Some(false) {
+                        host_part.edges.push(Edge { key: Key::Decl(sym()), args: None });
+                    }
                     graph.entry(Key::Decl(sym())).or_default();
                     if let Some(when) = &patch.when {
                         synchronous.push((expr(when), file, when.pos, "补丁的 `when`"));
@@ -228,7 +232,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                             | Advice::After { body, .. } | Advice::Map { body, .. } | Advice::Case { body, .. } => Part::Block(body),
                             Advice::Adjust { amount, .. } => Part::Expr(amount),
                         };
-                        parts.push((key, file, part, Some(binding)));
+                        parts.push((Key::Decl(sym()), file, part, Some(binding)));
                     }
                 }
                 _ => {}
@@ -241,6 +245,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     let mut pure_lambdas = Vec::new();
     for &(_, file, part, binding) in &parts {
         part.walk(&mut |stmt| {
+            if let StmtKind::Start(call) = &stmt.kind {
+                analysis.queued.insert((file, call.id));
+            }
             if let StmtKind::Defer(body) = &stmt.kind {
                 let key = Key::Defer(file, stmt.id);
                 synchronous.push((key, file, stmt.pos, "`defer` 块"));
@@ -249,6 +256,14 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         }, &mut |_| {}, true);
         part.walk(&mut |_| {}, &mut |expr| {
             analysis.expressions.insert((file, expr.id), expr);
+            if let ExprKind::Call { callee, args, .. } = &expr.kind
+                && let ExprKind::Name(name) = &callee.kind
+                && name == "schedule"
+                && res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic)
+                && let Some(action) = args.first()
+            {
+                analysis.queued.insert((file, action.value.id));
+            }
             if let ExprKind::Lambda { params, body, .. } = &expr.kind
                 && let Some(Ty::Function { sim, .. }) = checked.types.get(&(file, expr.id))
             {
@@ -275,6 +290,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         analysis.bind_patch(binding);
     }
     for &(file, node) in &analysis.wrapped_calls {
+        if analysis.queued.contains(&(file, node)) { continue; }
         let plan = &checked.calls[&(file, node)];
         for target in analysis.call_targets(plan) {
             let (owner, DeclKind::Routine(routine)) = analysis.declaration(target) else { unreachable!() };
@@ -314,6 +330,22 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         }
         if !changed { break; }
     }
+    let mut function_diagnostics = vec![];
+    for (&(file, node), ty) in &checked.types {
+        if let Ty::Function { sim, .. } = ty
+            && let Some(Target::Sym(id) | Target::Method(id)) = res.refs.get(&(file, node))
+            && res.symbols[id.0].kind == SymKind::Routine
+        {
+            let effect = summaries[&Key::Decl(*id)].world;
+            if effect.suspends {
+                let pos = analysis.expressions[&(file, node)].pos;
+                synchronous.push((Key::Decl(*id), file, pos, "具名函数超出函数值的效果上限，回调"));
+            } else if !sim && (effect.reads_world || effect.writes_world) {
+                let pos = analysis.expressions[&(file, node)].pos;
+                function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
+            }
+        }
+    }
     let mut suspension_diagnostics = vec![];
     for (key, file, pos, context) in synchronous {
         if !summaries[&key].world.suspends { continue; }
@@ -340,19 +372,6 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             }
             pending.extend(part.edges.iter().filter(|edge| summaries[&edge.key].world.suspends)
                 .map(|edge| (edge.key, path.clone())));
-        }
-    }
-    let mut function_diagnostics = vec![];
-    for (&(file, node), ty) in &checked.types {
-        if let Ty::Function { sim, .. } = ty
-            && let Some(Target::Sym(id) | Target::Method(id)) = res.refs.get(&(file, node))
-            && res.symbols[id.0].kind == SymKind::Routine
-        {
-            let effect = summaries[&Key::Decl(*id)].world;
-            if effect.suspends || !sim && (effect.reads_world || effect.writes_world) {
-                let pos = analysis.expressions[&(file, node)].pos;
-                function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
-            }
         }
     }
     checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
@@ -502,7 +521,8 @@ impl<'src> Analysis<'src> {
                                 part.edges.push(Edge { key: Key::Expr(owner, default.id), args: Some(positions.clone()) });
                             }
                         }
-                        if !wrapped {
+                        // 排队时实参与默认值立即求值，任务体由后续工作调用。
+                        if !wrapped && !self.queued.contains(&key) {
                             part.edges.push(Edge { key: Key::Decl(target), args: Some(positions) });
                         }
                     }
