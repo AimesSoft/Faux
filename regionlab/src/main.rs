@@ -90,20 +90,14 @@ fn main() {
             let state = if target == "kernel::tick" {
                 session.resource("bench::out")
             } else {
-                let mut state = json!([
-                    session.entities(),
-                    session.resource("tidegarden.model::economy"),
-                    session.resource("tidegarden.model::tide"),
-                    session.resource("tidegarden.model::flow_field"),
-                    session.resource("tidegarden.model::rng")
-                ]);
-                if env::var_os("REGIONLAB_COUNT").is_some() {
-                    state
-                        .as_array_mut()
-                        .unwrap()
-                        .push(session.resource("lab::settings"));
-                }
-                state
+                let roots: serde_json::Map<_, _> = loaded
+                    .program
+                    .config
+                    .resources
+                    .keys()
+                    .map(|key| (key.clone(), session.resource(key)))
+                    .collect();
+                json!({"entities": session.entities(), "resources": roots})
             };
             println!(
                 "{}",

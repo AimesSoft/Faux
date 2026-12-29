@@ -355,9 +355,9 @@ init:7 - Return "unit"
         .map(|entry| entry["call"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(calls.len(), 3);
-    assert!(calls[0].ends_with("render.fill_cell"));
+    assert_eq!(calls[0], "overlay.fill_cell");
     assert_eq!(calls[1], "host.ui::missing");
-    assert!(calls[2].ends_with("render.fill_cell"));
+    assert_eq!(calls[2], "overlay.fill_cell");
     assert_eq!(session.host_requests.len(), 1);
     assert_eq!(session.host_requests[0].call, "host.ui::missing");
 }
