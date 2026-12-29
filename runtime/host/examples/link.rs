@@ -1,6 +1,5 @@
 //! 构建阶段输出可信应用目录，以及可随 C 宿主一起静态链接的同一份发布物。
 use faux_native::{
-    aot::infer_domains,
     bundle::{StaticBundle, StaticEntry},
     delivery::{Executable, Profile},
 };
@@ -11,18 +10,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or("缺少程序发布物")?;
     let out = PathBuf::from(args.next().ok_or("缺少输出路径")?);
+    let static_only = match args.next() {
+        None => false,
+        Some(flag) if flag == "--static-only" && args.next().is_none() => true,
+        _ => return Err("用法：link 发布物 输出目录 [--static-only]".into()),
+    };
     fs::create_dir_all(&out)?;
     let release = Release::decode(&fs::read_to_string(path)?)?;
-    let script = serde_json::from_str(r#"{"frames":0}"#)?;
-    let loaded = release.load(&script)?;
-    let (catalog, image) = StaticBundle::build(&loaded, None, &infer_domains(&loaded))?;
+    let limits = Default::default();
+    let loaded = release.load_program(limits)?;
+    let (catalog, image) = StaticBundle::build(&loaded, None, &loaded.execution_domains())?;
     fs::write(out.join("catalog.json"), serde_json::to_vec(&catalog)?)?;
     let (_, source) = image.hosted_source().unwrap_or_default();
     fs::write(out.join("n3.h"), include_str!("../../include/n3.h"))?;
+    fs::write(
+        out.join("faux_host.h"),
+        include_str!("../../include/faux_host.h"),
+    )?;
     fs::write(out.join("hosted.c"), source)?;
     fs::write(out.join("program.ll"), image.ll)?;
     let mut bindings = String::from(
         "#include \"n3.h\"\n#include \"faux_host.h\"\n\
+         #if defined(__clang__) && !__STDC_HOSTED__\n#define memcmp __builtin_memcmp\n#endif\n\
          typedef uint32_t (*FauxBridge)(void *,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t *,const uint64_t *);\n\
          void *resolve(FauxSpan name) {\n",
     );
@@ -42,7 +51,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     bindings.push_str("return NULL;\n}\n");
     fs::write(out.join("symbols.c"), bindings)?;
-    Executable::build(release, script, &out.join("cache"), Profile::Interpreter)?
-        .export(&out.join("application"))?;
+    if !static_only {
+        Executable::build_program(release, limits, &out.join("cache"), Profile::Interpreter)?
+            .export(&out.join("application"))?;
+    }
     Ok(())
 }

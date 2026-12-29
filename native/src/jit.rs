@@ -76,19 +76,25 @@ llvm! {
     LLVMDisposeErrorMessage(Message);
 }
 
+/// 默认交付策略和显式 JIT 初始化共用已接入的 LLVM 目标。
+pub(crate) fn llvm_target() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "aarch64" => Some("AArch64"),
+        "x86" | "x86_64" => Some("X86"),
+        "arm" => Some("ARM"),
+        "riscv64" => Some("RISCV"),
+        _ => None,
+    }
+}
+
 #[cfg(not(faux_static_runtime))]
 impl Api {
     fn open() -> Result<Self, String> {
         // LLVM 的目标注册表是进程全局的。不同候选可并行优化，注册阶段串行。
         static REGISTER: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _register = REGISTER.lock().map_err(|_| "LLVM 初始化失败")?;
-        let arch = match std::env::consts::ARCH {
-            "aarch64" => "AArch64",
-            "x86" | "x86_64" => "X86",
-            "arm" => "ARM",
-            "riscv64" => "RISCV",
-            other => return Err(format!("缺少 LLVM 目标 {other}")),
-        };
+        let arch = llvm_target()
+            .ok_or_else(|| format!("缺少 LLVM 目标 {}", std::env::consts::ARCH))?;
         let names = if let Some(path) = std::env::var_os("FAUX_LLVM") {
             vec![path]
         } else {

@@ -49,6 +49,7 @@ impl Default for Profile {
     fn default() -> Self {
         // 没有明确启用运行时代码生成的平台（含游戏主机）使用解释策略。
         if DYNAMIC_LOADING
+            && crate::jit::llvm_target().is_some()
             && cfg!(any(
                 target_os = "linux",
                 target_os = "macos",
@@ -183,8 +184,29 @@ impl Executable {
         catalog: StaticBundle,
         library: Library,
     ) -> Result<Self, String> {
-        let limits = (&script).into();
-        let depth = script.depth;
+        Self::linked_with(release, (&script).into(), script.depth, catalog, library)
+    }
+
+    /// 直接装载静态链接的普通程序，不要求应用有调度脚本。
+    ///
+    /// # Safety
+    /// 目录、库和基础版本必须是同一次可信构建的输出，地址在进程内持续有效。
+    pub unsafe fn linked_program(
+        release: Release,
+        limits: ExecutionLimits,
+        catalog: StaticBundle,
+        library: Library,
+    ) -> Result<Self, String> {
+        Self::linked_with(release, limits, 1024, catalog, library)
+    }
+
+    fn linked_with(
+        release: Release,
+        limits: ExecutionLimits,
+        depth: u64,
+        catalog: StaticBundle,
+        library: Library,
+    ) -> Result<Self, String> {
         let loaded = release.load_program(limits)?;
         let base = Rc::new(Baseline {
             pool: JitPool::default(),

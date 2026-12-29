@@ -13,7 +13,20 @@ CC=clang sh runtime/host/test-native.sh static
 
 C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二项还编译静态符号表和可装载的应用目录，在 Linux 上检验静态入口和两种增量配置。Rust 集成测试用临时文件和本机 TCP 环回验证实际 I/O、失败值和完成事件。
 
-在 iOS 等 Apple 移动目标、已识别的受限主机目标和缺少 Unix 或 Windows 动态加载接口的平台，构建时移除 ORC 和原生动态加载器。只保留 `open_linked`，`open_package` 为空。开发机上可用 `FAUX_STATIC_RUNTIME=1` 为目标静态库选择相同策略。`test-native.sh static` 先用构建机生成原生代码和符号表，再单独生成关闭内嵌游戏库的静态宿主。脚本检查缺少 ORC 装载符号和动态库引用，并重跑 C 客户端的原生入口、增量解释、失败迁移和成功迁移。此检查未使用真机。
+## 静态交付
+
+在 iOS 等 Apple 移动目标、已识别的受限主机目标和缺少 Unix 或 Windows 动态加载接口的平台，构建时移除 ORC 和原生动态加载器，禁止在设备上编译或缓存动态库。两个原生入口中只保留 `open_linked`。`open` 仍可显式选择参考执行。开发机上可用 `FAUX_STATIC_RUNTIME=1` 为目标静态库选择相同策略。
+
+下面的命令从完整发布物生成静态目录、LLVM IR、托管区域、符号表和两个 C 头文件。带 `--static-only` 时，生成这些文件无需本机 Clang。编译目标对象时使用目标工具链，链接时还需要目标运行库和 `libfaux_host.a`。把原发布物和 `catalog.json` 一起交给 `open_linked`，符号通过 `symbols.c` 中的 `resolve` 提供。
+
+```sh
+cargo run --locked --offline --manifest-path runtime/host/Cargo.toml \
+  --example link -- program.json out --static-only
+FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-none-elf x86_64-pc-windows-msvc" \
+  CC=clang sh runtime/host/test-native.sh static
+```
+
+`test-native.sh static` 在本机把同一发布物交给普通构建工具和无文本前端的静态工具，逐字节核对输出。再检查静态宿主没有内嵌标准库文本、源码解析器、ORC 装载符号和原生动态库引用，运行 C 客户端的原生入口、增量解释、失败迁移和成功迁移。`FAUX_CROSS_TARGETS` 另用 Clang 内建头文件为每个目标编译三个对象。此项不覆盖交叉链接和真机执行。
 
 ## 调用
 

@@ -25,25 +25,55 @@ for converter in fail scale; do
     } > "$tmp/$converter"
 done
 target=${CARGO_TARGET_DIR:-runtime/host/target}/debug
-"$target/examples/link" "$tmp/program.json" "$tmp"
+if [ "${1:-}" = static ]; then
+    FAUX_CLANG="$tmp/no-clang" "$target/examples/link" "$tmp/program.json" "$tmp" --static-only
+    test ! -e "$tmp/application"
+    test ! -e "$tmp/cache"
+else
+    "$target/examples/link" "$tmp/program.json" "$tmp"
+fi
 # 在同一翻译单元检查静态地址表的声明与生成的区域定义。
 "${CC:-clang}" -std=c11 -I runtime/include -fsyntax-only -include "$tmp/hosted.c" "$tmp/symbols.c"
 "${CC:-clang}" -O3 -Wno-override-module -c "$tmp/program.ll" -o "$tmp/program.o"
 "${CC:-clang}" -O3 -c "$tmp/hosted.c" -o "$tmp/hosted.o"
+# 交叉验证只使用 Clang 的目标后端与内建头文件，不读取构建机的 libc 头文件。
+for triple in ${FAUX_CROSS_TARGETS:-}; do
+    for source in program.ll hosted.c symbols.c; do
+        "${CC:-clang}" -target "$triple" -ffreestanding -nostdlibinc -O3 \
+            -Wno-override-module -c "$tmp/$source" -o "$tmp/cross.o"
+        test -s "$tmp/cross.o"
+    done
+    echo "$triple program.ll hosted.c symbols.c passed"
+done
 linked_only=
 if [ "${1:-}" = static ]; then
     # 构建机先生成原生对象，受限目标只接收已链接的符号。
     static_target=${CARGO_TARGET_DIR:-runtime/host/target}/static
     FAUX_STATIC_RUNTIME=1 FAUX_STRUCTURED_ONLY=1 CARGO_TARGET_DIR="$static_target" cargo build --locked --offline \
-        --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib
+        --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib --example link
     target=$static_target/debug
     linked_only=-DFAUX_LINKED_ONLY
+    # 只带结构化前端的工具可从同一发布物重建交叉编译输入，不能在设备上编译动态库。
+    "$target/examples/link" "$tmp/program.json" "$tmp/again" --static-only
+    for file in catalog.json program.ll hosted.c symbols.c n3.h faux_host.h; do
+        cmp "$tmp/$file" "$tmp/again/$file"
+    done
+    if FAUX_CLANG="$tmp/no-clang" "$target/examples/link" "$tmp/program.json" "$tmp/dynamic" 2>"$tmp/error"; then
+        echo "静态工具意外生成动态库" >&2
+        exit 1
+    fi
+    grep -q '不在设备上编译或缓存原生镜像' "$tmp/error"
+    test ! -e "$tmp/dynamic/cache"
     if grep -a -q 'LLVMOrcCreateLLJIT' "$target/libfaux_host.a"; then
         echo "静态宿主仍包含 LLVM ORC 装载器" >&2
         exit 1
     fi
     if nm -C "$target/libfaux_host.a" 2>"$tmp/symbol-errors" | grep -Eq 'faux::(lexer::Lexer|parser::Parser)'; then
         echo "结构化运行器仍包含源码解析器" >&2
+        exit 1
+    fi
+    if grep -aEq 'module std\.(game|shell|core)[[:space:]]' "$target/libfaux_host.a"; then
+        echo "结构化运行器仍包含内嵌源码" >&2
         exit 1
     fi
     nm -Au "$target/libfaux_host.a" >"$tmp/imports" 2>"$tmp/nm-errors"

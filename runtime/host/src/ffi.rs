@@ -215,10 +215,9 @@ unsafe extern "C" fn open_linked(
                         .map(|(k, v)| (k, v as *mut c_void))
                         .collect(),
                 );
-                let script =
-                    serde_json::from_value(json!({"frames":0})).map_err(|_| Error::Invalid)?;
-                let executable = Executable::linked(release, script, catalog, library)
-                    .map_err(Error::Unavailable)?;
+                let executable =
+                    Executable::linked_program(release, Default::default(), catalog, library)
+                        .map_err(Error::Unavailable)?;
                 Host::native(executable)
             })
         })

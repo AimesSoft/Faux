@@ -207,6 +207,13 @@ static uint64_t branch(FauxBuffer request) {
 
 #ifdef FAUX_NATIVE
 extern void *resolve(FauxSpan name);
+static void initial_report(void) {
+    contains("\"report\"", "\"aot\":[\"", 1);
+    contains("\"report\"", "\"bytecode\":{}", 1);
+    contains("\"report\"", "\"compiled\":[]", 1);
+    contains("\"report\"", "\"reused_jit\":[]", 1);
+}
+
 static void migrate(FauxBuffer fail, FauxBuffer scale) {
     FauxBuffer result;
     uint64_t handle = track_total();
@@ -311,6 +318,7 @@ int main(int argc, char **argv) {
     migrate(fail, scale);
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
+    initial_report();
     exercise();
     update(change,request,rollback,"Interpreter");
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
@@ -321,6 +329,7 @@ int main(int argc, char **argv) {
     for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
+        initial_report();
         exercise();
         update(change,request,rollback,profile==FAUX_JIT ? "Jit":"Interpreter");
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);

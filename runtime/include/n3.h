@@ -2,7 +2,12 @@
 #define FAUX_N3_V1_H
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__clang__) && !__STDC_HOSTED__
+#define N3_COPY __builtin_memcpy
+#else
 #include <string.h>
+#define N3_COPY memcpy
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -96,10 +101,11 @@ static inline uint32_t n3_region_load_word(const N3RegionContext *ctx, N3RegionW
 }
 static inline void n3_region_backup_words(uint64_t *dirty, uint64_t bit, const N3RegionPage *page) {
     if (!(*dirty & bit)) {
-        memcpy(page->before, page->words, 64 * page->stride * sizeof(uint64_t));
+        N3_COPY(page->before, page->words, 64 * page->stride * sizeof(uint64_t));
         *dirty |= bit;
     }
 }
+#undef N3_COPY
 static inline void n3_region_backup(const N3RegionContext *ctx, size_t page_index, const N3RegionPage *page) {
     n3_region_backup_words(ctx->dirty + page_index / 64, UINT64_C(1) << (page_index % 64), page);
 }
