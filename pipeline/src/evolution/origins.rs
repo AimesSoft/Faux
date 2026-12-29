@@ -114,6 +114,14 @@ impl Origins {
         }
         None
     }
+
+    fn event_conflict(&self, old: &Release, next: &Release, ty: &str) -> Option<String> {
+        if old.definition_origin(ty).is_some() && next.definition_origin(ty).is_none() {
+            return Some(format!("已提交事件 {ty} 的声明已移除"));
+        }
+        self.conflict(old, next, ty)
+            .map(|why| format!("已提交事件 {why}"))
+    }
 }
 
 impl Migration {
@@ -144,19 +152,19 @@ impl Migration {
             return vec![];
         }
         let mut blockers = vec![];
-        if let Some((before, after)) = versions {
-            let origins = Origins::new(before);
-            let mut checked = BTreeSet::new();
-            for event in events {
-                let ty = &event.layout;
-                if !checked.insert(ty) {
-                    continue;
-                }
-                if before.definition_origin(ty).is_some() && after.definition_origin(ty).is_none() {
-                    blockers.push(format!("已提交事件 {ty} 的声明已移除"));
-                } else if let Some(why) = origins.conflict(before, after, ty) {
-                    blockers.push(format!("已提交事件 {why}"));
-                }
+        let origins = versions.map(|(a, b)| (Origins::new(a), a, b));
+        let mut checked = BTreeSet::new();
+        for event in events {
+            let ty = &event.layout;
+            if !checked.insert(ty) {
+                continue;
+            }
+            let conflict = match &origins {
+                Some((graph, before, after)) => graph.event_conflict(before, after, ty),
+                None => self.event_conflicts.get(ty).cloned(),
+            };
+            if let Some(why) = conflict {
+                blockers.push(why);
             }
         }
         // 已经发布的事件即使没有旧闭包，也可能使用了即将撤下的扩展字段。
@@ -269,7 +277,27 @@ impl Instance<'_> {
         {
             return Err(Error::Conflict("目标版本与变更结果不符".into()));
         }
-        let migration = migration.bind_origins(base, &target)?;
+        let mut migration = migration.bind_origins(base, &target)?;
+        if self.current_release().is_none() {
+            // 从模块装入的实例仅在此处拿到两版的来源。准备后旧工作仍能提交事件，
+            // 需覆盖所有可能发出的类型。计划和分支只保留冲突，不固定完整历史。
+            let mut emitted = BTreeSet::new();
+            for region in self.revision.loaded.program.regions.values() {
+                for step in &region.steps {
+                    if let faux_exec::ir::Op::Emit(ty, _) = &step.op {
+                        emitted.insert(ty);
+                    }
+                }
+            }
+            if !emitted.is_empty() {
+                let origins = Origins::new(base);
+                for ty in emitted {
+                    if let Some(why) = origins.event_conflict(base, &target, ty) {
+                        migration.event_conflicts.insert(ty.clone(), why);
+                    }
+                }
+            }
+        }
         Ok(self.plan(next, migration))
     }
 }

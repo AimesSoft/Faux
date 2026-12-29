@@ -432,3 +432,80 @@ fn upgrade(g:Legacy)->Grade { match g { Legacy.Base => Grade.Plus, Legacy.Plus =
     i.adopt(&valid).unwrap();
     assert_eq!(i.value(name).unwrap(), json!({"$tag":1}));
 }
+
+#[test]
+fn module_only_revisions_keep_the_event_origins_supplied_with_a_change() {
+    use faux_pipeline::release::Release;
+    let notice = r#"module notice : sim
+use std.game.*
+struct Mark { id:i32 }
+impl Event for Mark {}
+fn send() { emit(Mark {id:8}) }"#;
+    let base = Release::compile(&[
+        SourceFile {
+            path: "protocol.fx".into(),
+            text: "module std.game : sim\ninterface Event {}\nextern fn emit<T: Event>(value:T)"
+                .into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "notice.fx".into(),
+            text: notice.into(),
+            is_mod: true,
+        },
+    ])
+    .unwrap();
+    let change = base
+        .change(&json!([
+            {"remove":"notice"},
+            {"add":notice.replace("id:8", "id:80")}
+        ]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let bare = |release: &Release| {
+        Revision::from_modules(release.modules().to_vec(), release.hosts()).unwrap()
+    };
+    let previous = bare(&base);
+    let conflict = |p: &String| p.contains("notice::Mark") && p.contains("同名异源");
+    for candidate in [bare(&next), Revision::from_release(&next).unwrap()] {
+        let mut live = Instance::new(&previous).unwrap();
+        let before = live
+            .prepare_change(&base, &change, &candidate, Migration::default())
+            .unwrap()
+            .into_owned();
+        assert!(before.blockers().is_empty());
+        let branch = live.trial(&before, None).unwrap();
+        live.call("notice::send").unwrap();
+        assert_eq!(live.events()[0].value["id"], 8);
+        let mut pending = live
+            .prepare_change(&base, &change, &candidate, Migration::default())
+            .unwrap();
+        assert!(
+            pending.blockers().iter().any(conflict),
+            "{:?}",
+            pending.blockers()
+        );
+        for result in [
+            live.preview(&mut pending),
+            live.trial(&before, None).map(drop),
+            live.promote(&branch),
+            live.adopt(&before),
+        ] {
+            assert!(
+                matches!(&result, Err(Error::Blocked(reasons)) if reasons.iter().any(conflict)),
+                "{result:?}"
+            );
+            assert_eq!(live.generation(), 0);
+            assert_eq!(live.events()[0].value["id"], 8);
+        }
+        live.drain_and_adopt(
+            &before,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(live.events().is_empty());
+        live.call("notice::send").unwrap();
+        assert_eq!(live.events()[0].value["id"], 80);
+    }
+}

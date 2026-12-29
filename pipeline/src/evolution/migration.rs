@@ -22,6 +22,8 @@ pub struct Migration {
     initialize: BTreeSet<String>,
     transforms: Vec<(String, String, Option<String>)>,
     reintroduced: std::sync::Arc<BTreeSet<String>>,
+    // 只有旧实例从模块装入，且采用时没有完整发布物可查时才需保留。
+    pub(super) event_conflicts: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
