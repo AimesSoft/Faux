@@ -3,6 +3,7 @@ pub mod link;
 pub mod compat;
 pub mod evolution;
 pub mod release;
+pub mod program;
 pub mod premises;
 mod lower;
 pub mod resume;

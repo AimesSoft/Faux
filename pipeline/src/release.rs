@@ -214,7 +214,7 @@ impl Release {
 
     /// 创建独立的参考执行实例。应用选择要调用的函数以及下一次工作的时机。
     pub fn instantiate(&self) -> Result<Instance<'static>, Error> {
-        let revision = Revision::from_modules(self.modules().to_vec(), self.hosts())?;
+        let revision = Revision::from_release(self)?;
         Instance::new(&revision)
     }
 

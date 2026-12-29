@@ -178,7 +178,8 @@ impl<V> Continuation<V> {
 
 impl WorkHost<Revision> for Instance<'_> {
     fn resume_work(&mut self, work: Work, entry: &str, values: &[Value]) -> Result<Value, Error> {
-        self.resume(&work, entry, values)
+        work.check(&self.owner, self.generation)?;
+        self.execute(entry, values, Some(work))
     }
 }
 
@@ -203,8 +204,7 @@ impl Instance<'_> {
     }
 
     pub fn resume(&mut self, work: &Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
-        work.check(&self.owner, self.generation)?;
-        self.execute(entry, args, Some(work))
+        self.resume_work(work.clone(), entry, args)
     }
 
     /// 宿主驱动排空。progress 负责投递到来的完成事件，不能在期限后无限等待。

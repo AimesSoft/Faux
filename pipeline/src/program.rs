@@ -1,0 +1,282 @@
+//! std.program 只能读取本工作绑定的定义。回调把意图写入当前事务，绝不借用活实例。
+mod observe;
+use crate::{
+    evolution::{Error, Migration},
+    release::{Change, Release},
+};
+use faux_exec::{abi::Names, ir::Config, reference::ExternHandler};
+pub use observe::{inspect, observe_field};
+use serde_json::{
+    Value as Json,
+    Value::{Number, String as Text},
+    json,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+/// 两种执行器只提供活实例的事实和采用入口。查询、构造、请求队列和结算在此共用。
+pub trait LiveProgram {
+    fn program(&self) -> Option<&Release>;
+    fn inbox(&self) -> &Inbox;
+    fn generation(&self) -> u64;
+    fn state_revision(&self) -> u64;
+    fn config(&self) -> &Config;
+    fn roots(&self) -> (Names<Json>, BTreeMap<u64, Names<Json>>);
+    fn execution(&self) -> (String, Json);
+    fn backend(&self, entry: &str) -> &'static str;
+    fn publish(
+        &mut self,
+        change: &Change,
+        next: Release,
+        migration: Migration,
+    ) -> Result<(), Error>;
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    id: u64,
+    change: String,
+    migration: Option<String>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mail {
+    last: u64,
+    pending: Vec<Request>,
+    deferred: Vec<Request>,
+    forget: Vec<u64>,
+    results: BTreeMap<u64, Json>,
+    #[serde(skip)]
+    monitor: observe::Monitor,
+}
+
+pub type Inbox = Arc<Mutex<Mail>>;
+
+impl Mail {
+    pub fn reset_observation(&mut self) {
+        self.monitor = Default::default();
+    }
+
+    pub fn checkpoint(&self) -> Self {
+        Self {
+            last: self.last,
+            results: self.results.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub fn check_quiescent(&self) -> Result<(), Error> {
+        if !self.pending.is_empty() || !self.deferred.is_empty() || !self.forget.is_empty() {
+            return Err(Error::Blocked(vec!["仍有未结算的变更请求".into()]));
+        }
+        if self.results.keys().any(|id| *id == 0 || *id > self.last) {
+            return Err(Error::Failed("变更请求序号与检查点不符".into()));
+        }
+        Ok(())
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+fn report(result: Result<Json, String>) -> Json {
+    Text(result.unwrap_or_else(|e| json!({"error":e})).to_string())
+}
+
+fn build(program: &Release, edits: Json) -> Result<Json, String> {
+    serde_json::to_value(program.change(&edits)?).map_err(|e| e.to_string())
+}
+
+pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {
+    if !program.modules().iter().any(|m| m.pkg == "std.program") {
+        return None;
+    }
+    let program = program.clone();
+    let mailbox = mailbox.clone();
+    Some(Arc::new(move |name, args| {
+        let op = name.strip_prefix("std.program::")?;
+        let value = match (op, args) {
+            ("current_program", []) => Text(program.version().into()),
+            ("inspect_definition", [Text(id)]) => report(
+                program
+                    .inspect(id)
+                    .map(|value| mailbox.lock().unwrap().monitor.annotate(id, value)),
+            ),
+            ("inspect_frames", [Text(region)]) => report(program.inline_map(region)),
+            ("observe_field", [Text(id), Number(limit)]) => report(
+                mailbox.lock().unwrap().monitor.request(
+                    &program,
+                    id,
+                    limit
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .unwrap_or(usize::MAX),
+                ),
+            ),
+            ("read_property", [Text(document), Text(pointer)]) => {
+                let value = decode::<Json>(document).and_then(|j| {
+                    j.pointer(pointer)
+                        .cloned()
+                        .ok_or_else(|| format!("无此位置 {pointer}"))
+                });
+                match value {
+                    Ok(Json::String(s)) => Text(s),
+                    other => report(other),
+                }
+            }
+            ("build_change", [Text(edits)]) => {
+                report(decode(edits).and_then(|e| build(&program, e)))
+            }
+            ("revise_definition", [Text(id), Text(body)]) => {
+                report(decode::<Json>(body).and_then(|body| {
+                    if !body.is_object() {
+                        return Err("修订需要可编辑的结构化块".into());
+                    }
+                    build(&program, json!([{"revise":id,"body":body}]))
+                }))
+            }
+            (
+                "patch_integer",
+                [
+                    Text(id),
+                    Text(target),
+                    Text(key),
+                    Text(operation),
+                    Number(n),
+                ],
+            ) => report(build(
+                &program,
+                json!([{"patch":id,"target":target,"key":key,"op":operation,"value":n}]),
+            )),
+            ("analyze_change", [Text(text)]) => report(
+                decode::<Change>(text)
+                    .and_then(|change| program.derive(&change))
+                    .map(|next| program.impact(&next)),
+            ),
+            ("request_adoption", [Text(text)]) | ("request_migration", [Text(text), Text(_)]) => {
+                let migration = match args.get(1) {
+                    Some(Text(steps)) => Some(steps.clone()),
+                    _ => None,
+                };
+                let mut mail = mailbox.lock().unwrap();
+                let Some(id) = mail.last.checked_add(1).filter(|n| *n <= i64::MAX as u64) else {
+                    return Some(Err("请求编号耗尽".into()));
+                };
+                mail.last = id;
+                mail.pending.push(Request {
+                    id,
+                    change: text.clone(),
+                    migration,
+                });
+                json!(id)
+            }
+            ("adoption_result", [Number(n)]) => {
+                let id = n.as_u64().unwrap_or(0);
+                let mail = mailbox.lock().unwrap();
+                let status = if mail
+                    .pending
+                    .iter()
+                    .chain(&mail.deferred)
+                    .any(|request| request.id == id)
+                {
+                    "Pending"
+                } else {
+                    "Unknown"
+                };
+                report(Ok(mail
+                    .results
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"status":status}))))
+            }
+            ("forget_result", [Number(n)]) => {
+                mailbox.lock().unwrap().forget.push(n.as_u64().unwrap_or(0));
+                json!({})
+            }
+            _ => return None,
+        };
+        Some(Ok(value))
+    }))
+}
+
+fn request(instance: &mut impl LiveProgram, base: u64, request: Request) -> Result<(), Error> {
+    if instance.generation() != base {
+        return Err(Error::Stale);
+    }
+    let change = decode::<Change>(&request.change).map_err(Error::Conflict)?;
+    let current = instance
+        .program()
+        .ok_or_else(|| Error::Unavailable("没有完整发布物".into()))?;
+    if change.base() != current.version() {
+        return Err(Error::Stale);
+    }
+    let next = current.derive(&change).map_err(Error::Conflict)?;
+    let migration = request
+        .migration
+        .as_deref()
+        .map(decode::<Migration>)
+        .transpose()
+        .map_err(Error::Conflict)?
+        .unwrap_or_default();
+    instance.publish(&change, next, migration)
+}
+
+/// 发生故障时不发出任何请求。同一批中后来的请求也必须匹配原代次。
+pub fn settle(
+    instance: &mut impl LiveProgram,
+    committed: bool,
+    suspended: bool,
+    drained: bool,
+    root: Option<(&str, &[Json])>,
+) {
+    if instance.program().is_none() {
+        return;
+    }
+    let (requests, forget) = {
+        let mut mail = instance.inbox().lock().unwrap();
+        mail.monitor.finish(instance, committed, suspended, root);
+        let mut pending = std::mem::take(&mut mail.pending);
+        let forget = std::mem::take(&mut mail.forget);
+        if !committed {
+            return;
+        }
+        // 让出只结束事务段。工作完成前保留请求，此时绝不调用 adopt。
+        if suspended {
+            mail.deferred.append(&mut pending);
+        }
+        if drained {
+            let mut earlier = std::mem::take(&mut mail.deferred);
+            earlier.append(&mut pending);
+            pending = earlier;
+        }
+        (pending, forget)
+    };
+    let base = instance.generation();
+    for item in requests {
+        let id = item.id;
+        let result = request(instance, base, item);
+        let status = match &result {
+            Ok(()) => "Adopted",
+            Err(Error::Stale) => "Stale",
+            Err(Error::Conflict(_)) => "Conflict",
+            Err(Error::Invalid) => "Invalid",
+            Err(Error::Blocked(_)) => "Blocked",
+            Err(Error::Unavailable(_)) => "Unavailable",
+            Err(_) => "Failed",
+        };
+        let value = json!({"id":id,"status":status,"generation":instance.generation(),
+                "version":instance.program().map(Release::version),"error":result.err().map(|e|e.to_string())});
+        instance.inbox().lock().unwrap().results.insert(id, value);
+    }
+    if !forget.is_empty() {
+        let mut mail = instance.inbox().lock().unwrap();
+        for id in forget {
+            mail.results.remove(&id);
+        }
+    }
+}

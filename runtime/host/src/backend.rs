@@ -78,13 +78,25 @@ impl Backend {
     }
 
     pub fn synchronize(&mut self, release: &mut Release) {
-        #[cfg(feature = "native")]
-        if let Self::Native(i, codec) = self {
-            *release = i.current_release().clone();
-            *codec = Arc::new(JsonExtern::new(&i.loaded().program, i.runtime_ids()));
+        match self {
+            Self::Reference(i, _) => {
+                *release = i.current_release().expect("宿主持有完整发布物").clone()
+            }
+            #[cfg(feature = "native")]
+            Self::Native(i, codec) => {
+                *release = i.current_release().clone();
+                *codec = Arc::new(JsonExtern::new(&i.loaded().program, i.runtime_ids()));
+            }
         }
-        #[cfg(not(feature = "native"))]
-        let _ = release;
+    }
+
+    pub fn inspect(&self, name: &str) -> Result<Value, Error> {
+        match self {
+            Self::Reference(i, _) => i.inspect(name),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.inspect(name),
+        }
+        .map_err(Error::Failed)
     }
 
     pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {

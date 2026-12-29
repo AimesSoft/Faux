@@ -118,7 +118,9 @@ impl Migration {
 
 impl Revision {
     pub fn from_release(release: &Release) -> Result<Self, Error> {
-        Self::from_modules(release.modules().to_vec(), release.hosts())
+        let mut revision = Self::from_modules(release.modules().to_vec(), release.hosts())?;
+        revision.release = Some(std::sync::Arc::new(release.clone()));
+        Ok(revision)
     }
 }
 
@@ -131,13 +133,22 @@ impl Instance<'_> {
         next: &'r Revision,
         migration: Migration,
     ) -> Result<Plan<'r>, Error> {
-        if self.revision.definition.hosts != base.hosts()
+        if self
+            .current_release()
+            .is_some_and(|r| r.version() != base.version())
+            || self.revision.definition.hosts != base.hosts()
             || self.revision.modules() != base.modules()
         {
             return Err(Error::Conflict("实例的基础发布物不符".into()));
         }
         let target = base.derive(change).map_err(Error::Conflict)?;
-        if target.modules() != next.modules() || target.hosts() != next.definition.hosts {
+        if next
+            .release
+            .as_ref()
+            .is_some_and(|r| r.version() != target.version())
+            || target.modules() != next.modules()
+            || target.hosts() != next.definition.hosts
+        {
             return Err(Error::Conflict("目标版本与变更结果不符".into()));
         }
         migration.validate_origins(base, &target)?;

@@ -98,16 +98,14 @@ impl Instance<'_> {
         instance.session.frame = self.session.frame;
         let unhandled = Arc::new(Mutex::new(None));
         let missing = unhandled.clone();
-        instance
-            .session
-            .set_extern_handler(Some(Arc::new(move |entry, args| {
-                mock.as_ref()
-                    .and_then(|invoke| invoke(entry, args))
-                    .or_else(|| {
-                        *missing.lock().unwrap() = Some(entry.to_owned());
-                        Some(Err(format!("未模拟 {entry}")))
-                    })
-            })));
+        instance.set_extern_handler(Some(Arc::new(move |entry, args| {
+            mock.as_ref()
+                .and_then(|invoke| invoke(entry, args))
+                .or_else(|| {
+                    *missing.lock().unwrap() = Some(entry.to_owned());
+                    Some(Err(format!("未模拟 {entry}")))
+                })
+        })));
         Ok(Trial {
             instance,
             publish: self.plan(plan.next, plan.migration.clone()),
@@ -118,6 +116,9 @@ impl Instance<'_> {
     /// 即使试验时曾预演迁移，这里也会基于线上最新数据重新迁移。
     pub fn promote(&mut self, trial: &Trial<'_>) -> Result<(), Error> {
         self.check_plan(&trial.publish)?;
+        if trial.instance.generation() != 0 {
+            return Err(Error::Stale);
+        }
         trial.check(Ok(()))?;
         self.adopt(&trial.publish)
     }

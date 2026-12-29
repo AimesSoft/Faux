@@ -1,0 +1,226 @@
+//! 同一发布物、同一宿主命令在参考、AOT+解释和 AOT+JIT 三种执行下的结果。
+use faux::SourceFile;
+use faux_host::{Command, Host};
+use faux_pipeline::release::Release;
+use serde_json::{Value, json};
+
+const NOTEBOOK: &str = include_str!("../../../examples/evolving/self_edit.fx");
+
+fn exercise(text: &str, test: impl Fn(&mut Host, &Release, &str)) {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "application.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }]);
+    let base = Release::compile(&files).unwrap();
+    let mut host = Host::open(base.clone()).unwrap();
+    test(&mut host, &base, "reference");
+    #[cfg(feature = "native")]
+    {
+        use faux_native::delivery::{Executable, Profile};
+        let dir = std::env::temp_dir().join(format!(
+            "faux-host-edit-{}-{}",
+            std::process::id(),
+            base.version()
+        ));
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let executable =
+                Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+            let mut host = Host::native(executable).unwrap();
+            test(&mut host, &base, "aot");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn run(host: &mut Host, cmd: Command) -> Value {
+    host.dispatch(cmd, None).unwrap()
+}
+
+fn invoke(entry: &str, args: &[Value]) -> Command {
+    Command::Invoke {
+        entry: entry.into(),
+        args: args.to_vec(),
+    }
+}
+
+fn call(host: &mut Host, entry: &str, args: &[Value]) -> Value {
+    run(host, invoke(entry, args))
+}
+
+#[test]
+fn a_completed_callback_releases_its_version_before_adoption_and_export() {
+    exercise(NOTEBOOK, |host, base, _| {
+        let initial = run(host, Command::Status);
+        assert_eq!(call(host, "notebook::version", &[]), base.version());
+        assert!(
+            host.dispatch(invoke("notebook::fail", &[json!(3)]), None)
+                .is_err()
+        );
+        assert_eq!(call(host, "notebook::status", &[]), "Unknown");
+        assert_eq!(run(host, Command::Status), initial);
+        let begin = Command::Begin {
+            entry: "notebook::revise".into(),
+        };
+        let id = run(host, begin).as_u64().unwrap();
+        assert_eq!(call(host, "notebook::revise", &[json!(4)]), 2);
+        assert_eq!(call(host, "notebook::status", &[]), "Blocked");
+        assert_eq!(run(host, Command::Status)["generation"], 0);
+        let complete = Command::Complete {
+            id,
+            args: vec![json!(-3)],
+        };
+        assert_eq!(run(host, complete), 2);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(call(host, "notebook::score", &[json!(1)]), -1);
+        let next = base
+            .edit(&json!([{"patch":"extra::bonus","target":"notebook::score",
+            "key":"$entry","op":"add","value":-3}]))
+            .unwrap();
+        let status = run(host, Command::Status);
+        assert_eq!(status["generation"], 1);
+        assert_eq!(status["version"], next.version());
+        assert_eq!(call(host, "notebook::version", &[]), next.version());
+        let change = json!([{"add":"module extra2 : sim\nfn answer()->i32 { 42 }"}]);
+        assert_eq!(
+            call(host, "notebook::compose", &[json!(change.to_string())]),
+            -1
+        );
+        assert_eq!(call(host, "extra2::answer", &[]), 42);
+        assert_eq!(run(host, Command::Status)["generation"], 2);
+        call(host, "notebook::release_ticket", &[]);
+        assert_eq!(call(host, "notebook::status", &[]), "Unknown");
+        let published = Release::decode(&run(host, Command::Export).to_string()).unwrap();
+        assert_eq!(published.version(), next.edit(&change).unwrap().version());
+        let mut fresh = Host::open(published).unwrap();
+        assert_eq!(call(&mut fresh, "extra2::answer", &[]), 42);
+        assert_eq!(call(&mut fresh, "notebook::score", &[json!(1)]), -1);
+    });
+}
+
+#[test]
+fn multiple_requests_from_one_work_keep_the_same_base() {
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        r#"
+var second_ticket:i64 = 0
+fn both() -> i32 {
+    let before = revise(3)
+    second_ticket = request_adoption(patch_integer("other::boost","notebook::score","$entry","add",7))
+    before
+}
+fn second_status() -> Text { read_property(adoption_result(second_ticket),"/status") }
+"#
+    );
+    exercise(&text, |host, _, _| {
+        assert_eq!(call(host, "notebook::both", &[]), 2);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(call(host, "notebook::second_status", &[]), "Stale");
+        assert_eq!(run(host, Command::Status)["generation"], 1);
+        assert_eq!(call(host, "notebook::score", &[json!(1)]), 5);
+    });
+}
+
+#[test]
+fn a_suspended_task_keeps_the_original_body() {
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        "
+fn launch() { start change_after_wait(9) }
+fn resumed() -> i32 { after_resume }"
+    );
+    exercise(&text, |host, base, _| {
+        call(host, "notebook::launch", &[]);
+        assert_eq!(run(host, Command::Drain)["version"], base.version());
+        assert_eq!(call(host, "notebook::status", &[]), "Pending");
+        assert_eq!(run(host, Command::Drain)["generation"], 1);
+        assert_eq!(call(host, "notebook::resumed", &[]), 4);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(call(host, "notebook::score", &[json!(1)]), 11);
+    });
+}
+
+#[test]
+fn a_field_window_omits_faults_and_expires_at_adoption() {
+    let text = format!(
+        "{NOTEBOOK}\n{}",
+        r#"
+struct Counter { tally:i32 }
+var counter:Counter = default
+fn watch() -> Text { observe_field("notebook::Counter.tally", 2) }
+fn record(n:i32) { counter.tally += n }
+fn lose(n:i32) -> i32 { record(n); 1/(n-n) }
+"#
+    );
+    exercise(&text, |host, base, backend| {
+        let field = "notebook::Counter.tally";
+        let inspect = || Command::Inspect { name: field.into() };
+        call(host, "notebook::watch", &[]);
+        call(host, "notebook::record", &[json!(3)]);
+        assert!(
+            host.dispatch(invoke("notebook::lose", &[json!(100)]), None)
+                .is_err()
+        );
+        call(host, "notebook::record", &[json!(5)]);
+        let report = run(host, inspect());
+        let via_program = call(host, "notebook::describe", &[json!(field)]);
+        assert_eq!(
+            report,
+            serde_json::from_str::<Value>(via_program.as_str().unwrap()).unwrap()
+        );
+        let window = &report["writers"]["observed"];
+        assert_eq!(window["version"], base.version());
+        assert_eq!(window["startRevision"], 1);
+        assert_eq!(window["endRevision"], 3);
+        assert_eq!(window["segments"][0]["entryBackend"], backend);
+        assert_eq!(window["segments"][1]["writes"][0]["before"], 3);
+        assert_eq!(window["segments"][1]["writes"][0]["after"], 8);
+        call(host, "notebook::revise", &[json!(2)]);
+        assert!(run(host, inspect())["writers"]["observed"].is_null());
+    });
+}
+
+#[test]
+fn migration_failure_leaves_the_last_committed_write_in_the_old_unit() {
+    let text = concat!(
+        include_str!("../../../examples/evolving/units.fx"),
+        "\nfn read()->i32 { total }"
+    );
+    let change = json!([{"add":"
+module units : sim
+use meter.*
+fn fail(n:i32)->i32 { 1/(n-4) }
+fn wrong(n:i32)->i32 { total = 99; n }
+fn scale(n:i32)->i32 { n*100 }
+patch cents on meter.record { around(delta) { next(scale(delta)) } }"}]);
+    exercise(text, |host, base, _| {
+        for (name, last, total, status) in [
+            ("wrong", 3, 3, "Blocked"),
+            ("fail", 1, 4, "Failed"),
+            ("scale", 3, 7, "Adopted"),
+        ] {
+            let steps =
+                json!([{"convert":["meter::total","meter::total",format!("units::{name}")]}]);
+            assert_eq!(
+                call(
+                    host,
+                    "meter::revise",
+                    &[
+                        json!(change.to_string()),
+                        json!(steps.to_string()),
+                        json!(last)
+                    ]
+                ),
+                total
+            );
+            assert_eq!(call(host, "meter::status", &[]), status);
+            if status != "Adopted" {
+                assert_eq!(call(host, "meter::read", &[]), total);
+                assert_eq!(run(host, Command::Status)["version"], base.version());
+            }
+        }
+        assert_eq!(call(host, "meter::read", &[]), 700);
+        call(host, "meter::record", &[json!(2)]);
+        assert_eq!(call(host, "meter::read", &[]), 900);
+    });
+}

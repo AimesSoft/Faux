@@ -1,7 +1,8 @@
 //! 可选的现场采样，比较真实工作前后已提交的位置。不会重放外部操作。
 //! 以提交的工作为归因单位，同值写入、临时写入和更深的调用者仍然未知。
-use super::{Instance, Release, Value};
+use super::{LiveProgram, Release};
 use faux_exec::{abi::Layout, ir::Config};
+use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -73,17 +74,17 @@ impl Monitor {
         report
     }
 
-    fn activate(&mut self, instance: &Instance, watch: Watch) {
+    fn activate(&mut self, instance: &impl LiveProgram, watch: Watch) {
         self.window = (watch.limit > 0).then(|| {
             let (previous, truncated) = capture(instance, &watch.field);
-            let plan = instance.executable().report();
+            let (execution_id, profile) = instance.execution();
             let report = json!({"source":"live","scope":"committedChanges","field":watch.field,
-                "version":instance.current_release().version(),"generation":instance.generation,
-                "executionId":plan.execution_id,"profile":plan.profile,
-                "startRevision":instance.revision,"limit":watch.limit});
+                "version":instance.program().map(Release::version),"generation":instance.generation(),
+                "executionId":execution_id,"profile":profile,
+                "startRevision":instance.state_revision(),"limit":watch.limit});
             Window {
                 watch,
-                start: instance.revision,
+                start: instance.state_revision(),
                 previous,
                 truncated,
                 report,
@@ -94,7 +95,7 @@ impl Monitor {
 
     pub(super) fn finish(
         &mut self,
-        instance: &Instance,
+        instance: &impl LiveProgram,
         committed: bool,
         suspended: bool,
         root: Option<(&str, &[Value])>,
@@ -125,18 +126,9 @@ impl Monitor {
                 }
             }
             let mut sample =
-                json!({"revision":instance.revision,"suspended":suspended,"writes":writes});
+                json!({"revision":instance.state_revision(),"suspended":suspended,"writes":writes});
             if let Some((entry, args)) = root {
-                let plan = instance.executable().report();
-                let backend = if plan.aot.contains(entry) {
-                    "aot"
-                } else if plan.compiled.contains(entry) || plan.reused_jit.contains(entry) {
-                    "jit"
-                } else if plan.bytecode.contains_key(entry) {
-                    "interpreter"
-                } else {
-                    "unknown"
-                };
+                let backend = instance.backend(entry);
                 sample["entry"] = json!(entry);
                 sample["entryBackend"] = json!(backend);
                 sample["args"] = json!(args);
@@ -157,27 +149,36 @@ impl Monitor {
     }
 }
 
-impl Instance {
-    /// 覆盖接下来的 limit 次成功提交。limit 为 0 时立即清除记录。
-    pub fn observe_field(&self, field: &str, limit: usize) -> Result<Value, String> {
-        let mut mail = self.mail.lock().unwrap();
-        let mut started = mail.monitor.request(self.current_release(), field, limit)?;
-        let watch = mail.monitor.pending.take().unwrap();
-        mail.monitor.activate(self, watch);
-        started["status"] = json!(if limit == 0 { "Cleared" } else { "Observing" });
-        Ok(started)
-    }
+/// 覆盖接下来的 limit 次成功提交。limit 为 0 时立即清除记录。
+pub fn observe_field(
+    instance: &impl LiveProgram,
+    field: &str,
+    limit: usize,
+) -> Result<Value, String> {
+    let mut mail = instance.inbox().lock().unwrap();
+    let mut started =
+        mail.monitor
+            .request(instance.program().ok_or("没有完整发布物")?, field, limit)?;
+    let watch = mail.monitor.pending.take().unwrap();
+    mail.monitor.activate(instance, watch);
+    started["status"] = json!(if limit == 0 { "Cleared" } else { "Observing" });
+    Ok(started)
+}
 
-    /// 与当前工作中的 std.program.inspect_definition 共用同一份现场记录。
-    pub fn inspect(&self, id: &str) -> Result<Value, String> {
-        let report = self.current_release().inspect(id)?;
-        Ok(self.mail.lock().unwrap().monitor.annotate(id, report))
-    }
+/// 与当前工作中的 std.program.inspect_definition 共用同一份现场记录。
+pub fn inspect(instance: &impl LiveProgram, id: &str) -> Result<Value, String> {
+    let report = instance.program().ok_or("没有完整发布物")?.inspect(id)?;
+    Ok(instance
+        .inbox()
+        .lock()
+        .unwrap()
+        .monitor
+        .annotate(id, report))
 }
 
 // 路径以资源名或实体出生号和组件名开始，再按布局进入记录、容器和变体负载。
 // 超出上限时只对两边均能确认存在的位置报告更新，避免把截断误当删除。
-fn capture(instance: &Instance, field: &str) -> (Values, bool) {
+fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
     struct Scan<'a> {
         cfg: &'a Config,
         field: &'a str,
@@ -251,20 +252,20 @@ fn capture(instance: &Instance, field: &str) -> (Values, bool) {
             }
         }
     }
-    let cfg = &instance.loaded().program.config;
+    let cfg = instance.config();
     let mut scan = Scan {
         cfg,
         field,
         values: Values::new(),
         truncated: false,
     };
-    let snapshot = instance.snapshot();
-    for (id, value) in snapshot.resources {
+    let (resources, entities) = instance.roots();
+    for (id, value) in resources {
         if let Some((ty, _)) = cfg.resources.get(&id) {
             scan.visit(&mut vec!["resources".into(), id], ty, &value);
         }
     }
-    for (born, components) in snapshot.entities {
+    for (born, components) in entities {
         for (id, value) in components {
             if let Some(ty) = cfg.components.get(&id) {
                 scan.visit(

@@ -2,6 +2,7 @@
 mod activity;
 mod migration;
 mod origins;
+mod program;
 mod trial;
 mod work;
 pub use activity::{Activity, Hold, Lease};
@@ -110,6 +111,7 @@ impl Change {
 /// 版本同时保留组合前的定义与检查后的执行程序，不含实例状态。
 #[derive(Clone)]
 pub struct Revision {
+    release: Option<Arc<Release>>,
     definition: Arc<Definition>,
     parent_len: usize,
     loaded: Arc<Loaded>,
@@ -157,6 +159,7 @@ impl Revision {
             }
         }
         Ok(Self {
+            release: None,
             parent_len: definition.modules.len() - 1,
             definition: Arc::new(definition),
             loaded: Arc::new(loaded),
@@ -174,13 +177,15 @@ impl Revision {
 
     /// 从发布物采用一批追加模块，仍需验证基础定义与当前版本的完整前缀相同。
     pub fn derive_release(&self, release: &Release) -> Result<Self, Error> {
-        self.derive(&Change {
+        let mut next = self.derive(&Change {
             base_len: self.modules().len(),
             definition: Definition {
                 hosts: release.hosts(),
                 modules: release.modules().to_vec(),
             },
-        })
+        })?;
+        next.release = Some(Arc::new(release.clone()));
+        Ok(next)
     }
 
     pub fn derive(&self, change: &Change) -> Result<Self, Error> {
@@ -199,6 +204,8 @@ impl Revision {
 
     pub fn same_program(&self, other: &Self) -> bool {
         self.definition == other.definition
+            && self.release.as_deref().map(Release::version)
+                == other.release.as_deref().map(Release::version)
     }
 
     pub fn modules(&self) -> &[Artifact] {
@@ -243,6 +250,8 @@ pub struct Instance<'p> {
     generation: u64,
     revision: Revision,
     session: Session<'p>,
+    handler: Option<faux_exec::reference::ExternHandler>,
+    mail: crate::program::Inbox,
     activity: Arc<Activity>,
     draining: bool,
     state_revision: u64,
@@ -251,7 +260,9 @@ pub struct Instance<'p> {
 
 impl<'p> Instance<'p> {
     pub fn new(revision: &Revision) -> Result<Self, Error> {
-        Ok(Self {
+        let mut instance = Self {
+            handler: None,
+            mail: Default::default(),
             owner: Arc::new(()),
             generation: 0,
             revision: revision.clone(),
@@ -260,7 +271,9 @@ impl<'p> Instance<'p> {
             draining: false,
             state_revision: 0,
             pins: Vec::new(),
-        })
+        };
+        instance.bind_host();
+        Ok(instance)
     }
 
     pub fn revision(&self) -> &Revision {
@@ -467,6 +480,8 @@ impl<'p> Instance<'p> {
             .map_err(Error::Failed)?;
         self.revision = plan.next.clone();
         self.generation = next_generation;
+        self.mail.lock().unwrap().reset_observation();
+        self.bind_host();
         self.pins.retain(|item| item.strong_count() != 0);
         Ok(())
     }
@@ -490,12 +505,7 @@ impl<'p> Instance<'p> {
         self.execute(entry, args, None)
     }
 
-    fn execute(
-        &mut self,
-        entry: &str,
-        args: &[Value],
-        work: Option<&Work>,
-    ) -> Result<Value, Error> {
+    fn execute(&mut self, entry: &str, args: &[Value], work: Option<Work>) -> Result<Value, Error> {
         if !self
             .revision
             .loaded
@@ -511,20 +521,27 @@ impl<'p> Instance<'p> {
         let result = self
             .session
             .root_cancellable(entry, args, 0, false, self.meter(), &|| {
-                observed.set(work.is_some_and(Work::cancelled));
+                observed.set(work.as_ref().is_some_and(Work::cancelled));
                 observed.get()
             })
-            .map_err(Error::Failed)?
-            .map_err(|fault| {
-                if observed.get() {
-                    Error::Cancelled
-                } else {
-                    Error::Fault(fault)
-                }
-            })?
-            .ok_or_else(|| Error::Failed("同步根工作挂起".into()))?;
-        self.state_revision = state;
-        Ok(result)
+            .map_err(Error::Failed)
+            .and_then(|r| {
+                r.map_err(|fault| {
+                    if observed.get() {
+                        Error::Cancelled
+                    } else {
+                        Error::Fault(fault)
+                    }
+                })
+            })
+            .and_then(|value| value.ok_or_else(|| Error::Failed("同步根工作挂起".into())));
+        // 先释放已消费的回调。还有父任务或其他引用时采用仍会被阻塞。
+        drop(work);
+        if result.is_ok() {
+            self.state_revision = state;
+        }
+        crate::program::settle(self, result.is_ok(), false, false, Some((entry, args)));
+        result
     }
 
     fn next_state(&self) -> Result<u64, Error> {
@@ -536,16 +553,22 @@ impl<'p> Instance<'p> {
     /// 仅推进当前版本的延迟工作，不启动框架系统。
     pub fn drain_once(&mut self) -> Result<(), Error> {
         let state = self.next_state()?;
-        self.session
+        let result = self
+            .session
             .step(&[], Vec::new(), self.meter())
-            .map_err(Error::Failed)?
-            .map_err(Error::Fault)?;
-        self.state_revision = state;
-        Ok(())
+            .map_err(Error::Failed)
+            .and_then(|r| r.map_err(Error::Fault));
+        if result.is_ok() {
+            self.state_revision = state;
+        }
+        let waiting = self.session.task_count() > 0;
+        crate::program::settle(self, result.is_ok(), waiting, !waiting, None);
+        result.map(drop)
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<faux_exec::reference::ExternHandler>) {
-        self.session.set_extern_handler(handler);
+        self.handler = handler;
+        self.bind_host();
     }
 
     pub fn take_host_requests(&mut self) -> Vec<faux_exec::reference::HostRequest> {

@@ -1,7 +1,6 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
 mod checkpoint;
 mod data;
-mod observe;
 mod preparation;
 pub use preparation::Preparation;
 mod program;
@@ -138,27 +137,32 @@ impl Instance {
     fn bind_host(&self, target: &Bound, host: Option<ExternHandler>) -> Option<ExternHandler> {
         let exe = &target.executable;
         let release = exe.release();
-        let host = if let Some(io) = &self.io
-            && release.modules().iter().any(|m| m.pkg == "std.io")
-        {
-            let io = io.clone();
-            let codec = Arc::new(JsonExtern::new(
-                &exe.loaded().program,
-                target.session.runtime_ids(),
-            ));
-            let dispatch = codec.handler(Arc::new(move |name, args| io.invoke(name, args)));
-            let handler: ExternHandler = Arc::new(move |name, args| {
-                if name.starts_with("std.io::") {
-                    dispatch(name, args)
-                } else {
-                    host.as_ref().and_then(|f| f(name, args))
-                }
-            });
-            Some(handler)
-        } else {
-            host
-        };
-        program::bind(release, &self.mail, host)
+        let program = faux_pipeline::program::bind(release, &self.mail);
+        let io = self
+            .io
+            .clone()
+            .filter(|_| release.modules().iter().any(|m| m.pkg == "std.io"));
+        if program.is_none() && io.is_none() {
+            return host;
+        }
+        let codec = Arc::new(JsonExtern::new(
+            &exe.loaded().program,
+            target.session.runtime_ids(),
+        ));
+        let dispatch = codec.handler(Arc::new(move |name, args| {
+            program
+                .as_ref()
+                .and_then(|service| service(name, args))
+                .or_else(|| io.as_ref().and_then(|service| service.invoke(name, args)))
+        }));
+        Some(Arc::new(move |name, args| {
+            if (name.starts_with("std.io::") || name.starts_with("std.program::"))
+                && let Some(result) = dispatch(name, args)
+            {
+                return Some(result);
+            }
+            host.as_ref().and_then(|f| f(name, args))
+        }))
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
@@ -307,7 +311,7 @@ impl Instance {
         candidate.session.host_requests = self.bound.session.take_host_requests();
         self.bound = candidate;
         self.generation = generation;
-        self.mail.lock().unwrap().monitor = Default::default();
+        self.mail.lock().unwrap().reset_observation();
         Ok(())
     }
 
@@ -371,7 +375,8 @@ impl Instance {
         if result.is_ok() {
             self.revision = next;
         }
-        self.settle(
+        faux_pipeline::program::settle(
+            self,
             result.is_ok(),
             matches!(result, Ok(None)),
             false,
@@ -409,7 +414,7 @@ impl Instance {
             self.revision = next;
         }
         let waiting = self.bound.session.task_count() > 0;
-        self.settle(count.is_ok(), waiting, !waiting, None);
+        faux_pipeline::program::settle(self, count.is_ok(), waiting, !waiting, None);
         count
     }
 }

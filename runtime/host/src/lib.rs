@@ -183,7 +183,7 @@ impl Host {
             Command::Status => Ok(self.status()),
             Command::Report => Ok(self.instance.report()),
             Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
-            Command::Inspect { name } => self.release.inspect(&name).map_err(Error::Failed),
+            Command::Inspect { name } => self.instance.inspect(&name),
             Command::Invoke { entry, args } => {
                 self.check_entry(&entry)?;
                 self.instance.invoke(&entry, &args)
