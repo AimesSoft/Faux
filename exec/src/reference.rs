@@ -213,6 +213,8 @@ pub struct Session<'a> {
     externs: Arc<BTreeMap<String, ExternFn>>,
     extern_handler: Option<ExternHandler>,
     queue: Vec<Task>,
+    // 结构化任务由父任务按编号驱动。普通 step 不能唤醒它们或消费它们的返回值。
+    children: Arc<BTreeMap<i64, Arc<Task>>>,
     timers: Vec<(u64, Launch)>,
     snapshots: Snapshots,
     published: Vec<(u64, Event)>,
@@ -244,6 +246,7 @@ impl<'a> Session<'a> {
             externs: Arc::new(BTreeMap::new()),
             extern_handler: None,
             queue: vec![],
+            children: Arc::default(),
             timers: vec![],
             snapshots: Snapshots::default(),
             published: vec![],
@@ -262,15 +265,28 @@ impl<'a> Session<'a> {
         blockers
     }
 
+    fn task_path(task: &Task) -> String {
+        task.segments.iter()
+            .map(|s| format!("{}#{}@{}", s.region, s.activation, s.point))
+            .collect::<Vec<_>>().join(" → ")
+    }
+
+    fn child_blockers(&self) -> impl Iterator<Item = String> + '_ {
+        self.children.iter().map(|(id, task)| format!("挂起的子任务 {id}：{}", Self::task_path(task)))
+    }
+
+    fn check_child_export(&self) -> Result<(), String> {
+        if self.children.is_empty() { return Ok(()); }
+        Err(format!("普通续体格式不包含父子关系，请先排空或取消：{}", self.child_blockers().collect::<Vec<_>>().join("、")))
+    }
+
     /// 完整迁移允许连同事件窗口一起换版。没有事件映射的低层重绑仍须等待事件过期。
     pub fn migration_blockers(&self) -> Vec<String> {
         let mut blockers = Vec::new();
         for task in &self.queue {
-            let path = task.segments.iter()
-                .map(|s| format!("{}#{}@{}", s.region, s.activation, s.point))
-                .collect::<Vec<_>>().join(" → ");
-            blockers.push(format!("待启动或挂起的任务 {path}"));
+            blockers.push(format!("待启动或挂起的任务 {}", Self::task_path(task)));
         }
+        blockers.extend(self.child_blockers());
         for (due, launch) in &self.timers {
             blockers.push(format!("未结算的定时器 {}@{due}", launch.target));
         }
@@ -406,12 +422,14 @@ impl<'a> Session<'a> {
         &mut self,
         mut encode: impl FnMut(&Task) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
+        self.check_child_export()?;
         let saved = self.queue.iter().map(&mut encode).collect::<Result<_, _>>()?;
         self.queue.clear();
         Ok(saved)
     }
 
     pub fn restore_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
+        self.check_child_export()?;
         if !self.queue.is_empty() {
             return Err("恢复续体前任务队列必须为空".into());
         }
@@ -422,6 +440,7 @@ impl<'a> Session<'a> {
         &mut self,
         mut restore: impl FnMut(&Task) -> Result<Task, String>,
     ) -> Result<(), String> {
+        self.check_child_export()?;
         let queue = self.queue.iter().map(&mut restore).collect::<Result<Vec<_>, _>>()?;
         self.replace_suspended(queue)
     }
@@ -552,7 +571,29 @@ impl<'a> Session<'a> {
         meter: FrameMeter,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
-        self.execute_root(target, values, position, view, meter, cancelled, None)
+        self.execute_root(target, values, position, view, meter, cancelled, None, None)
+    }
+
+    /// 首次调用复制实参，随后在同一编号的原调用栈上恢复。段内故障和取消
+    /// 不发布本段的状态，之前已提交的挂起点可供重试或由 cancel_child 释放。
+    pub fn child_segment(
+        &mut self,
+        id: i64,
+        target: &str,
+        values: &[Value],
+        meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.execute_root(target, values, 0, false, meter, cancelled, None, Some(id))
+    }
+
+    /// 丢弃挂起任务的整个调用栈。进入下层通知时复用激活号，只回收一次。
+    pub fn cancel_child(&mut self, id: i64) {
+        if let Some(task) = Arc::make_mut(&mut self.children).remove(&id) {
+            for segment in task.segments.iter().rev().filter(|s| !s.layer) {
+                self.world.leave(segment.activation);
+            }
+        }
     }
 
     /// 选择性记录值写入。故障丢弃试算中的观察，调用者只收到故障本身。
@@ -565,7 +606,7 @@ impl<'a> Session<'a> {
         meter: FrameMeter,
     ) -> Result<Result<(Option<Value>, Vec<ObservedWrite>), ExecutionFault>, String> {
         let mut observed = vec![];
-        self.execute_root(target, values, position, view, meter, &|| false, Some(&mut observed))
+        self.execute_root(target, values, position, view, meter, &|| false, Some(&mut observed), None)
             .map(|outcome| outcome.map(|value| (value, observed)))
     }
 
@@ -578,29 +619,31 @@ impl<'a> Session<'a> {
         mut meter: FrameMeter,
         cancelled: &dyn Fn() -> bool,
         observed: Option<&mut Vec<ObservedWrite>>,
+        child: Option<i64>,
     ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
         let program = &*self.program;
-        let region = program.regions.get(target).ok_or("根入口不存在")?;
-        let params = &region.header.signature.params;
-        if params.len() != values.len() {
-            return Err("根入口参数个数不符".into());
-        }
-        let mut args = Names::new();
-        for ((name, ty), value) in params.iter().zip(values) {
-            if !matches!(ty, Ty::Value(id) if crate::check::fits(value, id, &program.config.layouts)) {
-                return Err(format!("根入口参数 {name} 需要匹配布局的值"));
+        let (mut pending, task) = if let Some((id, task)) = child.and_then(|id| self.children.get(&id).map(|t| (id, t))) {
+            if task.segments[0].region != target {
+                return Err(format!("子任务 {id} 已绑定到 {}，不能恢复到 {target}", task.segments[0].region));
             }
-            args.insert(name.clone(), Operand::Data(value.clone()));
-        }
-        let mut pending = self.clone();
-        let task = pending.launch(
-            program,
-            Launch {
-                target: target.into(),
-                args,
-                owner: None,
-            },
-        );
+            (self.clone(), (**task).clone())
+        } else {
+            let region = program.regions.get(target).ok_or("根入口不存在")?;
+            let params = &region.header.signature.params;
+            if params.len() != values.len() {
+                return Err("根入口参数个数不符".into());
+            }
+            let mut args = Names::new();
+            for ((name, ty), value) in params.iter().zip(values) {
+                if !matches!(ty, Ty::Value(id) if crate::check::fits(value, id, &program.config.layouts)) {
+                    return Err(format!("根入口参数 {name} 需要匹配布局的值"));
+                }
+                args.insert(name.clone(), Operand::Data(value.clone()));
+            }
+            let mut pending = self.clone();
+            let task = pending.launch(program, Launch { target: target.into(), args, owner: None });
+            (pending, task)
+        };
         let visible = if view { pending.events.clone() } else { vec![] };
         // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
         let waiting = std::mem::take(&mut pending.timers);
@@ -619,10 +662,15 @@ impl<'a> Session<'a> {
                     let task = pending.launch(program, launch);
                     pending.queue.push(task);
                 }
-                pending.queue.extend(sleeping);
                 // 帧已提交：句柄只在本帧内有效。
                 pending.snapshots.clear();
                 *self = pending;
+                // 丢掉段前快照后才更新子任务表。没有分支时不必复制其他挂起任务。
+                match (child, sleeping) {
+                    (Some(id), Some(task)) => { Arc::make_mut(&mut self.children).insert(id, Arc::new(task)); }
+                    (Some(id), None) => { Arc::make_mut(&mut self.children).remove(&id); }
+                    (None, task) => self.queue.extend(task),
+                }
                 Ok(Ok(result))
             }
             Err(fault) => Ok(Err(fault)),
@@ -960,7 +1008,7 @@ impl Driver<'_, '_> {
             if cancelled() {
                 return Err(ExecutionFault {
                     kind: Fault::Abandoned,
-                    frame: state.frame,
+                    frame: state.frame - 1,
                     segment: self.segment,
                     site: state.task.segments.last().unwrap().point.clone(),
                 });
