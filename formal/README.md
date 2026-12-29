@@ -25,6 +25,8 @@ python3 samples/check.py
 python3 samples/emit_compare.py ../compiler/target/release/fauxc
 ```
 
+用 `python3 samples/test_emit_compare.py` 单独检查比较器的拒绝判定，不需要 Lean。逐帧对照会分开统计发射前的装载检查和发射后由两个装载器报告的拒绝。前者没有执行 Lean。后者要核对 Rust 的文件、行和规则以及 Lean 的规则。对于控制脚本中的 `bad-load`，还核对 Lean 报告的加载失败次数。
+
 ## 持续演化子集
 
 `Faux/Evolution.lean` 对应 03 第四节中的零参计数器，单独使用 `Faux.Evolution` 命名空间。此次离线环境未提供 Lean 4.36.0，**新增模型、证明脚本和示例未经 Lean 编译及内核检查**。上面的构建和审计命令用于复核。
