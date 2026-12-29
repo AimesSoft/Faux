@@ -475,12 +475,9 @@ impl<'a> Simulation<'a> {
         let mut timers = std::mem::take(&mut self.timers);
         let frame = self.frame;
         self.driver.active_timers.clear();
-        if !timers.is_empty() {
-            for (due, launch) in timers.iter().filter(|(due, _)| *due > frame) {
-                if let Ok(encoded) = self.driver.encode_launch_timer(*due, launch) {
-                    self.driver.active_timers.push(encoded);
-                }
-            }
+        for (due, launch) in timers.iter().filter(|(due, _)| *due > frame) {
+            let encoded = self.driver.encode_launch_timer(*due, launch);
+            self.driver.active_timers.push(encoded);
         }
         self.driver.dropped_tasks = self.sleeping.len();
         let mut due = timers.iter().filter(|(due, _)| *due <= frame);
@@ -514,9 +511,8 @@ impl<'a> Simulation<'a> {
             let mut launches = std::mem::take(&mut self.driver.launches);
             for (due, launch) in launches.drain(..) {
                 if let Some(due) = due {
-                    if let Ok(encoded) = self.driver.encode_launch_timer(due, &launch) {
-                        self.driver.active_timers.push(encoded);
-                    }
+                    let encoded = self.driver.encode_launch_timer(due, &launch);
+                    self.driver.active_timers.push(encoded);
                     self.scheduled.push((due, launch));
                 } else {
                     queue.push_back(self.driver.launch(launch));

@@ -867,7 +867,30 @@ impl<'code> MixedSession<'code> {
         timers: Vec<crate::save::SavedTimer>,
         dropped_tasks: usize,
     ) {
-        self.driver.active_timers = timers;
+        self.driver.active_timers.clear();
+        self.driver.active_timers.extend(timers.into_iter().map(Ok));
+        self.driver.dropped_tasks = dropped_tasks;
+    }
+
+    /// 用调度器的未到期队列开始一帧。编码错误留到实际执行 Snapshot 时报告。
+    pub fn set_save_launches<'a>(
+        &mut self,
+        timers: impl IntoIterator<Item = &'a (u64, MixedLaunch)>,
+        dropped_tasks: usize,
+    ) {
+        self.driver.active_timers.clear();
+        self.append_save_launches(timers, dropped_tasks);
+    }
+
+    fn append_save_launches<'a>(
+        &mut self,
+        timers: impl IntoIterator<Item = &'a (u64, MixedLaunch)>,
+        dropped_tasks: usize,
+    ) {
+        for (due, launch) in timers {
+            let encoded = self.encode_timer(*due, launch);
+            self.driver.active_timers.push(encoded);
+        }
         self.driver.dropped_tasks = dropped_tasks;
     }
 
@@ -1325,8 +1348,12 @@ impl MixedFrame<'_, '_> {
         timers: Vec<crate::save::SavedTimer>,
         dropped_tasks: usize,
     ) {
-        self.session.driver.active_timers = timers;
-        self.session.driver.dropped_tasks = dropped_tasks;
+        self.session.set_save_context(timers, dropped_tasks);
+    }
+
+    /// 只追加本段排入的动作，先前各段的编码结果和错误继续保留。
+    pub fn append_save_launches(&mut self, timers: &[(u64, MixedLaunch)], dropped_tasks: usize) {
+        self.session.append_save_launches(timers, dropped_tasks);
     }
 
     pub fn commit(mut self) -> Result<Vec<MixedEffect>, String> {

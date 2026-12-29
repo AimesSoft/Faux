@@ -2,7 +2,7 @@ use faux_exec::reference::{Event, FrameMeter};
 use faux_vm::{
     Failure, MixedContinuation, MixedEffect, MixedEntry, MixedFrame, MixedLaunch, MixedOutcome,
     MixedSession,
-    save::{LoadReport, SaveData, SavedTimer},
+    save::{LoadReport, SaveData},
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -32,32 +32,26 @@ type FrameResult = Result<Result<(u64, Vec<MixedEffect>), Failure>, String>;
 
 fn publish<'a>(
     frame: &mut MixedFrame<'_, '_>,
-    current_frame: u64,
     children: usize,
     outcome: Result<MixedOutcome, Failure>,
     ready: &mut VecDeque<Ready<'a>>,
     sleeping: &mut Vec<Queued>,
     timers: &mut Vec<(u64, MixedLaunch)>,
-    active_timers: &mut Vec<SavedTimer>,
 ) -> Result<(), Failure> {
     if let MixedOutcome::Suspended(continuation) = outcome? {
         sleeping.push(Queued::Resume(continuation));
     }
     frame.publish_segment();
+    let first = timers.len();
     for launch in frame.take_launches() {
         if let Some(due) = launch.due {
-            if due > current_frame
-                && let Ok(encoded) = frame.encode_timer(due, &launch)
-            {
-                active_timers.push(encoded);
-            }
             timers.push((due, launch));
         } else {
             ready.push_back(Ready::Launch(launch));
         }
     }
-    frame.set_save_context(
-        active_timers.clone(),
+    frame.append_save_launches(
+        &timers[first..],
         children + sleeping.len() + ready.len(),
     );
     Ok(())
@@ -168,14 +162,9 @@ impl<'code> MixedScheduler<'code> {
         child: Option<i64>,
         cancelled: impl FnOnce() -> bool,
     ) -> WorkResult {
-        let active = self
-            .timers
-            .iter()
-            .filter_map(|(due, launch)| self.session.encode_timer(*due, launch).ok())
-            .collect();
         let resume = child.and_then(|id| self.children.get(&id));
         let pending = self.task_count() + self.children.len() - usize::from(resume.is_some());
-        self.session.set_save_context(active, pending);
+        self.session.set_save_launches(&self.timers, pending);
         let mut frame = if entry.view_only() {
             self.session.begin_view(self.frame, 0, vec![], meter, vec![])?
         } else {
@@ -333,15 +322,11 @@ impl<'code> MixedScheduler<'code> {
         mut progress: impl FnMut(Option<usize>, Option<usize>),
     ) -> FrameResult {
         let current_frame = self.frame;
-        let mut active_timers = Vec::new();
-        for (due, launch) in self.timers.iter().filter(|(due, _)| *due > current_frame) {
-            if let Ok(encoded) = self.session.encode_timer(*due, launch) {
-                active_timers.push(encoded);
-            }
-        }
         let initial_dropped = self.queued.len();
-        self.session
-            .set_save_context(active_timers.clone(), initial_dropped + self.children.len());
+        self.session.set_save_launches(
+            self.timers.iter().filter(|(due, _)| *due > current_frame),
+            initial_dropped + self.children.len(),
+        );
 
         let mut frame = self.session.begin(current_frame, inputs, meter)?;
         let mut ready: VecDeque<_> = self
@@ -360,13 +345,11 @@ impl<'code> MixedScheduler<'code> {
             let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
-                current_frame,
                 self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,
                 &mut timers,
-                &mut active_timers,
             ) {
                 return Ok(Err(failure));
             }
@@ -378,13 +361,11 @@ impl<'code> MixedScheduler<'code> {
             let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
-                current_frame,
                 self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,
                 &mut timers,
-                &mut active_timers,
             ) {
                 return Ok(Err(failure));
             }
@@ -401,13 +382,11 @@ impl<'code> MixedScheduler<'code> {
             let next = sleeping.len();
             if let Err(failure) = publish(
                 &mut frame,
-                current_frame,
                 self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,
                 &mut timers,
-                &mut active_timers,
             ) {
                 return Ok(Err(failure));
             }

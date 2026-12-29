@@ -1090,7 +1090,8 @@ struct Driver<'a> {
     effects: Vec<Effect>,
     snapshots: Vec<crate::save::SaveData>,
     save_meta: crate::save::SaveMeta,
-    active_timers: Vec<crate::save::SavedTimer>,
+    // 编码错误只影响实际拍照，不能丢掉该项或阻止业务定时动作继续执行。
+    active_timers: Vec<Result<crate::save::SavedTimer, String>>,
     dropped_tasks: usize,
     extern_handler: Option<TypedHandler<faux_runtime::Value>>,
 }
@@ -1246,7 +1247,7 @@ impl Driver<'_> {
     }
 
     fn capture_snapshot(&mut self) -> Result<u64, String> {
-        let mut timers = self.active_timers.clone();
+        let mut timers = self.active_timers.iter().cloned().collect::<Result<Vec<_>, _>>()?;
         for (due, launch) in &self.launches {
             if let Some(due_frame) = due {
                 timers.push(self.encode_launch_timer(*due_frame, launch)?);
