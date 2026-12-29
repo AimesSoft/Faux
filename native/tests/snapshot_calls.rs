@@ -123,3 +123,58 @@ fn synchronous_arguments_and_results_preserve_the_snapshot_across_changed_calls(
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_snapshot_in_a_generic_closure_can_cross_calls_but_cannot_leave_the_work() {
+    let source = format!(
+        "{SOURCE}\n{}",
+        r#"
+        fn capture<T>(old:T)->[fn()->T] { [fn(){old}] }
+        fn held()->[fn()->WorldSnapshot] { capture(snapshot()) }
+        fn apply_held()->i32 { n+=1; let list=held(); n+=10; consume(list[0]()); n }
+    "#
+    );
+    let base = Release::compile(&[SourceFile {
+        path: "save.fx".into(),
+        text: source,
+        is_mod: false,
+    }])
+    .unwrap();
+    let edited = base
+        .edit(&json!([{
+            "revise":"std.shell::held", "body":"{ let old=snapshot(); n+=2; capture(old) }"
+        }]))
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-snapshot-closures-{}", std::process::id()));
+    let cache = dir.join("cache");
+    let app = dir.join("app");
+    let build =
+        |r| Executable::build_program(r, Default::default(), &cache, Profile::default()).unwrap();
+    build(base).export(&app).unwrap();
+    let mut reference = edited.instantiate().unwrap();
+    assert!(reference.invoke("std.shell::held", &[]).is_err());
+    assert_eq!(reference.invoke("std.shell::apply_held", &[]).unwrap(), 113);
+    let mut full = Instance::new(build(edited.clone())).unwrap();
+    let mut mixed = [Profile::Interpreter, Profile::Jit].map(|profile| {
+        let mut live = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let plan = live.prepare(edited.clone(), Default::default()).unwrap();
+        live.adopt(plan).unwrap();
+        let report = live.executable().report();
+        match profile {
+            Profile::Interpreter => assert!(report.bytecode.contains_key("std.shell::held")),
+            Profile::Jit => assert!(report.compiled.contains("std.shell::held")),
+        }
+        live
+    });
+    for live in mixed.iter_mut().chain([&mut full]) {
+        assert!(live.invoke("std.shell::held", &[]).is_err());
+        assert_eq!(live.invoke("std.shell::read", &[]).unwrap(), 0);
+        assert_eq!(live.invoke("std.shell::apply_held", &[]).unwrap(), 113);
+        let delivered = live.take_saves();
+        assert_eq!(delivered.len(), 1);
+        let snapshot: Value =
+            serde_json::from_str(delivered[0].snapshot.as_ref().unwrap()).unwrap();
+        assert_eq!(snapshot["resources"][0]["value"]["Int"], "1");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
