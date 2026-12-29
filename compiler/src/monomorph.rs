@@ -86,7 +86,8 @@ struct Loader<'a> {
     unique: ValueTypes<'a>,
     snapshots: ValueTypes<'a>,
     declarations: BTreeMap<Key, &'a Decl>,
-    patches: Vec<&'a Patch>,
+    patches: BTreeMap<&'a Id, &'a Patch>,
+    suspending: BTreeSet<&'a Id>,
     by_site: BTreeMap<&'a Id, BTreeMap<&'a str, Vec<&'a Patch>>>,
     rules: Vec<Rule>,
     identities: Vec<&'a Id>,
@@ -153,11 +154,15 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         snapshots: if declarations.values().any(|d| snapshots::handle(d)) {
             ValueTypes::read(artifacts, snapshots::handle)
         } else { ValueTypes::default() },
-        patches, by_site, calls, reaches: BTreeMap::new(),
+        patches: patches.into_iter().map(|p| (&p.id, p)).collect(),
+        suspending: BTreeSet::new(), by_site, calls, reaches: BTreeMap::new(),
         roots: BTreeMap::new(), dispatch: BTreeMap::new(), actions: BTreeMap::new(),
         declarations, rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
+    if !loader.snapshots.named.is_empty() {
+        loader.collect_suspending_clauses();
+    }
     let mut snapshot_functions = loader.check_roots(artifacts, &methods)?;
     if loader.include_snapshot_closures(artifacts)? {
         // 只有发现包含快照的闭包环境才需重查，类型实参及可达目标已经确定。

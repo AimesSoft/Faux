@@ -162,6 +162,65 @@ fn defaults_and_advice_cannot_extend_a_snapshot_lifetime() {
 }
 
 #[test]
+fn nested_clauses_keep_only_values_consumed_in_the_same_segment() {
+    for source in [
+        "task run() { let old=snapshot(); #point: write(old) }
+         patch mark on run at #point { before {} }
+         patch stall on mark { before { yield } }",
+        "task run() { let old=snapshot(); #point: write(old) }
+         patch mark on run at #point { before { #inner: {} } }
+         patch stall on mark at #inner { before { yield } }",
+        "fn wrap(old:WorldSnapshot) { write(old) }
+         task run() { wrap(snapshot()) }
+         patch mark on run at call wrap { before {} }
+         patch stall on mark { before { yield } }",
+        "fn wrap(old:WorldSnapshot) { write(old) }
+         patch mark on wrap { before {} }
+         patch stall on mark { before { yield } }
+         task run() { wrap(snapshot()) }",
+        "fn wrap(old:WorldSnapshot,n:i32=#spot 1) { write(old) }
+         patch mark on wrap at #spot { before {} }
+         patch stall on mark { before { yield } }
+         task run() { wrap(snapshot()) }",
+    ] {
+        check(&[module(source)], Some("挂起"));
+    }
+    let stacked = "fn wrap(old:WorldSnapshot) { write(old) }
+        patch mark on wrap { around(item) { next(INPUT) } }
+        patch stall on mark { around { BODY } }
+        task run() { wrap(snapshot()) }";
+    for (input, body, reason) in [
+        ("item", "yield; next()", Some("挂起")),
+        ("item", "next(); yield; next()", Some("挂起")),
+        ("item", "next(); yield", None),
+        ("snapshot()", "yield; next()", None),
+    ] {
+        check(
+            &[module(
+                &stacked.replace("INPUT", input).replace("BODY", body),
+            )],
+            reason,
+        );
+    }
+}
+
+#[test]
+fn indirect_clauses_inherit_suspension_only_from_used_defaults() {
+    let program = "fn hook() {}
+        task run() { let old=snapshot(); hook(); write(old) }
+        patch mark on run at call hook { before {} }
+        patch stall on mark { before { wait(ARG) } }";
+    for definitions in [
+        "fn wait(n:i32=later()) {}\nfn later()->i32 { yield; 1 }",
+        "fn wait(n:i32=#spot 1) {}\npatch delay on wait at #spot {before{yield}}",
+    ] {
+        let app = format!("{program}\n{definitions}");
+        check(&[module(&app.replace("ARG", ""))], Some("挂起"));
+        check(&[module(&app.replace("ARG", "3"))], None);
+    }
+}
+
+#[test]
 fn forwarding_a_borrowed_closure_does_not_make_it_safe_to_queue() {
     let files = [module(
         "task run(cb:fn()->WorldSnapshot) {}

@@ -5,7 +5,7 @@ use super::{Loader, failure, key, substitute};
 use crate::core::*;
 use crate::instances::Bindings;
 use crate::save::protocol::Handle;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) fn checks_snapshots(program: &crate::resolve::Program) -> bool {
     use crate::ast::{DeclKind, Record};
@@ -24,6 +24,36 @@ pub(super) fn handle(decl: &Decl) -> bool {
 }
 
 impl<'a> Loader<'a> {
+    // 子句里的节点和子句入口都能继续织入。把挂起沿实际目标逐层传回，
+    // 仍由挂接处判断挂起发生在原表达式之前还是之后。
+    pub(super) fn collect_suspending_clauses(&mut self) {
+        let mut users = BTreeMap::<_, Vec<_>>::new();
+        let mut pending = vec![];
+        for &patch in self.patches.values() {
+            if self.patches.contains_key(&patch.target.decl) {
+                users.entry(&patch.id).or_default().push(&patch.target.decl);
+            }
+            // 省略实参时，默认值上的子句也在当前执行段内执行。只传递实际使用的依赖。
+            let Some(body) = &patch.body else { continue };
+            for node in &body.nodes {
+                if operation_suspends(self, &node.op, |child| {
+                    users.entry(&child.id).or_default().push(&patch.id);
+                    false
+                }) {
+                    pending.push(&patch.id);
+                    break;
+                }
+            }
+        }
+        while let Some(id) = pending.pop() {
+            if self.suspending.insert(id)
+                && let Some(parents) = users.remove(id)
+            {
+                pending.extend(parents);
+            }
+        }
+    }
+
     // 函数值是各可达环境的和型。参数或结果中出现 WorldSnapshot 不表示捕获；
     // 反过来，一个无参且无结果的函数也可能间接捕获旧快照。
     pub(super) fn include_snapshot_closures(
@@ -100,9 +130,27 @@ fn suspends(loader: &Loader, op: &Op) -> bool {
     }
 }
 
+fn operation_suspends<'a>(
+    loader: &Loader<'a>,
+    op: &Op,
+    mut clause: impl FnMut(&'a Patch) -> bool,
+) -> bool {
+    if let Op::Arguments { plan } = op {
+        return plan.slots.iter().any(|(name, origin)| {
+            *origin == Origin::DefaultValue && default_suspends(loader, plan, name, &mut clause)
+        });
+    }
+    suspends(loader, op)
+}
+
 // 省略实参在所有显式实参之后依次求值。沿它自己的子树查看挂起，
 // 别把没有用到的其他默认值归到这次调用上。
-fn default_suspends(loader: &Loader, plan: &Plan, param: &str) -> bool {
+fn default_suspends<'a>(
+    loader: &Loader<'a>,
+    plan: &Plan,
+    param: &str,
+    mut clause: impl FnMut(&'a Patch) -> bool,
+) -> bool {
     let PlanTarget::Decl(id) = &plan.target else {
         return false;
     };
@@ -128,13 +176,11 @@ fn default_suspends(loader: &Loader, plan: &Plan, param: &str) -> bool {
             continue;
         };
         if suspends(loader, &node.op)
-            || loader.patches.iter().any(|p| {
-                p.target.decl == decl.id
-                    && p.target.key == current
-                    && p.body
-                        .as_ref()
-                        .is_some_and(|b| b.nodes.iter().any(|n| suspends(loader, &n.op)))
-            })
+            || loader
+                .patches_at(&decl.id, current)
+                .iter()
+                .copied()
+                .any(&mut clause)
         {
             return true;
         }
@@ -176,6 +222,32 @@ pub(super) struct Scope<'a> {
     captures: HashMap<&'a str, Vec<String>>,
     after: HashMap<&'a str, Vec<String>>,
     tail: bool,
+}
+
+// 对 around，以 next 为一次对下游原有输入的读取，沿分支、循环和退出路径
+// 检查此前是否经过挂起。先用完输入再挂起，不会延长下游输入的寿命。
+fn pauses_before_next(loader: &Loader, patch: &Patch) -> bool {
+    let Some(body) = &patch.body else {
+        return false;
+    };
+    if loader.by_site.get(&patch.id).is_some_and(|sites| {
+        sites
+            .values()
+            .flatten()
+            .any(|p| loader.suspending.contains(&p.id))
+    }) {
+        return true;
+    }
+    let mut scope = Scope::default();
+    for node in &body.nodes {
+        if matches!(node.op, Op::Next { .. }) {
+            scope.forwarded.insert(&node.key);
+        }
+        if operation_suspends(loader, &node.op, |p| loader.suspending.contains(&p.id)) {
+            scope.pauses.insert(&node.key);
+        }
+    }
+    scope.check(&body.nodes, Some(&body.root)).is_err()
 }
 
 impl<'a> Scope<'a> {
@@ -221,7 +293,7 @@ impl<'a> Scope<'a> {
                 if *from != Origin::DefaultValue {
                     continue;
                 }
-                if default_suspends(loader, plan, name) {
+                if default_suspends(loader, plan, name, |p| loader.suspending.contains(&p.id)) {
                     if held {
                         return Err(crossed(node));
                     }
@@ -230,48 +302,57 @@ impl<'a> Scope<'a> {
                 held |= carries(&s.ty);
             }
         }
-        for index in 0..loader.patches.len() {
-            let patch = loader.patches[index];
-            if owner == Some(&patch.target.decl) && patch.target.key == node.key {
-                if patch
-                    .body
-                    .as_ref()
-                    .is_some_and(|b| b.nodes.iter().any(|n| suspends(loader, &n.op)))
-                {
-                    if matches!(patch.advice, Advice::Before | Advice::Around)
-                        && !matches!(
+        let Some(owner) = owner else { return Ok(()) };
+        let parent = loader.patches.get(owner).copied();
+        let entry = parent.is_some_and(|p| p.body.as_ref().is_some_and(|b| b.root == node.key));
+        let layers = if entry {
+            loader.patches_at(owner, "$entry")
+        } else {
+            &[]
+        };
+        let patches = loader
+            .patches_at(owner, &node.key)
+            .iter()
+            .chain(layers)
+            .copied()
+            .collect::<Vec<_>>();
+        for patch in patches {
+            if loader.suspending.contains(&patch.id) {
+                // 在子句入口挂接时，根节点若恰是调用，实参也还未求值。
+                if (patch.advice == Advice::Before
+                    || patch.advice == Advice::Around && pauses_before_next(loader, patch))
+                    && (patch.target.key == "$entry"
+                        || !matches!(
                             node.op,
                             Op::Apply { .. } | Op::Start { .. } | Op::Schedule { .. } | Op::CallFn
-                        )
-                    {
-                        self.before.insert(&node.key);
-                    }
-                    self.pauses.insert(&node.key);
+                        ))
+                {
+                    self.before.insert(&node.key);
                 }
-                for slot in &patch.api.captures {
-                    let actual = loader.project(
-                        substitute(&slot.ty, bindings),
-                        Some(&node.site),
-                        &mut vec![],
-                    )?;
-                    if loader.snapshots.contains(&actual) {
-                        if matches!(patch.advice, Advice::After | Advice::Map | Advice::Around) {
-                            self.after
-                                .entry(&node.key)
-                                .or_default()
-                                .push(slot.key.clone());
-                        }
-                        self.captures
+                self.pauses.insert(&node.key);
+            }
+            for slot in &patch.api.captures {
+                let actual = loader.project(
+                    substitute(&slot.ty, bindings),
+                    Some(&node.site),
+                    &mut vec![],
+                )?;
+                if loader.snapshots.contains(&actual) {
+                    if matches!(patch.advice, Advice::After | Advice::Map | Advice::Around) {
+                        self.after
                             .entry(&node.key)
                             .or_default()
                             .push(slot.key.clone());
                     }
+                    self.captures
+                        .entry(&node.key)
+                        .or_default()
+                        .push(slot.key.clone());
                 }
             }
-            if owner != Some(&patch.id) {
-                continue;
-            }
-            if patch.body.as_ref().is_some_and(|b| b.root == node.key) {
+        }
+        if let Some(patch) = parent {
+            if entry {
                 let implicit = match patch.advice {
                     Advice::Before => patch.api.params.iter().map(|s| &s.ty).collect(),
                     Advice::After => vec![&patch.api.result],
