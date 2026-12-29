@@ -221,7 +221,7 @@ fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
         ),
         source(
             "tax.fx",
-            "module tax : sim\npatch add_tax on reader.bill at call scale { around(x){next(x)+3} }",
+            "module tax : sim\nuse reader.*\npatch add_tax on bill at call scale { around(x){next(x)+3} }",
             true,
         ),
     ];

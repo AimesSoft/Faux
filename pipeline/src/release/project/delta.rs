@@ -119,6 +119,23 @@ fn read<'a>(
     Ok(result)
 }
 
+// 结构化修订可在 revise 内附上 targets。源码草稿中的 revise 由文件产生，
+// 作者实际追加的是 retarget。它会把缩写的目标补成限定名，所以必须用同一
+// 操作检查建议并计算候选的程序版本、工程修订和字节区间。
+fn choice(batch: &Value, generated: usize) -> Value {
+    let mut proposed = batch.as_array().unwrap().clone();
+    let mut moves = vec![];
+    for edit in &mut proposed[..generated] {
+        if let Some(Value::Object(targets)) = edit.as_object_mut().unwrap().remove("targets") {
+            for (clause, key) in targets {
+                moves.push(json!({"retarget":clause,"target":edit["revise"],"key":key}));
+            }
+        }
+    }
+    proposed.extend(moves);
+    Value::Array(proposed)
+}
+
 pub(super) fn derive(
     base: &Release,
     old_files: &[SourceFile],
@@ -184,6 +201,7 @@ pub(super) fn derive(
             edits.push(json!({"remove":name}));
         }
     }
+    let generated = edits.len();
     edits.extend_from_slice(extra);
     if edits.is_empty() && !layout {
         return Ok(base.clone());
@@ -198,9 +216,10 @@ pub(super) fn derive(
         // 候选位置也必须落在本次草稿上。沿用旧工程写回会丢失移动、
         // 注释和缩进，还可能把旧的字节区间作为作者的选择交回。
         let verify = |batch: &Value| {
-            let next = apply(batch)?;
+            let proposed = choice(batch, generated);
+            let next = apply(&proposed)?;
             if base.project_revision().is_some() {
-                base.reconcile(next, files, batch, true)
+                base.reconcile(next, files, &proposed, true)
             } else {
                 Ok(next)
             }
