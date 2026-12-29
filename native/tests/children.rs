@@ -989,3 +989,96 @@ fn result(id:i64)->ChildResult { poll_child(id) }"#
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn a_self_update_from_a_child_stops_a_competing_drain_before_more_host_work() {
+    let cache = std::env::temp_dir().join(format!("faux-drain-self-update-{}", std::process::id()));
+    let base = release();
+    let other = base
+        .edit(&json!([{"add":"module other : sim\nfn score()->i32 { 7 }"}]))
+        .unwrap();
+    let next = Revision::from_release(&other).unwrap();
+    for mut run in runners(&base, &cache) {
+        run.invoke("update_one", &[]).unwrap();
+        assert_eq!(run.invoke("status", &[]).unwrap(), "Pending");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let expired = || Error::Failed("已失效的排空不应再请求宿主处理完成事件".into());
+        let result = match &mut run {
+            Runner::Reference(i) => {
+                let plan = i.prepare(&next).unwrap();
+                i.drain_and_adopt(&plan, deadline, |_| Err(expired()))
+            }
+            Runner::Native(i) => {
+                let plan = i.prepare(other.clone(), Default::default()).unwrap();
+                i.drain_and_adopt(&plan, deadline, |_| Err(expired()))
+            }
+        };
+        assert_eq!(result, Err(Error::Stale));
+        assert_eq!(run.invoke("status", &[]).unwrap(), "Adopted");
+        assert_eq!(run.invoke("value", &[]).unwrap(), 3);
+        assert_eq!(run.invoke("add", &[json!(1)]).unwrap(), 8);
+        assert!(run.blocking().is_empty());
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn a_child_returning_after_the_deadline_keeps_its_commit_and_reopens_admission() {
+    let cache = std::env::temp_dir().join(format!("faux-drain-slow-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":"module hold : sim
+use batches.*
+extern fn await_reply()
+task wait_for_reply() { await_reply(); add(5) }"}]))
+        .unwrap();
+    let other = base
+        .edit(&json!([{"add":"module other : sim\nfn score()->i32 { 7 }"}]))
+        .unwrap();
+    let next = Revision::from_release(&other).unwrap();
+    for mut run in runners(&base, &cache) {
+        let launch = run
+            .invoke("launch", &[json!("hold::wait_for_reply"), json!("[]")])
+            .unwrap();
+        assert_eq!(launch, json!({"Ok":1}));
+        macro_rules! check {
+            ($instance:ident, $plan:expr, $unit:expr) => {{
+                let plan = $plan;
+                let deadline = Instant::now() + Duration::from_millis(100);
+                $instance.set_extern_handler(Some(std::sync::Arc::new(move |name, _| {
+                    assert_eq!(name, "hold::await_reply");
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    Some(Ok($unit))
+                })));
+                let result = $instance.drain_and_adopt(&plan, deadline, |_| {
+                    Err(Error::Failed("超时后不应再等待宿主事件".into()))
+                });
+                assert!(
+                    matches!(&result, Err(Error::Blocked(reasons)) if reasons[0].contains("超时")),
+                    "{result:?}"
+                );
+                assert_eq!($instance.generation(), 0);
+                $instance.set_extern_handler(None);
+                assert_eq!($instance.invoke("batches::value", &[]).unwrap(), 5);
+                $instance.adopt(&plan).unwrap();
+                assert_eq!($instance.generation(), 1);
+            }};
+        }
+        match &mut run {
+            Runner::Reference(i) => check!(i, i.prepare(&next).unwrap(), json!({})),
+            Runner::Native(i) => check!(
+                i,
+                i.prepare(other.clone(), Default::default()).unwrap(),
+                faux_runtime::Value::Record(Default::default())
+            ),
+        }
+        assert_eq!(
+            run.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Done":"{}"})
+        );
+        assert_eq!(
+            run.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Unknown":1})
+        );
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

@@ -46,6 +46,10 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
     let (p, q) = versions();
     let mut i = Instance::new(&p).unwrap();
     let mut other = Instance::new(&p).unwrap();
+    let foreign = other.prepare(&q).unwrap();
+    let mut observed = i.prepare(&q).unwrap();
+    i.preview(&mut observed).unwrap();
+    i.invoke("service::commit", &[json!(0)]).unwrap();
     let registered = i.register_entry("service::commit").unwrap();
     assert_eq!(other.deliver(&registered, &[json!(3)]), Err(Error::Invalid));
     assert!(i.register_entry("service::repeat").is_err());
@@ -65,6 +69,18 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
         operation.id()
     ))));
     i.drain_and_adopt(&plan, Instant::now() + Duration::from_secs(5), |session| {
+        assert_eq!(
+            session.drain_and_adopt(&foreign, Instant::now(), |_| panic!()),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            session.drain_and_adopt(&observed, Instant::now(), |_| panic!()),
+            Err(Error::Stale)
+        );
+        assert!(matches!(
+            session.drain_and_adopt(&plan, Instant::now(), |_| panic!()),
+            Err(Error::Blocked(_))
+        ));
         assert!(matches!(
             session.invoke("service::commit", &[json!(99)]),
             Err(Error::Blocked(_))

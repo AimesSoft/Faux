@@ -79,6 +79,11 @@ fn idle_service_poll_keeps_preview_valid() {
 fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values() {
     profiles("drain", |instance, after| {
         let mut other = Instance::shared(instance.executable().clone()).unwrap();
+        let foreign = other.prepare(after.clone(), Migration::default()).unwrap();
+        let mut observed = instance
+            .prepare(after.clone(), Migration::default())
+            .unwrap();
+        instance.preview(&mut observed).unwrap();
         let registered = instance.register_entry("service::add").unwrap();
         assert!(instance.register_entry("service::pending").is_err());
         assert_eq!(registered.signature().result, "i32");
@@ -126,6 +131,18 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
         instance
             .drain_and_adopt(&plan, Instant::now() + Duration::from_secs(5), |running| {
                 times += 1;
+                assert_eq!(
+                    running.drain_and_adopt(&foreign, Instant::now(), |_| panic!()),
+                    Err(Error::Invalid)
+                );
+                assert_eq!(
+                    running.drain_and_adopt(&observed, Instant::now(), |_| panic!()),
+                    Err(Error::Stale)
+                );
+                assert!(matches!(
+                    running.drain_and_adopt(&plan, Instant::now(), |_| panic!()),
+                    Err(Error::Blocked(_))
+                ));
                 assert!(matches!(running.begin("new"), Err(Error::Blocked(_))));
                 assert!(matches!(
                     running.deliver(&entry, &args),

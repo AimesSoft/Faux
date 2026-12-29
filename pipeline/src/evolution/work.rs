@@ -250,10 +250,7 @@ impl Instance<'_> {
         self.resume_work(work.clone(), entry, args)
     }
 
-    /// 供串行宿主轮询。返回 false 时尚未采用，由宿主在轮询之间暂停接纳新工作，
-    /// 仍可交付旧回调、解除借用或取消。所有轮询应传入同一个截止时间。
-    pub fn poll_drain(&mut self, plan: &Plan<'_>, deadline: Instant) -> Result<bool, Error> {
-        self.check_plan(plan)?;
+    fn drain_blockers(&self, plan: &Plan<'_>) -> (Vec<String>, bool) {
         let mut blockers = self.blockers();
         let events = plan.migration.event_blockers(
             self.revision.loaded(),
@@ -263,10 +260,20 @@ impl Instance<'_> {
         );
         let expire = !events.is_empty();
         blockers.extend(events);
+        (blockers, expire)
+    }
+
+    /// 供串行宿主轮询。返回 false 时尚未采用，由宿主在轮询之间暂停接纳新工作，
+    /// 仍可交付旧回调、解除借用或取消。所有轮询应传入同一个截止时间。
+    pub fn poll_drain(&mut self, plan: &Plan<'_>, deadline: Instant) -> Result<bool, Error> {
+        self.check_plan(plan)?;
+        let timeout = |mut blockers: Vec<String>| {
+            blockers.insert(0, "排空超时".into());
+            Err(Error::Blocked(blockers))
+        };
+        let (blockers, expire) = self.drain_blockers(plan);
         if Instant::now() >= deadline {
-            let mut reasons = vec!["排空超时".to_string()];
-            reasons.extend(blockers);
-            return Err(Error::Blocked(reasons));
+            return timeout(blockers);
         }
         if blockers.is_empty() {
             return match self.adopt_cancellable(plan, || Instant::now() >= deadline) {
@@ -276,6 +283,12 @@ impl Instance<'_> {
         }
         if expire || self.tasks.busy() || !self.session.migration_blockers().is_empty() {
             self.drain_once()?;
+            // 最后一段可能采用了工作自己的变更，也可能在外调中用完期限。
+            // 返回等待前复查，不能再让宿主为过期计划交付下一项完成事件。
+            self.check_plan(plan)?;
+            if Instant::now() >= deadline {
+                return timeout(self.drain_blockers(plan).0);
+            }
         }
         Ok(false)
     }
@@ -287,8 +300,8 @@ impl Instance<'_> {
         deadline: Instant,
         mut progress: impl FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.accepting()?;
         self.check_plan(plan)?;
+        self.accepting()?;
         self.draining = true;
         let result = (|| {
             while !self.poll_drain(plan, deadline)? {
