@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{env, fs, path::Path, process::Command, rc::Rc, time::Instant};
 
 const TOTAL: i32 = 2_000;
+const WARMUP: usize = 8;
 const ROUNDS: usize = 11;
 const REPEAT: usize = 16;
 const SEED: i32 = 41;
@@ -53,18 +54,21 @@ fn run(session: &mut AotSession, entry: &str, args: &[Value]) -> i64 {
         .unwrap()
 }
 
-fn sample(name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Value {
+fn sample(version: &str, name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Value {
     let entry = format!("load::{name}");
     let args: Vec<_> = input.iter().map(|n| json!(n)).collect();
     let expected = run(&mut sessions[0].1, &entry, &args);
-    let mut result = json!({"entry":name,"input":input,"result":expected});
+    let mut result = json!({"version":version,"entry":name,"input":input,"result":expected,
+        "warmup":WARMUP,"rounds":ROUNDS,"repeat":REPEAT});
     for (mode, session) in sessions.iter_mut() {
-        for _ in 0..8 {
+        for _ in 0..WARMUP {
             assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
         }
     }
     // 轮流改变各策略的先后顺序，计数时单独再跑一次。
+    let start = Instant::now();
     let mut times = vec![vec![]; sessions.len()];
+    let mut intervals = vec![vec![]; sessions.len()];
     for round in 0..ROUNDS {
         for shift in 0..sessions.len() {
             let i = (shift + round) % sessions.len();
@@ -73,10 +77,13 @@ fn sample(name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Val
             for _ in 0..REPEAT {
                 assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
             }
-            times[i].push(begin.elapsed().as_nanos() as f64 / REPEAT as f64);
+            let elapsed = begin.elapsed().as_nanos();
+            times[i].push(elapsed as f64 / REPEAT as f64);
+            intervals[i].push((begin.duration_since(start).as_nanos(), elapsed));
         }
     }
-    for ((mode, session), mut timings) in sessions.iter_mut().zip(times) {
+    for (((mode, session), mut timings), intervals) in sessions.iter_mut().zip(times).zip(intervals)
+    {
         timings.sort_by(f64::total_cmp);
         count::start();
         assert_eq!(run(session, &entry, &args), expected);
@@ -90,7 +97,7 @@ fn sample(name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Val
             assert_eq!(stats.ops, 0);
         }
         result[*mode] = json!({
-            "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
+            "intervals_ns":intervals, "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
             "ops":stats.ops, "to_vm":stats.native_to_vm,"to_native":stats.vm_to_native,
             "to_jit":stats.aot_to_jit,"to_aot":stats.jit_to_aot
         });
@@ -151,7 +158,7 @@ fn restart(path: &Path, profile: Profile) -> Result<(), String> {
     );
     println!(
         "{}",
-        json!({"restart":profile,"wall_ns":wall,"compile_ns":app.report().compile_ns,
+        json!({"restart":profile,"version":app.report().version,"wall_ns":wall,"compile_ns":app.report().compile_ns,
         "before":before,"after":memory()})
     );
     Ok(())
@@ -174,6 +181,7 @@ fn experiment(dir: &Path) -> Result<(), String> {
         println!(
             "{}",
             sample(
+                release.version(),
                 name,
                 &[SEED, TOTAL, TOTAL],
                 &mut [
@@ -199,7 +207,10 @@ fn experiment(dir: &Path) -> Result<(), String> {
             ("jit", machine.session(None)?),
         ];
         if kind == "tree" {
-            println!("{}", sample("tree", &[SEED, 256], &mut sessions));
+            println!(
+                "{}",
+                sample(changed.version(), "tree", &[SEED, 256], &mut sessions)
+            );
             continue;
         }
         let path = dir.join("published");
@@ -213,10 +224,13 @@ fn experiment(dir: &Path) -> Result<(), String> {
             assert!(status.success());
         }
         for n in [0, TOTAL] {
-            println!("{}", sample("kernel", &[SEED, n], &mut sessions));
+            println!(
+                "{}",
+                sample(changed.version(), "kernel", &[SEED, n], &mut sessions)
+            );
         }
         for name in ["empty", "narrow", "wide"] {
-            let row = sample(name, &[SEED, 256], &mut sessions);
+            let row = sample(changed.version(), name, &[SEED, 256], &mut sessions);
             assert_eq!(row["interp"]["to_vm"], 256);
             assert_eq!(
                 row["interp"]["to_native"],
@@ -227,7 +241,7 @@ fn experiment(dir: &Path) -> Result<(), String> {
         for hot in [0, TOTAL / 100, TOTAL / 10, TOTAL / 2, TOTAL] {
             let mut answers = vec![];
             for name in ["inner", "outer"] {
-                let row = sample(name, &[SEED, hot, TOTAL], &mut sessions);
+                let row = sample(changed.version(), name, &[SEED, hot, TOTAL], &mut sessions);
                 assert_eq!(
                     row["interp"]["to_vm"],
                     if name == "inner" { hot } else { hot.signum() }
