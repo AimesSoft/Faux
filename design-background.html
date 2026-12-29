@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-1045581c.js",
+  searchIndex: "searchindex-199254c3.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-68f96e0f.js"></script>
+<script src="toc-a060734f.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,7 +97,7 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="架构设计提案"><a class="header" href="#架构设计提案">架构设计（提案）</a></h1>
-<p>本页描述 Faux 的目标架构。公开版本已支持加载时组合扩展。运行中切换版本、按变更即时编译等能力的进度见<a href="status.html">当前状态</a>。</p>
+<p>本页描述 Faux 持续演化的架构设计与性能目标。公开 <code>main</code> 分支支持加载时组合扩展和离线兼容检查；程序版本、活实例、工作边界采用、显式状态迁移、AOT 复用以及按变更触发的 JIT/解释增量已在开发版（<code>evolution/full</code>）实现，具体用法见<a href="live/versions-and-instances.html">实例与程序版本</a>、<a href="live/adoption.html">运行中采用新版本</a>、<a href="live/self-edit.html">程序自我修改与再次发布</a>和 <a href="reference/faux-live.html"><code>faux-live</code></a>。各部分实现进度见<a href="status.html">当前状态</a>。</p>
 <h2 id="程序版本变更和实例"><a class="header" href="#程序版本变更和实例">程序版本、变更和实例</a></h2>
 <p><strong>程序版本</strong>保存经过检查的定义、类型、引用关系、状态模式和生效的变更。每个版本保持不可变。</p>
 <p><strong>变更</strong>记录要增加或修改的定义，以及它依赖的目标、签名和其他条件。将变更应用到一个版本，得到新的版本。后续变更也可以引用先前变更新增的代码。</p>
@@ -118,24 +118,24 @@ window.FAUX_PAGE = {
 <p>第三次调用延续前两次的状态。若撤销 A，B 将失去修改目标。系统需要指出依赖关系，等待调用者移除 B 或指定新的目标。</p>
 <h2 id="何时采用新版本"><a class="header" href="#何时采用新版本">何时采用新版本</a></h2>
 <p>一次请求或任务开始时选定版本，普通调用和返回沿用该版本。准备更新时先检查变更能否组合，再检查具体实例的状态能否保留、是否还有旧任务或外部借用。</p>
-<p>最简单的实现等待旧工作结束，再切换程序和状态。采用计划绑定实例与当前发布代次。另一个更新先行生效后，旧计划即过期。仅修改代码时，应继承切换时最新的已提交数据。修改状态模式时，还需要明确迁移规则。迁移失败时保留原版本和数据。</p>
+<p>当前开发版采用工作边界切换：等待旧工作结束并释放旧闭包或借用后，再切换程序和状态，不跨版本迁移活动机器栈。采用计划绑定实例与当前发布代次；另一个更新先行生效后，旧计划即过期。仅修改代码时，继承切换时最新的已提交数据；修改状态模式时，需要明确迁移规则，迁移失败时保留原版本和数据。</p>
 <h2 id="混合执行"><a class="header" href="#混合执行">混合执行</a></h2>
-<p>发布前将初版提前编译（AOT）为原生代码。每次变更后，编译器检查已有机器码依赖的条件，包括函数体、内联来源、类型布局和调用约定。条件仍然成立的实现可以继续使用。</p>
+<p>发布前将初版提前编译（AOT）为原生代码。每次变更后，编译器检查已有机器码依赖的条件，包括函数体、内联来源、常量、类型布局、调用约定和同步调用环恢复点。条件仍然成立的实现可以继续使用。</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>部署环境</th><th>新增代码及失效部分</th></tr>
 </thead>
 <tbody>
-<tr><td>支持 JIT 的平台</td><td>在准备新版本时即时编译新增和失效的部分</td></tr>
-<tr><td>iOS 和主机的默认配置</td><td>由解释器执行缺少有效原生实现的部分</td></tr>
+<tr><td>支持 JIT 的动态平台（开发版已在 Linux x86_64 验证）</td><td>在准备新版本时通过 LLVM ORC 即时编译新增和失效的部分，并在同进程活动批次中复用</td></tr>
+<tr><td>禁用动态代码生成或静态链接环境（含 iOS 等平台的默认策略，尚未真机验证）</td><td>由 VM 解释器执行缺少有效原生实现的部分</td></tr>
 </tbody>
 </table>
 </div>
-<p>两种配置使用相同的类型检查、组合和状态过渡规则。未修改的程序直接运行 AOT 代码，无需启动 JIT 或解释器。持久化保存带类型的程序表示和变更记录。机器码可以按平台和版本重新生成。</p>
+<p>两种配置使用相同的类型检查、组合和状态过渡规则。未修改的程序直接运行 AOT 代码，无需启动 JIT 或解释器。持久化保存带类型的程序表示和变更记录，机器码可按平台和版本重新生成。</p>
 <h2 id="性能目标"><a class="header" href="#性能目标">性能目标</a></h2>
 <p>修改后，期望额外的稳态耗时随受影响的实际执行量近似线性增长。改动行数不能反映这部分成本。例如，改动一个被大量内联的短函数，可能同时影响多条高频路径。</p>
-<p>验证时将同一版本、同一输入下的混合执行与完整原生编译进行比较，分别记录变更编译时间、切换停顿、受影响区域的执行时间和跨后端调用次数。近似线性是待验证的目标。</p>
+<p>验证时将同一版本、同一输入下的混合执行与完整原生编译进行比较，分别记录变更编译时间、切换停顿、受影响区域的执行时间和跨后端调用次数。在开发版的 Linux x86_64 基准中，特定负载下解释增量的额外耗时呈现较高的线性拟合度，而 JIT 增量与全量原生的差值较小且波动较大；对一般程序的近似线性开销仍属待验证的目标，不作保证。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

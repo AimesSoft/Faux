@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>程序自我修改与再次发布 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "live/self-edit.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-199254c3.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-a060734f.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="程序自我修改与再次发布"><a class="header" href="#程序自我修改与再次发布">程序自我修改与再次发布</a></h1>
+<blockquote>
+<p>本节描述开发分支（<code>evolution/full</code>）的能力，尚未进入公开 <code>main</code> 分支。</p>
+</blockquote>
+<p>在完整发布物上运行的实例（包括 <code>faux-live</code> 与参考发布实例）会自动绑定 <code>std.program</code> 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。</p>
+<h2 id="stdprogram-接口与边界"><a class="header" href="#stdprogram-接口与边界"><code>std.program</code> 接口与边界</a></h2>
+<p><code>std.program</code> 声明在 <code>sim</code> 域（源码见 <code>std/program.fx</code>）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>类别</th><th>函数</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td>查询与观察</td><td><code>current_program() -&gt; Text</code></td><td>返回当前工作绑定的版本号</td></tr>
+<tr><td></td><td><code>inspect_definition(id: Text) -&gt; Text</code></td><td>查询定义、字段、成员或模块目录（<code>""</code> 查整个目录）的 JSON；检查失败返回含 <code>error</code> 的对象</td></tr>
+<tr><td></td><td><code>inspect_frames(region: Text) -&gt; Text</code></td><td>返回当前所选实现的展开帧、后端、<code>implementationVersion</code> 和失效归因</td></tr>
+<tr><td></td><td><code>observe_field(id: Text, limit: i32) -&gt; Text</code></td><td>申请对指定字段采样接下来 <code>1..256</code> 次成功提交的净变化，<code>0</code> 清除；本段提交后生效</td></tr>
+<tr><td>构造与分析</td><td><code>patch_integer(id, target, site, operation, value) -&gt; Text</code></td><td>构造修改整数结果的绑定变更（<code>operation</code> 为 <code>add</code>/<code>scale</code>/<code>replace</code>/<code>atLeast</code>/<code>atMost</code>）</td></tr>
+<tr><td></td><td><code>build_change(edits: Text) -&gt; Text</code></td><td>按当前版本检查编辑数组 JSON，返回绑定变更或冲突报告</td></tr>
+<tr><td></td><td><code>revise_definition(id: Text, body: Text) -&gt; Text</code></td><td>用结构化 <code>editableBody</code> JSON 在目标声明的词法环境中重新检查并生成变更</td></tr>
+<tr><td></td><td><code>compose_changes(changes: [Text]) -&gt; Text</code></td><td>按数组顺序合并绑定到当前版本的多份独立变更</td></tr>
+<tr><td></td><td><code>preview_edits(edits: Text, name: Text) -&gt; Text</code></td><td>预检编辑数组，返回 <code>version</code>、<code>change</code>、<code>impact</code> 和候选定义 <code>candidate</code>，不生成代码也不申请采用</td></tr>
+<tr><td></td><td><code>analyze_change(change: Text) -&gt; Text</code></td><td>计算已绑定变更的影响报告</td></tr>
+<tr><td>文档工具</td><td><code>read_property(document: Text, pointer: Text) -&gt; Text</code></td><td>按 JSON Pointer 读取属性；文本直接返回，其余返回 JSON</td></tr>
+<tr><td></td><td><code>replace_property(document: Text, pointer: Text, value: Text) -&gt; Text</code></td><td>用完整 JSON 值替换 JSON Pointer 指向的位置，返回新文档（最多 256 层）</td></tr>
+<tr><td></td><td><code>quote_text(content: Text) -&gt; Text</code></td><td>将任意文本编码为 JSON 字符串字面量</td></tr>
+<tr><td>申请与结果</td><td><code>request_adoption(change: Text) -&gt; i64</code></td><td>向当前工作登记采用申请，立即返回请求编号（票据）</td></tr>
+<tr><td></td><td><code>request_migration(change: Text, migration: Text) -&gt; i64</code></td><td>同时登记变更与状态迁移操作数组 JSON，返回请求编号</td></tr>
+<tr><td></td><td><code>adoption_result(request: i64) -&gt; Text</code></td><td>查询票据结果 JSON（含 <code>status</code>、<code>error</code>、<code>blockers</code>、<code>generation</code>、<code>version</code>）</td></tr>
+<tr><td></td><td><code>forget_result(request: i64)</code></td><td>本段提交后释放该票据结果；释放后查询返回 <code>Unknown</code>，但不取消等待中的采用</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="结算规则"><a class="header" href="#结算规则">结算规则</a></h3>
+<ul>
+<li>调用 <code>request_adoption</code> 或 <code>request_migration</code> 后，同一工作内查询 <code>adoption_result</code> 始终返回 <code>Pending</code>。</li>
+<li>申请只在发起工作成功提交，且其自身的挂起段与子任务全部退出后才尝试结算。</li>
+<li>发起工作若发生故障回滚，未提交的申请一并丢弃，不触发换版。</li>
+<li>结算时若版本不符或代次已变化，票据记为 <code>Stale</code>；存在其他阻塞者记为 <code>Blocked</code> 并列出 <code>blockers</code>，不会自动重试；迁移或采用通过则记为 <code>Adopted</code> 并推进 <code>generation</code>。</li>
+</ul>
+<h2 id="用-self_editfx-复现完整流程"><a class="header" href="#用-self_editfx-复现完整流程">用 <code>self_edit.fx</code> 复现完整流程</a></h2>
+<p>仓库中的 <code>examples/evolving/self_edit.fx</code> 演示了程序在运行中给自己增加补丁的过程。关键部分如下：</p>
+<pre><code class="language-fx">module notebook : sim
+use std.program.*
+
+var ticket: i64 = 0
+var last_report: Text = ""
+var observed: Text = ""
+
+fn score(n: i32) -&gt; i32 { n + 1 }
+fn report() -&gt; Text { last_report }
+fn outcome() -&gt; Text { adoption_result(ticket) }
+fn status() -&gt; Text { read_property(outcome(), "/status") }
+
+fn apply(change: Text) -&gt; i32 {
+    last_report = analyze_change(change)
+    ticket = request_adoption(change)
+    observed = adoption_result(ticket)
+    score(1)
+}
+
+fn revise(amount: i32) -&gt; i32 {
+    apply(patch_integer("extra::bonus", "notebook::score", "$entry", "add", amount))
+}
+</code></pre>
+<p><code>score(1)</code> 初始返回 <code>2</code>。<code>revise(3)</code> 构造给 <code>notebook::score</code> 入口加 <code>3</code> 的补丁 <code>extra::bonus</code>，分析影响、申请采用，随后在<strong>同一次调用结束前</strong>再次调用 <code>score(1)</code>。</p>
+<p>以下命令在仓库根目录执行，假定已按 <a href="../reference/faux-live.html"><code>faux-live</code> 参考</a> 构建并将 <code>faux-live</code> 加入 <code>PATH</code>。构建过程需要本机 <code>clang</code>。</p>
+<h3 id="1-同一次工作看到旧版后续调用看到新版"><a class="header" href="#1-同一次工作看到旧版后续调用看到新版">1. 同一次工作看到旧版，后续调用看到新版</a></h3>
+<pre><code class="language-sh">faux_root=$(pwd)
+work=$(mktemp -d)
+cd "$work"
+
+faux-live --cache "$work/cache" build initial "$faux_root/examples/evolving/self_edit.fx"
+faux-live --cache "$work/cache" --profile interpreter run initial &lt;&lt;'JSON'
+{"op":"call","entry":"notebook::revise","args":[3]}
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"call","entry":"notebook::report"}
+{"op":"report"}
+{"op":"export","dir":"derived"}
+JSON
+</code></pre>
+<p><code>build</code> 输出的报告中，<code>compiled</code> 与 <code>bytecode</code> 均为空，所有入口都在 <code>aot</code> 中。</p>
+<p>运行流的前三行结果依次为：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>行</th><th>操作</th><th><code>result</code></th><th><code>start.generation</code> → <code>generation</code></th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>notebook::revise(3)</code></td><td><code>2</code></td><td><code>0</code> → <code>1</code></td><td>函数内调用 <code>score(1)</code> 仍按旧版返回 <code>2</code>；请求提出时 <code>observed</code> 为 <code>Pending</code>；工作结束结算后才切换至新版</td></tr>
+<tr><td>2</td><td><code>notebook::status</code></td><td><code>"Adopted"</code></td><td><code>1</code> → <code>1</code></td><td>票据已结算并采用</td></tr>
+<tr><td>3</td><td><code>notebook::score(1)</code></td><td><code>5</code></td><td><code>1</code> → <code>1</code></td><td>后续调用按新版计算 <code>(1 + 1) + 3 = 5</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>第 4 行返回程序自己查询的影响报告，<code>affected</code> 包含 <code>notebook::score</code>。第 5 行 <code>report</code> 列出当前选版：在 <code>--profile interpreter</code> 下，只有 <code>notebook::score</code> 进入 <code>bytecode</code>，其余未受影响的入口保留在 <code>aot</code>；若改用 <code>--profile jit</code>（需要本机 LLVM ORC），<code>notebook::score</code> 进入 <code>compiled</code> 且 <code>bytecode</code> 为空。</p>
+<p>第 6 行 <code>export</code> 将基础 AOT 镜像与包含 <code>extra::bonus</code> 的当前 <code>release.json</code> 一起写入 <code>derived</code> 目录。此时原 <code>initial</code> 目录内容保持不变。</p>
+<h3 id="2-挂起任务中的版本边界"><a class="header" href="#2-挂起任务中的版本边界">2. 挂起任务中的版本边界</a></h3>
+<p><code>self_edit.fx</code> 中的任务 <code>change_after_wait</code> 在 <code>yield</code> 前调用 <code>revise(amount)</code>，恢复后再调用 <code>score(1)</code>：</p>
+<pre><code class="language-fx">var after_resume: i32 = 0
+task change_after_wait(amount: i32) {
+    let before = revise(amount)
+    yield
+    after_resume = score(1) + before
+}
+</code></pre>
+<p>在 <code>initial</code> 上运行该任务并排空：</p>
+<pre><code class="language-sh">faux-live --cache "$work/cache" --profile interpreter run initial &lt;&lt;'JSON'
+{"op":"call","entry":"notebook::change_after_wait","args":[9]}
+{"op":"call","entry":"notebook::status"}
+{"op":"drain"}
+{"op":"snapshot"}
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+</code></pre>
+<ul>
+<li>第 1 行返回 <code>Suspended</code>，<code>generation</code> 仍为 <code>0</code>。</li>
+<li>第 2 行 <code>notebook::status</code> 返回 <code>"Pending"</code>，因为发起任务尚未退出。</li>
+<li>第 3 行 <code>drain</code> 恢复任务：恢复段仍使用旧版，<code>score(1)</code> 仍得 <code>2</code>，<code>after_resume</code> 写入 <code>4</code>。任务结束后采用请求结算，<code>generation</code> 推进至 <code>1</code>。</li>
+<li>第 4 行快照中 <code>notebook::after_resume</code> 为 <code>4</code>，第 5 行状态为 <code>"Adopted"</code>，第 6 行 <code>notebook::score(1)</code> 返回 <code>11</code>。</li>
+</ul>
+<h3 id="3-导出后继续修改与再次发布"><a class="header" href="#3-导出后继续修改与再次发布">3. 导出后继续修改与再次发布</a></h3>
+<p><code>export</code> 写出的 <code>derived</code> 目录自包含完整可编辑定义。即使删除原 <code>self_edit.fx</code> 和编译缓存，仍可以查询刚增加的补丁 <code>extra::bonus</code> 并继续修改其中的常量 <code>3</code>。</p>
+<p>继续在上面的 <code>$work</code> 目录中执行（需要 Python 3）：</p>
+<pre><code class="language-sh">faux-live inspect derived extra::bonus &gt; bonus.json
+python3 - &lt;&lt;'PY' &gt; edit.jsonl
+import json
+with open("bonus.json") as f:
+    info = json.load(f)
+literal, = [s for s in info["sites"] if s["op"] == {"lit": {"v": 3}}]
+edit = {"patch": "further::adjust", "target": info["id"],
+        "key": literal["key"], "op": "replace", "value": 8}
+change = {"base": info["version"], "edits": [edit]}
+score = {"op": "call", "entry": "notebook::score", "args": [1]}
+for action in [score, {"op": "prepare", "change": change},
+               {"op": "preview"}, {"op": "adopt"}, score,
+               {"op": "archive", "path": "portable.json"},
+               {"op": "export", "dir": "updated"}]:
+    print(json.dumps(action))
+PY
+faux-live --cache "$work/cache" --profile interpreter run derived edit.jsonl
+faux-live --cache "$work/cache" republish updated fresh
+faux-live --cache "$work/cache" --profile interpreter report fresh
+faux-live --cache "$work/cache" --profile interpreter run fresh &lt;&lt;'JSON'
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+</code></pre>
+<p>支持本机 LLVM ORC 时，可将上面 <code>run derived</code> 的 <code>--profile interpreter</code> 改为 <code>--profile jit</code>，结果相同。</p>
+<ul>
+<li>新进程打开 <code>derived</code> 时从初值和 <code>generation = 0</code> 开始，不会恢复上一个进程的堆、任务、票据或 JIT 地址；运行器根据 <code>derived/release.json</code> 重新生成所需的增量实现。</li>
+<li>第 1 次调用 <code>notebook::score(1)</code> 直接返回 <code>5</code>。</li>
+<li><code>prepare</code> 仅将 <code>extra::bonus</code> 中的字面量 <code>3</code> 替换为 <code>8</code>；<code>adopt</code> 后第 2 次调用 <code>notebook::score(1)</code> 返回 <code>10</code>。</li>
+<li><code>archive</code> 写出不含机器码和运行状态的纯定义归档 <code>portable.json</code>。</li>
+<li><code>republish</code> 以 <code>updated</code> 的当前版本作为新基础，保留原执行限额配置，在本机重建完整 AOT 镜像到 <code>fresh</code>。</li>
+<li><code>report fresh</code> 中 <code>compiled</code> 与 <code>bytecode</code> 均为空，运行 <code>notebook::score(1)</code> 返回 <code>10</code>。</li>
+</ul>
+<h2 id="更多程序内编辑模式"><a class="header" href="#更多程序内编辑模式">更多程序内编辑模式</a></h2>
+<p><code>examples/evolving/self_edit.fx</code> 还包含以下用法（详细命令见仓库中的 <code>examples/evolving/self_edit.md</code>）：</p>
+<ul>
+<li><strong>定位并修改先前子句中的调用</strong>：<code>adjust_use</code> 通过 <code>inspect_definition</code> 读取目标函数的 <code>/uses/0</code>，取出 <code>owner</code> 和 <code>key</code> 后再对其施加补丁。指针只对本次查询文档有效，跨版本位置由 <code>owner</code> 和 <code>key</code> 标识。</li>
+<li><strong>移植与局部改写结构化函数体</strong>：<code>transplant</code> 从一个声明的 <code>/editableBody</code> 取出结构化函数体，用 <code>revise_definition</code> 在目标声明的词法环境中重新检查；<code>edit_text</code> 结合 <code>quote_text</code> 与 <code>replace_property</code> 改写函数体中的单个字面量，全程无需拼接源码。使用 JSON Pointer 时，成员名中的 <code>~</code> 写作 <code>~0</code>，<code>/</code> 写作 <code>~1</code>。</li>
+<li><strong>采用前预检与多变更合并</strong>：<code>review</code> 调用 <code>preview_edits</code> 预先查看候选定义与冲突；<code>apply_batch</code> 用 <code>compose_changes</code> 按数组顺序合并绑定到同一基础版本的多份独立变更，合并失败时不申请采用。</li>
+<li><strong>同时修改代码与状态单位</strong>：<code>examples/evolving/units.fx</code> 通过 <code>request_migration</code> 在同一请求中提交代码变更和状态转换函数，工作结束时对包括本段写入在内的最新数据执行转换。</li>
+</ul>
+<h2 id="脱离原运行平台的离线操作"><a class="header" href="#脱离原运行平台的离线操作">脱离原运行平台的离线操作</a></h2>
+<p><code>faux-live inspect</code>、<code>archive</code> 与 <code>republish</code> 直接读取应用目录中的 <code>release.json</code> 并重新验证定义图、类型与绑定，不装载原平台的动态库，也不需要原运行后端或 LLVM ORC：</p>
+<pre><code class="language-sh">faux-live inspect app
+faux-live archive app current.json
+faux-pipeline release edit current.json next.json edits.json
+faux-live import updated next.json
+faux-live report updated
+</code></pre>
+<ul>
+<li><code>archive</code> 导出的定义文件不包含机器码、目标平台信息或运行数据，可在其他机器上用 <code>faux-pipeline release</code> 检查或派生，再由 <code>faux-live import</code> 按默认运行配置构建新应用目录。</li>
+<li>直接使用 <code>faux-live republish app rebuilt</code> 会保留原目录中的 <code>budget</code>、<code>fuel</code> 和 <code>depth</code> 配置，并在构建机上生成全量 AOT 镜像。构建或重新发布原生镜像仍需要本机 <code>clang</code>。</li>
+</ul>
+<p>参见 <a href="../reference/faux-live.html"><code>faux-live</code> 命令参考</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../live/adoption.html" data-path="live/adoption.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">运行中采用新版本</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../reference/std.html" data-path="reference/std.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">标准库</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>运行中采用新版本 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "live/adoption.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-199254c3.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-a060734f.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="运行中采用新版本"><a class="header" href="#运行中采用新版本">运行中采用新版本</a></h1>
+<blockquote>
+<p>本节描述开发分支（<code>evolution/full</code>）的能力，尚未进入公开 <code>main</code> 分支。</p>
+</blockquote>
+<p>活实例在工作边界切换程序版本。已接纳的工作按开始时的版本执行完毕，不迁移活动调用栈；新版本只对后续接纳的工作生效。</p>
+<h2 id="工作边界与故障语义"><a class="header" href="#工作边界与故障语义">工作边界与故障语义</a></h2>
+<p>一次同步调用，或一个任务从启动到最终退出，构成一项工作。</p>
+<ul>
+<li>工作在接纳时绑定当时的 <code>version</code> 与 <code>generation</code>，整个执行过程（包括挂起后的恢复段）都沿用该版本。</li>
+<li>同步调用返回，以及任务每次 <code>yield</code> 或结束时，提交本段的状态写入、打印输出和外部请求。</li>
+<li>执行过程中发生故障（如除零、整数溢出或访问失效位置），当前段的托管写入、输出、外部请求和换版申请一并回滚；此前已提交的状态和已采用的程序版本不受影响。已经发出的外部 I/O 不自动回滚，需由应用核对。</li>
+</ul>
+<h2 id="准备预演与采用"><a class="header" href="#准备预演与采用">准备、预演与采用</a></h2>
+<p>在 <code>faux-live</code> 中，从变更到生效分为准备、可选预演和采用三步。</p>
+<ol>
+<li><strong>预检（可选）</strong>：<code>checkEdits</code> 按指定版本检查编辑数组，返回变更、影响报告和候选定义，不生成增量代码，也不替换当前持有的计划。</li>
+<li><strong>准备</strong>：<code>prepare</code> 根据编辑数组或带版本的 <code>Change</code> 生成新版本，完成 AOT 选版和增量代码生成（JIT 或字节码），产出绑定当前实例与代次的计划。再次调用 <code>prepare</code> 会丢弃上一份未采用的计划。</li>
+<li><strong>预演（可选）</strong>：<code>preview</code> 在隔离副本上试运行状态迁移并返回结果快照，不改动线上状态。</li>
+<li><strong>采用</strong>：<code>adopt</code> 在没有阻塞者时迁移最新已提交的状态，将实例切换到候选版本并递增 <code>generation</code>。</li>
+</ol>
+<h3 id="计划过期与阻塞"><a class="header" href="#计划过期与阻塞">计划过期与阻塞</a></h3>
+<p>下面的 <code>store.fx</code> 包含一次故障调用、一次状态写入和一个会挂起的任务。</p>
+<pre><code class="language-fx">// store.fx
+module store : sim
+
+var total: i32 = 2
+fn tick() { total += 1 }
+fn bad() { tick(); total = 1 / (total - total) }
+task wait() { yield; tick() }
+</code></pre>
+<p>依次执行故障调用、预演、普通提交、挂起任务和排空后再采用：</p>
+<pre><code class="language-sh">faux-live build store_app store.fx
+faux-live --profile interpreter run store_app &lt;&lt;'JSON'
+{"op":"call","entry":"store::bad"}
+{"op":"prepare","change":[{"add":"module newunit : sim\nfn convert(n:i32) -&gt; i32 { n * 10 }"}],"migration":[{"convert":["store::total","store::total","newunit::convert"]}]}
+{"op":"preview"}
+{"op":"call","entry":"store::tick"}
+{"op":"adopt"}
+{"op":"call","entry":"store::wait"}
+{"op":"prepare","change":[{"add":"module newunit : sim\nfn convert(n:i32) -&gt; i32 { n * 10 }"}],"migration":[{"convert":["store::total","store::total","newunit::convert"]}]}
+{"op":"adopt"}
+{"op":"drain"}
+{"op":"adopt"}
+{"op":"snapshot"}
+JSON
+</code></pre>
+<p>各步结果如下：</p>
+<ol>
+<li><code>store::bad</code> 返回 <code>Fault</code>，<code>total</code> 回滚保持为 <code>2</code>。</li>
+<li><code>preview</code> 返回 <code>Previewed</code>，隔离视图中的 <code>store::total</code> 为 <code>20</code>（线上仍为 <code>2</code>）。</li>
+<li><code>store::tick</code> 提交后 <code>total</code> 变为 <code>3</code>。因为 <code>preview</code> 绑定了预演时的状态修订号，随后调用 <code>adopt</code> 返回 <code>Stale</code>。</li>
+<li><code>store::wait</code> 返回 <code>Suspended</code>。重新 <code>prepare</code> 后直接 <code>adopt</code>，因仍有挂起任务，返回 <code>Blocked</code> 并列出 <code>blockers</code>。</li>
+<li><code>drain</code> 按旧版本恢复 <code>store::wait</code>，<code>total</code> 变为 <code>4</code> 且任务结束。再次用原计划 <code>adopt</code> 返回 <code>Adopted</code>，<code>generation</code> 变为 <code>1</code>。</li>
+<li><code>snapshot</code> 显示 <code>store::total</code> 为 <code>40</code>（对最新已提交值 <code>4</code> 执行转换）。</li>
+</ol>
+<p>因为流中包含 <code>Fault</code>、<code>Stale</code> 和 <code>Blocked</code> 行，进程会继续执行完所有行并在结束时返回非零退出码。只要没有做过 <code>preview</code> 且 <code>generation</code> 未变，准备期间提交的普通工作不会使计划过期，采用时直接继承最新已提交数据。</p>
+<h3 id="后台准备"><a class="header" href="#后台准备">后台准备</a></h3>
+<p>向 <code>prepare</code> 传入 <code>"background": true</code> 时，变更检查在当前线程完成，选版和增量代码生成（JIT 编译或解释指令降级与优化）在后台线程进行。准备期间原实例继续用旧版本接纳请求。</p>
+<pre><code class="language-jsonl">{"op":"prepare","background":true,"change":[{"add":"module alt : sim\npatch change on notebook.score { replace(n) { n + 5 } }"}]}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"ready"}
+{"op":"finish"}
+{"op":"adopt"}
+</code></pre>
+<ul>
+<li><code>prepare</code> 立即返回 <code>Preparing</code> 和影响报告。</li>
+<li><code>ready</code> 返回布尔值，表示后台线程是否完成。</li>
+<li><code>finish</code> 等待后台完成并在实例线程核对链接，返回 <code>Prepared</code>。若实例在后台准备期间已自行换版，后续 <code>preview</code>、<code>trial</code> 或 <code>adopt</code> 返回 <code>Stale</code>，并立即释放过期计划引用的代码。</li>
+</ul>
+<h2 id="排空旧工作与解除阻塞"><a class="header" href="#排空旧工作与解除阻塞">排空旧工作与解除阻塞</a></h2>
+<p>存在以下任一情况时，<code>adopt</code> 返回 <code>Blocked</code> 并在 <code>blockers</code> 中逐项说明：</p>
+<ul>
+<li>仍有挂起或排队中的任务、子任务或定时动作；</li>
+<li>宿主仍持有旧版返回的闭包编号，或通过宿主接口持有的外部借用、资源租约；</li>
+<li>持久化状态或已提交事件中仍可达属于旧版本的闭包，且未在迁移中丢弃；</li>
+<li>存在未结算的外部 I/O 操作号（<code>std.io</code>）。</li>
+</ul>
+<p><code>Blocked</code> 不自动重试，也不会修改实例状态。解除阻塞后可用原计划再次调用 <code>adopt</code>。</p>
+<ul>
+<li><strong>手动排空</strong>：调用 <code>drain</code> 推进一次挂起或排队工作。</li>
+<li><strong>限时排空并采用</strong>：调用 <code>{"op":"drainAndAdopt","timeoutMs":30000}</code> 在期限内暂停接纳新工作，按原版本恢复旧任务，完成后用最新已提交数据迁移并采用。期限用尽返回 <code>Blocked</code>；若旧任务恢复段发生故障，返回 <code>Fault</code>，已提交的进展保留，排除原因后可重试。等待期间命令行流不能处理下一行，需要同时释放宿主闭包时应分步使用 <code>drain</code>、<code>releaseClosure</code> 和 <code>adopt</code>。</li>
+<li><strong>释放宿主闭包</strong>：<code>call</code> 或 <code>snapshot</code> 返回函数值时，运行器将其编码为 <code>{"$closure": 编号}</code> 并在实例内保留环境。使用完毕后用 <code>closures</code> 查看未释放编号，用 <code>{"op":"releaseClosure","id":编号}</code> 释放。释放后原编号变为 <code>Stale</code>。仅查看根和组件类型而不产生闭包编号时，使用 <code>roots</code>。<code>preview</code> 中的候选闭包显示为 <code>{"$closure": null}</code>，预演结束后即丢弃，不占用宿主闭包编号。</li>
+</ul>
+<h2 id="状态迁移"><a class="header" href="#状态迁移">状态迁移</a></h2>
+<p>仅修改函数实现，或给结构新增带纯默认值的字段时，无需编写迁移规则：实例沿用已有状态和有效位置，新增字段自动取默认值，不重跑原有模块初值。</p>
+<p>当状态根改名、结构或组件重构、字段改名、单位换算或删除已有根与字段时，在 <code>prepare</code>（或程序内的 <code>request_migration</code>）中提供 <code>migration</code> 数组：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>操作</th><th>语义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>{"relocate": ["旧声明", "新声明"]}</code></td><td>一对一重定位状态根、组件类型或记录声明，递归迁移兼容字段并保留未删字段的活位置。根与所含记录一起迁移时须分别列出。</td></tr>
+<tr><td><code>{"relocateField": ["旧布局", "旧字段", "新字段"]}</code></td><td>字段改名。要求旧名在目标布局已移除、新名在源布局不存在且未同时丢弃。记录或组件同时改名时仍写旧布局名。</td></tr>
+<tr><td><code>{"convert": ["旧声明", "新声明", "候选版本的函数"]}</code></td><td>用候选版本的一元纯函数按值转换旧数据。组件按每次安装分别转换。转换后原有位置句柄失效。</td></tr>
+<tr><td><code>{"discard": "旧声明"}</code></td><td>显式丢弃已撤下的状态根或该类型的全部组件安装（实体本身保留）。</td></tr>
+<tr><td><code>{"discardField": ["旧布局", "字段"]}</code></td><td>显式丢弃被删字段的数据，并解绑该字段内保存的旧闭包。</td></tr>
+<tr><td><code>{"initialize": "目标根"}</code></td><td>放弃目标根的旧数据和旧位置，按目标模块初值重新初始化。</td></tr>
+</tbody>
+</table>
+</div>
+<p>迁移遵循以下约束：</p>
+<ul>
+<li><strong>原子性</strong>：转换函数故障或外部取消时，候选写入全部作废，保留旧版本、旧状态和 <code>generation</code>。</li>
+<li><strong>纯度与隔离</strong>：<code>convert</code> 只接受候选版本的纯函数，迁移期间禁止实际外调，也不接受匿名函数作为独立入口。</li>
+<li><strong>所有权与有序键</strong>：<code>convert</code> 的旧布局与输入参数不能包含 <code>unique struct</code>（包括空容器元素或未激活枚举分支）；普通记录与 <code>unique struct</code> 不能直接互换；表键为记录或枚举时，转换参数须保留原字段或变体声明顺序，否则即使表为空也会返回 <code>Blocked</code>。</li>
+<li><strong>重名处置</strong>：将归档根或组件迁回已被占用的名称时，须在同一计划中显式 <code>discard</code> 或移走当前占用者。</li>
+</ul>
+<h2 id="命名试验分支"><a class="header" href="#命名试验分支">命名试验分支</a></h2>
+<p>准备计划后，可以用 <code>trial</code> 创建隔离的试验分支，在不动线上状态的前提下验证候选版本：</p>
+<pre><code class="language-jsonl">{"op":"trial","name":"check","replay":[{"entry":"readings::measure","args":[2],"result":{"Ok":10}}]}
+{"op":"trialCall","name":"check","entry":"readings::sample","args":[2]}
+{"op":"trialSnapshot","name":"check"}
+{"op":"promote","name":"check"}
+</code></pre>
+<ul>
+<li>试验分支禁用真实外调和真实磁盘存档，外部调用只能由 <code>replay</code> 记录按顺序逐项匹配（核对入口、实参及可选的 <code>layout</code> 与 <code>schema</code>）。缺失或不匹配时返回 <code>Unavailable</code>，且该分支不能再提升。</li>
+<li>重放不能复制闭包或 <code>unique struct</code>（包含容器和表键内）；签发唯一资源的外调仅记录宿主故障 <code>Err</code> 时可消费。</li>
+<li>分支的写入不进入线上实例；线上在试验期间仍可继续处理工作。</li>
+<li>调用 <code>promote</code> 时，运行器复核原计划的代次与版本，<strong>在最新的线上已提交状态上重新执行迁移</strong>并采用，随后关闭该分支。若线上代次已变、分支自行改过版本，或分支重放失败，则不能提升。不需要分支时用 <code>discardTrial</code> 丢弃。</li>
+</ul>
+<p>完整重放示例见仓库中的 <code>examples/evolving/trial.md</code>。</p>
+<h2 id="检查点与跨进程恢复"><a class="header" href="#检查点与跨进程恢复">检查点与跨进程恢复</a></h2>
+<p><code>checkpoint</code> 在已排空的实例边界保存模块状态、发布代次、状态修订号、已结算的程序请求结果和任务/I/O 计数。它与 <code>std.shell</code> 的磁盘存档用途不同：检查点绑定 <code>execution_id</code> 且要求实例完全排空。</p>
+<p>在保存检查点前，必须先排空挂起任务、释放宿主闭包和借用，且不能有未取走的输出、宿主请求、存档请求或可见窗口内的已发布事件，否则返回 <code>Blocked</code>。检查点不保存活动调用栈、旧进程句柄、宿主闭包编号和未采用的计划，JSON 嵌套深度上限为 1040 层。</p>
+<p>恢复时，将同一 <code>execution_id</code> 的应用目录与检查点传给 <code>faux-live resume</code>。<code>interpreter</code> 与 <code>jit</code> 策略之间可以互相恢复，用 <code>republish</code> 重建的全量 AOT 目录也可恢复同一检查点。</p>
+<pre><code class="language-sh">faux-live build initial examples/evolving/self_edit.fx
+faux-live --profile interpreter run initial &lt;&lt;'JSON'
+{"op":"call","entry":"notebook::change_after_wait","args":[9]}
+{"op":"drain"}
+{"op":"export","dir":"edited"}
+{"op":"checkpoint","path":"saved.json"}
+JSON
+faux-live --profile jit resume edited saved.json &lt;&lt;'JSON'
+{"op":"call","entry":"notebook::status"}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+</code></pre>
+<p>上述命令在仓库根目录运行，使用 <code>examples/evolving/self_edit.fx</code>（若本机无 LLVM ORC，可将第二条命令的 <code>--profile jit</code> 改为 <code>--profile interpreter</code>）。恢复后实例的 <code>generation</code> 为 <code>1</code>，<code>notebook::status</code> 返回 <code>"Adopted"</code>，<code>notebook::score(1)</code> 返回 <code>11</code>。若把 <code>saved.json</code> 传给版本不符的 <code>initial</code> 目录，<code>resume</code> 会拒绝恢复。</p>
+<p>下一节 <a href="self-edit.html">程序自我修改与再次发布</a></p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../live/versions-and-instances.html" data-path="live/versions-and-instances.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">实例与程序版本</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../live/self-edit.html" data-path="live/self-edit.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">程序自我修改与再次发布</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

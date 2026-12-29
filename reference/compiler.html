@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-1045581c.js",
+  searchIndex: "../searchindex-199254c3.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-68f96e0f.js"></script>
+<script src="../toc-a060734f.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -146,6 +146,7 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 <tbody>
 <tr><td><code>--mod &lt;文件&gt;</code></td><td>加载一个扩展。没有显式顺序约束时，先列出的扩展在外层。参见<a href="../mods/ordering-and-conflicts.html">顺序与冲突</a>。</td></tr>
 <tr><td><code>--call &lt;函数&gt;</code></td><td>用全限定名指定一个无参函数，例如 <code>report.main</code>。在开始推进帧之前调用一次。</td></tr>
+<tr><td><code>--args &lt;JSON&gt;</code></td><td>（开发版）按形参顺序提供同步函数的完整实参数组，需与 <code>--call</code> 同用，例如 <code>--args '["one"]'</code>。</td></tr>
 <tr><td><code>--frames &lt;帧数&gt;</code></td><td>参考执行器推进的帧数，默认 <code>60</code>。只需调用入口时指定 <code>0</code>。</td></tr>
 <tr><td><code>--input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;</code></td><td>在指定帧之前送入一条输入，可重复。帧号从 <code>0</code> 开始，类型可以写成 <code>Command</code> 或 <code>app.Command</code>。</td></tr>
 <tr><td><code>--save-dir &lt;目录&gt;</code></td><td>指定持久化目录。宿主将已提交的保存请求写入该目录中的 <code>.fauxsave.json</code> 文件。</td></tr>
@@ -164,6 +165,7 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
 </code></pre>
 <p><code>compat</code> 检查旧扩展能否用于新版程序。命令成功只表示生成了报告，兼容性取决于报告中的检查结果。参见<a href="../evolution.html">版本兼容性</a>。</p>
+<p><code>fauxc run</code> 在会话开始前固定模块与扩展集合，<code>fauxc compat</code> 仅做制品静态检查、不执行程序。需要在运行中持续采用新版本、迁移状态、执行程序自修改或重新发布原生应用目录时，使用开发版的 <a href="faux-live.html"><code>faux-live</code></a>。</p>
 <h2 id="输入格式"><a class="header" href="#输入格式">输入格式</a></h2>
 <p><code>--input</code> 的第三段按目标类型解析 JSON。例如 <code>--input '0:Command:{"Add":[10]}'</code> 对应第 0 帧输入的 <code>Command.Add(10)</code>。</p>
 <div class="table-wrapper">
@@ -217,9 +219,9 @@ fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
             <span class="pager-dir">上一篇</span>
             <span class="pager-title">标准库</span>
           </a>
-          <a class="pager-link pager-next" rel="next" href="../glossary.html" data-path="glossary.html">
+          <a class="pager-link pager-next" rel="next" href="../reference/faux-live.html" data-path="reference/faux-live.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">术语表</span>
+            <span class="pager-title">运行与发布工具 faux-live（开发版）</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

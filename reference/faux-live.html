@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>运行与发布工具 faux-live（开发版） - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "reference/faux-live.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-199254c3.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-a060734f.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="运行与发布工具-faux-live"><a class="header" href="#运行与发布工具-faux-live">运行与发布工具 <code>faux-live</code></a></h1>
+<blockquote>
+<p><code>faux-live</code> 位于开发分支（<code>evolution/full</code>）的 <code>native/</code> 包中，尚未进入公开 <code>main</code> 分支。</p>
+</blockquote>
+<p><code>faux-live</code> 用于构建可再次编辑的原生应用目录，并在同一进程中交互式执行工作调用、预检、预演、试验分支、运行中采用新版本、保存与恢复检查点、导出以及重新发布。</p>
+<h2 id="构建"><a class="header" href="#构建">构建</a></h2>
+<p>在仓库根目录执行以下命令，将 <code>faux-live</code> 编译到 <code>native/target/release/</code>（构建依赖 Rust 2024 edition 工具链）：</p>
+<pre><code class="language-sh">cargo build --locked --release --manifest-path native/Cargo.toml --bin faux-live
+</code></pre>
+<ul>
+<li>构建或重新发布原生 AOT 镜像（<code>build</code>、<code>import</code>、<code>republish</code>）需要本机 <code>clang</code>（优先读取环境变量 <code>FAUX_CLANG</code>，否则从 <code>PATH</code> 查找）。</li>
+<li>以 <code>--profile jit</code> 准备包含增量入口的版本时，需要动态加载 LLVM ORC（LLJIT）共享库（可通过环境变量 <code>FAUX_LLVM</code> 指定路径，否则按系统 <code>LLVM</code>、<code>LLVM-23</code> 至 <code>LLVM-16</code> 查找）。</li>
+<li>需要 <code>sample.counts</code> 中的指令与跨界计数时，构建时增加 <code>--features faux-vm/count</code>。</li>
+<li>构建期环境变量 <code>FAUX_STATIC_RUNTIME=1</code> 禁用动态库装载与 LLVM ORC；<code>FAUX_STRUCTURED_ONLY=1</code> 省去源码文本解析器与内嵌标准库源码，仅接受结构化模块与变更。</li>
+</ul>
+<p>下文假定 <code>native/target/release</code> 已加入 <code>PATH</code>。</p>
+<h2 id="命令用法"><a class="header" href="#命令用法">命令用法</a></h2>
+<pre><code class="language-text">faux-live [--profile jit|interpreter] [--cache 目录] &lt;子命令&gt;
+  build 应用目录 本体.fx… [--mods 扩展.fx…]
+  import 应用目录 版本.json
+  inspect 应用目录 [模块::定义]
+  archive 应用目录 版本.json
+  report 应用目录
+  run 应用目录 [操作.jsonl]
+  resume 应用目录 检查点.json [操作.jsonl]
+  republish 应用目录 新目录
+faux-live --help
+</code></pre>
+<p>全局选项 <code>--profile</code> 和 <code>--cache</code> 必须写在子命令之前。</p>
+<h3 id="全局选项"><a class="header" href="#全局选项">全局选项</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>选项</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--profile jit|interpreter</code></td><td>指定增量后端策略。省略时，动态构建在 Linux、macOS、Windows 和 Android 且目标架构已接入 LLVM（<code>x86</code>、<code>x86_64</code>、<code>aarch64</code>、<code>arm</code>、<code>riscv64</code>）时默认 <code>jit</code>，否则默认 <code>interpreter</code>。</td></tr>
+<tr><td><code>--cache &lt;目录&gt;</code></td><td>指定 AOT 编译缓存目录，默认为系统临时目录下的 <code>faux-live-cache</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p>AOT 复用、JIT 与解释执行的生效条件见<a href="../live/versions-and-instances.html#执行后端与复用条件">实例与程序版本</a>。</p>
+<h3 id="子命令"><a class="header" href="#子命令">子命令</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>子命令</th><th>行为与输出</th><th>依赖条件</th></tr>
+</thead>
+<tbody>
+<tr><td><code>build 应用目录 本体.fx… [--mods 扩展.fx…]</code></td><td>检查源码、自动补齐标准库依赖、编译基础 AOT 动态库并导出到应用目录；标准输出打印交付报告 JSON。<code>--mods</code> 最多出现一次，其后所有文件均视为扩展模块。</td><td>需要本机 <code>clang</code></td></tr>
+<tr><td><code>import 应用目录 版本.json</code></td><td>从 <code>archive</code> 或 <code>faux-pipeline release</code> 产出的纯定义 JSON 按默认限额构建基础 AOT 目录；标准输出打印交付报告 JSON。</td><td>需要本机 <code>clang</code></td></tr>
+<tr><td><code>inspect 应用目录 [模块::定义]</code></td><td>读取目录中 <code>release.json</code> 的当前定义并输出检查 JSON。省略定义名时列出完整目录；支持 <code>模块::记录.字段</code>、<code>模块::枚举.变体</code> 与 <code>模块::*</code>。</td><td>仅读 <code>release.json</code>，不装载原平台镜像，无需 LLVM</td></tr>
+<tr><td><code>archive 应用目录 版本.json</code></td><td>从 <code>release.json</code> 导出不含机器码和运行状态的纯定义归档；输出 <code>{"version": ..., "path": ...}</code>。</td><td>仅读 <code>release.json</code>，不装载原平台镜像，无需 LLVM</td></tr>
+<tr><td><code>report 应用目录</code></td><td>装载基础镜像并按 <code>--profile</code> 校验平台、ABI 与当前选版，输出交付报告 JSON。</td><td>需要匹配的本机镜像；派生目录启用 <code>jit</code> 时需要 LLVM</td></tr>
+<tr><td><code>run 应用目录 [操作.jsonl]</code></td><td>装载应用目录并启动新实例（初值、<code>generation = 0</code>），逐行执行 JSON 操作。未指定文件时从标准输入读取。</td><td>同 <code>report</code></td></tr>
+<tr><td><code>resume 应用目录 检查点.json [操作.jsonl]</code></td><td>核对检查点与目录的 <code>execution_id</code> 后恢复实例状态、代次与票据记录，随后逐行执行 JSON 操作。</td><td>同 <code>report</code>，<code>jit</code> 与 <code>interpreter</code> 可互通恢复</td></tr>
+<tr><td><code>republish 应用目录 新目录</code></td><td>读取原目录 <code>release.json</code> 中的当前定义及原 <code>budget</code>、<code>fuel</code>、<code>depth</code> 配置，在本机重建全量 AOT 镜像到新目录；输出 <code>{"version": ..., "dir": ...}</code>。</td><td>仅读原 <code>release.json</code>；构建新镜像需要本机 <code>clang</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>应用目录包含清单 <code>release.json</code> 和内容寻址的基础共享库 <code>base-&lt;摘要&gt;.&lt;扩展名&gt;</code>。应用目录含本地可执行代码，只加载可信构建。</p>
+<h2 id="交互操作jsonl"><a class="header" href="#交互操作jsonl">交互操作（JSONL）</a></h2>
+<p><code>run</code> 和 <code>resume</code> 逐行读取 JSON 对象（忽略空行），以 <code>"op"</code> 字段区分操作。函数与定义名使用 <code>模块::定义</code> 形式（如 <code>notebook::score</code>）。</p>
+<h3 id="执行与排空"><a class="header" href="#执行与排空">执行与排空</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>op</code></th><th>字段</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>call</code></td><td><code>entry</code>（必填），<code>args</code>（可选数组），<code>sample</code>（可选布尔）</td><td>调用公开函数或任务。同步返回时状态为 <code>Returned</code>，挂起时为 <code>Suspended</code>。</td></tr>
+<tr><td><code>drain</code></td><td><code>sample</code>（可选布尔）</td><td>推进一次挂起或排队中的任务，返回 <code>Drained</code> 与推进计数。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="查询与观察"><a class="header" href="#查询与观察">查询与观察</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>op</code></th><th>字段</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>inspect</code></td><td><code>id</code>（可选，默认 <code>""</code>）</td><td>在活实例上查询定义或字段，包含 <code>selectedImplementations</code> 与现场字段观察结果。</td></tr>
+<tr><td><code>checkEdits</code></td><td><code>version</code>（必填），<code>edits</code>（必填数组），<code>name</code>（可选，默认 <code>""</code>）</td><td>预检编辑数组并返回变更、影响与候选定义；不生成增量代码，不替换已有计划。版本不符返回 <code>Stale</code>。</td></tr>
+<tr><td><code>observe</code></td><td><code>field</code>（必填），<code>limit</code>（必填整数）</td><td>观察指定字段接下来 <code>1..256</code> 次成功提交的净变化，<code>0</code> 清除记录。</td></tr>
+<tr><td><code>frames</code></td><td><code>region</code>（必填）</td><td>查询当前所选实现的展开帧、后端、<code>implementationVersion</code> 和失效归因。</td></tr>
+<tr><td><code>report</code></td><td>—</td><td>返回当前实例所用版本的交付报告。</td></tr>
+<tr><td><code>roots</code></td><td>—</td><td>列出当前版本和代次的持久状态根、实体已安装组件及布局名；不复制值，不产生闭包编号。</td></tr>
+<tr><td><code>snapshot</code></td><td>—</td><td>复制状态根与实体值，附加 <code>blockers</code> 与 <code>closures</code> 列表。包含函数值时会登记宿主闭包编号，使用后须释放。</td></tr>
+<tr><td><code>closures</code></td><td>—</td><td>列出当前宿主尚未释放的闭包编号数组。</td></tr>
+<tr><td><code>releaseClosure</code></td><td><code>id</code>（必填整数）</td><td>释放指定宿主闭包编号。重复释放或编号无效返回 <code>Stale</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="计划预演与采用"><a class="header" href="#计划预演与采用">计划、预演与采用</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>op</code></th><th>字段</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>prepare</code></td><td><code>change</code>（必填：编辑数组或 <code>{"base","edits"}</code> 对象），<code>migration</code>（可选数组），<code>background</code>（可选布尔）</td><td>准备新版本计划，丢弃上一份未采用的计划。<code>background: true</code> 时在后台线程编译，返回 <code>Preparing</code> 和影响报告；同步模式返回 <code>Prepared</code>（含 <code>impact</code>、<code>report</code>、<code>blockers</code>）。</td></tr>
+<tr><td><code>ready</code></td><td>—</td><td>查询后台准备线程是否完成，返回布尔值。</td></tr>
+<tr><td><code>finish</code></td><td>—</td><td>等待后台准备结束，在实例线程核对链接并持有计划，返回 <code>Prepared</code>。</td></tr>
+<tr><td><code>preview</code></td><td>—</td><td>在隔离视图中执行当前计划的状态迁移，返回 <code>Previewed</code> 与迁移后快照。预演后若有普通工作提交，原计划变为 <code>Stale</code>。</td></tr>
+<tr><td><code>adopt</code></td><td>—</td><td>校验计划并无阻塞时迁移最新已提交状态、切换到新版本并递增 <code>generation</code>。</td></tr>
+<tr><td><code>drainAndAdopt</code></td><td><code>timeoutMs</code>（必填整数）</td><td>在指定毫秒期限内暂停新工作，按旧版恢复旧任务并尝试采用。等待期间流不能处理下一行。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="试验分支"><a class="header" href="#试验分支">试验分支</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>op</code></th><th>字段</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>trial</code></td><td><code>name</code>（必填非空且未占用的字符串），<code>replay</code>（可选外调重放数组）</td><td>从当前计划创建隔离的命名试验分支，返回 <code>Started</code> 与候选报告。</td></tr>
+<tr><td><code>trialCall</code></td><td><code>name</code>，<code>entry</code>，<code>args</code>（可选），<code>sample</code>（可选）</td><td>在指定分支调用入口。</td></tr>
+<tr><td><code>trialDrain</code></td><td><code>name</code>，<code>sample</code>（可选）</td><td>在指定分支推进一次挂起任务。</td></tr>
+<tr><td><code>trialReport</code></td><td><code>name</code></td><td>查询分支当前的交付报告。</td></tr>
+<tr><td><code>trialFrames</code></td><td><code>name</code>，<code>region</code></td><td>查询分支当前所选实现的展开帧。</td></tr>
+<tr><td><code>trialInspect</code></td><td><code>name</code>，<code>id</code>（可选）</td><td>查询分支当前的定义或外调签名（<code>externalLayouts</code>）。</td></tr>
+<tr><td><code>trialRoots</code></td><td><code>name</code></td><td>列出分支的根与组件布局名。</td></tr>
+<tr><td><code>trialSnapshot</code></td><td><code>name</code></td><td>读取分支状态快照及分支内 <code>blockers</code>、<code>closures</code>。</td></tr>
+<tr><td><code>trialRelease</code></td><td><code>name</code>，<code>id</code></td><td>释放分支内宿主持有的闭包编号。</td></tr>
+<tr><td><code>promote</code></td><td><code>name</code></td><td>复核原计划后在最新线上状态上执行迁移并采用，成功后移除该分支。</td></tr>
+<tr><td><code>discardTrial</code></td><td><code>name</code></td><td>关闭并丢弃指定试验分支。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="持久化与发布"><a class="header" href="#持久化与发布">持久化与发布</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>op</code></th><th>字段</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>checkpoint</code></td><td><code>path</code>（必填路径）</td><td>在已排空实例上写出检查点 JSON 文件（最多嵌套 1040 层）。</td></tr>
+<tr><td><code>export</code></td><td><code>dir</code>（必填目录）</td><td>导出当前版本 <code>release.json</code> 与只读基础镜像副本到新目录。</td></tr>
+<tr><td><code>republish</code></td><td><code>dir</code>（必填目录）</td><td>以当前版本为新基础，在本机重建全量 AOT 应用目录。</td></tr>
+<tr><td><code>archive</code></td><td><code>path</code>（必填路径）</td><td>将当前逻辑定义编码为纯定义归档文件（最多嵌套 256 层）。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="响应格式与状态"><a class="header" href="#响应格式与状态">响应格式与状态</a></h2>
+<p><code>run</code> 和 <code>resume</code> 对每条非空输入输出一行 JSON，包含以下通用字段：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>line</code></td><td>输入行号（从 1 开始）。</td></tr>
+<tr><td><code>status</code></td><td>本条操作的结果状态。</td></tr>
+<tr><td><code>result</code></td><td>操作成功时的返回值。</td></tr>
+<tr><td><code>error</code></td><td>操作失败时的说明文本；<code>Invalid</code> 且缺少本会话对象时另附 <code>input</code> 字段（<code>preparation</code>、<code>plan</code> 或 <code>trial</code>）。</td></tr>
+<tr><td><code>blockers</code></td><td>状态为 <code>Blocked</code> 时列出阻塞原因。</td></tr>
+<tr><td><code>fault</code></td><td>状态为 <code>Fault</code> 时记录 <code>kind</code>、<code>site</code>、<code>segment</code> 和 <code>frame</code>。</td></tr>
+<tr><td><code>start</code></td><td>本行开始前的 <code>{"version": ..., "generation": ...}</code>。</td></tr>
+<tr><td><code>version</code>、<code>generation</code></td><td>本行结算后的程序版本与发布代次。</td></tr>
+<tr><td><code>output</code></td><td>本次取走的已提交 <code>print</code> 输出行数组。</td></tr>
+<tr><td><code>requests</code>、<code>requestLayouts</code></td><td>按提交顺序取走的异步外调请求，以及逐项对应的参数与返回布局（用于按调用点重放）。</td></tr>
+<tr><td><code>saves</code></td><td>本次产生已提交 <code>std.shell.write_save</code> 请求时附加的存档请求数组；命令行工具不自动替应用写盘。</td></tr>
+<tr><td><code>sample</code></td><td><code>call</code>/<code>drain</code>/<code>trialCall</code>/<code>trialDrain</code> 设置 <code>"sample": true</code> 时附加，记录接纳时的 <code>version</code>、<code>generation</code>、<code>executionId</code>、<code>profile</code>、<code>input</code>、<code>intervalNs</code> 及 <code>counts</code>（未启用 <code>faux-vm/count</code> 时为 <code>null</code>）。</td></tr>
+<tr><td><code>trial</code></td><td>分支操作附加的分支摘要，含 <code>name</code>、<code>version</code>、<code>generation</code>、<code>remaining</code> 和 <code>output</code>（分支已关闭时为 <code>closed: true</code>）。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="失败状态与退出码"><a class="header" href="#失败状态与退出码">失败状态与退出码</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>状态</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Conflict</code></td><td>变更语法、类型、补丁绑定、依赖或数据阶段检查失败。</td></tr>
+<tr><td><code>Invalid</code></td><td>缺少前置会话对象（未先 <code>prepare</code>/<code>finish</code>/创建分支），或跨实例使用计划。</td></tr>
+<tr><td><code>Stale</code></td><td>版本、代次、预演状态修订或闭包编号已过期。</td></tr>
+<tr><td><code>Blocked</code></td><td>存在挂起任务、宿主闭包、外部借用、未结算 I/O 或不满足迁移/检查点前提。</td></tr>
+<tr><td><code>Fault</code></td><td>Faux 代码执行故障，本段托管写入回滚。</td></tr>
+<tr><td><code>Failed</code></td><td>入口无效、迁移纯函数故障、JSON 解码或文件操作失败。</td></tr>
+<tr><td><code>Unavailable</code></td><td>缺少所需后端（如 <code>jit</code> 缺少 LLVM ORC）或试验重放记录缺失/布局不匹配。</td></tr>
+<tr><td><code>Cancelled</code></td><td>工作或采用被取消。</td></tr>
+</tbody>
+</table>
+</div>
+<p>单行操作失败后，进程不会立即退出，而是继续处理后续输入行，便于检查原状态与恢复。只要会话中任意一行失败，<code>run</code> 或 <code>resume</code> 最终以非零退出码结束，并在标准错误报告失败项数。</p>
+<h2 id="交付报告字段"><a class="header" href="#交付报告字段">交付报告字段</a></h2>
+<p><code>build</code>、<code>import</code>、<code>report</code> 子命令以及交互中的 <code>report</code>、<code>prepare</code> 均输出交付报告，主要字段如下：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>version</code>、<code>baseline</code></td><td>当前逻辑版本号与基础 AOT 镜像的原始版本号。</td></tr>
+<tr><td><code>execution_id</code>、<code>profile</code></td><td>逻辑版本与执行限额的共同身份，以及当前策略（<code>Jit</code> 或 <code>Interpreter</code>）。</td></tr>
+<tr><td><code>aot</code>、<code>aot_inlines</code></td><td>复用基础 AOT 镜像的入口集合，以及其中实际展开的内联函数映射。</td></tr>
+<tr><td><code>compiled</code>、<code>reused_jit</code>、<code>reused_from</code></td><td>本次新即时编译的入口、从同进程活动批次池复用的 JIT 入口，以及复用批次最初生成的版本号。</td></tr>
+<tr><td><code>bytecode</code></td><td>由 VM 解释执行的增量入口及其字节码指令数映射（<code>Jit</code> 策略下恒为空）。</td></tr>
+<tr><td><code>rejected</code></td><td>淘汰的基础 AOT 候选及其失效前提（<code>fact</code>、<code>expected</code>、<code>observed</code>、<code>changes</code>、<code>revision_source</code>）。</td></tr>
+<tr><td><code>revisions</code>、<code>revision_paths</code></td><td>相对基础版本增删改的定义修订，以及从失效前提追溯到修订的静态依赖路径。</td></tr>
+<tr><td><code>compile_ns</code>、<code>prepare_ns</code></td><td>本次 JIT 编译耗时与总准备耗时（纳秒）。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="与-fauxc-的区分"><a class="header" href="#与-fauxc-的区分">与 <code>fauxc</code> 的区分</a></h2>
+<ul>
+<li>检查源码、导出核心形制品或以参考解释器单次运行，使用 <a href="compiler.html"><code>fauxc</code></a>。</li>
+<li>对 <code>fauxc emit</code> 导出的旧/新版核心形制品做离线静态兼容性检查，使用 <a href="../evolution.html"><code>fauxc compat</code></a>。</li>
+<li>在运行中持续采用变更、维护活实例状态、执行程序自修改、保存检查点或重新发布原生应用目录，使用 <code>faux-live</code>。</li>
+</ul>
+<p>完整使用示例见<a href="../live/versions-and-instances.html">实例与程序版本</a>、<a href="../live/adoption.html">运行中采用新版本</a>和<a href="../live/self-edit.html">程序自我修改与再次发布</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../reference/compiler.html" data-path="reference/compiler.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">编译器 fauxc</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../glossary.html" data-path="glossary.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">术语表</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>
