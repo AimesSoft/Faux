@@ -40,7 +40,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 `faux_host_api(1)` 返回进程内有效的函数表。先核对版本和大小。`open_package` 接收可信原生应用目录的 UTF-8 路径和执行配置，`open_linked` 接收同一可信构建的发布物、静态目录与符号查询函数。地址在进程内保持有效。两者在关闭默认特性时为空。单独使用 `open` 会显式选择参考执行器，只需传入发布物 JSON。输入均为显式长度的 UTF-8 JSON。输出由库分配，调用方对每个输出调用一次 `release`，出错时也一样。所有调用结束后调用一次 `close`。不导出托管对象的内部地址。
 
-失败时仍按 `FauxStatus` 返回错误码。输出对象含 `status` 和 `error`，分别为类别和说明。`Blocked` 的 `blockers` 数组逐条列出原因。`Fault` 的 `fault` 记录 `kind`、`site.node`、`site.ordinal`、`segment` 和 `frame`，对应故障类别、节点、节点内序号、段和帧。输出缓冲区带长度，不保证以 NUL 结尾。
+失败时仍按 `FauxStatus` 返回错误码。输出对象含 `status` 和 `error`，分别为类别和说明。无效的 C 接口参数另列 `input`，指明 `command`、`profile`、`checkpoint` 等输入。跨实例传递活计划号仍单独报告所属实例不符。`Blocked` 的 `blockers` 数组逐条列出原因。`Fault` 的 `fault` 记录 `kind`、`site.node`、`site.ordinal`、`segment` 和 `frame`，对应故障类别、节点、节点内序号、段和帧。输出缓冲区带长度，不保证以 NUL 结尾。
 
 `call` 的命令与返回值如下。名称为完整限定名，实参和结果采用执行布局。
 

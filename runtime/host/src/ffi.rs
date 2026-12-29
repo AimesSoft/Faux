@@ -110,20 +110,37 @@ fn status(err: &Error) -> u32 {
     }
 }
 
-unsafe fn input<'a>(bytes: Span) -> Result<&'a [u8], Error> {
+// 输入不合法和实例不匹配都使用 v1 的 FAUX_INVALID。只在这里区分原因，
+// 避免把 JSON、指针或配置错误误报成另一个实例的计划。
+enum Failure {
+    Input(&'static str, String),
+    Runtime(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+unsafe fn input<'a>(bytes: Span) -> Result<&'a [u8], Failure> {
     if bytes.data.is_null() || bytes.len > isize::MAX as usize {
-        return Err(Error::Invalid);
+        return Err(Failure::Input("span", "无效的输入缓冲区".into()));
     }
     Ok(unsafe { slice::from_raw_parts(bytes.data, bytes.len) })
 }
 
-unsafe fn respond(out: *mut Buffer, f: impl FnOnce() -> Result<Value, Error>) -> u32 {
+unsafe fn respond(out: *mut Buffer, f: impl FnOnce() -> Result<Value, Failure>) -> u32 {
     if out.is_null() {
         return 1;
     }
     let (code, result) = match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => (0, v),
-        Ok(Err(e)) => (status(&e), e.diagnostic()),
+        Ok(Err(Failure::Runtime(e))) => (status(&e), e.diagnostic()),
+        Ok(Err(Failure::Input(input, error))) => (
+            status(&Error::Invalid),
+            json!({"status":"Invalid","input":input,"error":error}),
+        ),
         Err(_) => (9, json!({"status":"Panic","error":"host panicked"})),
     };
     let bytes = result.to_string().into_bytes().into_boxed_slice();
@@ -141,10 +158,11 @@ unsafe extern "C" fn open(release: Span, target: *mut *mut Handle, out: *mut Buf
     unsafe {
         respond(out, || {
             if target.is_null() {
-                return Err(Error::Invalid);
+                return Err(Failure::Input("instance", "缺少实例输出指针".into()));
             }
             target.write(ptr::null_mut());
-            let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
+            let text = str::from_utf8(input(release)?)
+                .map_err(|e| Failure::Input("release", e.to_string()))?;
             let release = Release::decode(text).map_err(Error::Conflict)?;
             start(target, move || Host::open(release))
         })
@@ -154,7 +172,7 @@ unsafe extern "C" fn open(release: Span, target: *mut *mut Handle, out: *mut Buf
 unsafe fn start(
     target: *mut *mut Handle,
     init: impl FnOnce() -> Result<Host, Error> + Send + 'static,
-) -> Result<Value, Error> {
+) -> Result<Value, Failure> {
     let (worker, info) = super::worker::Worker::spawn(init)?;
     unsafe {
         target.write(Box::into_raw(Box::new(Mutex::new(worker))));
@@ -210,21 +228,27 @@ unsafe fn package(
     unsafe {
         respond(out, || {
             if target.is_null() {
-                return Err(Error::Invalid);
+                return Err(Failure::Input("instance", "缺少实例输出指针".into()));
             }
             target.write(ptr::null_mut());
             let profile = match profile {
                 0 => Profile::default(),
                 1 => Profile::Jit,
                 2 => Profile::Interpreter,
-                _ => return Err(Error::Invalid),
+                _ => {
+                    return Err(Failure::Input(
+                        "profile",
+                        format!("无效的交付配置 {profile}"),
+                    ));
+                }
             };
             let path = str::from_utf8(input(path)?)
-                .map_err(|_| Error::Invalid)?
+                .map_err(|e| Failure::Input("directory", e.to_string()))?
                 .to_owned();
             let saved = saved
                 .map(|span| {
-                    serde_json::from_slice::<Saved>(input(span)?).map_err(|_| Error::Invalid)
+                    serde_json::from_slice::<Saved>(input(span)?)
+                        .map_err(|e| Failure::Input("checkpoint", e.to_string()))
                 })
                 .transpose()?;
             start(target, move || {
@@ -283,11 +307,13 @@ unsafe extern "C" fn open_linked(
     unsafe {
         respond(out, || {
             if target.is_null() {
-                return Err(Error::Invalid);
+                return Err(Failure::Input("instance", "缺少实例输出指针".into()));
             }
             target.write(ptr::null_mut());
-            let resolver = resolve.ok_or(Error::Invalid)?;
-            let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
+            let resolver =
+                resolve.ok_or_else(|| Failure::Input("resolver", "缺少静态符号查询函数".into()))?;
+            let text = str::from_utf8(input(release)?)
+                .map_err(|e| Failure::Input("release", e.to_string()))?;
             let bytes = input(catalog)?.to_vec();
             let mut current = None;
             let mut state = None;
@@ -320,8 +346,8 @@ unsafe extern "C" fn open_linked(
                 Release::decode(text).map_err(Error::Conflict)?
             };
             let current = current.filter(|program| program.version() != release.version());
-            let catalog: StaticBundle =
-                serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+            let catalog: StaticBundle = serde_json::from_slice(&bytes)
+                .map_err(|e| Failure::Input("catalog", e.to_string()))?;
             let mut symbols = Vec::new();
             for name in catalog.symbols() {
                 let addr = resolver(Span {
@@ -329,7 +355,7 @@ unsafe extern "C" fn open_linked(
                     len: name.len(),
                 });
                 if addr.is_null() {
-                    return Err(Error::Unavailable(format!("缺少静态入口 {name}")));
+                    return Err(Error::Unavailable(format!("缺少静态入口 {name}")).into());
                 }
                 symbols.push((name, addr as usize));
             }
@@ -402,18 +428,22 @@ unsafe extern "C" fn dispatch<const TYPED: bool>(
 ) -> u32 {
     unsafe {
         respond(out, || {
-            let host = host.as_ref().ok_or(Error::Invalid)?;
+            let host = host
+                .as_ref()
+                .ok_or_else(|| Failure::Input("instance", "缺少实例指针".into()))?;
             let command: Command = faux_pipeline::release::decode_document(input(request)?)
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|e| Failure::Input("command", e))?;
             let mut guard = host.try_lock().map_err(|e| match e {
                 TryLockError::WouldBlock => Error::Blocked(vec!["另一次工作尚在执行".into()]),
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),
             })?;
             let format = handler.map(|_| if TYPED { Format::Typed } else { Format::Plain });
-            guard.dispatch(command, format, |request| {
-                let handler = handler.ok_or("external callback unavailable")?;
-                callback(handler, context, request)
-            })
+            guard
+                .dispatch(command, format, |request| {
+                    let handler = handler.ok_or("external callback unavailable")?;
+                    callback(handler, context, request)
+                })
+                .map_err(Failure::Runtime)
         })
     }
 }

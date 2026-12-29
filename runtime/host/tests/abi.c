@@ -158,7 +158,12 @@ static void exercise(void) {
     expect("{\"invoke\":{\"entry\":\"service::number\",\"args\":[-3]}}", FAUX_OK, "-3", scalar);
     contains("\"roots\"", "\"service::total\":\"i32\"", 1);
     contains("\"snapshot\"", "\"service::total\":0", 1);
-    expect("{}", FAUX_INVALID, NULL, NULL);
+    char *invalid = response("{}", FAUX_INVALID);
+    assert(strstr(invalid, "\"input\":\"command\""));
+    free(invalid);
+    invalid = response("{\"missing_command\":true}", FAUX_INVALID);
+    assert(strstr(invalid, "missing_command"));
+    free(invalid);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":1}]}}", FAUX_OK, "20", NULL);
     expect("{\"invoke\":{\"entry\":\"service::grade\",\"args\":[{\"$tag\":-1}]}}", FAUX_FAILED, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::read_rating\",\"args\":[]}}", FAUX_FAULT, NULL, invalid_rating);
@@ -486,6 +491,11 @@ int main(int argc, char **argv) {
         uint32_t other = profile == FAUX_JIT ? FAUX_INTERPRETER : FAUX_JIT;
         assert(api->resume_package(span(argv[3]),other,span("{}"),&host,&result)==FAUX_INVALID);
         assert(!host);
+        char *message = calloc(result.len + 1, 1);
+        assert(message);
+        memcpy(message, result.data, result.len);
+        assert(strstr(message, "\"input\":\"checkpoint\""));
+        free(message);
         api->release(result);
         assert(api->resume_package(span(argv[3]),other,view(saved),&host,&result)==FAUX_OK);
         api->release(result);
