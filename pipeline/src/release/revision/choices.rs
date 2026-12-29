@@ -141,6 +141,7 @@ impl Release {
         let fields = self.fields();
         let mut positions = BTreeMap::new();
         let mut revisions = Vec::new();
+        let mut moves = Vec::new();
         let mut removed = BTreeSet::new();
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
@@ -156,6 +157,7 @@ impl Release {
                 Edit::Remove { remove } => {
                     removed.insert(remove);
                 }
+                Edit::Retarget(edit) => moves.push(edit),
                 _ => (),
             }
         }
@@ -168,7 +170,8 @@ impl Release {
             .filter(|(_, file)| !removed.contains(&file.module.join(".")))
             .cloned()
             .collect::<Vec<_>>();
-        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions)?;
+        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves)?;
+        let moved = moves.into_iter().map(|m| qualified(&m.retarget)).collect::<Check<Vec<_>>>()?;
         let mut selectors = vec![];
         let mut groups = vec![];
         let mut solved = false;
@@ -182,6 +185,9 @@ impl Release {
             };
             // 同一补丁的多个操作共用一个选择器。
             if removed.contains(&id.pkg) || anchor.key == "$entry" || clause(&id.name).1 != 0 {
+                continue;
+            }
+            if moved.iter().any(|p| p.pkg == id.pkg && clause(&p.name).0 == id.name) {
                 continue;
             }
             let Some((_, file)) = files

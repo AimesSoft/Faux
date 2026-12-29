@@ -8,7 +8,9 @@ mod closures;
 mod condition;
 mod members;
 mod parameters;
+mod retarget;
 mod sources;
+pub(super) use retarget::Retarget;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +47,8 @@ pub(super) struct Introduction {
     group: Option<sources::Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     closures: Vec<closures::Source>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    selectors: BTreeMap<String, retarget::Original>,
 }
 
 pub(super) type Introductions = BTreeMap<String, Introduction>;
@@ -101,7 +105,7 @@ fn discard_args(body: &Block, args: &mut std::collections::HashMap<ast::NodeId, 
 }
 
 // 不能借由携带旧的引入记录使不同的类型、字段、根、参数或词法声明同源。
-fn signature(file: &File) -> Check<Vec<u8>> {
+fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
     let mut template = file.clone();
     template.nodes = 0;
     members::erase(&mut template);
@@ -126,6 +130,9 @@ fn signature(file: &File) -> Check<Vec<u8>> {
             DeclKind::Generate { body, .. } => erase(body),
             DeclKind::Patch(patch) => {
                 patch.site = Site::Boundary;
+                if introduction.selectors.contains_key(&patch.name) {
+                    patch.target.clear();
+                }
                 for body in patch.advice.iter_mut().filter_map(advice_body) {
                     erase(body);
                 }
@@ -152,7 +159,8 @@ pub(super) fn validate(release: &Release) -> Check<()> {
             .get(pkg)
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
         closures::validate(release, file, &initial.closures)?;
-        if signature(&initial.file)? != signature(file)? {
+        retarget::validate(release, pkg, initial)?;
+        if signature(&initial.file, initial)? != signature(file, initial)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
         if initial.group.is_none()
@@ -321,6 +329,7 @@ impl Release {
         removed: &BTreeSet<String>,
         added: &[Syntax],
         edits: Vec<BodyEdit>,
+        moves: &[Retarget],
     ) -> Check<(Introductions, Targets)> {
         let mut introductions = self.archive.introductions.clone();
         introductions.retain(|name, _| !removed.contains(name));
@@ -346,7 +355,7 @@ impl Release {
                         })
             })
             .collect::<Vec<_>>();
-        if edits.is_empty() && changed_orders.is_empty() {
+        if edits.is_empty() && changed_orders.is_empty() && moves.is_empty() {
             return Ok((introductions, targets));
         }
         let groups = self.introduction_groups()?;
@@ -384,6 +393,7 @@ impl Release {
                         dependencies: dependencies(self, module),
                         group: None,
                         closures: vec![],
+                        selectors: BTreeMap::new(),
                     }
                 });
                 initial.group = Some(group.clone());
@@ -392,6 +402,9 @@ impl Release {
         };
         for module in changed_orders {
             remember(&module.pkg)?;
+        }
+        for edit in moves {
+            remember(&qualified(&edit.retarget)?.pkg)?;
         }
         let fields = self.fields();
         let mut prepared = vec![];
@@ -509,12 +522,12 @@ impl Release {
     pub(super) fn check_targets(
         &self,
         next: &Release,
-        removed: &BTreeSet<String>,
+        include: impl Fn(&Id) -> bool,
         targets: &Targets,
     ) -> Check<()> {
         for (id, old) in self
             .selectors()
-            .filter(|(id, _)| !removed.contains(&id.pkg))
+            .filter(|(id, _)| include(id))
         {
             let (_, now) = next
                 .selectors()

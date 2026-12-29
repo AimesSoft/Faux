@@ -32,6 +32,21 @@ impl Group {
     pub fn packages(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|m| m.module.as_str())
     }
+    pub(super) fn binding(&self, from: &str, target: &str) -> Check<String> {
+        if from == target {
+            return self.identity(target);
+        }
+        match self
+            .0
+            .iter()
+            .find(|m| m.module == from)
+            .and_then(|m| m.imports.get(target))
+        {
+            Some(Binding::External(change)) => Ok(change.clone()),
+            Some(Binding::Local(_)) => self.identity(target),
+            None => Err(format!("原选择器未绑定到目标包：{from} → {target}")),
+        }
+    }
     fn validate(&self, pkg: &str, path: &str, intro: &Introduction) -> Check<()> {
         let member = self
             .0

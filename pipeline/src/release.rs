@@ -116,6 +116,7 @@ impl Change {
 #[serde(untagged, deny_unknown_fields)]
 enum Edit {
     Revise(BodyEdit),
+    Retarget(revision::Retarget),
     Add {
         add: String,
         path: Option<String>,
@@ -348,7 +349,7 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        self.compose(names, batch::Packages::default(), vec![])
+        self.compose(names, batch::Packages::default(), vec![], vec![])
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
@@ -385,12 +386,14 @@ impl Release {
         let mut added = batch::Packages::default();
         let mut removed = BTreeSet::new();
         let mut revisions = Vec::new();
+        let mut moves = Vec::new();
         if !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Module { dependency: true, .. })) {
             return Err("变更只有随附依赖，缺少编辑".into());
         }
         for edit in edits {
             match edit {
                 Edit::Revise(edit) => revisions.push(edit),
+                Edit::Retarget(edit) => moves.push(edit),
                 Edit::Add { add, path } => {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
@@ -425,7 +428,7 @@ impl Release {
                 }
             }
         }
-        self.compose(removed, added, revisions)
+        self.compose(removed, added, revisions, moves)
     }
 
     fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
@@ -449,6 +452,7 @@ impl Release {
         removed: BTreeSet<String>,
         added: batch::Packages,
         revisions: Vec<BodyEdit>,
+        moves: Vec<revision::Retarget>,
     ) -> Check<Self> {
         // 基础模块可以在同一批里交回一份新定义。它保留原来的发布顺序与角色，
         // 但既不继承旧来源，也不把旧引用悄悄接到新名字上。
@@ -472,10 +476,10 @@ impl Release {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
         let (mut added, patches) = added.split();
-        if added.is_empty() && removed.is_empty() && revisions.is_empty() {
+        if added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
             return Err("缺少变更".into());
         }
-        let (introductions, targets) = self.revise(&mut files, &removed, &added, revisions)?;
+        let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves)?;
         for (at, pkg) in hosts {
             let replacement = added
                 .iter()
@@ -484,11 +488,13 @@ impl Release {
             files.insert(at, added.remove(replacement));
         }
         files.extend(added);
-        let anchors = batch::apply(self, &mut files, patches)?;
+        let mut anchors = self.retarget(&mut files, &mut introductions, &targets, &moves)?;
+        let moved = anchors.iter().map(|(id, _, _)| id.clone()).collect::<BTreeSet<_>>();
+        anchors.extend(batch::apply(self, &mut files, patches)?);
         let result = Self::checked(files, self.hosts(), introductions)?;
         self.check_dependencies(&result, &removed)?;
         result.check_anchors(anchors)?;
-        self.check_targets(&result, &removed, &targets)?;
+        self.check_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets)?;
         if self.version == result.version {
             return Err("重复变更".into());
         }

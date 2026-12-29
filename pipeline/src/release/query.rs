@@ -158,14 +158,8 @@ impl Release {
             }
         }
         // 子句若指向后来引入的派生体，宿主包的来源不足以区分不同分支。
-        for (id, anchor) in self
-            .selectors()
-            .filter(|(_, a)| a.decl.derivation().is_some())
-        {
-            let target = origins
-                .get(&key(&anchor.decl))
-                .cloned()
-                .ok_or_else(|| format!("子句目标缺少来源：{}", key(id)))?;
+        for (id, anchor) in self.selectors() {
+            let Some(target) = self.original_derived_origin(id, &anchor.decl, &origins)? else { continue; };
             let origin = origins.get_mut(&key(id)).unwrap();
             origin["change"] = json!(digest(
                 &serde_json::to_vec(&(&origin["change"], target)).map_err(|e| e.to_string())?
@@ -552,6 +546,7 @@ impl Release {
             "stateRoots":roots,"unknown":unknown});
         if let Some((_, target)) = self.selectors().find(|(patch, _)| *patch == id) {
             info["editableTarget"] = fields::editable_target(target, &member_bodies);
+            self.introduced_target(id, &mut info);
         }
         // 外部实现仍为未知。列出本版所有实际调用形，让工具按布局构造试验记录。
         if unknown.iter().any(|item| item["kind"] == "external") {

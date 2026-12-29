@@ -43,13 +43,19 @@ impl Release {
             // 合并结果会把它直接编到另一份变更重建的声明或同名调用上。
             for (i, change) in changes.iter().enumerate() {
                 let part = self.derive(change)?;
-                let inherited = self
+                let inherited: BTreeSet<_> = self
                     .modules()
                     .iter()
                     .filter(|m| removals.get(m.pkg.as_str()) != Some(&i))
                     .map(|m| m.pkg.clone())
                     .collect();
-                part.check_targets(&next, &inherited, &Default::default())?;
+                let moved = change.edits().as_array().unwrap().iter()
+                    .filter_map(|edit| edit.get("retarget")?.as_str())
+                    .map(qualified)
+                    .collect::<Check<Vec<_>>>()?;
+                part.check_targets(&next, |id| !inherited.contains(&id.pkg)
+                    || moved.iter().any(|p| p.pkg == id.pkg && revision::clause(&p.name).0 == revision::clause(&id.name).0),
+                    &Default::default())?;
                 let removed_elsewhere = removals.iter()
                     .filter(|(_, owner)| **owner != i)
                     .map(|(pkg, _)| (*pkg).to_owned())
@@ -240,11 +246,7 @@ pub(super) fn apply(
     } in patches
     {
         // 匿名函数体的节点仍以匿名函数为目标，选择器在它的词法声明内求解。
-        let member = target.derivation().and_then(|_| {
-            let (_, file) = release.syntax().iter().find(|(_, f)| f.module.join(".") == target.pkg)?;
-            let owner = release.closure_owner(file, &target);
-            release.fields().contains_key(&key(&owner)).then_some(owner)
-        });
+        let member = lexical_member(release, &target);
         let lexical = member.as_ref().unwrap_or(&target);
         let site = site(release, files, lexical, &anchor);
         let file = &mut files
@@ -300,6 +302,25 @@ pub(super) fn apply(
         }
     }
     Ok(anchors)
+}
+
+pub(super) fn lexical_member(release: &Release, target: &Id) -> Option<Id> {
+    target.derivation()?;
+    let (_, file) = release.syntax().iter().find(|(_, f)| f.module.join(".") == target.pkg)?;
+    let owner = release.closure_owner(file, target);
+    release.fields().contains_key(&key(&owner)).then_some(owner)
+}
+
+pub(super) fn path(target: &Id) -> ast::Path {
+    let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
+    let parent = target.name.split('@').next().unwrap();
+    // 登记值的生成函数是一个完整符号。它的名字本身包含点。
+    if parent.starts_with('$') {
+        path.push(parent.into());
+    } else {
+        path.extend(parent.split('.').map(str::to_owned));
+    }
+    path
 }
 
 pub(super) fn site(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
@@ -405,17 +426,9 @@ fn declaration(
         },
         _ => return Err(format!("未知操作：{op}")),
     };
-    let mut path = target.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
-    let parent = target.name.split('@').next().unwrap();
-    // 登记值的生成函数是一个完整符号。它的名字本身包含点。
-    if parent.starts_with('$') {
-        path.push(parent.into());
-    } else {
-        path.extend(parent.split('.').map(str::to_owned));
-    }
     let patch = ast::Patch {
         name: id.name.clone(),
-        target: path,
+        target: path(target),
         site,
         when: None,
         order: vec![],
