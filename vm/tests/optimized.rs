@@ -5,6 +5,8 @@
 #[path = "../../mid/tests/common/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod common;
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
 
 use faux::SourceFile;
 use faux_exec::{
@@ -473,6 +475,14 @@ fn unoptimized_samples_match_exec_fault_kind_and_site() {
     }
 }
 
+fn load_probe(text: &str) -> Loaded {
+    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
+    let sources = faux::library::complete(vec![support::runner(), source]);
+    let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
+    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
+    load_modules(artifacts, sources.len(), &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
+}
+
 /// 和型载荷里带文本的值：构造、匹配、比较、跨循环传递、当实参和存进资源，
 /// 逐帧与参考执行器一致；再扫描预算，故障的种类与位点也一致。
 #[test]
@@ -512,10 +522,7 @@ system talk in update {
     }
 }
 "#;
-    let source = SourceFile { path: "probe.fx".into(), text: TEXT.into(), is_mod: false };
-    let artifacts = faux::emit_artifacts(&[source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
-    let loaded = load_modules(artifacts, 1, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let loaded = load_probe(TEXT);
     let program = &loaded.program;
     let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
     assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);
@@ -535,12 +542,7 @@ system talk in update {
 
 /// 编译一段程序，优化版与参考执行器逐帧对照；`budgets` 里每个预算各跑一遍。
 fn compare_source(text: &str, system: &str, frames: usize, budgets: impl Iterator<Item = u64>) {
-    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
-    let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../std/core.fx");
-    let core = SourceFile { path: "core.fx".into(), text: fs::read_to_string(core).unwrap(), is_mod: false };
-    let artifacts = faux::emit_artifacts(&[core, source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
-    let loaded = load_modules(artifacts, 2, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let loaded = load_probe(text);
     let program = &loaded.program;
     let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
     assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);

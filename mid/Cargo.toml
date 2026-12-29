@@ -10,5 +10,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [dev-dependencies]
-faux = { path = "../compiler" }
-faux-pipeline = { path = "../pipeline" }
+faux = { path = "../compiler", default-features = false }
+faux-pipeline = { path = "../pipeline", default-features = false, features = ["count"] }
