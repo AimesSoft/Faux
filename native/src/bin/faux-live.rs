@@ -503,7 +503,8 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         ("run", [] | [_]) | ("resume", [_] | [_, _]) => {
             let (instance, rest) = if command == "resume" {
-                let saved = serde_json::from_str(&read(&rest[0])?).map_err(|e| e.to_string())?;
+                let saved = faux_native::delivery::Checkpoint::decode(read(&rest[0])?.as_bytes())
+                    .map_err(|e| e.to_string())?;
                 (
                     Instance::restore(std::rc::Rc::new(load()?), saved),
                     &rest[1..],

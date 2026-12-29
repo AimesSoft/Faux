@@ -22,7 +22,7 @@ use std::{
 mod batch;
 mod dependencies;
 mod document;
-pub use document::decode_document;
+pub use document::{decode_document, json_depth};
 mod fields;
 mod inline;
 mod legacy;

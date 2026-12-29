@@ -111,6 +111,8 @@ JSON
 
 要在另一个进程恢复同一程序的数据，在同一会话导出应用目录并写下检查点。先用 `drain` 让挂起的旧工作继续执行。未排空的工作、活动借用、尚未交付的输出或事件都会让 `checkpoint` 返回 `Blocked`。
 
+Rust 宿主用 `Checkpoint::decode` 读取文件原始字节。`resume` 使用同一入口。记录里的每个字段在检查点中含多层包装，读写两端按编码后的 JSON 检查，最多 1040 层。超限时不会替换原检查点。
+
 ```sh
 faux_live --profile interpreter run initial <<'JSON'
 {"op":"call","entry":"notebook::change_after_wait","args":[9]}

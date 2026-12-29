@@ -710,3 +710,54 @@ fn prepared_structured_change_reopens_and_runs_with_its_original_version() {
         assert_eq!(read("saved.json").version(), expected.version());
     }
 }
+
+#[test]
+fn deeply_nested_records_restore_with_the_other_profile_and_after_republication() {
+    use faux_native::delivery::Checkpoint;
+    use faux_pipeline::evolution::Error;
+    // Record、fields 和字段对使存档深度大于同一值在程序定义中的深度。
+    let depth = 77;
+    let mut source = String::from("module records : sim\nstruct Leaf { value:i32=7 }\n");
+    let mut ty = "Leaf".to_owned();
+    for i in 0..depth {
+        source.push_str(&format!("struct Layer{i} {{ inner:{ty}={ty} {{}} }}\n"));
+        ty = format!("Layer{i}");
+    }
+    let field = format!("root{}.value", ".inner".repeat(depth));
+    source.push_str(&format!(
+        "var root:{ty}=default\nfn advance()->i32 {{ {field}+=1; {field} }}"
+    ));
+    let app = App::from_source("deep-checkpoint", &source);
+    let call = json!({"op":"call","entry":"records::advance"});
+    let actions = [
+        call.clone(),
+        json!({"op":"prepare","change":[{"patch":"update::bonus","target":"records::advance","key":"$entry","op":"add","value":3}]}),
+        json!({"op":"adopt"}),
+        call.clone(),
+        json!({"op":"checkpoint","path":"saved.json"}),
+        json!({"op":"export","dir":"edited"}),
+        json!({"op":"republish","dir":"fresh"}),
+    ];
+    let rows = app.run("interpreter", "base", &actions, true);
+    assert_eq!(rows[0]["result"], 8);
+    assert_eq!(rows[3]["result"], 12);
+    let mut bytes = fs::read(app.0.join("saved.json")).unwrap();
+    assert!(faux_pipeline::release::json_depth(&bytes) > 256);
+    Checkpoint::decode(&bytes).unwrap();
+    bytes.push(b'0');
+    assert!(matches!(Checkpoint::decode(&bytes), Err(Error::Failed(_))));
+    let excessive = format!("{}0{}", "[".repeat(1041), "]".repeat(1041));
+    assert!(matches!(
+        Checkpoint::decode(excessive.as_bytes()),
+        Err(Error::Failed(message)) if message.contains("1040")
+    ));
+    fs::write(app.0.join("call.jsonl"), call.to_string()).unwrap();
+    for (profile, dir) in [("jit", "edited"), ("interpreter", "fresh")] {
+        let reply = app.cmd(&[
+            "--profile", profile, "resume", dir, "saved.json", "call.jsonl",
+        ]);
+        assert_eq!(reply["generation"], 1);
+        assert_eq!(reply["version"], rows[3]["version"]);
+        assert_eq!(reply["result"], 13);
+    }
+}

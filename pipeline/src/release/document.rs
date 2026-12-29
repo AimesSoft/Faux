@@ -33,6 +33,15 @@ pub(super) fn check_value(value: &serde_json::Value, depth: usize) -> Check<()> 
 }
 
 pub(super) fn depth(bytes: &[u8]) -> Check<usize> {
+    let peak = json_depth(bytes);
+    if peak > MAX_DEPTH {
+        return Err(nesting_error());
+    }
+    Ok(peak)
+}
+
+/// 只量出 JSON 容器的嵌套，跳过字符串和转义。具体格式仍由各自的解码器校验。
+pub fn json_depth(bytes: &[u8]) -> usize {
     let mut level = 0usize;
     let mut peak = 0;
     let mut string = false;
@@ -45,16 +54,13 @@ pub(super) fn depth(bytes: &[u8]) -> Check<usize> {
             b'"' => string = !string,
             b'[' | b'{' if !string => {
                 level += 1;
-                if level > MAX_DEPTH {
-                    return Err(nesting_error());
-                }
                 peak = peak.max(level);
             }
             b']' | b'}' if !string => level = level.saturating_sub(1),
             _ => (),
         }
     }
-    Ok(peak)
+    peak
 }
 
 /// 读取发布物、变更或承载结构化编辑的 JSON 消息。超过默认 JSON 深度时
