@@ -44,6 +44,66 @@ fn blocked(result: Result<(), Error>, root: &str, reason: &str) {
 }
 
 #[test]
+fn conversion_reads_payload_variant_keys_in_their_original_order() {
+    let root = program("module host : sim\nfn ready()->bool { true }");
+    let old = r#"module ranks : sim
+enum Rank { Z(i32), A(i32) }
+var scores:OrderedMap<Rank,i32> = OrderedMap()
+fn seed() { scores[Rank.A(0)]=2; scores[Rank.Z(0)]=1 }
+fn read()->i32 { var n=0; for (_,v) in scores { n=n*10+v }; n }
+"#;
+    let new = r#"module ranks : sim
+enum Rank { A(i32), Z(i32) }
+enum Legacy { Z(i32), A(i32) }
+var total:i32=0
+fn wrong(xs:OrderedMap<Rank,i32>)->i32 { var n=0; for (_,v) in xs { n=n*10+v }; n }
+fn upgrade(xs:OrderedMap<Legacy,i32>)->i32 { var n=0; for (_,v) in xs { n=n*10+v }; n }
+"#;
+    let base = root.edit(&json!([{"add":old}])).unwrap();
+    let change = base
+        .change(&json!([{"remove":"ranks"},{"add":new}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let transform = |f| Migration::default().convert("ranks::scores", "ranks::total", f);
+    let mut reference = base.instantiate().unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-legacy-keys-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let wrong = live
+            .prepare(next.clone(), transform("ranks::wrong"))
+            .unwrap();
+        for value in [0, 12] {
+            if value > 0 {
+                live.invoke("ranks::seed", &[]).unwrap();
+            }
+            blocked(live.adopt(&wrong), "ranks::wrong", "旧布局");
+            assert_eq!(live.generation(), 0);
+            assert_eq!(live.invoke("ranks::read", &[]).unwrap(), value);
+        }
+        let good = live
+            .prepare(next.clone(), transform("ranks::upgrade"))
+            .unwrap();
+        live.adopt(good).unwrap();
+        assert_eq!(live.snapshot().resources["ranks::total"], 12);
+    }
+    reference.call("ranks::seed").unwrap();
+    let plan = |f| {
+        reference
+            .prepare_change(&base, &change, &revision, transform(f))
+            .unwrap()
+    };
+    let (wrong, good) = (plan("ranks::wrong"), plan("ranks::upgrade"));
+    blocked(reference.adopt(&wrong), "ranks::wrong", "旧布局");
+    assert_eq!(reference.invoke("ranks::read", &[]).unwrap(), 12);
+    reference.adopt(&good).unwrap();
+    assert_eq!(reference.value("ranks::total"), Some(json!(12)));
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
 fn module_only_revisions_use_the_checked_prefix_or_the_supplied_change_origins() {
     let root = program(CATALOGUE);
     let base = root.edit(&json!([{"add":SECOND}])).unwrap();

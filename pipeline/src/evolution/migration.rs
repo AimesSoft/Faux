@@ -907,6 +907,10 @@ fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) ->
         if !seen.insert((a, b, in_key)) {
             continue;
         }
+        // 带负载枚举的声明顺序另存在 Config。即使同名且布局表相等，也不能按新键序读取旧表。
+        if in_key && before.order.get(a) != after.order.get(b) {
+            return false;
+        }
         match (&before.layouts[a], &after.layouts[b]) {
             (Layout::Record(old), Layout::Record(new))
                 if old.len() == new.len()
@@ -920,10 +924,7 @@ fn compatible_input(before: &Config, after: &Config, from: &str, input: &str) ->
                     pending.push((ty, target, in_key));
                 }
             }
-            (Layout::Sum(old), Layout::Sum(new))
-                if old.keys().eq(new.keys())
-                    && (!in_key || before.order.get(a) == after.order.get(b)) =>
-            {
+            (Layout::Sum(old), Layout::Sum(new)) if old.keys().eq(new.keys()) => {
                 for (name, ty) in old {
                     pending.push((ty, &new[name], in_key));
                 }
