@@ -1511,6 +1511,9 @@ impl Driver<'_> {
                 return Ok(SegmentExit::Native(value.value()));
             }
             if let Some(native) = frame.native.take() {
+                if frame.result.is_some() && matches!(native, mixed::NativeState::Enter(_)) {
+                    crate::count::crossing(true);
+                }
                 let args = match &native {
                     mixed::NativeState::Enter(_) => Some(func.types[..func.params].iter().enumerate().map(|(reg, ty)| {
                         let value = frame.regs.get(reg);

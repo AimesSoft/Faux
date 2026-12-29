@@ -86,6 +86,7 @@ impl Driver<'_> {
         result: &mut [u64]) -> Result<MixedReturn, Failure>
     {
         let (target, native) = self.resolve_call(code.target, owner);
+        if native.is_none() { crate::count::crossing(false); }
         self.serial += 1;
         let mut frame = self.reuse_frame(target, self.serial, owner, false);
         let func = &self.code.funcs[target];

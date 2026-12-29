@@ -572,6 +572,7 @@ fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEnt
         return Err(error);
     }
     let (target, native) = driver.resolve_call(entry.target, owner);
+    if INTERNAL && native.is_none() { crate::count::crossing(false); }
     let activation = shared.unwrap_or_else(|| {
         driver.serial += 1;
         driver.serial

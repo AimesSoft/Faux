@@ -174,12 +174,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
         .cloned()
         .collect();
     let mut module = built;
-    let plain: Vec<_> = native.iter().filter_map(|name| Some((name.clone(), module.functions.get(name)?.clone()))).collect();
     if passes.inline {
-        module = faux_mid::inline::step(&module, faux_mid::inline::Options::interpreter())?.module;
+        module = faux_mid::inline::step_beside(&module, faux_mid::inline::Options::interpreter(), native)?.module;
     }
-    // 原生执行的区域只供展开：换回没展开过的函数体，后面的遍不必处理变大的版本。
-    module.functions.extend(plain);
     if passes.promote {
         module = faux_mid::promote::step_with(&module, faux_mid::promote::Suspended::Released)?.module;
     }
