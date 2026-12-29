@@ -1176,7 +1176,7 @@ impl Call<'_, '_, '_> {
     }
 }
 
-// 短调用在栈上收集最多八个参数字，较宽的窗口复用会话缓冲组。
+// 短调用在栈上收集参数字，较宽的窗口复用会话缓冲组。
 const STACK_PARAMS: usize = 32;
 const STACK_RESULTS: usize = 16;
 
@@ -1293,7 +1293,12 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         let mut from = 0;
         let mut places = places.into_iter();
         let mut locals = Vec::new();
-        let args: Vec<_> = target.params.iter().enumerate().map(|(index, (layout, width, place))| {
+        let (words, general) = match &target.params {
+            // SAFETY: 同步桩的输入窗口在返回前只读。链接已核对字数，零参数走通用路径。
+            InterpretedParams::Words(n) => (unsafe { std::slice::from_raw_parts(params, *n) }, &[][..]),
+            InterpretedParams::General(list) => (&[][..], list.as_slice()),
+        };
+        let args: Vec<_> = general.iter().enumerate().map(|(index, (layout, width, place))| {
             let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
             if *place {
                 from += super::hosted::guards::PLACE_WORDS;
@@ -1315,7 +1320,8 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
         let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
         if target.jit { faux_vm::count::machine_edge(true); }
-        let back = context.interpret(&target.code, metered, args.into_iter(), result)?;
+        let inputs = words.chunks_exact(1).map(Arg::Words).chain(args);
+        let back = context.interpret(&target.code, metered, inputs, result)?;
         if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
         }

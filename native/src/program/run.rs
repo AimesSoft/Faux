@@ -1375,9 +1375,15 @@ struct Interpreted {
     _data: Rc<scalar::Stub>,
     jit: bool,
     code: faux_vm::MixedCode,
-    /// 参数的布局、字宽，以及是不是位置。
-    params: Vec<(String, usize, bool)>,
+    params: InterpretedParams,
     result: (String, usize),
+}
+
+enum InterpretedParams {
+    /// 原生和 VM 签名都确认每个参数恰占一个字，调用时直接借用输入窗口。
+    Words(usize),
+    /// 参数的布局、字宽，以及是不是位置。
+    General(Vec<(String, usize, bool)>),
 }
 
 /// 生成代码借给解释函数的一个位置。
@@ -1398,12 +1404,19 @@ impl Interpreted {
     fn link(data: Rc<scalar::Stub>, jit: bool, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
         widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
     {
-        Self { _data: data, jit, code,
-            params: signature.params.iter().map(|(_, ty)| {
+        let n = signature.params.len();
+        let params = if n != 0 && code.word_arity() == Some(n)
+            && signature.params.iter().all(|(_, ty)| matches!(ty, Ty::Value(id) if widths.words(id) == 1))
+        {
+            InterpretedParams::Words(n)
+        } else {
+            InterpretedParams::General(signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
                 (layout.to_owned(), if place { 0 } else { widths.words(layout) }, place)
-            }).collect(),
+            }).collect())
+        };
+        Self { _data: data, jit, code, params,
             result: (signature.result.clone(), widths.words(&signature.result)) }
     }
 
@@ -1415,7 +1428,8 @@ impl Interpreted {
         use super::hosted::guards::PLACE_WORDS;
         let mut from = 0;
         let mut places = Vec::new();
-        for (_, width, place) in &self.params {
+        let InterpretedParams::General(params) = &self.params else { return Ok(places); };
+        for (_, width, place) in params {
             if !place { from += width; continue; }
             let &[local, index, born, install, marks] = unsafe { &*input.add(from).cast::<[u64; PLACE_WORDS]>() };
             from += PLACE_WORDS;

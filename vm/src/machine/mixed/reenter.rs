@@ -49,6 +49,11 @@ pub struct MixedReturn {
 }
 
 impl MixedCode {
+    /// 只接受逐个按单字传入的标量。即使只占一个字，记录和位置也有各自的传法。
+    pub fn word_arity(&self) -> Option<usize> {
+        self.params.iter().all(|p| matches!(p, Carry::Word(_))).then_some(self.params.len())
+    }
+
     /// 第 `index` 个参数是否按字传。
     pub fn flat(&self, index: usize) -> bool { !matches!(self.params[index], Carry::Value) }
 }
@@ -128,6 +133,20 @@ impl Driver<'_> {
         }
         if let Some((activation, ..)) = locals.first() { self.world.leave(*activation); }
         let locals = back;
+        // 沿用 Slot::value 和 WordLayout::encode 的截断、符号扩展与布尔规范化。
+        if let (SegmentExit::Returned(Slot::Cell(bits), func, src), Carry::Word(word)) = (&exit, &code.result)
+            && let Ty::Value(ty) = &self.code.funcs[*func].types[*src]
+        {
+            let scalar = match (word, ty.as_str()) {
+                (WordLayout::Int, "i32") => Some(*bits as i32 as u64),
+                (WordLayout::Bool, "bool") => Some(u64::from(*bits != 0)),
+                _ => None,
+            };
+            if let Some(bits) = scalar {
+                result[0] = bits;
+                return Ok(MixedReturn { value: None, locals });
+            }
+        }
         if let (SegmentExit::Returned(Slot::Flat(flat), ..), Carry::Record(_)) = (&exit, &code.result) {
             result.copy_from_slice(&flat.words);
             return Ok(MixedReturn { value: None, locals });
