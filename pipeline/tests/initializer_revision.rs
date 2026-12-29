@@ -203,3 +203,137 @@ patch tweak when active on bill.total at #sum { around() { next()+4 } }";
         .unwrap();
     assert!(err.contains("仍依赖已撤销的 bill"), "{err}");
 }
+
+#[test]
+fn a_dormant_wrapper_and_its_nested_edits_keep_typed_sites_and_dependencies() {
+    let rates = "module rates : sim
+fn scale(n:i32)->i32 { 2*n }
+fn other(n:i32)->i32 { 3*n }";
+    let tweak = "module sale : sim
+const active:bool = false
+patch tweak when active on bill.total { around() { #charge rates.scale(next()) } }";
+    let dependent = "module extra : sim
+patch tip on sale.tweak at #charge { around(n) { next(n)+3 } }";
+    let start = edited(&base(HOST), json!([{"add":rates},{"add":tweak}]));
+    let quiet = start.inspect("sale::tweak").unwrap();
+    assert!(quiet["sites"].as_array().unwrap().iter().any(|node| {
+        node["key"] == "charge"
+            && node["references"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("rates::scale"))
+    }));
+    assert!(
+        start
+            .edit(&json!([{"remove":"rates"},{"add":rates.replace("2*n","9*n")}]))
+            .is_err()
+    );
+    let nested = edited(&start, json!([{"add":dependent}]));
+    let mut change = json!([{"revise":"sale::tweak","body":"{ #charge rates.other(next()) }"}]);
+    assert!(nested.edit(&change).err().unwrap().contains("对应未确认"));
+    change[0]["targets"] = json!({"extra::tip":"charge"});
+    let changed = edited(&nested, change);
+    let enabled = edited(
+        &changed,
+        json!([{"revise":"sale::active","body":"{ true }"}]),
+    );
+    let off = edited(
+        &enabled,
+        json!([{"revise":"sale::active","body":"{ false }"}]),
+    );
+    let original = edited(
+        &off,
+        json!([{"revise":"sale::tweak","body":quiet["editableBody"],"targets":{"extra::tip":"charge"}},{"revise":"sale::active","body":"{ true }"}]),
+    );
+    let origin = nested.inspect("extra::tip").unwrap()["origin"].clone();
+    let activation = changed.impact(&enabled);
+    assert_eq!(activation["changed"], json!(["sale::active"]));
+    assert!(
+        activation["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bill::total"))
+    );
+    assert_eq!(
+        changed.inspect("sale::tweak").unwrap()["revision"],
+        enabled.inspect("sale::tweak").unwrap()["revision"]
+    );
+    for (program, active, expected) in [
+        (&nested, false, 3),
+        (&changed, false, 3),
+        (&enabled, true, 12),
+        (&off, false, 3),
+        (&original, true, 9),
+    ] {
+        assert_eq!(run(program, "bill::total"), expected);
+        let tip = program.inspect("extra::tip").unwrap();
+        assert_eq!(tip["origin"], origin);
+        assert_eq!(tip["definition"]["target"]["key"], "charge");
+        assert_eq!(tip["active"], active);
+        assert_eq!(
+            program.inspect("sale::tweak").unwrap()["layers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            usize::from(active)
+        );
+        assert_eq!(
+            program.modules().iter().flat_map(|m| &m.patches).count(),
+            usize::from(active) * 2
+        );
+    }
+    let structural = edited(
+        &start,
+        json!([{"patch":"extra::override","target":"sale::tweak","key":"charge","op":"replace","value":88}]),
+    );
+    assert_eq!(run(&structural, "bill::total"), 3);
+    let published = edited(
+        &structural,
+        json!([{"revise":"sale::active","body":"{ true }"}]),
+    );
+    assert_eq!(run(&published, "bill::total"), 88);
+}
+
+#[test]
+fn closures_in_a_dormant_second_advice_have_a_revision_but_no_execution_entry() {
+    let patch = "module sale : sim
+const active:bool=false
+patch tweak when active on bill.total {
+    before {}
+    around() { let f = fn(n:i32) { n+3 }; f(next()) }
+}";
+    let start = edited(&base(HOST), json!([{"add":patch}]));
+    let owner = start.inspect("sale::tweak@2").unwrap();
+    let id = owner["anonymous"][0].as_str().unwrap();
+    let original = start.inspect(id).unwrap();
+    assert_eq!(original["origin"]["owner"], "sale::tweak@2");
+    assert_eq!(original["active"], false);
+    assert!(
+        start
+            .modules()
+            .iter()
+            .flat_map(|m| &m.decls)
+            .all(|d| d.id.derivation().is_none())
+    );
+    let revised = edited(&start, json!([{"revise":id,"body":"{ n+7 }"}]));
+    let enabled = edited(
+        &revised,
+        json!([{"revise":"sale::active","body":"{ true }"}]),
+    );
+    let back = edited(
+        &enabled,
+        json!([{"revise":id,"body":original["editableBody"]}]),
+    );
+    for (p, active, result) in [
+        (&start, false, 3),
+        (&revised, false, 3),
+        (&enabled, true, 10),
+        (&back, true, 6),
+    ] {
+        assert_eq!(run(p, "bill::total"), result);
+        let now = p.inspect(id).unwrap();
+        assert_eq!(original["origin"], now["origin"]);
+        assert_eq!(now["active"], active);
+        assert_eq!(now["introducedBody"], original["editableBody"]);
+    }
+}

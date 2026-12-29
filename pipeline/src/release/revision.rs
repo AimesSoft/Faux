@@ -34,6 +34,7 @@ pub(super) type Introductions = BTreeMap<String, Introduction>;
 type Targets = BTreeMap<Id, String>;
 
 pub(super) fn dependencies(release: &Release, module: &Artifact) -> BTreeSet<String> {
+    let module = release.complete(module);
     module
         .imports
         .iter()

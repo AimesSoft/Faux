@@ -71,7 +71,7 @@ impl Release {
 
     pub(super) fn registrations(&self, target: &Id) -> Vec<Value> {
         let mut items = vec![];
-        for scope in self.modules().iter().flat_map(faux::lineage::scopes) {
+        for scope in self.definitions_by_module().flat_map(faux::lineage::scopes) {
             for node in scope.nodes() {
                 let (registry, entry) = match &node.op {
                     Op::Register { registry, key } => (registry, Some(key.as_str())),
@@ -105,7 +105,7 @@ impl Release {
     pub(super) fn registry_checks(&self, target: &Id) -> Vec<Value> {
         let name = key(target);
         let mut checks = vec![];
-        for module in self.modules() {
+        for module in self.definitions_by_module() {
             for scope in faux::lineage::scopes(module) {
                 for node in scope.nodes() {
                     if let Some((registry, entry, present)) = self.registry_lookup(scope.id, node)

@@ -114,6 +114,11 @@ impl Release {
             .collect::<Vec<_>>();
         after.sort();
         let mut result = definition.clone();
+        // 条件常量的修订使已有通知生效或失效。该通知的类型图没有变。
+        if let Some(fields) = result.as_object_mut() {
+            fields.remove("enabled");
+            fields.remove("sourceAdvice");
+        }
         result["after"] = json!(after);
         if constraints.iter().any(|edge| !edge.after || edge.optional) {
             result["order"] = json!(constraints);

@@ -40,6 +40,7 @@ pub struct Release {
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
     conditions: Arc<faux::emit::PatchConditions>,
+    unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     version: String,
@@ -197,6 +198,7 @@ impl Release {
             order,
             dispatch: linked.dispatch,
             conditions: Arc::new(bindings.conditions),
+            unpruned: Arc::new(bindings.unpruned),
             entry_values: Arc::new(bindings.registrations.values()
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
@@ -452,24 +454,24 @@ impl Release {
         Ok(result)
     }
 
+    fn complete<'a>(&'a self, module: &'a Artifact) -> &'a Artifact {
+        self.unpruned.get(&module.pkg).unwrap_or(module)
+    }
+
+    fn definitions_by_module(&self) -> impl Iterator<Item = &Artifact> {
+        self.modules().iter().map(|module| self.complete(module))
+    }
+
     fn patches(&self) -> impl Iterator<Item = &Patch> {
-        self.modules().iter().flat_map(|a| &a.patches)
+        self.definitions_by_module().flat_map(|a| &a.patches)
     }
 
     fn selectors(&self) -> impl Iterator<Item = (&Id, &Anchor)> {
-        self.patches()
-            .map(|patch| (&patch.id, &patch.target))
-            .chain(
-                self.conditions
-                    .iter()
-                    .filter(|(_, c)| c.enabled == Some(false))
-                    .map(|(id, c)| (id, &c.target)),
-            )
+        self.patches().map(|patch| (&patch.id, &patch.target))
     }
 
     fn nodes(&self, id: &Id) -> Vec<&Node> {
-        self.modules()
-            .iter()
+        self.definitions_by_module()
             .flat_map(|m| &m.decls)
             .filter(|d| &d.id == id)
             .flat_map(|d| {

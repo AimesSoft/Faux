@@ -85,7 +85,7 @@ impl Release {
             .map(|m| m.pkg.as_str())
             .zip(&changes)
             .collect::<BTreeMap<_, _>>();
-        for (at, module) in self.modules().iter().enumerate() {
+        for (at, module) in self.definitions_by_module().enumerate() {
             let change = &changes[at];
             let (path, file) = &self.syntax()[at];
             let bodies = self.derived_bodies(module, file, &packages)?;
@@ -141,7 +141,7 @@ impl Release {
 
     fn definitions(&self) -> BTreeMap<String, (&Id, Value)> {
         let mut definitions = BTreeMap::new();
-        for module in self.modules() {
+        for module in self.definitions_by_module() {
             for decl in &module.decls {
                 definitions.insert(key(&decl.id), (&decl.id, json!(decl)));
             }
@@ -149,7 +149,7 @@ impl Release {
                 definitions.insert(key(&patch.id), (&patch.id, json!(patch)));
             }
         }
-        for (id, c) in self
+        for (id, _) in self
             .conditions
             .iter()
             .filter(|(_, c)| c.enabled == Some(false))
@@ -165,13 +165,10 @@ impl Release {
                         _ => None,
                     })
                 });
-            definitions.insert(
-                key(id),
-                (
-                    id,
-                    json!({"id":id, "target":c.target, "enabled":false,"sourceAdvice":advice}),
-                ),
-            );
+            if let Some((_, definition)) = definitions.get_mut(&key(id)) {
+                definition["enabled"] = json!(false);
+                definition["sourceAdvice"] = json!(advice);
+            }
         }
         definitions
     }
@@ -284,7 +281,7 @@ impl Release {
             .filter(|(m, _)| dependencies.contains(&m.pkg))
             .map(|(m, source)| (&m.pkg, source))
             .collect::<BTreeMap<_, _>>();
-        let definitions = revision::definition_order(module, file)
+        let definitions = revision::definition_order(self.complete(module), file)
             .map(|id| key(&id))
             .collect::<Vec<_>>();
         let members = self
@@ -412,6 +409,8 @@ impl Release {
             .unwrap();
         let file = &self.syntax()[at].1;
         let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
+        let active = self.modules()[at].decls.iter().any(|decl| &decl.id == id)
+            || self.order.contains(id);
         let normalized = self.modules()[at].decls.iter().find(|d| &d.id == id)
             .and_then(|d| self.registration_revision(d))
             .or_else(|| self.patch_revision(id, definition));
@@ -421,7 +420,7 @@ impl Release {
             "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
-            "condition":self.conditions.get(id),"order":order,
+            "condition":self.conditions.get(id),"order":order,"active":active,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )

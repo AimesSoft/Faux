@@ -2217,6 +2217,8 @@ pub struct Registration {
 #[derive(Default)]
 pub struct ReleaseBindings {
     pub conditions: PatchConditions,
+    /// 只有省去恒假子句的模块才另存完整的类型图，供重绑、查询和再次编辑。
+    pub unpruned: BTreeMap<String, Artifact>,
     pub registrations: BTreeMap<Id, Registration>,
 }
 
@@ -2357,6 +2359,8 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
     let signatures = artifacts.iter().flat_map(|a| &a.decls).map(|d| (d.id.clone(), (d.kind.clone(), d.api.clone())))
         .collect::<BTreeMap<_, _>>();
     let mut order = BTreeMap::new();
+    let mut disabled = HashSet::new();
+    let mut dormant = std::collections::BTreeSet::new();
     for binding in &checked.bindings {
         let sym = binding.patch;
         let (file, index) = (res.symbols[sym.0].file, res.symbols[sym.0].decl);
@@ -2366,7 +2370,13 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
         let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, file, when));
-        if enabled == Some(false) && bindings.is_none() { continue; }
+        // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
+        // 时省略它们，后续编辑仍能选取其节点及局部绑定。
+        let inactive = enabled == Some(false) || disabled.contains(&binding.target);
+        if inactive {
+            disabled.insert(sym);
+            if bindings.is_none() { continue; }
+        }
         let when = patch.when.as_ref().filter(|_| enabled.is_none());
         if let Some(when) = when && instance_check {
             let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
@@ -2401,7 +2411,6 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 if number != 0 { id.name = format!("{}@{}", id.name, number + 1); }
                 bindings.conditions.insert(id, record.clone());
             }
-            if enabled == Some(false) { continue; }
         }
         let mut api = if binding.node.is_none() {
             declaration.ok_or("缺少目标声明的边界签名")?.1.clone()
@@ -2550,6 +2559,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             uses.push(Usage::Wrap {
                 downstream_counts,
             });
+            if inactive { dormant.insert(id.clone()); }
             order.insert(id.clone(), (index, number));
             artifact.patches.push(Patch {
                 id,
@@ -2560,7 +2570,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 after: ctx.predecessors(sym),
             });
         }
-        if target.pkg != artifact.pkg {
+        if !inactive && target.pkg != artifact.pkg {
             api.captures = captures;
             artifact.imports.push(Import {
                 target,
@@ -2589,7 +2599,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
         let id = ctx.id(sym);
         artifacts[at].patch_groups.push(PatchGroup {
-            count: if order.contains_key(&id) { patch.advice.len() } else { 0 },
+            count: if disabled.contains(&sym) { 0 } else { patch.advice.len() },
             id,
             order: res.patch_orders.get(&sym).cloned().unwrap_or_default(),
         });
@@ -2618,6 +2628,26 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         }
     }
     if instance_check { return Ok(artifacts); }
+    if !dormant.is_empty() && let Some(bindings) = bindings {
+        // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入
+        // 当前图的执行入口或引入契约。语法图是重开时的唯一来源。
+        let shapes = artifacts.iter().flat_map(|a| &a.decls)
+            .map(|d| ((d.id.pkg.clone(), d.id.key_name()), d)).collect();
+        for artifact in &artifacts {
+            if !artifact.patches.iter().any(|patch| dormant.contains(&patch.id)) { continue; }
+            let mut complete = artifact.clone();
+            complete.imports.extend(imports(artifact, &shapes)?);
+            bindings.unpruned.insert(artifact.pkg.clone(), complete);
+        }
+        for artifact in &mut artifacts {
+            artifact.patches.retain(|patch| !dormant.contains(&patch.id));
+            artifact.decls.retain(|decl| {
+                let mut owner = &decl.id;
+                while let Some(parent) = owner.derivation() { owner = &parent.owner; }
+                !dormant.contains(owner)
+            });
+        }
+    }
     let shapes = artifacts
         .iter()
         .flat_map(|artifact| artifact.decls.iter())

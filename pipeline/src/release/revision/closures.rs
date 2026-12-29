@@ -208,7 +208,7 @@ impl Release {
             .map(|m| m.pkg.as_str())
             .zip(&sources)
             .collect();
-        for (module, (_, file)) in self.modules().iter().zip(self.syntax()) {
+        for (module, (_, file)) in self.definitions_by_module().zip(self.syntax()) {
             let Some(owners) = roots.get(&module.pkg) else {
                 continue;
             };
