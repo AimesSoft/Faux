@@ -1,12 +1,12 @@
 pub(crate) const MODS: &[&str] = &[
-    "deepcurrent",
-    "concentrate",
-    "symbiosis",
-    "ebbtide",
-    "stormage",
-    "flowmap",
-    "buggy",
-    "overreach",
+    "bias",
+    "boost",
+    "derive",
+    "monitor",
+    "normalize",
+    "ratio",
+    "redirect",
+    "source",
 ];
 
 use crate::engine::{Game, Module, Paths};
@@ -97,7 +97,7 @@ fn worker() -> Sender<Request> {
             };
             if reply.send(result).is_err() { break; }
         }
-    }).expect("无法启动游戏线程");
+    }).expect("无法启动实例线程");
     send
 }
 
@@ -116,8 +116,8 @@ fn handle(paths: Paths, request: &str) -> Reply {
                 reply,
             })
         })
-        .map_err(|_| "游戏线程已退出")?;
-    response.recv().map_err(|_| "游戏线程已退出")?
+        .map_err(|_| "实例线程已退出")?;
+    response.recv().map_err(|_| "实例线程已退出")?
 }
 
 /// # Safety
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn switch_save_and_load_an_unbundled_module() {
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out");
+        let out = Path::new(env!("FAUX_STATIC")).parent().unwrap();
         let data = out.join(format!("test-{}", std::process::id()));
         let paths = || Paths {
             mods: out.join("Mods"),
@@ -164,16 +164,13 @@ mod tests {
         let send = |request: Value| handle(paths(), &request.to_string()).unwrap();
         assert_eq!(send(json!({"op":"mods"})), json!([]));
         let base = send(json!({"op":"load","enabled":[]}));
-        assert!(base["registries"]["Reefs"]["deep_filter"].is_null());
-        let modded = send(json!({"op":"load","enabled":["deepcurrent","symbiosis","flowmap"]}));
-        assert_eq!(
-            modded["registries"]["Reefs"]["deep_filter"]["durability"],
-            90
-        );
+        assert!(base["registries"]["Encodings"]["packed"].is_null());
+        let modded = send(json!({"op":"load","enabled":["source","normalize","monitor"]}));
+        assert_eq!(modded["registries"]["Encodings"]["packed"]["value"], 27);
         let frame =
             send(json!({"op":"step","inputs":[{"type":"Command","value":{"Save":["slot"]}}]}));
         assert_eq!(frame["frame"], 1);
-        assert_eq!(frame["overlay"].as_array().unwrap().len(), 1026);
+        assert_eq!(frame["overlay"].as_array().unwrap().len(), 5);
         assert!(
             data.join("Saves/slot.fauxsave.json").is_file(),
             "{}",
@@ -191,7 +188,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(send(json!({"op":"mods"})), json!(["late"]));
-        let start = send(json!({"op":"load","enabled":["late","stormage"]}));
+        let start = send(json!({"op":"load","enabled":["late","boost"]}));
         assert_eq!(start["frame"], 0);
         assert_eq!(
             send(json!({"op":"step","frames":2}))["resources"]["proof"]["n"],

@@ -240,19 +240,9 @@ dependencies = [
  "faux-exec",
  "faux-native",
  "faux-pipeline",
+ "faux-runtime",
  "faux-vm",
  "faux-wgpu",
- "serde_json",
-]
-
-[[package]]
-name = "faux-apple-pack"
-version = "0.1.0"
-dependencies = [
- "faux",
- "faux-exec",
- "faux-native",
- "faux-pipeline",
  "serde_json",
 ]
 

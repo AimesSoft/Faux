@@ -12,5 +12,8 @@ mod web;
 use web::MODS;
 #[cfg(not(feature = "gpu"))]
 mod bench;
-#[cfg(all(not(feature = "gpu"), any(target_os = "macos", target_abi = "sim")))]
+#[cfg(all(
+    not(feature = "gpu"),
+    any(test, target_os = "macos", target_abi = "sim")
+))]
 mod verify;

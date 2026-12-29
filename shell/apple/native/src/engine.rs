@@ -24,7 +24,7 @@ use serde_json::Map;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
 
-const BASE: &[u8] = include_bytes!(concat!(env!("FAUX_STATIC"), "/base.json"));
+const BASE: &str = include_str!(concat!(env!("FAUX_STATIC"), "/base.release"));
 const BUNDLE: &[u8] = include_bytes!(concat!(env!("FAUX_STATIC"), "/bundle.json"));
 pub const SETUP: &str = include_str!(concat!(env!("FAUX_STATIC"), "/setup"));
 
@@ -87,15 +87,15 @@ pub fn meter() -> FrameMeter {
 #[cfg(all(test, not(feature = "gpu")))]
 #[test]
 fn only_internal_calls_can_pass_a_save_ticket() {
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out");
+    let out = std::path::Path::new(env!("FAUX_STATIC")).parent().unwrap();
     let paths = Paths {
         mods: out.join("Mods"),
         data: out.join("ticket-test"),
         cache: out.join("ticket-test/Cache"),
     };
-    let module = Module::load(&paths, &["overreach".into()]).unwrap();
+    let module = Module::load(&paths, &["redirect".into()]).unwrap();
     let mut session = module.code.mixed_session();
-    let entry = session.link("tidegarden.commands::write_save").unwrap();
+    let entry = session.link("stream.commands::write_save").unwrap();
     let mut ledger = meter();
     let mut frame = session.begin(0, vec![], &mut ledger).unwrap();
     assert!(
@@ -111,7 +111,7 @@ fn only_internal_calls_can_pass_a_save_ticket() {
     assert!(game.advance(vec![command]).unwrap().is_some());
     assert_eq!(
         game.session.log,
-        ["第 0 帧：拒绝存档。票是发给「a」的，请求写的是「../../elsewhere」"]
+        ["第 0 帧：拒绝存档。票是发给「a」的，请求写的是「other」"]
     );
 }
 
@@ -125,8 +125,8 @@ pub struct Module {
 impl Module {
     pub fn load(paths: &Paths, enabled: &[String]) -> Result<Self, String> {
         let start = Instant::now();
-        let mut artifacts: Vec<Artifact> =
-            serde_json::from_slice(BASE).map_err(|e| e.to_string())?;
+        let release = faux_pipeline::release::Release::decode(BASE)?;
+        let mut artifacts = release.modules().to_vec();
         let hosts = artifacts.len();
         for name in enabled {
             artifacts.push(paths.artifact(name)?);
@@ -153,6 +153,9 @@ impl Module {
             }
         }
         native.retain(|name| !interpreted.contains(name));
+        if enabled.is_empty() && !interpreted.is_empty() {
+            return Err(format!("基础包缺少原生入口 {interpreted:?}"));
+        }
         let optimize = Instant::now();
         let (mut code, report, hit) = faux_vm::compile_cached_beside(
             &loaded.program,
@@ -260,13 +263,20 @@ impl Game<'_> {
     }
 
     pub fn command(&self, input: &Value) -> Result<Event, String> {
-        let layout = "tidegarden.commands::Command";
+        let name = input["type"].as_str().ok_or("输入缺少类型")?;
         let layouts = &self.module.loaded.program.config.layouts;
+        let mut matching = layouts
+            .keys()
+            .filter(|id| id.as_str() == name || id.rsplit("::").next() == Some(name));
+        let layout = matching.next().ok_or("未知命令类型")?;
+        if matching.next().is_some() {
+            return Err("命令类型不唯一，请限定模块".into());
+        }
         let Layout::Sum(cases) = &layouts[layout] else {
             return Err("命令布局不符".into());
         };
         let object = input["value"].as_object().ok_or("命令缺少值")?;
-        if input["type"] != "Command" || object.len() != 1 {
+        if object.len() != 1 {
             return Err("输入不是一条命令".into());
         }
         let (tag, args) = object.iter().next().unwrap();
@@ -305,6 +315,29 @@ impl Game<'_> {
             "message":message, "file":info.file, "line":info.line, "col":info.col})
     }
 
+    pub fn reports(&self) -> Vec<Value> {
+        let mut output: Vec<_> = self
+            .session
+            .overlay
+            .iter()
+            .map(faux_vm::Overlay::value)
+            .collect();
+        for request in &self.session.host_requests {
+            let args = request
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    faux_runtime::Value::Word(bits) if request.call == "stream.report::publish" => {
+                        json!(*bits as i32)
+                    }
+                    other => json!(other),
+                })
+                .collect::<Vec<_>>();
+            output.push(json!({"call":request.call,"args":args}));
+        }
+        output
+    }
+
     pub fn snapshot(&self) -> Result<Value, String> {
         let loaded = &self.module.loaded;
         let snapshot = self.session.snapshot();
@@ -329,7 +362,7 @@ impl Game<'_> {
             "frame":self.session.frame(), "fault":self.fault.as_ref().map(|f| self.describe(f)),
             "viewErrors":self.view_errors.iter().map(|f| self.describe(f)).collect::<Vec<_>>(),
             "resources":fields(&snapshot.resources)?, "registries":loaded.dump_registries()?,
-            "entities":entities, "events":events, "log":self.session.log, "overlay":self.session.overlay,
+            "entities":entities, "events":events, "log":self.session.log, "overlay":self.reports(),
         }))
     }
 }

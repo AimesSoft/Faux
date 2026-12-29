@@ -39,7 +39,7 @@ fn measure(paths: &Paths, enabled: &[&str]) -> Result<Value, String> {
     let reopened = cached.start()?;
     let reload_ms = reload.elapsed().as_secs_f64() * 1000.0;
     drop(reopened);
-    if cached.metrics["cache_hit"] != true {
+    if !enabled.is_empty() && cached.metrics["cache_hit"] != true {
         return Err("相同制品再次装载没有命中字节码缓存".into());
     }
     drop(cached);
@@ -48,7 +48,7 @@ fn measure(paths: &Paths, enabled: &[&str]) -> Result<Value, String> {
     }
     drop(warm);
 
-    // 全模组在帧号 1000 必然除零。两组都计两局 [0,1000)，每局重开不计时。
+    // 两组都计两局 [0,1000)，每局重开不计时。
     let mut times = Vec::with_capacity(2 * ROUND);
     for _ in 0..2 {
         let mut game = module.start()?;
@@ -69,7 +69,7 @@ fn measure(paths: &Paths, enabled: &[&str]) -> Result<Value, String> {
     let native = symbols::take(&module.image);
     replayed?;
     let interpreted = counts.regions.keys().collect::<Vec<_>>();
-    if native.is_empty() || (!enabled.is_empty() && interpreted.is_empty()) {
+    if native.is_empty() || enabled.is_empty() != interpreted.is_empty() {
         return Err("重放未进入预期的执行引擎".into());
     }
     Ok(json!({

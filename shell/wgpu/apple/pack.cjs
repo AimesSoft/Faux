@@ -37,7 +37,7 @@ fs.copyFileSync(path.join(__dirname,"Surface.h"),path.join(content,"Surface.h"))
 const sources = positionals.map(p => fs.realpathSync(p));
 const mods = (args.mod || []).map(p => fs.realpathSync(p));
 write("pack.json",{out:content, call:args.call, sources, mods});
-run("cargo","build","-j","5","--locked","--release","--manifest-path",manifest,"-p","faux-apple-pack");
+run("cargo","build","-j","5","--locked","--release","--manifest-path",path.join(root,"shell/apple/native/pack/Cargo.toml"));
 run(path.join(target,"release/faux-apple-pack"),"pack.json");
 const assets = path.join(content,"Assets");
 if (args.assets) {

@@ -16,7 +16,7 @@ final class Bridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         guard frame.isMainFrame, prompt == "faux", let message = defaultText else { completionHandler(nil); return }
         do { completionHandler(try engine.request(message)) }
         catch {
-            let errors = ["errors": ["无法读取游戏请求或制品：\(error.localizedDescription)"]]
+            let errors = ["errors": ["无法读取请求或制品：\(error.localizedDescription)"]]
             completionHandler(String(decoding: try! JSONEncoder().encode(errors), as: UTF8.self))
         }
     }
@@ -31,13 +31,13 @@ final class Bridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 }
 
 #if os(macOS)
-struct GameView: NSViewRepresentable {
+struct StreamView: NSViewRepresentable {
     func makeCoordinator() -> Bridge { Bridge() }
     func makeNSView(context: Context) -> WKWebView { context.coordinator.makeView() }
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 #else
-struct GameView: UIViewRepresentable {
+struct StreamView: UIViewRepresentable {
     func makeCoordinator() -> Bridge { Bridge() }
     func makeUIView(context: Context) -> WKWebView { context.coordinator.makeView() }
     func updateUIView(_ view: WKWebView, context: Context) {}

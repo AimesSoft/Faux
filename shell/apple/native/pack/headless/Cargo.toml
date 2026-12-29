@@ -1,0 +1,21 @@
+[package]
+name = "faux-apple-headless"
+version = "0.1.0"
+edition = "2024"
+build = "../../build.rs"
+publish = false
+
+[lib]
+path = "../../src/lib.rs"
+
+[dependencies]
+faux = { path = "../../../../../compiler" }
+faux-exec = { path = "../../../../../exec" }
+faux-native = { path = "../../../../../native" }
+faux-runtime = { path = "../../../../../runtime" }
+faux-pipeline = { path = "../../../../../pipeline" }
+faux-vm = { path = "../../../../../vm", features = ["count"] }
+serde_json = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("gpu"))'] }
