@@ -1,6 +1,8 @@
 //! 调试引用与隔离分支。试验只拿到托管根和独立的宿主模拟。
-use super::{Error, Instance, Plan, Revision};
+mod replay;
+use super::{Closures, Error, Instance, Loaded, Migration, Plan, Release, Revision};
 use faux_exec::reference::ExternHandler;
+pub use replay::Replay;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -32,32 +34,81 @@ pub struct Pin {
     pub revision: Revision,
 }
 
-pub struct Trial<'r> {
+pub struct Trial {
     instance: Instance<'static>,
-    publish: Plan<'r>,
+    owner: Arc<()>,
+    base_generation: u64,
+    migration: Migration,
+    replay: Option<(u64, Replay)>,
     unhandled: Arc<Mutex<Option<String>>>,
 }
 
-impl Trial<'_> {
+impl Trial {
+    pub fn current_release(&self) -> Option<&Release> {
+        self.instance.current_release()
+    }
+    pub fn generation(&self) -> u64 {
+        self.instance.generation()
+    }
+    pub fn blockers(&self) -> Vec<String> {
+        self.instance.blockers()
+    }
+    pub fn closures(&self) -> &Closures {
+        self.instance.closures()
+    }
+    pub fn take_output(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.instance.session.output)
+    }
+    pub fn json_snapshot(&self) -> Result<Value, Error> {
+        let world = &self.instance.session.world;
+        self.closures().export_snapshot(
+            self.instance.revision.loaded(),
+            world.resource_snapshot(),
+            world.entity_snapshot(),
+        )
+    }
+
+    fn bind(&mut self, replay: Replay) {
+        let callback = replay.handler(self.instance.revision.loaded(), self.unhandled.clone());
+        self.instance.set_extern_handler(Some(callback));
+        self.replay = Some((self.generation(), replay));
+    }
+
+    fn ready(&mut self) -> Result<(), Error> {
+        self.check(Ok(()))?;
+        if let Some((generation, replay)) = &self.replay
+            && *generation != self.generation()
+        {
+            self.bind(replay.clone());
+        }
+        Ok(())
+    }
+
+    pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+        self.ready()?;
+        let result = self.instance.work(entry, args);
+        self.check(result)
+    }
+
     pub fn value(&self, name: &str) -> Option<Value> {
         self.instance.value(name)
     }
 
     pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
+        self.ready()?;
         let result = self.instance.invoke(entry, args);
         self.check(result)
     }
 
     pub fn drain_once(&mut self) -> Result<(), Error> {
+        self.ready()?;
         let result = self.instance.drain_once();
         self.check(result)
     }
 
     fn check<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
-        if let Some(name) = self.unhandled.lock().unwrap().as_ref() {
-            return Err(Error::Unavailable(format!(
-                "分支缺少外部操作 {name} 的模拟或重放"
-            )));
+        if let Some(why) = self.unhandled.lock().unwrap().as_ref() {
+            return Err(Error::Unavailable(why.clone()));
         }
         result
     }
@@ -84,11 +135,7 @@ impl Instance<'_> {
     }
 
     /// 在当前采用条件下建立一个独立试验。函数表、输出和排队动作不从宿主复制。
-    pub fn trial<'r>(
-        &self,
-        plan: &Plan<'r>,
-        mock: Option<ExternHandler>,
-    ) -> Result<Trial<'r>, Error> {
+    pub fn trial(&self, plan: &Plan<'_>, mock: Option<ExternHandler>) -> Result<Trial, Error> {
         let state = self.candidate(plan)?;
         let mut instance = Instance::new(plan.next)?;
         // 业务根可能持有旧票据。分支保留其结果和序号，之后独立结算和释放。
@@ -105,24 +152,36 @@ impl Instance<'_> {
             mock.as_ref()
                 .and_then(|invoke| invoke(entry, args))
                 .or_else(|| {
-                    *missing.lock().unwrap() = Some(entry.to_owned());
+                    *missing.lock().unwrap() =
+                        Some(format!("分支缺少外部操作 {entry} 的模拟或重放"));
                     Some(Err(format!("未模拟 {entry}")))
                 })
         })));
         Ok(Trial {
             instance,
-            publish: self.plan(plan.next, plan.migration.clone()),
+            owner: self.owner.clone(),
+            base_generation: self.generation,
+            migration: plan.migration.clone(),
+            replay: None,
             unhandled,
         })
     }
 
+    pub fn trial_replay(&self, plan: &Plan<'_>, replay: &Replay) -> Result<Trial, Error> {
+        let mut trial = self.trial(plan, None)?;
+        trial.bind(replay.clone());
+        Ok(trial)
+    }
+
     /// 即使试验时曾预演迁移，这里也会基于线上最新数据重新迁移。
-    pub fn promote(&mut self, trial: &Trial<'_>) -> Result<(), Error> {
-        self.check_plan(&trial.publish)?;
-        if trial.instance.generation() != 0 {
+    pub fn promote(&mut self, trial: &Trial) -> Result<(), Error> {
+        if !Arc::ptr_eq(&self.owner, &trial.owner) {
+            return Err(Error::Invalid);
+        }
+        if self.generation != trial.base_generation || trial.generation() != 0 {
             return Err(Error::Stale);
         }
         trial.check(Ok(()))?;
-        self.adopt(&trial.publish)
+        self.adopt(&self.plan(trial.instance.revision(), trial.migration.clone()))
     }
 }

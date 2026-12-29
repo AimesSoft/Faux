@@ -221,6 +221,25 @@ impl Closures {
         self.issue(origin, ty, value, &mut |_| {})
     }
 
+    /// 复制状态给宿主时封装函数值。返回的编号与工作结果使用同一释放约定。
+    pub fn export_snapshot(
+        &self,
+        loaded: &Loaded,
+        mut resources: Names<Value>,
+        mut entities: BTreeMap<u64, Names<Value>>,
+    ) -> Result<Value, Error> {
+        let config = &loaded.program.config;
+        for (name, value) in &mut resources {
+            self.encode(name, &config.resources[name].0, value)?;
+        }
+        for (id, installed) in &mut entities {
+            for (name, value) in installed {
+                self.encode(&format!("{id}.{name}"), &config.components[name], value)?;
+            }
+        }
+        Ok(json!({"resources":resources,"entities":entities}))
+    }
+
     fn issue(
         &self,
         origin: &str,

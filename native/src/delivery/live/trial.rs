@@ -1,6 +1,11 @@
 //! 试验持有自己的世界和回调。提交时重新验证原计划，不从试验实例回写状态。
 use super::{Error, Executable, ExternHandler, Instance, MixedSnapshot, Plan, Rc, Value};
 use crate::jit::Machine;
+use faux_pipeline::{
+    evolution::{Closures, Replay},
+    release::Release,
+};
+use faux_vm::extern_json::JsonExtern;
 use std::{
     rc::Weak,
     sync::{Arc, Mutex},
@@ -37,24 +42,71 @@ impl Watch {
 pub struct Trial {
     instance: Instance,
     publish: Plan,
+    replay: Option<(u64, Replay)>,
     missing: Arc<Mutex<Option<String>>>,
 }
 
 impl Trial {
+    pub fn current_release(&self) -> &Release {
+        self.instance.current_release()
+    }
+    pub fn generation(&self) -> u64 {
+        self.instance.generation()
+    }
+    pub fn blockers(&self) -> Vec<String> {
+        self.instance.blockers()
+    }
+    pub fn closures(&self) -> &Closures {
+        self.instance.closures()
+    }
+    pub fn take_output(&mut self) -> Vec<String> {
+        self.instance.take_output()
+    }
+
+    fn bind(&mut self, replay: Replay) {
+        let loaded = self.instance.loaded();
+        let codec = Arc::new(JsonExtern::new(
+            &loaded.program,
+            self.instance.runtime_ids(),
+        ));
+        let handler = codec.handler(replay.handler(loaded, self.missing.clone()));
+        self.instance.set_extern_handler(Some(handler));
+        self.replay = Some((self.generation(), replay));
+    }
+
+    fn ready(&mut self) -> Result<(), Error> {
+        self.checked(Ok(()))?;
+        if let Some((generation, replay)) = &self.replay
+            && *generation != self.generation()
+        {
+            self.bind(replay.clone());
+        }
+        Ok(())
+    }
     pub fn snapshot(&self) -> MixedSnapshot {
         self.instance.snapshot()
     }
+    pub fn json_snapshot(&self) -> Result<Value, Error> {
+        let snapshot = self.snapshot();
+        self.closures().export_snapshot(
+            self.instance.loaded(),
+            snapshot.resources,
+            snapshot.entities,
+        )
+    }
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+        self.ready()?;
         let result = self.instance.work(name, args);
         self.checked(result)
     }
     pub fn drain_once(&mut self) -> Result<u64, Error> {
-        let result = self.instance.drain_once().map_err(Error::Failed);
+        self.ready()?;
+        let result = self.instance.advance();
         self.checked(result)
     }
     fn checked<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
-        if let Some(name) = self.missing.lock().unwrap().as_ref() {
-            return Err(Error::Unavailable(format!("分支缺少 {name} 的模拟或重放")));
+        if let Some(why) = self.missing.lock().unwrap().as_ref() {
+            return Err(Error::Unavailable(why.clone()));
         }
         result
     }
@@ -106,7 +158,7 @@ impl Instance {
         let log = missing.clone();
         instance.set_extern_handler(Some(Arc::new(move |name, args| {
             mock.as_ref().and_then(|f| f(name, args)).or_else(|| {
-                *log.lock().unwrap() = Some(name.to_owned());
+                *log.lock().unwrap() = Some(format!("分支缺少 {name} 的模拟或重放"));
                 Some(Err(format!("缺少模拟 {name}")))
             })
         })));
@@ -122,14 +174,19 @@ impl Instance {
         Ok(Trial {
             instance,
             publish,
+            replay: None,
             missing,
         })
     }
 
+    pub fn trial_replay(&self, plan: &Plan, replay: &Replay) -> Result<Trial, Error> {
+        let mut trial = self.trial(plan, None)?;
+        trial.bind(replay.clone());
+        Ok(trial)
+    }
+
     pub fn promote(&mut self, trial: &Trial) -> Result<(), Error> {
-        if !Arc::ptr_eq(&self.owner, &trial.publish.owner) {
-            return Err(Error::Invalid);
-        }
+        self.check_plan(&trial.publish)?;
         if trial.instance.generation() != 0 {
             return Err(Error::Stale);
         }

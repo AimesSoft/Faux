@@ -13,7 +13,7 @@ pub use closures::{Closures, reference_id};
 pub use migration::Migration;
 pub use registration::Registration;
 pub use tasks::{Children, TaskSnapshot, Tasks};
-pub use trial::{Pin, Trial, Watch};
+pub use trial::{Pin, Replay, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 
 use crate::{Loaded, load_program, release::Release};
