@@ -128,9 +128,27 @@ struct Branch {
     replay: Replay,
 }
 
+#[derive(Default)]
+enum HeldPlan {
+    #[default]
+    Empty,
+    Ready(Plan),
+    Stale,
+}
+
+impl HeldPlan {
+    fn get(&mut self) -> Result<&mut Plan, Error> {
+        match self {
+            Self::Empty => Err(Error::Invalid),
+            Self::Ready(plan) => Ok(plan),
+            Self::Stale => Err(Error::Stale),
+        }
+    }
+}
+
 struct Live {
     instance: Instance,
-    plan: Option<Plan>,
+    plan: HeldPlan,
     trials: BTreeMap<String, Branch>,
     pending: Option<(Preparation, Value)>,
     cache: PathBuf,
@@ -151,6 +169,18 @@ fn describe(error: &Error) -> &'static str {
 
 impl Live {
     fn execute(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
+        let result = self.apply(action);
+        // 自更新、提升试验或预演后提交普通工作都能使计划永久过期。
+        // 留下 Stale 供下一条命令查询，立即放开候选及其机器码。
+        if let HeldPlan::Ready(plan) = &self.plan
+            && matches!(self.instance.check_plan(plan), Err(Error::Stale))
+        {
+            self.plan = HeldPlan::Stale;
+        }
+        result
+    }
+
+    fn apply(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
         let instance = &mut self.instance;
         let release = instance.current_release();
         Ok(match action {
@@ -181,7 +211,7 @@ impl Live {
                 background,
             } => {
                 self.pending = None;
-                self.plan = None;
+                self.plan = HeldPlan::Empty;
                 let next = if change.is_array() {
                     release.edit(&change)
                 } else {
@@ -198,7 +228,7 @@ impl Live {
                 let plan = instance.prepare(next, migration)?;
                 let result =
                     json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
-                self.plan = Some(plan);
+                self.plan = HeldPlan::Ready(plan);
                 ("Prepared", result)
             }
             Action::Ready => {
@@ -210,11 +240,11 @@ impl Live {
                 let plan = worker.finish()?;
                 let result =
                     json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
-                self.plan = Some(plan);
+                self.plan = HeldPlan::Ready(plan);
                 ("Prepared", result)
             }
             Action::Preview => {
-                let state = instance.preview(self.plan.as_mut().ok_or(Error::Invalid)?)?;
+                let state = instance.preview(self.plan.get()?)?;
                 (
                     "Previewed",
                     json!({"resources":state.resources, "entities":state.entities}),
@@ -224,7 +254,7 @@ impl Live {
                 if name.is_empty() || self.trials.contains_key(&name) {
                     return Err(Error::Failed("试验名称为空或已经使用".into()));
                 }
-                let plan = self.plan.as_ref().ok_or(Error::Invalid)?;
+                let plan = self.plan.get()?;
                 let trial = instance.trial_replay(plan, &replay)?;
                 self.trials.insert(name, Branch { trial, replay });
                 ("Started", json!(plan.report()))
@@ -267,8 +297,8 @@ impl Live {
                 ("Discarded", Value::Null)
             }
             Action::Adopt => {
-                instance.adopt(self.plan.as_ref().ok_or(Error::Invalid)?)?;
-                self.plan = None;
+                instance.adopt(self.plan.get()?)?;
+                self.plan = HeldPlan::Empty;
                 ("Adopted", Value::Null)
             }
             Action::Drain => ("Drained", json!(instance.advance()?)),
@@ -450,7 +480,7 @@ fn run(args: &[String]) -> Result<(), String> {
             };
             let mut live = Live {
                 instance: instance.map_err(|e| e.to_string())?,
-                plan: None,
+                plan: HeldPlan::Empty,
                 trials: BTreeMap::new(),
                 pending: None,
                 cache,
@@ -479,5 +509,90 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_cli_plans_do_not_keep_retired_code_after_promoting_a_trial() {
+        let cache = env::temp_dir().join(format!("faux-live-plan-{}", std::process::id()));
+        let base = Release::compile(&faux::library::complete(vec![SourceFile {
+            path: "notebook.fx".into(),
+            text: include_str!("../../../examples/evolving/self_edit.fx").into(),
+            is_mod: false,
+        }]))
+        .unwrap();
+        let prepare = |background| Action::Prepare {
+            change: json!([{"add":"module bonus : sim\npatch more on notebook.score { around(n) { next(n) + 9 } }"}]),
+            migration: Migration::default(),
+            background,
+        };
+        let trial = || Action::Trial {
+            name: "check".into(),
+            replay: Replay::default(),
+        };
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let executable =
+                Executable::build_program(base.clone(), Default::default(), &cache, profile)
+                    .unwrap();
+            let mut live = Live {
+                instance: Instance::new(executable).unwrap(),
+                plan: HeldPlan::Empty,
+                trials: BTreeMap::new(),
+                pending: None,
+                cache: cache.clone(),
+            };
+            live.execute(prepare(false)).unwrap();
+            live.execute(trial()).unwrap();
+            live.execute(Action::Promote {
+                name: "check".into(),
+            })
+            .unwrap();
+            let old = live.instance.watch();
+            assert_eq!(old.live_batches() > 0, profile == Profile::Jit);
+            let undo = json!([{"remove":"bonus"}]);
+            let (_, result) = live
+                .execute(Action::Call {
+                    entry: "notebook::compose".into(),
+                    args: vec![json!(undo.to_string())],
+                })
+                .unwrap();
+            assert_eq!(result, 11);
+            assert_eq!(live.instance.generation(), 2);
+            assert_eq!(live.instance.current_release().version(), base.version());
+            assert!(!old.alive(), "已提升的试验仍被过期计划持有");
+            assert_eq!(old.live_batches(), 0);
+            for action in [Action::Preview, trial(), Action::Adopt] {
+                assert_eq!(live.execute(action), Err(Error::Stale));
+            }
+            live.execute(prepare(true)).unwrap();
+            assert_eq!(live.execute(Action::Adopt), Err(Error::Invalid));
+            live.execute(Action::Finish).unwrap();
+            live.execute(Action::Preview).unwrap();
+            live.execute(Action::Call {
+                entry: "notebook::score".into(),
+                args: vec![json!(1)],
+            })
+            .unwrap();
+            assert!(matches!(live.plan, HeldPlan::Stale));
+            assert_eq!(live.execute(Action::Adopt), Err(Error::Stale));
+            live.execute(prepare(true)).unwrap();
+            live.execute(Action::Call {
+                entry: "notebook::revise".into(),
+                args: vec![json!(3)],
+            })
+            .unwrap();
+            assert_eq!(live.instance.generation(), 3);
+            assert_eq!(live.execute(Action::Finish).unwrap().0, "Prepared");
+            assert!(matches!(live.plan, HeldPlan::Stale));
+            assert_eq!(live.execute(Action::Adopt), Err(Error::Stale));
+            live.execute(prepare(false)).unwrap();
+            live.execute(Action::Adopt).unwrap();
+            assert_eq!(live.execute(Action::Adopt), Err(Error::Invalid));
+        }
+        fs::remove_dir_all(cache).unwrap();
     }
 }

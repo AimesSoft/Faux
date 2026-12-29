@@ -318,7 +318,9 @@ impl Instance {
         })
     }
 
-    fn check_plan(&self, plan: &Plan) -> Result<(), Error> {
+    /// 只复核实例、代次、基础版本和预演依赖。宿主可据此释放过期计划。
+    /// 通过后仍需在实际采用时复查当前阻塞者和迁移结果。
+    pub fn check_plan(&self, plan: &Plan) -> Result<(), Error> {
         if !Arc::ptr_eq(&plan.owner, &self.owner) {
             return Err(Error::Invalid);
         }

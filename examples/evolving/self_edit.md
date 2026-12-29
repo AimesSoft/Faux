@@ -55,6 +55,8 @@ JSON
 
 `prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版。新机器码或优化后的解释指令都在准备线程生成。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程恢复本地共享的常量和寄存器布局，核对链接并返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。
 
+若程序在后台准备期间已自行换版，`finish` 仍返回原计划的报告。工具在收到报告时就会释放过期计划对代码的引用。试验提升和预演后的普通提交也会触发这项检查。随后对过期计划执行 `preview`、`trial` 或 `adopt` 均返回 `Stale`。已创建的试验继续独立运行。
+
 ```sh
 faux_live --profile jit run initial <<'JSON'
 {"op":"prepare","background":true,"change":[{"add":"module alt : sim\npatch change on notebook.score { replace(n) { n+5 } }"}]}
