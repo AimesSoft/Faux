@@ -3,6 +3,8 @@ use crate::{abi::*, ir::*};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod snapshot;
+
 type Check<T> = Result<T, String>;
 
 // Assign each local a dense number once per region. Initialization is a
@@ -268,6 +270,7 @@ impl Program {
             self.check_region(region)
                 .map_err(|error| format!("区域 {id}：{error}"))?;
         }
+        self.check_snapshots()?;
         if let Some(system) = &cfg.before_resume {
             let mut seen = BTreeSet::new();
             let mut pending = vec![system];
