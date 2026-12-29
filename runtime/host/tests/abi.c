@@ -325,6 +325,18 @@ static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan un
     same_output(inspect, definition);
     expect(call, FAUX_OK, "12", NULL);
     same_output("\"snapshot\"", snapshot);
+    uint64_t operation = begin();
+    expect("\"checkpoint\"", FAUX_BLOCKED, NULL, NULL);
+    position("cancel", operation, FAUX_OK, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"ready\",3]}}", FAUX_OK, "4", NULL);
+    expect("\"checkpoint\"", FAUX_BLOCKED, NULL, NULL);
+    expect("\"output\"", FAUX_OK, "[\"ready\"]", NULL);
+    FauxBuffer saved = command(span("\"checkpoint\""));
+    api->close(host);
+    open_record(base, ",\"resume\":", view(saved), catalog, FAUX_OK);
+    same_output("\"snapshot\"", snapshot);
+    same_output("\"export\"", edited);
+    api->release(saved);
     api->release(command(undo));
     initial_report();
     same_output("\"export\"", original);
@@ -437,9 +449,9 @@ int main(int argc, char **argv) {
 #ifdef FAUX_NATIVE
     assert(argc == 11 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
-    assert(!api->open_package);
+    assert(!api->open_package && !api->resume_package);
 #else
-    assert(api->open_package);
+    assert(api->open_package && api->resume_package);
 #endif
     FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
     FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
@@ -466,6 +478,24 @@ int main(int argc, char **argv) {
     for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
+        api->release(command(view(change)));
+        const char *step = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}";
+        expect(step, FAUX_OK, "12", NULL);
+        FauxBuffer saved = command(span("\"checkpoint\""));
+        api->close(host);
+        uint32_t other = profile == FAUX_JIT ? FAUX_INTERPRETER : FAUX_JIT;
+        assert(api->resume_package(span(argv[3]),other,span("{}"),&host,&result)==FAUX_INVALID);
+        assert(!host);
+        api->release(result);
+        assert(api->resume_package(span(argv[3]),other,view(saved),&host,&result)==FAUX_OK);
+        api->release(result);
+        api->release(saved);
+        contains("\"status\"", "\"generation\":1", 1);
+        contains("\"report\"", other == FAUX_JIT ? "\"profile\":\"Jit\"" : "\"profile\":\"Interpreter\"", 1);
+        expect(step, FAUX_OK, "24", NULL);
+        api->close(host);
+        assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
+        api->release(result);
         drain_plan(prepare);
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
@@ -483,6 +513,7 @@ int main(int argc, char **argv) {
     free(scale.data);
 #else
     assert(argc == 6);
+    assert(!api->resume_package);
     FauxBuffer notebook = read_file(argv[2]);
     assert(api->open((FauxSpan){notebook.data, notebook.len}, &host, &result) == FAUX_OK);
     free(notebook.data);

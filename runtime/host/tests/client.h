@@ -90,8 +90,9 @@ static char *selection(void) {
     return text;
 }
 
-static void open_revision(FauxSpan base, FauxSpan current, FauxSpan catalog, uint32_t expected) {
-    const char *left = "{\"base\":", *right = ",\"current\":";
+static void open_record(FauxSpan base, const char *right, FauxSpan current,
+                        FauxSpan catalog, uint32_t expected) {
+    const char *left = "{\"base\":";
     size_t length = strlen(left) + base.len + strlen(right) + current.len + 1;
     uint8_t *data = malloc(length);
     assert(data);
@@ -105,6 +106,10 @@ static void open_revision(FauxSpan base, FauxSpan current, FauxSpan catalog, uin
     assert((host != NULL) == (expected == FAUX_OK));
     api->release(result);
     free(data);
+}
+
+static void open_revision(FauxSpan base, FauxSpan current, FauxSpan catalog, uint32_t expected) {
+    open_record(base, ",\"current\":", current, catalog, expected);
 }
 
 #endif

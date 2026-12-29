@@ -25,10 +25,14 @@ int main(int argc, char **argv) {
     submit(argv[4], "4");
     expect(score, FAUX_OK, "7", NULL);
     FauxBuffer edited = command(span("\"export\""));
+    FauxBuffer checkpoint = command(span("\"checkpoint\""));
     char *before = selection();
     api->close(host);
 
-    open_revision(view(program), view(edited), view(catalog), FAUX_OK);
+    open_record(view(program), ",\"resume\":", view(checkpoint), view(catalog), FAUX_OK);
+    api->release(checkpoint);
+    contains("\"status\"", "\"generation\":2", 1);
+    expect("{\"invoke\":{\"entry\":\"notebook::status\",\"args\":[]}}", FAUX_OK, "\"Adopted\"", NULL);
     char *after = selection();
     assert(!strcmp(before, after));
     free(before);

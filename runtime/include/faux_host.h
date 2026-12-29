@@ -47,7 +47,9 @@ typedef struct {
        changed program, pass {"base": <trusted release>, "current": <export>}
        as release, the original catalog bytes and the generated resolver. This
        checks the base/catalog identity and replans the current definitions.
-       A new instance starts with fresh state. The resolver is borrowed during
+       This starts with fresh state. Pass {"base": <trusted release>, "resume":
+       <checkpoint result>} to restore a drained instance and its definitions.
+       The resolver is borrowed during
        open. Its function addresses must remain valid for the process. */
     uint32_t (*open_linked)(FauxSpan release, FauxSpan catalog, FauxResolve resolver,
                             FauxHost **instance, FauxBuffer *out);
@@ -55,6 +57,10 @@ typedef struct {
        layout {params: [...], result: ...}. Check size before using this field. */
     uint32_t (*call_typed)(const FauxHost *instance, FauxSpan command, FauxCallback callback,
                            void *context, FauxBuffer *out);
+    /* Optional, like open_package. Check size and pointer. The checkpoint is
+       the full JSON result of "checkpoint". No host-side handles are restored. */
+    uint32_t (*resume_package)(FauxSpan directory, uint32_t profile, FauxSpan checkpoint,
+                               FauxHost **instance, FauxBuffer *out);
 } FauxHostApi;
 
 /* The table lives for the duration of the process. Unsupported versions return NULL. */

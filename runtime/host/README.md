@@ -30,6 +30,10 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 静态应用可以独立保存 `"export"` 返回的完整定义。重启时，`open_linked` 的第一个输入可传 `{"base":原始发布物,"current":导出的发布物}`，两项都是 JSON 对象。目录使用原始 `catalog.json` 字节，符号表须包含 `link` 生成的版本与目录标识。先核对基础版本、目录和宿主链接的标识，再检查目标发布物并重建执行计划。仍有效的 AOT 入口继续使用，新实例按目标定义初始化状态。此操作不会恢复旧进程中的任务或资源。单独打开原始发布物仍可用旧符号表。标识只核对来源一致性，宿主负责提供可信的基础构建和地址表。
 
+在原生实例上通过 `call` 发送 `"checkpoint"`，得到 `{"current":"…","state":"…"}`。两个字符串分别编码当前完整发布物和已提交状态。复制或保存整个返回值，再按通常约定释放输出。动态加载的客户端先核对函数表大小及指针，调用 `resume_package(directory, profile, checkpoint, &instance, &out)`。静态客户端将 `{"base":原始发布物,"resume":检查点对象}` 传给 `open_linked`，使用原目录和符号表。两者都只为即将恢复的版本准备增量。
+
+恢复时核对执行身份，允许在 JIT 和解释增量之间切换。发布代次、根值、实体、已完成的程序申请结果随检查点保留。挂起工作、回调、活动借用、未领取的请求和输出等会阻止保存。恢复生成独立实例，旧宿主的句柄、注册、试验和采用计划不能沿用。检查点不保存机器码或任务栈。参考执行器返回 `FAUX_UNAVAILABLE`。
+
 静态测试还会链接[自修改程序](../../examples/evolving/self_edit.fx)。[独立 C 客户端](tests/self_reopen.c)在找不到外部工具的环境下让 Faux 提交结构化模块，按查询到的调用位置修改其中一处使用，导出并重开，再改新增的子句并一起撤回。各次结果为 2、4、7、12、2，撤回后归档与原始导出逐字节相同。Faux 还会改写已有函数体中的文本常量。导出、关闭和重开后读到 `new "label"`，再次提交旧版本的编辑得到 `Stale`。
 
 ## 调用
@@ -70,6 +74,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"prepare":{"generation":0,"change":{"base":"…","edits":[…]}}}` | 返回[采用计划](#保留计划等旧工作完成)的编号，可检查、预演、采用或排空 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+| `"checkpoint"` | 原生实例排空并交付输出和请求后，保存完整定义和可恢复的状态 |
 
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 

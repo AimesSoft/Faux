@@ -2,6 +2,8 @@
 //! 回调同步执行，借用的上下文和写入器不进入等待队列。
 use super::worker::Format;
 use super::{Command, Error, Host, Release};
+#[cfg(feature = "native")]
+use faux_native::delivery::{Checkpoint, Executable, Profile};
 use serde_json::{Value, json};
 use std::{
     ffi::c_void,
@@ -52,6 +54,8 @@ pub struct Api {
         *mut c_void,
         *mut Buffer,
     ) -> u32,
+    pub resume_package:
+        Option<unsafe extern "C" fn(Span, u32, Span, *mut *mut Handle, *mut Buffer) -> u32>,
 }
 
 static API: Api = Api {
@@ -74,6 +78,14 @@ static API: Api = Api {
     #[cfg(not(feature = "native"))]
     open_linked: None,
     call_typed: dispatch::<true>,
+    #[cfg(feature = "native")]
+    resume_package: if faux_native::delivery::DYNAMIC_LOADING {
+        Some(resume_package)
+    } else {
+        None
+    },
+    #[cfg(not(feature = "native"))]
+    resume_package: None,
 };
 
 #[unsafe(no_mangle)]
@@ -157,7 +169,44 @@ unsafe extern "C" fn open_package(
     target: *mut *mut Handle,
     out: *mut Buffer,
 ) -> u32 {
-    use faux_native::delivery::{Executable, Profile};
+    unsafe { package(path, profile, None, target, out) }
+}
+
+#[cfg(feature = "native")]
+unsafe extern "C" fn resume_package(
+    path: Span,
+    profile: u32,
+    saved: Span,
+    target: *mut *mut Handle,
+    out: *mut Buffer,
+) -> u32 {
+    unsafe { package(path, profile, Some(saved), target, out) }
+}
+
+#[cfg(feature = "native")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    current: String,
+    state: String,
+}
+
+#[cfg(feature = "native")]
+impl Saved {
+    fn decode(self) -> Result<(Release, Checkpoint), Error> {
+        let release = Release::decode(&self.current).map_err(Error::Conflict)?;
+        Ok((release, Checkpoint::decode(self.state.as_bytes())?))
+    }
+}
+
+#[cfg(feature = "native")]
+unsafe fn package(
+    path: Span,
+    profile: u32,
+    saved: Option<Span>,
+    target: *mut *mut Handle,
+    out: *mut Buffer,
+) -> u32 {
     unsafe {
         respond(out, || {
             if target.is_null() {
@@ -173,10 +222,20 @@ unsafe extern "C" fn open_package(
             let path = str::from_utf8(input(path)?)
                 .map_err(|_| Error::Invalid)?
                 .to_owned();
+            let saved = saved
+                .map(|span| {
+                    serde_json::from_slice::<Saved>(input(span)?).map_err(|_| Error::Invalid)
+                })
+                .transpose()?;
             start(target, move || {
-                let executable = Executable::load(std::path::Path::new(&path), profile)
-                    .map_err(Error::Unavailable)?;
-                Host::native(executable)
+                let (current, state) = saved.map(Saved::decode).transpose()?.unzip();
+                let executable =
+                    Executable::load_revision(std::path::Path::new(&path), profile, current)
+                        .map_err(Error::Unavailable)?;
+                match state {
+                    Some(state) => Host::restore(executable, state),
+                    None => Host::native(executable),
+                }
             })
         })
     }
@@ -204,6 +263,15 @@ struct LinkedRevision<'a> {
 }
 
 #[cfg(feature = "native")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedCheckpoint<'a> {
+    #[serde(borrow)]
+    base: &'a serde_json::value::RawValue,
+    resume: Saved,
+}
+
+#[cfg(feature = "native")]
 unsafe extern "C" fn open_linked(
     release: Span,
     catalog: Span,
@@ -211,7 +279,7 @@ unsafe extern "C" fn open_linked(
     target: *mut *mut Handle,
     out: *mut Buffer,
 ) -> u32 {
-    use faux_native::{bundle::StaticBundle, delivery::Executable, program::run::Library};
+    use faux_native::{bundle::StaticBundle, program::run::Library};
     unsafe {
         respond(out, || {
             if target.is_null() {
@@ -221,27 +289,37 @@ unsafe extern "C" fn open_linked(
             let resolver = resolve.ok_or(Error::Invalid)?;
             let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
             let bytes = input(catalog)?.to_vec();
-            let (release, current) = match serde_json::from_str::<LinkedRevision>(text) {
-                Ok(records) => {
-                    let base = Release::decode(records.base.get()).map_err(Error::Conflict)?;
-                    let id = linked_identity(&base, &bytes);
-                    if resolver(Span {
-                        data: id.as_ptr(),
-                        len: id.len(),
-                    })
-                    .is_null()
-                    {
-                        return Err(Error::Unavailable(
-                            "基础发布物与静态目录或符号表不同源".into(),
-                        ));
-                    }
-                    let program =
-                        Release::decode(records.current.get()).map_err(Error::Conflict)?;
-                    let current = (program.version() != base.version()).then_some(program);
-                    (base, current)
+            let mut current = None;
+            let mut state = None;
+            let with_revision = |record: &serde_json::value::RawValue| {
+                let base = Release::decode(record.get()).map_err(Error::Conflict)?;
+                let id = linked_identity(&base, &bytes);
+                if resolver(Span {
+                    data: id.as_ptr(),
+                    len: id.len(),
+                })
+                .is_null()
+                {
+                    return Err(Error::Unavailable(
+                        "基础发布物与静态目录或符号表不同源".into(),
+                    ));
                 }
-                Err(_) => (Release::decode(text).map_err(Error::Conflict)?, None),
+                Ok(base)
             };
+            let release = if let Ok(records) = serde_json::from_str::<LinkedRevision>(text) {
+                let base = with_revision(records.base)?;
+                current = Some(Release::decode(records.current.get()).map_err(Error::Conflict)?);
+                base
+            } else if let Ok(records) = serde_json::from_str::<LinkedCheckpoint>(text) {
+                let base = with_revision(records.base)?;
+                let (next, checkpoint) = records.resume.decode()?;
+                current = Some(next);
+                state = Some(checkpoint);
+                base
+            } else {
+                Release::decode(text).map_err(Error::Conflict)?
+            };
+            let current = current.filter(|program| program.version() != release.version());
             let catalog: StaticBundle =
                 serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
             let mut symbols = Vec::new();
@@ -271,7 +349,10 @@ unsafe extern "C" fn open_linked(
                     Some(program) => executable.prepare(program).map_err(Error::Conflict)?,
                     None => executable,
                 };
-                Host::native(executable)
+                match state {
+                    Some(state) => Host::restore(executable, state),
+                    None => Host::native(executable),
+                }
             })
         })
     }
