@@ -419,3 +419,20 @@ fn top()->i32 { bridge() }",
     assert!(deps.iter().any(|p| p.last().unwrap() == "chain::bridge"));
     assert!(!deps.iter().any(|p| p.last().unwrap() == "chain::old"));
 }
+
+#[test]
+fn wide_replacement_is_editable_executable_and_republishable() {
+    let names: Vec<_> = (0..33).map(|i| format!("v{i}")).collect();
+    let params = names.iter().map(|name| format!("{name}:i32")).collect::<Vec<_>>().join(",");
+    let file = source(&format!("module inputs : sim\nfn wide({params})->i32 {{ 0 }}"), false);
+    let base = restored(Release::compile(&[file]).unwrap());
+    let edit = format!(
+        "module change : sim\npatch sum on inputs.wide {{ replace({}) {{ {} }} }}",
+        names.join(","), names.join(" + ")
+    );
+    let next = restored(base.edit(&json!([{"add": edit}])).unwrap());
+    let args: Vec<_> = (0..33).map(|i| json!(i)).collect();
+    let result = |p: &Release| json!(p.observe("inputs::wide", &args).unwrap())["result"].clone();
+    assert_eq!(result(&base), 0);
+    assert_eq!(result(&next), 528);
+}

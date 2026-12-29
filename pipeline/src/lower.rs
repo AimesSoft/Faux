@@ -1467,6 +1467,10 @@ pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(Coefficient, Coeffici
     }
     Ok((Coefficient(finite.then_some(delta)), Coefficient(Some(scale)), floor.map(|x| Coefficient(Some(x))), cap.map(|x| Coefficient(Some(x)))))
 }
+fn child_key<'a>(edges: &'a [c::Edge]) -> impl Fn(usize) -> Result<&'a str, &'static str> {
+    move |i| edges.get(i).map(|edge| edge.child.as_str()).ok_or("子节点缺失")
+}
+
 impl Builder<'_> {
     fn expr<'n>(&mut self, nodes: &'n [c::Node], mut id: &'n str, env: &Env) -> Check<String> {
         let mut owned_env: Option<Env> = None;
@@ -1772,6 +1776,8 @@ impl Builder<'_> {
         }
         Ok(exit.result)
     }
+    // 每个递归调用保留当前操作需要的临时值，避免为普通表达式逐层分配
+    // 迭代、参数窗口和模式匹配的全部临时空间。
     fn base(&mut self, nodes: &[c::Node], id: &str, env: &Env) -> Check<String> {
         use c::Op as C;
         let n = node(nodes, id)?;
@@ -1794,23 +1800,17 @@ impl Builder<'_> {
             return Ok(dst);
         }
         if n.op == C::CallFn { return self.call_closure(nodes, n, env); }
-        let ty = layout(&n.ty);
-        let get = |i: usize| kids.get(i).map(|e| e.child.as_str()).ok_or("子节点缺失");
-        let local = |name: &str| {
-            env.get(name)
-                .cloned()
-                .ok_or_else(|| format!("槽不存在：{name}"))
-        };
         if kids.iter().any(|e| {
             matches!(e.r#use, c::Use::Consume) && !matches!(n.op, C::Next { .. } | C::Arguments { .. } | C::Load)
                 || matches!(e.r#use, c::Use::Probe) && !matches!(n.op, C::Load)
         }) {
             return Err("未支持消耗或探测边".into());
         }
+        let get = child_key(kids);
         match &n.op {
             C::ConstParam { name } => return Err(format!("常量形参 `{name}` 尚未实例化")),
             C::Lit { v } => {
-                if v.is_null() && ty.as_deref() == Ok("unit") {
+                if v.is_null() && layout(&n.ty).as_deref() == Ok("unit") {
                     self.unit(id)
                 } else {
                     let ty = self.numeric_layout(&n.ty)?;
@@ -1887,7 +1887,7 @@ impl Builder<'_> {
                 self.unit(id)
             }
             C::Snapshot => {
-                let dst = self.temp(Ty::Value(ty?));
+                let dst = self.temp(Ty::Value(layout(&n.ty)?));
                 self.emit(id, Op::Snapshot(dst.clone()));
                 Ok(dst)
             }
@@ -1912,6 +1912,26 @@ impl Builder<'_> {
                 self.cleanups.pop();
                 Ok(value)
             }
+            C::Resource { .. } | C::Spawn | C::Destroy | C::Install { .. } | C::Remove { .. }
+            | C::Component { .. } | C::Query { .. } | C::OpenCursor { .. } | C::AdvanceRow { .. }
+            | C::Advance => self.entity_or_cursor(nodes, n, env),
+            C::Field { .. } | C::Index | C::Inside | C::Load | C::Store | C::Insert | C::InsertKey
+            | C::Lift | C::Local { .. } | C::LocalPos { .. } | C::Bind { .. } | C::Alias { .. }
+            | C::Constant { .. } | C::EntryId { .. } | C::EntryName | C::RegistryGet { .. }
+                => self.storage_node(nodes, n, env),
+            C::Arguments { .. } | C::Apply { .. } | C::Start { .. } | C::Schedule { .. }
+            | C::Emit | C::Events { .. } | C::Next { .. } => self.call_node(nodes, n, env),
+            C::Binary { .. } | C::Convert => self.operation_node(nodes, n, env),
+            _ => self.result_node(nodes, n, env),
+        }
+    }
+    fn entity_or_cursor(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let ty = layout(&n.ty);
+        let get = child_key(kids);
+        match &n.op {
             C::Resource { id: res, .. } => {
                 let dst = self.temp(Ty::Inout(ty?));
                 self.emit(id, Op::Resource(dst.clone(), key(res)));
@@ -2247,6 +2267,21 @@ impl Builder<'_> {
                 self.emit(id, Op::AdvanceEntity(dst.clone(), cursor));
                 Ok(dst)
             }
+            _ => unreachable!(),
+        }
+    }
+    fn storage_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let ty = layout(&n.ty);
+        let get = child_key(kids);
+        let local = |name: &str| {
+            env.get(name)
+                .cloned()
+                .ok_or_else(|| format!("槽不存在：{name}"))
+        };
+        match &n.op {
             C::Field { .. } | C::Index | C::Inside => {
                 let parent = self.expr(nodes, get(0)?, env)?;
                 if matches!(&n.op, C::Field { name } if name == "value")
@@ -2370,9 +2405,6 @@ impl Builder<'_> {
                         builder.literal(&probe, "bool", json!(true))
                     })
             }
-            C::Construct { form, .. } if form == "none" => {
-                self.literal(id, &ty?, json!({"none":{}}))
-            }
             C::Lift => {
                 let ty = add_layout(&n.ty, &mut self.pool.layouts)?;
                 let child = node(nodes, get(0)?)?;
@@ -2484,6 +2516,14 @@ impl Builder<'_> {
                     Ok(dst)
                 }
             }
+            _ => unreachable!(),
+        }
+    }
+    fn operation_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let get = child_key(&n.edges);
+        match &n.op {
             C::Binary { name } => {
                 let left = self.expr(nodes, get(0)?, env)?;
                 if self.returned() {
@@ -2493,7 +2533,7 @@ impl Builder<'_> {
                 if self.returned() {
                     return Ok(right);
                 }
-                let result_type = ty?;
+                let result_type = layout(&n.ty)?;
                 let dst = self.temp(Ty::Value(result_type.clone()));
                 if number(&node(nodes, get(0)?)?.ty).is_some() {
                     let op = match name.as_str() {
@@ -2549,6 +2589,16 @@ impl Builder<'_> {
                 self.emit(id, Op::Convert(dst.clone(), src));
                 Ok(dst)
             }
+            _ => unreachable!(),
+        }
+    }
+    fn call_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let ty = layout(&n.ty);
+        let get = child_key(kids);
+        match &n.op {
             C::Arguments { plan } => {
                 let (target, actuals) = self.linked.call_target(plan)?;
                 let types = substitution(self.linked, target, &actuals)?;
@@ -2771,6 +2821,19 @@ impl Builder<'_> {
                 let dst = self.temp(Ty::Value(ty?));
                 self.emit(id, Op::Next(dst.clone(), window));
                 Ok(dst)
+            }
+            _ => unreachable!(),
+        }
+    }
+    fn result_node(&mut self, nodes: &[c::Node], n: &c::Node, env: &Env) -> Check<String> {
+        use c::Op as C;
+        let id = n.key.as_str();
+        let kids = &n.edges;
+        let ty = layout(&n.ty);
+        let get = child_key(kids);
+        match &n.op {
+            C::Construct { form, .. } if form == "none" => {
+                self.literal(id, &ty?, json!({"none":{}}))
             }
             C::Ret => {
                 let value = if kids.is_empty() {
