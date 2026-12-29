@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux_exec::{
     ir::Program,
     reference::{FrameMeter, Session as Oracle},
@@ -221,9 +224,11 @@ fn merged_adds_fault_at_second_notification() {
         ("first", "module first : sim\nuse host.*\npatch extra on amount { add 3 }"),
         ("second", "module second : sim\nuse host.*\npatch extra on amount { add 5 }"),
     ];
-    faux::emit::write(&sources.iter().enumerate().map(|(index, (name, text))| faux::SourceFile {
+    let mut inputs = vec![support::runner()];
+    inputs.extend(sources.iter().enumerate().map(|(index, (name, text))| faux::SourceFile {
         path: format!("{name}.fx"), text: (*text).into(), is_mod: index != 0,
-    }).collect::<Vec<_>>(), &dir).unwrap();
+    }));
+    faux::emit::write(&inputs, &dir).unwrap();
     let artifacts = sources.iter().map(|(name, _)| {
         faux::core::decode(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap()
     }).collect();
