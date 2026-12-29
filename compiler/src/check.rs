@@ -16,6 +16,12 @@ use crate::resolve::{Diagnostic, INTRINSIC_TYPES, LocalId, Owner, Program, Resol
 use crate::types::{Signatures, Ty};
 use std::collections::{HashMap, HashSet};
 
+// 只有声明本身写作不逃逸的函数类型，才承诺不保留实参。
+// T、Self 和关联类型即使实例化成这样的函数，仍可作为普通值被保存。
+fn borrows_callback(ty: &Ty) -> bool {
+    matches!(ty, Ty::Function { escaping: false, .. })
+}
+
 /// 一个表达式是不是位置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Access {
@@ -333,8 +339,10 @@ struct Interface {
     result: Ty,
     /// 节点处可见的宿主变量，内层的在后。
     slots: Vec<(Name, LocalId)>,
-    /// 包住入队操作时，记录已按入队规则检查过的实参在 around 中的绑定。
-    queued_inputs: Option<Vec<LocalId>>,
+    queued: bool,
+    /// 这些实参可能被保留下来。around 可转交已经检查过的值，不能换入借用回调。
+    retained_inputs: Vec<usize>,
+    ready: Vec<LocalId>,
     /// 节点是一个匹配时，被匹配的值的类型。
     matched: Option<(Ty, Vec<Vec<Pat>>)>,
     /// 这段补丁里能不能用 `next`、能不能用 `return` 交出节点的结果。
@@ -1050,7 +1058,7 @@ impl<'a> Checker<'a> {
         // 其环境（含当前段的快照）从不逃逸的参数中泄出。
         for slot in &self.calls[&key].slots {
             if let Some(argument) = effects::argument(peel(call), slot.from)
-                && self.queue_argument_is_borrowed(argument, &[])
+                && self.borrowed_argument(argument, &[])
             {
                 self.error(argument.pos, "不能将不逃逸的函数值交给排队工作，请声明 `escaping` 参数");
                 break;
@@ -1658,7 +1666,7 @@ impl<'a> Checker<'a> {
             matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
     }
 
-    fn queue_argument_is_borrowed(&self, expr: &Expr, ready: &[LocalId]) -> bool {
+    fn borrowed_argument(&self, expr: &Expr, ready: &[LocalId]) -> bool {
         self.local_slot(peel(expr)).is_some_and(|id| self.borrowed_callback(id) && !ready.contains(&id))
     }
 
@@ -2038,7 +2046,7 @@ impl<'a> Checker<'a> {
             if arg.label.is_some() {
                 self.error(arg.value.pos, "调用函数值时不能写参数名");
             }
-            let (ty, access) = self.argument(&arg.value, *mode, want);
+            let (ty, access) = self.argument(&arg.value, *mode, want, borrows_callback(want));
             self.pass(*mode, &arg.value, &ty, access, want);
             if *mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
@@ -2240,7 +2248,7 @@ impl<'a> Checker<'a> {
             }
             slots[slot].from = Source::Arg(index);
             let (want, mode) = (slots[slot].ty.clone(), slots[slot].mode);
-            let (ty, access) = self.argument(&arg.value, mode, &want);
+            let (ty, access) = self.argument(&arg.value, mode, &want, borrows_callback(&sig.params[slot].ty));
             self.pass(mode, &arg.value, &ty, access, &want);
             let symbol = &self.res.symbols[id.0];
             if slot == 1 && saves_element(&symbol.module, &symbol.name)
@@ -2309,12 +2317,12 @@ impl<'a> Checker<'a> {
         (ty, access)
     }
 
-    fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty) -> (Ty, Access) {
+    fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty, borrow_callback: bool) -> (Ty, Access) {
         if mode == Mode::Value && matches!(expr.kind, ExprKind::Unary { op: UnOp::Move, .. }) {
             self.infer(expr)
         } else if mode == Mode::Value && let Some(value) = self.contextual_value(expr, ty) {
             (value, Access::Value)
-        } else if mode == Mode::Value && matches!(self.shallow(ty), Ty::Function { escaping: false, .. }) {
+        } else if mode == Mode::Value && borrow_callback {
             self.borrowed_function(expr)
         } else {
             self.arg(expr)
@@ -2514,13 +2522,15 @@ impl<'a> Checker<'a> {
             self.error(pos, format!("`next` 需要 {} 个参数，这里给了 {} 个", interface.params.len(), args.len()));
         }
         let mut places = vec![];
-        for (arg, (want, mode)) in args.iter().zip(&interface.params) {
-            let (ty, access) = self.argument(&arg.value, *mode, want);
+        for (index, (arg, (want, mode))) in args.iter().zip(&interface.params).enumerate() {
+            let (ty, access) = self.argument(&arg.value, *mode, want, borrows_callback(want));
             self.pass(*mode, &arg.value, &ty, access, want);
-            if let Some(ready) = &interface.queued_inputs
-                && self.queue_argument_is_borrowed(&arg.value, ready)
-            {
-                self.error(arg.value.pos, "不能通过 `next` 将不逃逸的函数值交给排队工作");
+            if interface.retained_inputs.contains(&index) && self.borrowed_argument(&arg.value, &interface.ready) {
+                self.error(arg.value.pos, if interface.queued {
+                    "不能通过 `next` 将不逃逸的函数值交给排队工作"
+                } else {
+                    "不能通过 `next` 将不逃逸的函数值交给泛型形参"
+                });
             }
             if *mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
@@ -2729,7 +2739,9 @@ impl<'a> Checker<'a> {
             params: vec![],
             result: Ty::Unit,
             slots: vec![],
-            queued_inputs: None,
+            queued: false,
+            retained_inputs: vec![],
+            ready: vec![],
             matched: None,
             has_next: false,
             may_return: true,
@@ -2955,13 +2967,28 @@ impl<'a> Checker<'a> {
         }
 
         // 节点收到什么：一次调用（不是取整个表达式时）收到被调函数的各个参数；其余什么也不收。
+        let mut retained_inputs = vec![];
+        let mut parameter = |index: usize, ty: &Ty, mode, borrow: bool| {
+            let ty = self.resolve(ty);
+            if !borrow && matches!(ty, Ty::Function { escaping: false, .. }) {
+                retained_inputs.push(index);
+            }
+            (ty, mode)
+        };
         let call = if whole {
             None
         } else if let Some(plan) = self.calls.get(&(host, expr.id)) {
-            Some(plan.slots.iter().map(|slot| (self.resolve(&slot.ty), slot.mode)).collect())
+            let signature = match &plan.method {
+                Some((iface, name, _)) =>
+                    &self.sigs.interfaces[iface].iter().find(|(method, _)| method == name).unwrap().1,
+                None => &self.sigs.routines[&plan.target],
+            };
+            Some(plan.slots.iter().zip(&signature.params).enumerate().map(|(i, (slot, decl))|
+                parameter(i, &slot.ty, slot.mode, !plan.queued && borrows_callback(&decl.ty))).collect())
         } else if let ExprKind::Call { callee, .. } = &expr.kind
-            && let Some(Ty::Function { params, .. }) = self.types.get(&(host, callee.id)).map(|ty| self.resolve(ty)) {
-            Some(params.into_iter().map(|(mode, ty)| (ty, mode)).collect())
+            && let Some(Ty::Function { params, .. }) = self.types.get(&(host, callee.id)).map(|ty| self.shallow(ty)) {
+            Some(params.iter().enumerate().map(|(i, (mode, ty))|
+                parameter(i, ty, *mode, borrows_callback(ty))).collect())
         } else {
             None
         };
@@ -2983,8 +3010,9 @@ impl<'a> Checker<'a> {
             whole: call.is_none(),
             call: call.is_some(),
             params: call.unwrap_or_default(),
+            queued,
+            retained_inputs,
             // 任务和动作完成时的返回值属于后续工作。
-            queued_inputs: queued.then(Vec::new),
             result: if queued {
                 Ty::Unit
             } else { self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)) },
@@ -3020,11 +3048,11 @@ impl<'a> Checker<'a> {
             if binders.len() != interface.params.len() {
                 c.error(pos, format!("被包的节点收到 {} 个参数，这里写了 {} 个", interface.params.len(), binders.len()));
             }
-            for (binder, (ty, mode)) in binders.iter().zip(&interface.params) {
+            for (i, (binder, (ty, mode))) in binders.iter().zip(&interface.params).enumerate() {
                 c.declare(binder, ty.clone(), access_of(*mode));
                 let local = c.res.binders[&(c.file, binder.id)];
-                if let Some(ready) = &mut c.patch.as_mut().unwrap().queued_inputs {
-                    ready.push(local);
+                if interface.retained_inputs.contains(&i) {
+                    c.patch.as_mut().unwrap().ready.push(local);
                 }
                 if matches!(mode, Mode::Ref | Mode::Inout) { c.position_params.insert(local); }
                 if *mode == Mode::Own { c.owned_collections.insert(local); }

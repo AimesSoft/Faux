@@ -109,6 +109,8 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 
 不带 `escaping` 的函数类型（如形参 `f: fn(i32) -> i32`）是不逃逸的：在函数体内只能直接调用它，或者继续传给另一个不逃逸的形参，不能把它存进局部变量、数组或结构体字段，也不能返回。如果函数值需要活过当前调用——例如存进结构体字段、放进数组或模块状态，或者作为返回值返回——类型前必须加上 `escaping`（例如 `escaping fn(i32) -> i32` 或 `escaping sim fn(i32) -> i32`）。
 
+是否能转交，取决于形参声明。比如 `cb: fn(T) -> T` 明确承诺只在调用期间借用回调，而 `x: T`、`x: Self` 或 `x: T.Item` 允许保存值，即使本次推导出的类型恰好是函数，也不能接收借来的回调。在调用点的 `around` 中，`next` 可以在类型相同的这类普通值参数之间调换原实参，但不能换入从宿主或其他形参借来的回调。
+
 ```fx
 // fn_values.fx
 module demo.fn_values : sim
