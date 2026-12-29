@@ -133,7 +133,8 @@ enum StepPlan {
     Host(Builtin, Vec<Operand>, String),
     ExternCall {
         name: String,
-        args: Vec<(String, Operand)>,
+        params: std::sync::Arc<[String]>,
+        args: Vec<Operand>,
         dst_layout: String,
         result: Operand,
         is_unit: bool,
@@ -671,18 +672,10 @@ impl BridgePlan {
                             layouts.get(&dst_layout),
                             Some(Layout::Record(fields)) if fields.is_empty()
                         );
-                        let linked_args = args
-                            .iter()
-                            .map(|src| {
-                                Ok((
-                                    layout_id(slot_type(region, src)).to_owned(),
-                                    operand(src)?,
-                                ))
-                            })
-                            .collect::<Result<Vec<_>, String>>()?;
                         StepPlan::ExternCall {
                             name: name.clone(),
-                            args: linked_args,
+                            params: args.iter().map(|src| layout_id(slot_type(region, src)).to_owned()).collect(),
+                            args: args.iter().map(|src| operand(src)).collect::<Result<_, _>>()?,
                             result: result(&dst_layout)?,
                             dst_layout,
                             is_unit,
@@ -1784,13 +1777,14 @@ unsafe extern "C" fn bridge(
         }
         StepPlan::ExternCall {
             name,
+            params,
             args,
             dst_layout,
             result,
             is_unit,
         } => {
             let mut arg_values = Vec::with_capacity(args.len());
-            for (index, (arg_layout, operand)) in args.iter().enumerate() {
+            for (index, (arg_layout, operand)) in params.iter().zip(args).enumerate() {
                 let raw = unsafe { *extra.add(index) };
                 let value = call.read_value(operand, raw);
                 arg_values.push(call.codec().normalize_extern_value(arg_layout, value));
@@ -1819,6 +1813,7 @@ unsafe extern "C" fn bridge(
                             .effect(MixedEffect::HostRequest(faux_vm::HostRequest {
                                 call: name.clone(),
                                 args: arg_values,
+                                params: params.clone(),
                             }));
                         call.value(rt::Value::Record(BTreeMap::new()))
                     } else {

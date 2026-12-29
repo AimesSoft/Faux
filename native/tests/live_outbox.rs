@@ -86,3 +86,102 @@ fn unclaimed_requests_keep_their_original_layout_after_drain_and_unload() {
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn generic_requests_keep_each_call_layout_and_pin_only_the_published_closure() {
+    let base = Release::compile(&[SourceFile {
+        path: "queue.fx".into(),
+        text: "module queue : sim
+extern fn post<T>(x:T)
+fn send(n:i32) { post(n) }
+fn apply(f:escaping fn(i32)->i32)->i32 { f(7) }"
+            .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let after = base
+        .edit(&json!([{"add":"module update : sim
+use queue.*
+fn send_text(t:Text) { post(t) }
+fn send_bool(b:bool) { post(b) }
+fn publish(n:i32) {
+    let f:escaping fn(i32)->i32 = fn(x:i32) { x+n }
+    post(f)
+}
+fn fail(n:i32)->i32 { publish(10); 1/n }
+task later() { yield; send_text(\"queued\"); publish(8) }"}]))
+        .unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-generic-outbox-{}", std::process::id()));
+    let desired = Revision::from_release(&after).unwrap();
+    let mut oracle = base.instantiate().unwrap();
+    oracle.adopt(&oracle.prepare(&desired).unwrap()).unwrap();
+    assert!(matches!(
+        oracle.invoke("update::fail", &[json!(0)]),
+        Err(Error::Fault(_))
+    ));
+    assert!(oracle.closures().ids().is_empty());
+    oracle.invoke("queue::send", &[json!(1)]).unwrap();
+    oracle.invoke("update::send_bool", &[json!(true)]).unwrap();
+    oracle.work("update::later", &[]).unwrap();
+    oracle.drain_once().unwrap();
+    let mut expected = json!(oracle.take_host_requests());
+    let id = expected[3]["args"][0]["$closure"].as_u64().unwrap();
+    assert_eq!(oracle.closures().ids(), vec![id]);
+    assert_eq!(
+        oracle
+            .invoke("queue::apply", &[expected[3]["args"][0].clone()])
+            .unwrap(),
+        15
+    );
+    oracle.closures().release(id).unwrap();
+    expected[3]["args"][0] = json!({"$closure":0});
+    assert_eq!(
+        expected,
+        json!([
+            {"call":"queue::post","args":[1]},
+            {"call":"queue::post","args":[true]},
+            {"call":"queue::post","args":["queued"]},
+            {"call":"queue::post","args":[{"$closure":0}]}
+        ])
+    );
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let app =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(app).unwrap();
+        live.adopt(live.prepare(after.clone(), Default::default()).unwrap())
+            .unwrap();
+        assert!(matches!(
+            live.work("update::fail", &[json!(0)]),
+            Err(Error::Fault(_))
+        ));
+        assert!(live.closures().ids().is_empty());
+        live.invoke("queue::send", &[json!(1)]).unwrap();
+        live.invoke("update::send_bool", &[json!(true)]).unwrap();
+        live.work("update::later", &[]).unwrap();
+        live.drain_once().unwrap();
+        let revert = live.prepare(base.clone(), Default::default()).unwrap();
+        assert!(matches!(live.adopt(&revert), Err(Error::Blocked(_))));
+        let mut requests = json!(live.take_json_requests().unwrap());
+        let id = requests[3]["args"][0]["$closure"].as_u64().unwrap();
+        assert_eq!(live.closures().ids(), vec![id]);
+        let value = requests[3]["args"][0].clone();
+        assert_eq!(live.invoke("queue::apply", &[value.clone()]).unwrap(), 15);
+        assert!(matches!(live.adopt(&revert), Err(Error::Blocked(_))));
+        live.closures().release(id).unwrap();
+        assert_eq!(live.work("queue::apply", &[value]), Err(Error::Stale));
+        requests[3]["args"][0] = json!({"$closure":0});
+        assert_eq!(requests, expected);
+        live.invoke("update::send_text", &[json!("old")]).unwrap();
+        live.adopt(revert).unwrap();
+        live.invoke("queue::send", &[json!(-1)]).unwrap();
+        assert_eq!(
+            json!(live.take_json_requests().unwrap()),
+            json!([
+                {"call":"queue::post","args":["old"]},
+                {"call":"queue::post","args":[-1]}
+            ])
+        );
+        assert!(live.checkpoint().is_ok());
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

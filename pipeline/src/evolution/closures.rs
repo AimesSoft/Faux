@@ -401,15 +401,37 @@ impl Closures {
     }
 
     pub fn request(&self, name: &str, args: &mut [Value]) -> Result<Vec<u64>, Error> {
-        let mut ids = Vec::new();
         let Some(signature) = self.external.get(name) else {
-            return Ok(ids);
+            return Ok(vec![]);
         };
         let signature = signature
             .as_ref()
-            .filter(|sig| sig.params.len() == args.len())
             .ok_or_else(|| Error::Failed(format!("外部声明 {name} 缺少唯一的调用布局")))?;
-        for (index, (ty, arg)) in signature.params.iter().zip(args).enumerate() {
+        self.issue_arguments(name, &signature.params, args)
+    }
+
+    /// 出箱记录自带执行点布局。同一外调名可以在不同工作中携带不同类型的闭包。
+    pub fn queued(
+        &self,
+        request: &mut faux_exec::reference::HostRequest,
+    ) -> Result<Vec<u64>, Error> {
+        if !self.external(&request.call) {
+            return Ok(vec![]);
+        }
+        self.issue_arguments(&request.call, &request.params, &mut request.args)
+    }
+
+    fn issue_arguments(
+        &self,
+        name: &str,
+        params: &[String],
+        args: &mut [Value],
+    ) -> Result<Vec<u64>, Error> {
+        if params.len() != args.len() {
+            return Err(Error::Failed(format!("外部声明 {name} 参数个数不符")));
+        }
+        let mut ids = Vec::new();
+        for (index, (ty, arg)) in params.iter().zip(args).enumerate() {
             self.issue(&format_args!("{name} 参数[{index}]"), ty, arg, &mut |id| {
                 ids.push(id)
             })?;

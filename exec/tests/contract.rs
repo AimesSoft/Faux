@@ -546,6 +546,7 @@ main:10 - Return "u""#;
         vec![HostRequest {
             call: "host.gfx::draw_thing".into(),
             args: vec![json!(42), json!(32)],
+            params: ["i32".into(), "i32".into()].into(),
         }]
     );
     assert_eq!(
@@ -590,6 +591,7 @@ main:10 - Return "u""#;
         vec![HostRequest {
             call: "host.gfx::draw_thing".into(),
             args: vec![json!(320), json!(32)],
+            params: ["i32".into(), "i32".into()].into(),
         }]
     );
 }

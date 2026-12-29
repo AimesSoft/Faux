@@ -1339,6 +1339,8 @@ impl Structure for SealedStructure<'_, '_> {
 
 struct HostedEntry {
     lowering: super::hosted::Lowering,
+    /// 出箱共享参数类型表，避免为每条请求重新复制布局名称。
+    request_params: Vec<std::sync::Arc<[String]>>,
     code: rt::RegionEntryV2,
     data: super::hosted::Entry,
     /// 本入口各调用目标的入口槽；会话链接完全部入口后填。
@@ -1738,6 +1740,8 @@ impl HostedEntry {
         })?;
         Ok(Self {
             lowering: lowering.clone(), code, input_item,
+            request_params: lowering.externs.iter()
+                .map(|ext| ext.arg_layouts.iter().map(|(ty, _)| ty.clone()).collect()).collect(),
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             input_column: 0,
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
@@ -2212,6 +2216,7 @@ impl HostedFrame<'_> {
                                     structure.push_host_request(faux_vm::HostRequest {
                                         call: plan.name.clone(),
                                         args: arg_values,
+                                        params: source.request_params[args.index].clone(),
                                     });
                                 } else {
                                     return Err(22);
@@ -3030,6 +3035,7 @@ impl Context<'_> {
                                 self.host_requests.push(faux_vm::HostRequest {
                                     call: name.clone(),
                                     args: arg_values,
+                                    params: args.iter().map(|arg| ty(arg).to_owned()).collect(),
                                 });
                                 self.value(rt::Value::Record(BTreeMap::new()))
                             } else {

@@ -234,7 +234,7 @@ impl Instance {
             let codec = codec
                 .get_or_insert_with(|| JsonExtern::new(&self.loaded().program, self.runtime_ids()));
             let mut value = codec.request(item).map_err(Error::Failed)?;
-            let ids = self.closures.request(&item.call, &mut value.args)?;
+            let ids = self.closures.queued(&mut value)?;
             if !ids.is_empty() {
                 self.request_closures.insert(start + offset, (value, ids));
             }

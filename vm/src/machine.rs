@@ -30,6 +30,9 @@ use std::sync::Arc;
 pub struct HostRequest {
     pub call: String,
     pub args: Vec<faux_runtime::Value>,
+    /// 产生本次请求的执行形。泛型外调以调用点的实例化参数为准。
+    #[serde(default)]
+    pub params: Arc<[String]>,
 }
 
 /// 通用同步外部函数回调（按全限定函数名分发，返回 `None` 表示未拦截）。
@@ -2149,6 +2152,7 @@ impl Driver<'_> {
                                     self.effects.push(Effect::HostRequest(HostRequest {
                                         call: name.clone(),
                                         args: arg_values,
+                                        params: args.iter().map(|&r| layout(r).to_owned()).collect(),
                                     }));
                                     store!(dst, Slot::object(Value::Object(Default::default())));
                                 } else {

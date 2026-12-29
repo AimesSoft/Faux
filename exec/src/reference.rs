@@ -91,6 +91,9 @@ pub fn initial_serial(config: &Config) -> u64 {
 pub struct HostRequest {
     pub call: String,
     pub args: Vec<Value>,
+    /// 宿主领取前按本次调用布局登记闭包。对外 JSON 仍只有调用名和实参。
+    #[serde(skip)]
+    pub params: Arc<[String]>,
 }
 
 struct Driver<'a, 'p> {
@@ -1449,6 +1452,7 @@ impl Driver<'_, '_> {
                                     self.outbox.host_requests.push(HostRequest {
                                         call: name.clone(),
                                         args: arg_values.clone(),
+                                        params: args.iter().map(|arg| data(ty(arg)).to_owned()).collect(),
                                     });
                                     self.outbox.overlay.push(json!({
                                         "call": name,

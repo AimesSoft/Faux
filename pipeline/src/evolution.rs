@@ -843,7 +843,7 @@ impl<'p> Instance<'p> {
 
     fn bind_requests(&mut self, start: usize) -> Result<(), Error> {
         for request in &mut self.session.host_requests[start..] {
-            self.closures.request(&request.call, &mut request.args)?;
+            self.closures.queued(request)?;
         }
         Ok(())
     }

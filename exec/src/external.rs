@@ -11,7 +11,18 @@ pub struct Signature {
 }
 
 pub fn signatures(program: &Program) -> Names<Option<Signature>> {
-    let mut signatures = Names::new();
+    overloads(program)
+        .into_iter()
+        .map(|(name, mut group)| {
+            let unique = if group.len() == 1 { group.pop() } else { None };
+            (name, unique)
+        })
+        .collect()
+}
+
+/// 一个泛型外调可有多个具体调用形。缺少类型信息时不允许从其余调用猜测。
+pub fn overloads(program: &Program) -> Names<Vec<Signature>> {
+    let mut signatures: Names<Vec<Signature>> = Names::new();
     for region in program.regions.values() {
         let layout = |id: &String| {
             let ty = region.header.slots.get(id).or_else(|| {
@@ -39,12 +50,14 @@ pub fn signatures(program: &Program) -> Names<Option<Signature>> {
                 });
                 signatures
                     .entry(entry.clone())
-                    .and_modify(|prior| {
-                        if *prior != signature {
-                            *prior = None;
+                    .and_modify(|group| match &signature {
+                        Some(sig) if !group.is_empty() && !group.contains(sig) => {
+                            group.push(sig.clone())
                         }
+                        None => group.clear(),
+                        _ => {}
                     })
-                    .or_insert(signature);
+                    .or_insert_with(|| signature.into_iter().collect());
             }
         }
     }
