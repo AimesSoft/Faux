@@ -248,3 +248,130 @@ fn older_modules_cannot_consume_the_same_method_receiver_twice() {
         .to_string();
     assert!(error.contains("读取未初始化的槽"), "{error}");
 }
+
+#[test]
+fn specializing_a_type_parameter_preserves_collection_transfer_rules() {
+    for ty in ["[i32]", "Map<i32,i32>", "OrderedMap<i32,i32>", "Set<i32>"] {
+        for (template, call, reason) in [
+            (
+                "fn pass<T>(x:T) { sink(move x) }",
+                "pass(items)",
+                "自有集合槽",
+            ),
+            (
+                "fn pass<T>(x:own T) { let copy=x; sink(move copy) }",
+                "pass(move items)",
+                "自有集合槽",
+            ),
+            (
+                "fn pass<T>(x:T) { var tmp=x; sink(move tmp) }",
+                "pass(items)",
+                "独立的集合",
+            ),
+            (
+                "fn pass<T>(x:T) { var tmp=if true { x } else { x }; sink(move tmp) }",
+                "pass(items)",
+                "独立的集合",
+            ),
+            (
+                "fn pass<T>(x:T)->T { x }",
+                "monitor(pass(items))",
+                "独立的集合",
+            ),
+            (
+                "fn pass<T>(x:own T) { let view=x; sink(move x); monitor(view) }",
+                "pass(move items)",
+                "共享的集合来源",
+            ),
+            (
+                "fn consume<T>(x:own T,y:own T){}; fn pass<T>(x:own T,y:own T) { let view=x; consume(move x,move y); monitor(view) }",
+                "pass(move items,move second)",
+                "共享的集合来源",
+            ),
+            (
+                "fn change<T>(x:inout T){}; fn pass<T>(x:own T) { let view=x; change(&x); monitor(view) }",
+                "pass(move items)",
+                "共享的集合来源",
+            ),
+            (
+                "fn pass<T>(x:own T) { alias a=x; let view=a; sink(move x); monitor(view) }",
+                "pass(move items)",
+                "共享的集合来源",
+            ),
+            (
+                "fn change<T>(x:inout T){}; fn pass<T>(x:own T) { alias a=x; let view=x; change(&a); monitor(view) }",
+                "pass(move items)",
+                "共享的集合来源",
+            ),
+        ] {
+            let files = input(&format!(
+                "{template}\nfn root(items:own {ty}, second:own {ty}) {{ {call} }}"
+            ));
+            rejects(&files, reason);
+            let modules = emit_artifacts(&files).unwrap();
+            let error = Revision::from_modules(modules, 1)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        let files = input(&format!(
+            "fn pass<T>(x:own T) {{ if true {{ let view=x; inspect(view) }}; sink(move x) }}
+             fn inspect<T>(x:T) {{ monitor(x); monitor(x) }}
+             fn root(items:own {ty}) {{ if true {{ let view=items; inspect(view) }}; pass(move items) }}"
+        ));
+        build(&files).unwrap();
+        Release::compile(&files).unwrap().instantiate().unwrap();
+    }
+    rejects(
+        &input(
+            "fn pass<T>(x:own T,cb:fn(inout T)->i32) { let view=x; cb(&x); monitor(view) }
+         fn bump(x:inout [i32])->i32 { x[0]+=1; x[0] }
+         fn root(xs:own [i32]) { pass(move xs,bump) }",
+        ),
+        "共享的集合来源",
+    );
+    let indexed = |index: &str| {
+        input(&format!(
+            "fn change<T>(x:inout T) {{}}
+         fn pass<T>(x:inout [T], i:i32) {{ let view=x[0]; change(&x[{index}]); monitor(view) }}
+         fn root(xs:inout [[i32]]) {{ pass(&xs,1) }}"
+        ))
+    };
+    for index in ["0", "i"] {
+        rejects(&indexed(index), "共享的集合来源");
+    }
+    build(&indexed("1")).unwrap();
+    Release::compile(&indexed("1"))
+        .unwrap()
+        .instantiate()
+        .unwrap();
+    let files = input(
+        "fn pass<T>(x:T) { sink(move x) }
+         fn root() { pass(9) }",
+    );
+    let mut instance = Release::compile(&files).unwrap().instantiate().unwrap();
+    instance.invoke("jobs::root", &[]).unwrap();
+    assert_eq!(instance.take_host_requests()[0].args, [json!(9)]);
+}
+
+#[test]
+fn generic_array_elements_must_be_independent_when_stored() {
+    let files = faux::library::complete(
+        input(
+            "fn store<T>(x:T,ys:inout [T]){ ys.push(x) }
+         fn root(xs:[i32],ys:inout [[i32]]){ store(xs,&ys) }",
+        )
+        .to_vec(),
+    );
+    rejects(&files, "独立的集合");
+    let files = input(
+        "fn copy<T>(xs:ref [T]) { var local=xs.clone(); sink(move local) }
+         fn root() { var values=[10,20]; copy(&values); sink(move values) }",
+    );
+    let mut instance = Release::compile(&files).unwrap().instantiate().unwrap();
+    instance.invoke("jobs::root", &[]).unwrap();
+    let requests = instance.take_host_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r.args == [json!([10, 20])]));
+}

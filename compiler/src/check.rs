@@ -1368,8 +1368,7 @@ impl<'a> Checker<'a> {
         if self.patch.is_some() {
             self.advice_writes.extend(paths.iter().filter_map(|path| path[0].strip_prefix("host:").map(str::to_owned)));
         }
-        if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path|
-            shared.iter().zip(path).all(|(left, right)| left == right || left == "index:*" || right == "index:*"))) {
+        if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path| overlaps(shared, path))) {
             self.error(*at, format!("共享的集合来源在第 {} 行被修改；请在读出处写 `.clone()`", place.pos.line));
         }
     }
@@ -2165,7 +2164,7 @@ impl<'a> Checker<'a> {
             let (ty, access) = self.argument(&arg.value, mode, &want);
             self.pass(mode, &arg.value, &ty, access, &want);
             let symbol = &self.res.symbols[id.0];
-            if slot == 1 && symbol.module == "std.core" && matches!(symbol.name.as_str(), "Array.push" | "Set.insert") {
+            if slot == 1 && saves_element(&symbol.module, &symbol.name) {
                 self.require_independent(&arg.value);
             }
             if mode == Mode::Inout {
@@ -3022,6 +3021,14 @@ fn item_type(item: &Item) -> Ty {
     }
 }
 
+
+pub(crate) fn overlaps(a: &[String], b: &[String]) -> bool {
+    a.iter().zip(b).all(|(left, right)| left == right || left == "index:*" || right == "index:*")
+}
+
+pub(crate) fn saves_element(module: &str, name: &str) -> bool {
+    module == "std.core" && matches!(name, "Array.push" | "Set.insert")
+}
 
 /// 去掉 `#名`：标记不改变被标记的是什么。
 pub(crate) fn peel(expr: &Expr) -> &Expr {

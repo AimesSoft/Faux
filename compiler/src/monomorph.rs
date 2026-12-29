@@ -1,3 +1,4 @@
+mod collections;
 use crate::core::*;
 use crate::instances::{self, Bindings, Proof, Rule};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -144,7 +145,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
             .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
     })
         .filter_map(|member| member.fallback_tree.as_ref()) {
-        loader.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl))?;
+        loader.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl), Some(&tree.body.root))?;
     }
     Ok(Instances {
         closures: loader.closures.into_values().collect(),
@@ -276,16 +277,17 @@ impl<'a> Loader<'a> {
         self.active.push(Frame { decl, actuals, defaults: defaults.clone(), edge });
         for root in defaults { self.default_tree(decl, &root, &bindings)?; }
         if let Some(body) = &decl.body {
-            self.nodes(&body.nodes, &bindings, Some(&decl.id))?;
+            self.nodes(&body.nodes, &bindings, Some(&decl.id), Some(&body.root))?;
         }
         for patch in self.patches.clone().into_iter().filter(|patch| patch.target.decl == decl.id && patch.target.key == "$entry") {
-            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, Some(&patch.id))?; }
+            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, Some(&patch.id), Some(&body.root))?; }
         }
         self.active.pop();
         Ok(())
     }
 
-    fn nodes(&mut self, nodes: &[Node], bindings: &Bindings, owner: Option<&Id>) -> Result<(), String> {
+    fn nodes(&mut self, nodes: &[Node], bindings: &Bindings, owner: Option<&Id>, result: Option<&str>) -> Result<(), String> {
+        let mut collections = collections::Uses::default();
         for node in nodes {
             let site = Some(&node.site);
             let ty = self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
@@ -300,6 +302,7 @@ impl<'a> Loader<'a> {
             if copy {
                 return Err(failure(site, "`unique struct` 值不能复制；请借位置或移交所有权".into()));
             }
+            collections.record(node, &ty);
             if let Op::Resource { id, argument: Some(arg) } = &node.op {
                 let actual = self.project(substitute(arg, bindings), site, &mut vec![])?;
                 let template = self.declarations.get(&key(id)).ok_or_else(|| failure(site, "找不到状态根".into()))?;
@@ -349,10 +352,10 @@ impl<'a> Loader<'a> {
                 }
             }
             for patch in self.patches.clone().into_iter().filter(|patch| owner == Some(&patch.target.decl) && patch.target.key == node.key) {
-                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id))?; }
+                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id), Some(&body.root))?; }
             }
         }
-        Ok(())
+        collections.check(nodes, result)
     }
 
     fn default_tree(&mut self, decl: &Decl, root: &str, bindings: &Bindings) -> Result<(), String> {
@@ -365,7 +368,7 @@ impl<'a> Loader<'a> {
             pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
             nodes.push(node.clone());
         }
-        self.nodes(&nodes, bindings, Some(&decl.id))
+        self.nodes(&nodes, bindings, Some(&decl.id), None)
     }
 }
 
