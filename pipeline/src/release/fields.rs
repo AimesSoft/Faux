@@ -568,11 +568,15 @@ impl Release {
             let (owner, key, path): (String, String, Value) =
                 serde_json::from_str(&write.site.node)
                     .map_err(|e| format!("写入位点没有来源：{e}"))?;
-            observations
-                .push(json!({"owner":owner,"key":key,"path":path,"fields":fields,"write":write}));
+            let mut item = json!({"owner":owner,"key":key,"path":path,"fields":fields,"write":write});
+            if let Some(source) = self.project_site(&owner, crate::source_key(&key)) {
+                item["projectSource"] = source;
+            }
+            observations.push(item);
         }
         Ok(Observation {
             version: self.version().to_owned(),
+            project_revision: self.project_revision().map(str::to_owned),
             entry: entry.to_owned(),
             args: args.to_vec(),
             suspended: result.is_none(),
@@ -586,7 +590,11 @@ impl Release {
         if observed.version != self.version() {
             return Err("观察与程序版本不符".into());
         }
+        if observed.project_revision.as_deref() != self.project_revision() {
+            return Err("观察与工程修订不符".into());
+        }
         let mut report = self.inspect_field(name)?;
+        self.annotate_query(name, &mut report);
         if !observed.key_membership
             && let Some(unknown) = report["writers"]["unknown"].as_array_mut()
         {
@@ -814,6 +822,8 @@ impl Release {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     version: String,
+    #[serde(default, rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    project_revision: Option<String>,
     entry: String,
     args: Vec<Value>,
     suspended: bool,

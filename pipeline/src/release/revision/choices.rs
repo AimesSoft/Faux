@@ -124,6 +124,15 @@ impl Alternatives<'_> {
 
 fn describe(next: &Release, id: &Id, item: &mut Value) {
     if let Some(patch) = next.patches().find(|p| &p.id == id) {
+        if next.project_revision().is_some() {
+            next.stamp(item);
+            item["version"] = json!(next.version());
+            let raw = key(&patch.target.decl);
+            let names = fields::member_names(&next.fields());
+            if let Some(source) = next.project_site(names.get(&raw).unwrap_or(&raw), &patch.target.key) {
+                item["projectSource"] = source;
+            }
+        }
         item["captures"] = json!(patch.api.captures);
         if let Some(node) = operation(next, &patch.target) {
             item["node"] = json!(node);
@@ -164,6 +173,7 @@ impl Release {
             Ok((change, next))
         };
         let mut report = json!({"error":error,"version":self.version(),"selectors":[]});
+        self.stamp(&mut report);
         if let Ok((selectors, groups)) = self.choices(edits, &check) {
             if groups.len() > 1 {
                 self.combinations(edits, groups, &mut report, &check);
@@ -573,6 +583,7 @@ impl Release {
                         })
                         .collect::<Vec<_>>();
                     let mut item = json!({"target":next.version(),"choices":selected});
+                    next.stamp(&mut item);
                     if let Some(change) = change {
                         item["change"] = json!(change);
                     }

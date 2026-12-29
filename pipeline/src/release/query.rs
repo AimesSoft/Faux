@@ -2,6 +2,7 @@ use super::*;
 use faux::core::{Kind, PlanTarget, Ty};
 
 pub(super) mod diff;
+mod locations;
 mod registry;
 pub use diff::RevisionDiff;
 
@@ -183,13 +184,25 @@ impl Release {
     /// 失败报告与 build_change 一致，保留可供作者显式重绑的位置。
     pub fn preview_report(&self, edits: &Value, name: &str) -> Result<Value, Value> {
         let (change, next) = self.preview_with_conflicts(edits)?;
-        let failed = |error: String| json!({"version":self.version(),"error":error});
+        let failed = |error: String| {
+            let mut report = json!({"version":self.version(),"error":error});
+            self.stamp(&mut report);
+            report
+        };
         crate::evolution::Revision::from_release(&next).map_err(|e| failed(e.to_string()))?;
         let candidate = next.inspect(name).map_err(failed)?;
-        Ok(json!({
+        let mut report = json!({
             "version":self.version(), "change":change,
             "impact":self.impact(&next), "candidate":candidate,
-        }))
+        });
+        self.stamp(&mut report);
+        if let Some(target) = next.project_revision() {
+            report["targetProjectRevision"] = json!(target);
+            if self.project_revision().is_some() {
+                report["projectDiff"] = project_diff(self, &next).map_err(failed)?;
+            }
+        }
+        Ok(report)
     }
 
     // 编译器在处理函数体时遇到匿名函数才会发射派生声明。发射序会因
@@ -489,6 +502,12 @@ impl Release {
     }
 
     pub fn inspect(&self, name: &str) -> Check<Value> {
+        let mut info = self.inspect_definition(name)?;
+        self.annotate_query(name, &mut info);
+        Ok(info)
+    }
+
+    fn inspect_definition(&self, name: &str) -> Check<Value> {
         if let Some(pkg) = name.strip_suffix("::*") {
             return self.inspect_package(pkg);
         }
@@ -734,8 +753,15 @@ impl Release {
                 }
             }
         }
-        json!({"base":self.version(),"target":next.version(),"added":added,"removed":removed,
+        let mut report = json!({"base":self.version(),"target":next.version(),"added":added,"removed":removed,
             "members":{"added":new_members,"removed":removed_members,"changed":changed_members},
-            "changed":changed,"reintroduced":reintroduced,"affected":affected,"unknown":unknown})
+            "changed":changed,"reintroduced":reintroduced,"affected":affected,"unknown":unknown});
+        if let Some(base) = self.project_revision() {
+            report["baseProjectRevision"] = json!(base);
+        }
+        if let Some(target) = next.project_revision() {
+            report["targetProjectRevision"] = json!(target);
+        }
+        report
     }
 }

@@ -44,7 +44,9 @@ impl Release {
                 .collect::<Vec<_>>();
             frames.push(json!({"index":i,"region":frame.region,"caller":caller,"layer":frame.layer,"sites":sites}));
         }
-        Ok(json!({"version":self.version(),"region":region,"flavor":"full","frames":frames}))
+        let mut report = json!({"version":self.version(),"region":region,"flavor":"full","frames":frames});
+        self.stamp(&mut report);
+        Ok(report)
     }
 
     /// 活版本只使用选定实现记录的帧。sites 给出对应语义区域的位点，
@@ -71,6 +73,7 @@ impl Release {
         let frames = expanded.unwrap_or(&root);
         let mut result = json!({"version":self.version(),"executionId":execution,"region":region,
             "flavor":"selected","backend":backend,"siteScope":"semanticRegion"});
+        self.stamp(&mut result);
         if frames.is_empty() || backend == "unknown" {
             result["unknown"] = json!(if frames.is_empty() {
                 "missingFrameTable"
@@ -128,7 +131,11 @@ impl Release {
             .map(|p| json!({"target":p.target,"advice":p.advice,
                 "editableTarget":fields::editable_target(&p.target, members)}));
         let owner = members.get(&owner).unwrap_or(&owner);
-        json!({"site":site,"owner":owner,"key":anchor,"path":path,
-                "origin":self.origins.get(owner),"location":location,"layers":layers,"clause":clause})
+        let mut item = json!({"site":site,"owner":owner,"key":anchor,"path":path,
+                "origin":self.origins.get(owner),"location":location,"layers":layers,"clause":clause});
+        if let Some(location) = self.project_site(owner, anchor) {
+            item["projectSource"] = location;
+        }
+        item
     }
 }

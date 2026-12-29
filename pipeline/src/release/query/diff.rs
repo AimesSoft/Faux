@@ -313,6 +313,10 @@ impl Release {
                     return;
                 }
                 let mut location = json!({"kind":kind,"key":anchor,"source":site});
+                if let Some(source) = program.project_site(owner, anchor) {
+                    location["projectSource"] = source;
+                    program.stamp(&mut location);
+                }
                 if kind == "condition" {
                     location["owner"] = json!(revision::clause(owner).0);
                 }
