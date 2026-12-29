@@ -1980,3 +1980,54 @@ fn closure_origin_specialization_and_environment_are_checked_before_restore() {
         reject(n, saved);
     }
 }
+
+#[test]
+fn delayed_closure_restoration_requires_matching_program_in_both_directions() {
+    let files = format!(
+        "{SAVED_CALLBACKS}\naction delayed(f:escaping fn(i32)->i32) {{ result=f(7) }}
+        fn queue() {{ schedule(delayed(wrap(bump::<3>(2),4)),frames:1) }}"
+    );
+    let (mut source, code) = source_and_vm(&files);
+    source.call("app.chain.queue", vec![]).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut from_source: SaveData =
+        serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let from_vm = session.export_save().unwrap();
+    assert_eq!(from_source.timers.len(), 1);
+    assert_eq!(from_vm.timers.len(), 1);
+    let (mut revised, other) = source_and_vm(&files.replace("n+bias+N", "n*bias+N"));
+    let mut changed = other.simulation();
+    for saved in [&from_source, &from_vm] {
+        let a = serde_json::from_value(json!(saved)).unwrap();
+        assert!(revised.import_save(&a).is_err());
+        assert!(changed.import_save(saved).is_err());
+        assert!(revised.export_save().unwrap().timers.is_empty());
+        assert!(changed.export_save().unwrap().timers.is_empty());
+    }
+    assert!(
+        session
+            .import_save(&from_source)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    let saved = serde_json::from_value(json!(from_vm)).unwrap();
+    assert!(source.import_save(&saved).unwrap().warnings.is_empty());
+    let EncodedValue::Function { captures, .. } = &mut from_source.timers[0].args[0] else {
+        panic!()
+    };
+    captures.clear();
+    let invalid = serde_json::from_value(json!(from_source)).unwrap();
+    assert!(source.import_save(&invalid).is_err());
+    assert!(session.import_save(&from_source).is_err());
+    for _ in 0..2 {
+        assert!(source.step(vec![]), "{:?}", source.fault());
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+    }
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(16)));
+    assert_eq!(session.resources()["app.chain::result"], 16);
+}
