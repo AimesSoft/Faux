@@ -38,6 +38,110 @@ fn observe(instance: &Instance, version: &Revision, generation: u64, count: i32)
     assert_eq!(instance.value("counter::count"), Some(json!(count)));
 }
 
+// 两个零参函数的所有无环组合。独立沿调用边求值，超过两个函数仍未得到
+// 字面量就是递归，留给递归预算测试。这个对照不依赖编译器的常量折叠。
+fn increment(expr: &str, stride: &str, hop: &str) -> Option<i32> {
+    let mut body = expr;
+    for _ in 0..=2 {
+        body = match body {
+            "stride()" => stride,
+            "hop()" => hop,
+            number => return Some(number.parse().unwrap()),
+        };
+    }
+    None
+}
+
+fn check_counter(
+    base: &Revision,
+    a: &Revision,
+    b: &Revision,
+    mut count: i32,
+    first: i32,
+    second: i32,
+) -> [usize; 3] {
+    let mut outcomes = [0; 3];
+    let mut instance = Instance::new(base).unwrap();
+    let mut tick = |i: &mut Instance, version: &Revision, generation, step: i32| {
+        observe(i, version, generation, count);
+        assert_eq!(i.invoke("counter::amount", &[]).unwrap(), json!(step));
+        let result = i.call("counter::tick");
+        let sum = i64::from(count) + i64::from(step);
+        if let Ok(next) = i32::try_from(sum) {
+            result.unwrap();
+            count = next;
+            outcomes[0] += 1;
+        } else {
+            assert!(matches!(result, Err(Error::Fault(e)) if e.kind == Fault::Overflow));
+            outcomes[if sum < 0 { 1 } else { 2 }] += 1;
+        }
+        observe(i, version, generation, count);
+    };
+    let plan = instance.prepare(a).unwrap();
+    tick(&mut instance, base, 0, 1);
+    instance.adopt(&plan).unwrap();
+    let plan = instance.prepare(b).unwrap();
+    tick(&mut instance, a, 1, first);
+    instance.adopt(&plan).unwrap();
+    tick(&mut instance, b, 2, second);
+    assert_eq!(instance.adopt(&plan), Err(Error::Stale));
+    tick(&mut instance, b, 2, second);
+    outcomes
+}
+
+#[test]
+fn lexical_replacements_commit_only_representable_counter_values() {
+    const NUMBERS: [&str; 5] = ["-2147483648", "-1", "0", "1", "2147483647"];
+    const CALLS: [&str; 2] = ["stride()", "hop()"];
+    let bodies = || NUMBERS.into_iter().chain(CALLS);
+    let mut commits = 0;
+    let mut underflows = 0;
+    let mut overflows = 0;
+    for start in NUMBERS {
+        let mut source = files(0, 0);
+        source[0].text = INITIAL.replace("count: i32 = 0", &format!("count: i32 = {start}"));
+        let base = Revision::compile(&source[..1]).unwrap();
+        for stride in bodies() {
+            for hop in bodies() {
+                if CALLS
+                    .iter()
+                    .any(|call| increment(call, stride, hop).is_none())
+                {
+                    continue;
+                }
+                for entry in CALLS {
+                    source[1].text = format!(
+                        "module extra : sim
+                        fn stride() -> i32 {{ {stride} }}
+                        fn hop() -> i32 {{ {hop} }}
+                        patch select on counter.amount {{ replace() {{ {entry} }} }}"
+                    );
+                    let a = base
+                        .derive(&Change::compile(&source[..2]).unwrap())
+                        .unwrap();
+                    let first = increment(entry, stride, hop).unwrap();
+                    for (target, value, s, h) in NUMBERS.into_iter().flat_map(|value| {
+                        [("stride", value, value, hop), ("hop", value, stride, value)]
+                    }) {
+                        source[2].text = format!(
+                            "module change : sim
+                            patch amend on extra.{target} {{ replace() {{ {value} }} }}"
+                        );
+                        let b = a.derive(&Change::compile(&source).unwrap()).unwrap();
+                        let second = increment(entry, s, h).unwrap();
+                        let [success, below, above] =
+                            check_counter(&base, &a, &b, start.parse().unwrap(), first, second);
+                        commits += success;
+                        underflows += below;
+                        overflows += above;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!((commits, underflows, overflows), (9892, 1516, 2592));
+}
+
 #[test]
 fn accepted_changes_remain_addressable_and_require_their_exact_origin() {
     let mut accepted = 0;
