@@ -58,3 +58,29 @@ cargo test --locked --offline --manifest-path runtime/host/Cargo.toml --test ext
 cargo run --locked --offline --manifest-path native/Cargo.toml --no-default-features --features faux-vm/count --example history
 cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-features --features faux-vm/count --test history
 ```
+
+## 程序发起的子任务
+
+[tasks.fx](tasks.fx) 用 [std.tasks](../../std/tasks.fx) 在提交时启动子任务。每项任务复制 JSON 数组中通过类型检查的实参，调用一个不挂起的普通函数。子任务有独立的提交边界，可以继续创建子任务。父项等到子孙全部退出才能领取结果。若子项失败或取消，父项也会报告失败或取消，已提交的段保留。故障会撤销当前段的启动、取消和领取。再次查询已领取的结果得到 `Unknown`。
+
+```sh
+work=$(mktemp -d)
+cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
+tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/tasks.fx
+"$tool" --profile interpreter run "$work/app" <<'JOBS'
+{"op":"call","entry":"batches::revise"}
+{"op":"call","entry":"batches::status"}
+{"op":"drain"}
+{"op":"snapshot"}
+{"op":"drain"}
+{"op":"call","entry":"batches::status"}
+{"op":"call","entry":"batches::result","args":[1]}
+{"op":"call","entry":"batches::result","args":[2]}
+{"op":"call","entry":"batches::submit"}
+{"op":"drain"}
+{"op":"call","entry":"batches::value"}
+JOBS
+```
+
+支持 LLVM ORC 的平台可把 `interpreter` 换成 `jit`。两种配置先收到编号 1 和换版状态 `Pending`。第一次排空后，快照列出从 revise 到 submit 再到 add 的阻塞链。第二次排空后才切到代次 1。1 号任务返回 2 号任务的编号，2 号任务按旧公式加 3。再次提交后按新公式加 7，总值为 10。未结束的任务阻止保存检查点，未领取的终态随检查点恢复。
