@@ -26,7 +26,7 @@ use faux_vm::{Code, ExternHandler};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     rc::Rc,
     sync::{
         Arc, Mutex, Weak,
@@ -164,7 +164,7 @@ struct Baseline {
     pool: Arc<JitPool>,
     catalog: StaticBundle,
     library: Rc<Library>,
-    path: Option<PathBuf>,
+    source: Option<package::SourceImage>,
     release: Release,
     limits: ExecutionLimits,
     depth: u64,
@@ -224,7 +224,7 @@ impl Executable {
             pool: JitPool::for_image(symbol, profile),
             catalog,
             library: artifact.library,
-            path: Some(artifact.path),
+            source: Some(package::SourceImage::open(&artifact.path)?),
             release: release.clone(),
             limits,
             depth,
@@ -270,7 +270,7 @@ impl Executable {
             pool: Arc::default(),
             catalog,
             library: Rc::new(library),
-            path: None,
+            source: None,
             release: release.clone(),
             limits,
             depth,

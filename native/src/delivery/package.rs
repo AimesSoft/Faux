@@ -4,7 +4,11 @@ use super::*;
 use crate::bundle::{BUNDLE_ABI_VERSION, atomic_write};
 use faux_pipeline::resume::{LOWERING_VERSION, digest};
 use serde::Deserialize;
-use std::fs;
+use std::{
+    fs,
+    io::{Read, Seek},
+    path::PathBuf,
+};
 
 const FORMAT: u32 = 2;
 
@@ -61,32 +65,67 @@ fn library_path(dir: &Path, hash: &str) -> PathBuf {
     dir.join(format!("base-{hash}.{}", std::env::consts::DLL_EXTENSION))
 }
 
+/// 同一基础镜像的所有派生版本共用一个只读文件。缓存可以被逐出，原目录也可能已换版。
+/// 基础镜像由 Rc 持有，导出都在持有者线程上进行，不需要在内存长期保留另一份机器码。
+pub(super) struct SourceImage {
+    file: fs::File,
+    hash: String,
+}
+
+impl SourceImage {
+    pub(super) fn open(path: &Path) -> Result<Self, String> {
+        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        Ok(Self {
+            file,
+            hash: digest(&bytes),
+        })
+    }
+
+    fn export(&self, dir: &Path) -> Result<(), String> {
+        let path = library_path(dir, &self.hash);
+        match fs::symlink_metadata(&path) {
+            Ok(info) => {
+                if !info.is_file()
+                    || digest(&fs::read(&path).map_err(|e| e.to_string())?) != self.hash
+                {
+                    return Err("已有基础镜像与实际内容不一致".into());
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut file = &self.file;
+        let mut bytes = Vec::new();
+        file.rewind()
+            .and_then(|_| file.read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if digest(&bytes) != self.hash {
+            return Err("导出的基础镜像与装载时不同".into());
+        }
+        atomic_write(&path, &bytes)
+    }
+}
+
 impl Executable {
     /// 把当前定义和可复用的基础镜像一起保存。只携带定义与前提，不保存 JIT 地址或堆。
     pub fn export(&self, dir: &Path) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let src = self
             .base
-            .path
+            .source
             .as_ref()
             .ok_or("静态应用单独保存 Release，重启时使用已链接目录")?;
-        let bytes = fs::read(src).map_err(|e| e.to_string())?;
-        let hash = digest(&bytes);
-        let path = library_path(dir, &hash);
-        if path.exists() {
-            if fs::read(&path).map_err(|e| e.to_string())? != bytes {
-                return Err("已有基础镜像与实际内容不一致".into());
-            }
-        } else {
-            atomic_write(&path, &bytes)?;
-        }
+        src.export(dir)?;
         let package = Package {
             format: FORMAT,
             abi: BUNDLE_ABI_VERSION.into(),
             lowering: LOWERING_VERSION.into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            library: hash,
+            library: src.hash.clone(),
             catalog: self.base.catalog.clone(),
             base: self.base.release.encode()?,
             current: self.release.encode()?,
@@ -140,8 +179,11 @@ impl Executable {
         if !fs::symlink_metadata(&path)
             .map_err(|e| e.to_string())?
             .is_file()
-            || digest(&fs::read(&path).map_err(|e| e.to_string())?) != pkg.library
         {
+            return Err("基础镜像内容不符".into());
+        }
+        let source = SourceImage::open(&path)?;
+        if source.hash != pkg.library {
             return Err("基础镜像内容不符".into());
         }
         let limits = ExecutionLimits {
@@ -161,7 +203,7 @@ impl Executable {
             pool: JitPool::for_image(symbol, profile),
             catalog: pkg.catalog,
             library: Rc::new(library),
-            path: Some(path),
+            source: Some(source),
             release: original,
             limits,
             depth: pkg.depth,
