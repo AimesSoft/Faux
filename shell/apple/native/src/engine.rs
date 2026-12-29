@@ -19,8 +19,6 @@ use faux_pipeline::Loaded;
 #[cfg(not(feature = "gpu"))]
 use faux_vm::Failure;
 use faux_vm::{Budget, Code, Passes, save::SaveMeta};
-#[cfg(not(feature = "gpu"))]
-use serde_json::Map;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
 
@@ -112,6 +110,8 @@ fn only_internal_calls_can_pass_a_save_ticket() {
     let command = game
         .command(&json!({"type":"Command","value":{"Save":["a"]}}))
         .unwrap();
+    let full = command.layout.replace("::", ".");
+    assert_eq!(game.command(&json!({"type":full,"value":{"Save":["a"]}})).unwrap(), command);
     assert!(game.advance(vec![command]).unwrap().is_some());
     assert_eq!(
         game.session.log,
@@ -328,14 +328,8 @@ impl Game<'_> {
     pub fn command(&self, input: &Value) -> Result<Event, String> {
         let name = input["type"].as_str().ok_or("输入缺少类型")?;
         let layouts = &self.module.loaded.program.config.layouts;
-        let mut matching = layouts
-            .keys()
-            .filter(|id| id.as_str() == name || id.rsplit("::").next() == Some(name));
-        let layout = matching.next().ok_or("未知命令类型")?;
-        if matching.next().is_some() {
-            return Err("命令类型不唯一，请限定模块".into());
-        }
-        let Layout::Sum(cases) = &layouts[layout] else {
+        let layout = self.module.loaded.input_layout(name)?.ok_or("未知命令类型")?;
+        let Some(Layout::Sum(cases)) = layouts.get(layout) else {
             return Err("命令布局不符".into());
         };
         let object = input["value"].as_object().ok_or("命令缺少值")?;
@@ -393,29 +387,18 @@ impl Game<'_> {
 
     pub fn snapshot(&self) -> Result<Value, String> {
         let loaded = &self.module.loaded;
-        let snapshot = self.session.snapshot();
-        let short = |name: &str| name.rsplit("::").next().unwrap().to_owned();
-        let fields = |values: &std::collections::BTreeMap<String, Value>| {
-            values
-                .iter()
-                .map(|(name, value)| Ok((short(name), loaded.dump_value(name, value)?)))
-                .collect::<Result<Map<_, _>, String>>()
-        };
-        let mut entities = vec![];
-        for (id, components) in &snapshot.entities {
-            let mut entity = fields(components)?;
-            entity.insert("id".into(), json!(id));
-            entities.push(entity);
-        }
-        let mut events = vec![];
-        for event in snapshot.events {
-            events.push(json!({"type":short(&event.layout), "data":loaded.dump_value(&event.layout, &event.value)?}));
-        }
-        Ok(json!({
-            "frame":self.session.frame(), "fault":self.fault.as_ref().map(|f| self.describe(f)),
-            "viewErrors":self.view_errors.iter().map(|f| self.describe(f)).collect::<Vec<_>>(),
-            "resources":fields(&snapshot.resources)?, "registries":loaded.dump_registries()?,
-            "entities":entities, "events":events, "log":self.session.log, "overlay":self.reports()?,
-        }))
+        let mut snapshot = self.session.snapshot();
+        let mut state = loaded.dump_world(
+            |id| snapshot.resources.remove(id).ok_or_else(|| format!("资源 {id} 缺失")),
+            snapshot.entities,
+            &snapshot.events,
+        )?;
+        state["frame"] = json!(self.session.frame());
+        state["fault"] = json!(self.fault.as_ref().map(|f| self.describe(f)));
+        state["viewErrors"] = self.view_errors.iter().map(|f| self.describe(f)).collect();
+        state["registries"] = Value::Object(loaded.dump_registries()?);
+        state["log"] = json!(self.session.log);
+        state["overlay"] = Value::Array(self.reports()?);
+        Ok(state)
     }
 }
