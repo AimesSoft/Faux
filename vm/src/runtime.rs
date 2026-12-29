@@ -443,6 +443,20 @@ impl<T> ScalarPaths<T> {
         }
     }
 }
+struct AccessTable<T>(Vec<Option<T>>);
+impl<T> AccessTable<T> {
+    fn link(ids: &rt::DenseIds, mut build: impl FnMut(u32, &str) -> Option<T>) -> Self {
+        Self(ids.iter().map(|(id, key)| build(id, key)).collect())
+    }
+    #[inline]
+    fn get(&self, id: u32) -> Option<&T> {
+        self.0.get(id as usize)?.as_ref()
+    }
+}
+struct ResourceAccess {
+    scalar: ScalarPaths<rt::ResourceWordPlan>,
+    fields: Option<rt::RootFieldPlan>,
+}
 struct ComponentAccess {
     column: rt::ComponentColumn,
     scalar: ScalarPaths<rt::FieldSpan>,
@@ -701,9 +715,8 @@ pub struct World {
     frozen: Frozen,
     /// 本帧里放进和型载荷字的文本，字里是下标；开帧时清空。
     texts: Vec<Rc<Value>>,
-    component_access: Vec<ComponentAccess>,
-    resource_access: Vec<ScalarPaths<rt::ResourceWordPlan>>,
-    resource_fields: Vec<Option<rt::RootFieldPlan>>,
+    component_access: AccessTable<ComponentAccess>,
+    resource_access: AccessTable<ResourceAccess>,
     decoders: Vec<Option<Decoder>>,
     symbols: Symbols,
     fixed: BTreeMap<u64, u64>,
@@ -880,22 +893,22 @@ impl World {
             )
             .unwrap();
         }
-        // 下面三张表按编号下标取；分段编号下编号序不一定是名字序，所以按编号排列。
-        let mut components: Vec<_> = cfg.components.iter().map(|(key, ty)| (symbols.1.components.resolve(key).unwrap(), ty)).collect();
-        components.sort_by_key(|(id, _)| *id);
-        let mut resources: Vec<_> = cfg.resources.iter().map(|(key, (ty, _))| (symbols.1.resources.resolve(key).unwrap(), ty)).collect();
-        resources.sort_by_key(|(id, _)| *id);
-        let component_access = components.iter().map(|&(id, ty)| {
-            ComponentAccess {
+        // 本体中撤下的身份仍占原编号，计划表须保留空位，不能将后面的编号前移。
+        let component_access = AccessTable::link(&symbols.1.components, |id, key| {
+            let ty = cfg.components.get(key)?;
+            Some(ComponentAccess {
                 column: data.link_component_column(id).unwrap(),
                 scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_component_word(id, path).ok()),
                 fields: data.link_root_fields(rt::Kind::Component(id)),
-            }
-        }).collect();
-        let resource_fields = resources.iter().map(|&(id, _)| data.link_root_fields(rt::Kind::Resource(id))).collect();
-        let resource_access = resources.iter().map(|&(id, ty)| {
-            ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok())
-        }).collect();
+            })
+        });
+        let resource_access = AccessTable::link(&symbols.1.resources, |id, key| {
+            let (ty, _) = cfg.resources.get(key)?;
+            Some(ResourceAccess {
+                scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok()),
+                fields: data.link_root_fields(rt::Kind::Resource(id)),
+            })
+        });
         Self {
             born: cfg
                 .installed
@@ -919,7 +932,6 @@ impl World {
             texts: vec![],
             component_access,
             resource_access,
-            resource_fields,
             decoders,
             symbols,
             fixed,
@@ -1342,13 +1354,13 @@ impl World {
         self.data.entity_slot(self.entity_id(entity)?).map_err(fault)
     }
     pub(crate) fn entity_place(&self, entity: u64, component: u32) -> Outcome<rt::Place> {
-        let column = &self.component_access.get(component as usize).ok_or(Fault::InvalidLocation)?.column;
+        let column = &self.component_access.get(component).ok_or(Fault::InvalidLocation)?.column;
         let root = self.bind_component(entity, column)?.root();
         Ok(rt::Place { root, path: vec![] })
     }
     /// 组件根列；装载映像时取一次。
     pub(crate) fn component_column(&self, component: u32) -> Option<rt::ComponentColumn> {
-        self.component_access.get(component as usize).map(|access| access.column.clone())
+        self.component_access.get(component).map(|access| access.column.clone())
     }
     /// 实体上当前安装的组件。实体号与运行时出生号相同的世界不必查映射。
     #[inline]
@@ -1603,7 +1615,7 @@ impl World {
             unreachable!()
         };
         self.witnesses += 1;
-        self.data.check_bound_component(root, &self.component_access[id as usize].column).is_ok()
+        self.component_access.get(id).is_some_and(|access| self.data.check_bound_component(root, &access.column).is_ok())
     }
     pub(crate) fn open(&mut self, linked: &LinkedQuery) -> Rows {
         let (revision, roots) = &mut self.rows[linked.index];
@@ -1722,7 +1734,7 @@ impl World {
     pub fn project_bound_field_into(&mut self, bound: rt::BoundComponent, field: u32, target: &mut rt::Place) -> Outcome<()> {
         self.witnesses += 1;
         let rt::Root::Component(_, id, _) = bound.root() else { unreachable!() };
-        let plan = self.component_access[id as usize].fields.as_ref().ok_or(Fault::InvalidLocation)?;
+        let plan = self.component_access.get(id).and_then(|access| access.fields.as_ref()).ok_or(Fault::InvalidLocation)?;
         self.data.project_bound_field_into(bound, plan, field, target).map_err(fault)
     }
 
@@ -1742,8 +1754,8 @@ impl World {
     fn project_path_into(&self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> rt::Result<()> {
         if place.path.is_empty() && let rt::Step::Field(field) = step {
             let plan = match place.root {
-                rt::Root::Component(_, id, _) => self.component_access.get(id as usize).and_then(|access| access.fields.as_ref()),
-                rt::Root::Resource(id) => self.resource_fields.get(id as usize).and_then(Option::as_ref),
+                rt::Root::Component(_, id, _) => self.component_access.get(id).and_then(|access| access.fields.as_ref()),
+                rt::Root::Resource(id) => self.resource_access.get(id).and_then(|access| access.fields.as_ref()),
                 rt::Root::Local(..) => None,
             };
             if let Some(plan) = plan {
@@ -1990,13 +2002,13 @@ impl World {
         self.check(place);
         match place.root {
             rt::Root::Component(_, id, _) => {
-                if let Some(plan) = self.component_access[id as usize].scalar.get(&place.path) {
+                if let Some(plan) = self.component_access.get(id).and_then(|access| access.scalar.get(&place.path)) {
                     self.data.row_words_mut(place.root, plan).map_err(fault)?[0] = word;
                     return Ok(());
                 }
             }
             rt::Root::Resource(id) => {
-                if let Some(plan) = self.resource_access[id as usize].get(&place.path) {
+                if let Some(plan) = self.resource_access.get(id).and_then(|access| access.scalar.get(&place.path)) {
                     return self.data.store_resource_word(plan, word).map_err(fault);
                 }
             }
@@ -2008,11 +2020,11 @@ impl World {
     fn load_linked_scalar(&self, place: &rt::Place) -> Option<rt::Result<u64>> {
         match place.root {
             rt::Root::Component(_, id, _) => {
-                let plan = self.component_access[id as usize].scalar.get(&place.path)?;
+                let plan = self.component_access.get(id)?.scalar.get(&place.path)?;
                 Some(self.data.row_words(place.root, plan).map(|words| words[0]))
             }
             rt::Root::Resource(id) => {
-                let plan = self.resource_access[id as usize].get(&place.path)?;
+                let plan = self.resource_access.get(id)?.scalar.get(&place.path)?;
                 Some(self.data.load_resource_word(plan))
             }
             rt::Root::Local(..) => None,

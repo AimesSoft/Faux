@@ -242,6 +242,7 @@ fn collect(n:i32) { total+=n; samples.push(n) }
 "#}]))
                 .unwrap();
             for migration in [
+                Migration::default(),
                 Migration::default().relocate(total, points),
                 Migration::default()
                     .relocate(total, count)
@@ -472,4 +473,87 @@ fn clear() { owner.remove::<Hook>() }
             );
         },
     );
+}
+
+#[test]
+fn removing_base_roots_keeps_old_and_new_access_plans_at_their_own_ids() {
+    let source = faux::library::complete(vec![
+        SourceFile {
+            path: "shared.fx".into(),
+            text: r#"
+module shared : sim
+use std.game.*
+struct Stable { n:i32 }
+impl Component for Stable {}
+var keeper:Entity=default
+var total:i32 = 7
+fn create() { keeper = spawn(Stable { n:3 }) }
+fn add() { for (_, item) in query1::<&Stable>() { item.n += 1; total += item.n } }
+"#
+            .into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "old.fx".into(),
+            text: r#"
+module aa : sim
+use std.game.*
+struct Gone { n:i32 }
+impl Component for Gone {}
+var obsolete:i32=0
+fn make() { spawn(Gone { n:1 }) }
+"#
+            .into(),
+            is_mod: true,
+        },
+    ]);
+    let base = Release::compile(&source).unwrap();
+    let next = base
+        .edit(&json!([{"remove":"aa"},{"add":r#"
+module bb : sim
+use std.game.*
+use shared.*
+struct Fresh { x:i32, y:i32 }
+impl Component for Fresh {}
+struct Stats { score:i32, node:Entity }
+var stats:Stats=default
+fn create() { stats.node=spawn(Fresh { x:1, y:2 }) }
+fn compute() {
+    add()
+    for (_, old) in query1::<&Stable>() { old.n += 2 }
+    for (_, item) in query1::<&Fresh>() { item.y += total; stats.score += item.y }
+}
+"#}]))
+        .unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-sparse-roots-{}", std::process::id()));
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &cache, mode).unwrap();
+        let mut i = Instance::new(executable).unwrap();
+        i.invoke("shared::create", &[]).unwrap();
+        let stable = i.snapshot().resources["shared::keeper"].as_u64().unwrap();
+        let handle = i
+            .component_handle(stable, "shared::Stable", &[field("n")])
+            .unwrap();
+        let ids = i.runtime_ids().clone();
+        let old = i.handle("aa::obsolete", &[]).unwrap();
+        i.adopt(
+            i.prepare(next.clone(), Migration::default().discard("aa::obsolete"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(i.runtime_ids().keeps(&ids));
+        assert_eq!(i.resolve(&old), Err(Error::Stale));
+        i.invoke("bb::create", &[]).unwrap();
+        let node = i.snapshot().resources["bb::stats"]["node"]
+            .as_u64()
+            .unwrap();
+        let fresh = i.component_handle(node, "bb::Fresh", &[]).unwrap();
+        i.invoke("bb::compute", &[]).unwrap();
+        assert_eq!(i.resolve(&handle).unwrap(), 6);
+        assert_eq!(i.resolve(&fresh).unwrap(), json!({"x":1,"y":13}));
+        assert_eq!(i.snapshot().resources["shared::total"], 11);
+        assert_eq!(i.snapshot().resources["bb::stats"]["score"], 13);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
 }
