@@ -156,7 +156,7 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 泛型状态按[每个具体根](../native/tests/generic_migration.rs)核对模板、实参和关联类型投影结果的来源。对模板、实参类型、接口或选中的实现执行 `inspect`，`stateRoots` 列出相关的具体根。每个根的 `projections` 中，`requiresNoExact` 表示当前选择依赖于没有更具体的实现。换用特化实现可能改变表值类型，即使表是空的也要显式迁移。
 
-持久的 `Id<注册表>` 值按规范键核对[实际执行的登记](../native/tests/registry_migration.rs)，包括动态生成的键。删除仍在使用的键或同名重建登记都需要明确处置。表键中含登记编号时，允许从登记表末尾增减无关条目，保留现有键的顺序。
+持久的 `Id<注册表>` 值按规范键核对[实际执行的登记](../native/tests/registry_migration.rs)，包括动态生成的键。普通保留和 `convert` 都检查实际值中的编号，包括复合表键和[各个组件](../native/tests/component_migration.rs)的字段。允许从登记表末尾增减无关条目。删除仍在使用的键或同名重建登记时，在执行任何转换前返回 `Blocked`，避免把旧编号传给新登记。可先用旧程序移除这些引用，或显式重建对应的根。
 
 参考和原生宿主可以调用 `adopt_cancellable(&plan, || stop.load(Ordering::Acquire))`。实例在迁移每个根和实体之前、最终发布之前检查停止标志。收到取消时返回 `Error::Cancelled`，保留旧状态、句柄和代次。正在执行的单次纯函数按原预算完成，取消不会中断机器栈。排空接口 `drain_and_adopt` 也会在这些位置核对截止时间，超时报告阻塞并恢复接纳新工作。
 

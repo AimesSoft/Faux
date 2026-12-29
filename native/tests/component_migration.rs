@@ -549,3 +549,79 @@ fn edited_column_checks_evaluate_the_receiver_once_and_treat_stale_entities_as_m
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn each_installed_value_is_checked_before_a_converter_reads_a_registry_id() {
+    let catalogue = r#"module catalogue : sim
+use std.game.*
+registry Price:i32
+define Price.basic=1
+struct Item { id:Id<Price> }
+impl Component for Item {}
+fn record(id:Id<Price>)->Entity { spawn(Item{id:id}) }
+fn read()->i32 { var cost=0; for (_,item) in query1::<&Item>() { cost+=Price[item.id] }; cost }
+"#;
+    let registration = "module second : sim\nuse catalogue.*\ndefine Price.special=7";
+    let base = Release::compile(&faux::library::complete(vec![
+        support::runner(),
+        SourceFile {
+            path: "base.fx".into(),
+            text: catalogue.into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "second.fx".into(),
+            text: registration.into(),
+            is_mod: true,
+        },
+    ]))
+    .unwrap();
+    let change = base
+        .change(&json!([
+            {"remove":"second"},
+            {"add":registration.replace("=7", "=9")},
+            {"add":"module upgrade : sim\nuse catalogue.*\nfn copy(item:Item)->Item { item }"}
+        ]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let item = "catalogue::Item";
+    let migration = Migration::default().convert(item, item, "upgrade::copy");
+    let dir = std::env::temp_dir().join(format!("faux-item-registry-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration.clone())
+            .unwrap();
+        let mut id = 0;
+        for key in ["basic", "special"] {
+            let value = live.invoke("catalogue::record", &[json!(key)]).unwrap();
+            assert_eq!(
+                reference
+                    .invoke("catalogue::record", &[json!(key)])
+                    .unwrap(),
+                value
+            );
+            id = value.as_u64().unwrap();
+        }
+        let handle = live.component_handle(id, item, &[]).unwrap();
+        faux_vm::count::start();
+        let result = live.adopt(plan);
+        let stats = faux_vm::count::take();
+        assert_eq!(result, reference.adopt(&other));
+        assert!(
+            matches!(&result, Err(Error::Blocked(why)) if why.iter().any(|s|
+            s.contains(&format!("{id}.{item}.id")) && s.contains("special"))),
+            "{result:?}"
+        );
+        assert_eq!((stats.native_calls, stats.ops), (0, 0));
+        assert_eq!(live.resolve(&handle).unwrap()["id"], "special");
+        assert_eq!(live.invoke("catalogue::read", &[]).unwrap(), 8);
+        assert_eq!(reference.invoke("catalogue::read", &[]).unwrap(), 8);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

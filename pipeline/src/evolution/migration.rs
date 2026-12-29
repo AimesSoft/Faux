@@ -453,10 +453,10 @@ impl Migration {
                     .ok_or_else(|| Error::Failed(format!("未知旧组件 {path}")))?;
                 let to = &after.components[target];
                 if let Some((entry, input)) = entry {
-                    if !fits(value, from, &before.layouts) || !fits(value, input, &after.layouts) {
-                        return Err(Error::Failed(format!("旧组件 {path} 不合布局 {from}")));
+                    self.check_converter_value(old, next, from, value, &path)?;
+                    if !fits(value, input, &after.layouts) {
+                        return Err(blocked(format!("迁移函数 {entry} 的输入不合旧组件 {path} 的布局 {from}")));
                     }
-                    self.ensure_no_closure(old, from, value, &path)?;
                     conversions.push((birth, source, target, entry, value));
                     continue;
                 }
@@ -586,8 +586,8 @@ impl Migration {
                 }
                 let old_ty = &before.resources[source].0;
                 if let Some(entry) = entry {
-                    self.ensure_no_closure(old, old_ty, value, source)?;
                     let input = validate_converter(old, next, entry, old_ty, ty)?;
+                    self.check_converter_value(old, next, old_ty, value, source)?;
                     if !fits(value, input, &after.layouts) {
                         return Err(blocked(format!(
                             "迁移函数 {entry} 的输入不合旧布局 {old_ty}"
@@ -726,7 +726,7 @@ impl Migration {
         path: &str,
     ) -> Result<(), Error> {
         if self.drop_fields.is_empty() || root.is_some_and(|name| self.retained_target(name).is_none()) {
-            return self.ensure_no_closure(old, ty, value, path);
+            return self.check_bindings(old, None, ty, value, path, (), |_, _, _| Some(()));
         }
         let installed = root.is_some_and(|name| old.program.config.components.contains_key(name));
         let to = next.and_then(|loaded| match root {
@@ -735,7 +735,7 @@ impl Migration {
         });
         // 同一个组件类型的值也能出现在资源、映射值或另一安装中。
         // 只有实际迁向指定布局时，才适用该布局对上的 discardField。
-        Self::check_closures(old, ty, value, path, (installed, to), |(installation, to), from, key| {
+        self.check_bindings(old, None, ty, value, path, (installed, to), |(installation, to), from, key| {
             let mapped = if next.is_some() {
                 to.is_some() && self.retained_target(from) == to
             } else {
@@ -762,38 +762,66 @@ impl Migration {
         })
     }
 
-    pub(super) fn ensure_no_closure(
+    // 迁移函数接收的是旧值的副本。即使形参和来源的布局完全一致，
+    // 编号也可能在同名的新登记下指向不同条目。先核对旧值中实际用到的键。
+    fn check_converter_value(
         &self,
         old: &Loaded,
+        next: &Loaded,
         ty: &str,
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        Self::check_closures(old, ty, value, path, (), |_, _, _| Some(()))
+        self.check_bindings(old, Some(next), ty, value, path, (), |_, _, _| Some(()))
     }
 
-    fn check_closures<State: Copy>(
+    fn check_bindings<State: Copy>(
+        &self,
         old: &Loaded,
+        converter: Option<&Loaded>,
         ty: &str,
         value: &Value,
         path: &str,
         state: State,
         descend: impl Fn(State, &str, Option<&str>) -> Option<State>,
     ) -> Result<(), Error> {
-        let layouts = &old.program.config.layouts;
-        if !layouts.contains_key(ty) || !fits(value, ty, layouts) {
+        if !fits(value, ty, &old.program.config.layouts) {
             return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {ty}")));
         }
-        let mut blockers = vec![];
-        let _ = super::closures::visit(layouts, ty, value, &path, state, &descend, &mut |site, closure| {
-            blockers.push(closure_reason(site, closure));
-            std::ops::ControlFlow::Continue(())
-        });
-        if blockers.is_empty() {
+        let mut scan = Bindings {
+            migration: self,
+            old,
+            converter,
+            blockers: Vec::new(),
+        };
+        scan.visit(ty, value, &path, state, &descend)?;
+        if scan.blockers.is_empty() {
             Ok(())
         } else {
-            Err(Error::Blocked(blockers))
+            Err(Error::Blocked(scan.blockers))
         }
+    }
+
+    // 保留值和传入显式转换的编号都必须由同一声明提供。键名不能证明来源。
+    fn entry_blocker(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        ty: &str,
+        entry: &str,
+        path: &dyn std::fmt::Display,
+    ) -> Option<String> {
+        let prior = old.linked.entry_sources.get(ty).and_then(|s| s.get(entry));
+        let current = next.linked.entry_sources.get(ty).and_then(|s| s.get(entry));
+        if current.is_none() {
+            return Some(format!("{path} 的登记 {ty}.{entry} 已移除"));
+        }
+        if prior != current
+            || prior.is_some_and(|sources| sources.iter().any(|id| self.reintroduced.contains(id)))
+        {
+            return Some(format!("{path} 的登记 {ty}.{entry} 同名异源，无法按旧布局读取"));
+        }
+        None
     }
 
     /// 迁移已匹配身份的一个对象，输入与输出均核对执行布局。
@@ -917,18 +945,9 @@ impl Migration {
                 .map(|(i, item)| child(a, b, &i.to_string(), item))
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array),
-            (Layout::RegistryId(_), Layout::RegistryId(entries)) => {
-                // 稠密序号只属于一个执行会话。持久值用规范键，键本身不能证明登记同源。
-                let entry = value.as_str().unwrap();
-                if !entries.iter().any(|name| name == entry) {
-                    return Err(blocked(format!("{path} 的登记 {from}.{entry} 已移除")));
-                }
-                let prior = old.linked.entry_sources.get(from).and_then(|s| s.get(entry));
-                let current = next.linked.entry_sources.get(to).and_then(|s| s.get(entry));
-                if prior != current
-                    || prior.is_some_and(|sources| sources.iter().any(|id| self.reintroduced.contains(id)))
-                {
-                    return Err(blocked(format!("{path} 的登记 {from}.{entry} 同名异源，需要显式迁移")));
+            (Layout::RegistryId(_), Layout::RegistryId(_)) => {
+                if let Some(why) = self.entry_blocker(old, next, from, value.as_str().unwrap(), &path) {
+                    return Err(blocked(why));
                 }
                 Ok(value.clone())
             }
@@ -967,6 +986,75 @@ impl Migration {
             (a, b) if a == b => Ok(value.clone()),
             _ => Err(blocked(format!("{path} 的表示变化需要显式迁移"))),
         }
+    }
+}
+
+/// 只沿实际值的分支检查。普通迁移在构造新值时核对登记，转换函数直接读取
+/// 旧值，须预先核对全部编号，包括复合表键。闭包只可能位于表值中。
+struct Bindings<'a> {
+    migration: &'a Migration,
+    old: &'a Loaded,
+    converter: Option<&'a Loaded>,
+    blockers: Vec<String>,
+}
+
+impl Bindings<'_> {
+    fn visit<State: Copy>(
+        &mut self,
+        ty: &str,
+        value: &Value,
+        path: &dyn std::fmt::Display,
+        state: State,
+        descend: &impl Fn(State, &str, Option<&str>) -> Option<State>,
+    ) -> Result<(), Error> {
+        if ty.starts_with("$fn:") {
+            self.blockers.push(closure_reason(path, value));
+            return Ok(());
+        }
+        let config = &self.old.program.config;
+        let converter = self.converter.filter(|_| !self.old.linked.entry_sources.is_empty());
+        let mut child = |key: &dyn std::fmt::Display, member: Option<&str>, t: &str, item: &Value| {
+            if let Some(next) = descend(state, ty, member) {
+                self.visit(t, item, &format_args!("{path}.{key}"), next, descend)?;
+            }
+            Ok::<_, Error>(())
+        };
+        match (&config.layouts[ty], value) {
+            (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(items)) => {
+                for (i, item) in items.iter().enumerate() {
+                    child(&i, None, t, item)?;
+                }
+            }
+            (Layout::Map(k, t), Value::Object(items)) => {
+                for (key, item) in items {
+                    if converter.is_some() {
+                        let parsed = config.keys().parse(k, key)
+                            .ok_or_else(|| Error::Failed(format!("旧位置 {path} 的键无效：{key}")))?;
+                        child(key, None, k, &parsed)?;
+                    }
+                    child(key, None, t, item)?;
+                }
+            }
+            (Layout::Record(fields), Value::Object(items)) => {
+                for (key, t) in fields {
+                    child(key, Some(key), t, &items[key])?;
+                }
+            }
+            (Layout::Sum(tags), Value::Object(items)) => {
+                for (key, item) in items {
+                    child(key, Some(key), &tags[key], item)?;
+                }
+            }
+            (Layout::RegistryId(_), Value::String(entry)) => {
+                if let Some(next) = converter
+                    && let Some(why) = self.migration.entry_blocker(self.old, next, ty, entry, path)
+                {
+                    self.blockers.push(why);
+                }
+            }
+            _ => (),
+        }
+        Ok(())
     }
 }
 
@@ -1020,6 +1108,9 @@ fn check_input(old: &Loaded, next: &Loaded, from: &str, input: &str) -> Result<(
             (Layout::FixedArray(old, n), Layout::FixedArray(new, m)) if n == m => {
                 pending.push((old, new, in_key))
             }
+            // 末尾增减不改变共有编号的次序。另按旧值检查删除和同名异源。
+            (Layout::RegistryId(prior), Layout::RegistryId(current))
+                if a == b && (current.starts_with(prior) || prior.starts_with(current)) => {}
             (old, new) if a == b && old == new => {}
             _ => return Err(mismatch()),
         }

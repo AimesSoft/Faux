@@ -303,3 +303,101 @@ generate supply in price {
     reference.invoke("terms::populate", &[]).unwrap();
     assert_eq!(reference.invoke("terms::sorted", &[]).unwrap(), 91);
 }
+
+#[test]
+fn conversions_must_read_registry_ids_with_their_original_bindings() {
+    let root = program(CATALOGUE);
+    let base = root.edit(&json!([{"add":SECOND}])).unwrap();
+    let upgrade = r#"module upgrade : sim
+use catalogue.*
+fn keep(id:Id<Price>)->Id<Price> { id }
+fn copy(xs:OrderedMap<(Id<Price>,i32),i32>)->OrderedMap<(Id<Price>,i32),i32> { xs.clone() }
+"#;
+    let change = base
+        .change(&json!([
+            {"remove":"second"},
+            {"add":SECOND.replace("=7","=9")},
+            {"add":upgrade}
+        ]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let migration = Migration::default()
+        .convert(CURRENT, CURRENT, "upgrade::keep")
+        .convert(SCORES, SCORES, "upgrade::copy");
+    let removed = base
+        .edit(&json!([{"remove":"second"},{"add":upgrade}]))
+        .unwrap();
+    let added = base
+        .edit(&json!([
+            {"add":upgrade},
+            {"add":"module more : sim\nuse catalogue.*\ndefine Price.extra=2"}
+        ]))
+        .unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let mut reference = base.instantiate().unwrap();
+    let plan = reference
+        .prepare_change(&base, &change, &revision, migration.clone())
+        .unwrap();
+    reference.invoke("second::choose", &[]).unwrap();
+    reference.invoke("second::seed", &[]).unwrap();
+    blocked(reference.adopt(&plan), CURRENT, "同名异源");
+    assert_eq!(reference.invoke("catalogue::read", &[]).unwrap(), 7);
+    reference.invoke("catalogue::reset", &[]).unwrap();
+    blocked(reference.adopt(&plan), SCORES, "同名异源");
+    assert_eq!(reference.generation(), 0);
+    assert_eq!(reference.invoke("catalogue::sorted", &[]).unwrap(), 17);
+
+    let dir = std::env::temp_dir().join(format!("faux-registry-input-{}", std::process::id()));
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let handle = live.handle(CURRENT, &[]).unwrap();
+        let mut plan = live
+            .prepare_async(next.clone(), migration.clone())
+            .unwrap()
+            .finish()
+            .unwrap();
+        live.invoke("second::choose", &[]).unwrap();
+        live.invoke("second::seed", &[]).unwrap();
+        blocked(live.preview(&mut plan).map(drop), CURRENT, "同名异源");
+        for root in [CURRENT, SCORES] {
+            faux_vm::count::start();
+            let result = live.adopt(&plan);
+            let stats = faux_vm::count::take();
+            blocked(result, root, "同名异源");
+            assert_eq!((stats.native_calls, stats.ops), (0, 0));
+            assert_eq!(live.generation(), 0);
+            assert_eq!(live.invoke("catalogue::sorted", &[]).unwrap(), 17);
+            if root == CURRENT {
+                assert_eq!(live.resolve(&handle).unwrap(), "special");
+                assert_eq!(live.invoke("catalogue::read", &[]).unwrap(), 7);
+                live.invoke("catalogue::reset", &[]).unwrap();
+            }
+        }
+        let mut fresh = Instance::shared(live.executable().clone()).unwrap();
+        let deleted = live.prepare(removed.clone(), migration.clone()).unwrap();
+        blocked(live.adopt(deleted), SCORES, "已移除");
+        assert_eq!(live.generation(), 0);
+        let extended = live.prepare(added.clone(), migration.clone()).unwrap();
+        live.adopt(extended).unwrap();
+        assert_eq!(live.invoke("catalogue::sorted", &[]).unwrap(), 17);
+        assert_eq!(
+            live.invoke("catalogue::quote", &[json!("extra")]).unwrap(),
+            2
+        );
+        // 新实例只留下同源的 start，未使用的另一条登记不应阻塞转换。
+        fresh
+            .adopt(fresh.prepare(next.clone(), migration.clone()).unwrap())
+            .unwrap();
+        assert_eq!(fresh.invoke("catalogue::read", &[]).unwrap(), 1);
+        fresh.invoke("second::choose", &[]).unwrap();
+        assert_eq!(fresh.invoke("catalogue::read", &[]).unwrap(), 9);
+        let deleted = fresh.prepare(removed.clone(), migration.clone()).unwrap();
+        blocked(fresh.adopt(&deleted), CURRENT, "已移除");
+        fresh.invoke("catalogue::reset", &[]).unwrap();
+        fresh.adopt(deleted).unwrap();
+        assert_eq!(fresh.invoke("catalogue::read", &[]).unwrap(), 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

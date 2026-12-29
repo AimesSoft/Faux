@@ -12,67 +12,8 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
-    ops::ControlFlow,
     sync::{Arc, Mutex},
 };
-
-/// 只沿实际值的分支寻找函数。路径留在调用栈上，找到闭包时才格式化。
-/// 迁移预检报告同一个根中的所有旧环境。
-pub(super) fn visit<State: Copy>(
-    layouts: &Names<Layout>,
-    ty: &str,
-    value: &Value,
-    path: &dyn Display,
-    state: State,
-    descend: &impl Fn(State, &str, Option<&str>) -> Option<State>,
-    found: &mut impl FnMut(&dyn Display, &Value) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    if ty.starts_with("$fn:") {
-        return found(path, value);
-    }
-    let mut child = |key: &dyn Display, member: Option<&str>, t: &str, item: &Value| {
-        let Some(next) = descend(state, ty, member) else {
-            return ControlFlow::Continue(());
-        };
-        visit(
-            layouts,
-            t,
-            item,
-            &format_args!("{path}.{key}"),
-            next,
-            descend,
-            found,
-        )
-    };
-    match (&layouts[ty], value) {
-        (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(items)) => {
-            for (i, item) in items.iter().enumerate() {
-                child(&i, None, t, item)?;
-            }
-        }
-        (Layout::Map(_, t), Value::Object(items)) => {
-            for (key, item) in items {
-                child(key, None, t, item)?;
-            }
-        }
-        (Layout::Record(fields), Value::Object(items)) => {
-            for (key, t) in fields {
-                if let Some(item) = items.get(key) {
-                    child(key, Some(key), t, item)?;
-                }
-            }
-        }
-        (Layout::Sum(tags), Value::Object(items)) => {
-            for (key, item) in items {
-                if let Some(t) = tags.get(key) {
-                    child(key, Some(key), t, item)?;
-                }
-            }
-        }
-        _ => (),
-    }
-    ControlFlow::Continue(())
-}
 
 /// 各类宿主引用共享同一编号空间，避免异类引用或其他实例误用。
 pub fn reference_id() -> Result<u64, Error> {
