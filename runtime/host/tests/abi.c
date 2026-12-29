@@ -72,6 +72,26 @@ static void exercise(void) {
 #ifdef FAUX_NATIVE
 extern void *resolve(FauxSpan name);
 static FauxSpan view(FauxBuffer data) { return (FauxSpan){data.data,data.len}; }
+static void migrate(FauxBuffer fail, FauxBuffer scale) {
+    FauxBuffer result;
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[10]}}", FAUX_OK, "10", NULL);
+    uint64_t id = begin();
+    assert(api->call(host, view(fail), NULL, NULL, &result) == FAUX_BLOCKED);
+    api->release(result);
+    char query[128];
+    snprintf(query, sizeof(query), "{\"cancel\":{\"id\":%" PRIu64 "}}", id);
+    expect(query, FAUX_OK, NULL, NULL);
+    assert(api->call(host, view(fail), NULL, NULL, &result) == FAUX_FAILED);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[0]}}", FAUX_OK, "10", NULL);
+    assert(api->call(host, view(scale), NULL, NULL, &result) == FAUX_OK);
+    api->release(result);
+    assert(api->call(host, view(scale), NULL, NULL, &result) == FAUX_STALE);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "1012", NULL);
+    api->close(host);
+}
+
 static void update(FauxBuffer change, const char *profile) {
     FauxBuffer report, result;
     uint64_t id = begin();
@@ -110,20 +130,32 @@ int main(int argc, char **argv) {
     exercise();
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 5 && api->open_linked && api->open_package);
+    assert(argc == 7 && api->open_linked && api->open_package);
     FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
+    FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
+    assert(api->open(view(program),&host,&result)==FAUX_OK);
+    api->release(result);
+    migrate(fail, scale);
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     exercise();
     update(change,"Interpreter");
+    assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
+    api->release(result);
+    migrate(fail, scale);
     free(catalog.data);
     for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         exercise();
         update(change,profile==FAUX_JIT ? "Jit":"Interpreter");
+        assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
+        api->release(result);
+        migrate(fail, scale);
     }
     free(change.data);
+    free(fail.data);
+    free(scale.data);
 #endif
     free(program.data);
     puts("faux_host_api v1 passed");
