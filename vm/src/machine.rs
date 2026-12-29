@@ -1052,6 +1052,8 @@ fn inputs_of(inputs: &[(String, Rc<[Value]>)], layout: &str) -> Rc<[Value]> {
 struct Driver<'a> {
     routes: Option<mixed::Routes>,
     mixed_identity: Option<Rc<()>>,
+    // 程序入口随会话复用。位置、任务和查询跟随当前世界，读档后失效。
+    mixed_world_id: Option<std::sync::Arc<()>>,
     mixed_commit: Option<Rc<std::cell::Cell<bool>>>,
     #[cfg(feature = "portable")]
     portable: Vec<portable::VerifiedImage>,
@@ -3483,6 +3485,7 @@ impl Code {
         Driver {
             routes: None,
             mixed_identity: None,
+            mixed_world_id: None,
             mixed_commit: None,
             #[cfg(feature = "portable")]
             portable,

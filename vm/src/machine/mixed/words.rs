@@ -21,7 +21,7 @@ impl MixedRegionContext<'_, '_> {
     pub fn meter(&mut self) -> (&mut u64, &mut u64) { (&mut self.driver.budget, &mut self.driver.fuel) }
     pub fn symbol(&self, name: &str) -> u32 { self.driver.world.resource_id(name) }
     pub fn world(&mut self) -> MixedWorld<'_> {
-        MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
+        self.driver.mixed_world()
     }
     pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
         self.driver.inputs.iter().filter(move |(name, _)| name == layout).flat_map(|(_, values)| values.iter())

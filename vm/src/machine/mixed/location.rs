@@ -36,7 +36,7 @@ impl MixedSession<'_> {
     ) -> Option<MixedLocation> {
         let (place, _) = self.project_location(entity, name, path)?;
         Some(MixedLocation {
-            world: self.location_world.clone(),
+            world: self.driver.world_id().clone(),
             entity,
             name: name.to_owned(),
             path: path.to_vec(),
@@ -94,7 +94,7 @@ impl MixedSession<'_> {
     }
 
     fn checked_location(&self, location: &MixedLocation) -> Option<(Place, &str)> {
-        if !Arc::ptr_eq(&self.location_world, &location.world) {
+        if !Arc::ptr_eq(self.driver.world_id(), &location.world) {
             return None;
         }
         let (place, layout) =

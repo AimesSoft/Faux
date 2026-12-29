@@ -17,7 +17,7 @@
 
 use super::*;
 use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}, reference::{Event, FrameMeter}};
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, sync::Arc};
 mod location;
 pub use location::MixedLocation;
 mod reenter;
@@ -66,7 +66,7 @@ pub enum MixedNativeOutcome {
 /// 原生区域在其内部调用 VM 时，保留这个句柄作为自己的逻辑续体的一部分。
 #[derive(Clone)]
 pub struct MixedVmContinuation {
-    session: Rc<()>,
+    world: Arc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
     saved: VmStack,
@@ -80,6 +80,12 @@ pub(super) enum VmStack {
 }
 
 impl Driver<'_> {
+    fn world_id(&self) -> &Arc<()> { self.mixed_world_id.as_ref().unwrap() }
+
+    fn mixed_world(&mut self) -> MixedWorld<'_> {
+        MixedWorld { world: &mut self.world, cfg: &self.code.cfg, identity: self.mixed_world_id.as_ref().unwrap() }
+    }
+
     /// 无论从哪种续体重试，返回时都会归还工作栈，恢复时先借用空闲容器。
     fn resume_mixed(&mut self, saved: &VmStack) -> Result<Stack, String> {
         let stack = match saved {
@@ -153,13 +159,13 @@ impl Routes {
 pub struct MixedWorld<'a> {
     world: &'a mut World,
     cfg: &'a faux_exec::ir::Config,
-    session: &'a Rc<()>,
+    identity: &'a Arc<()>,
 }
 
 /// 冻结查询的候选和安装见证；结构修改后由同一世界复核。
 #[derive(Clone)]
 pub struct MixedQuery {
-    session: Rc<()>,
+    world: Arc<()>,
     rows: crate::runtime::Entities,
     pairs: bool,
     width: usize,
@@ -208,19 +214,19 @@ impl MixedWorld<'_> {
             Ok(self.world.component_id(name))
         }).collect::<Outcome<Vec<_>>>();
         let (required, without) = (ids(required)?, ids(without)?);
-        Ok(MixedQuery { session: self.session.clone(), rows: self.world.entities(&required, &without), pairs, width: required.len() })
+        Ok(MixedQuery { world: self.identity.clone(), rows: self.world.entities(&required, &without), pairs, width: required.len() })
     }
     pub fn advance(&mut self, query: &mut MixedQuery) -> Outcome<Option<u64>> {
-        if query.pairs || !Rc::ptr_eq(self.session, &query.session) { return Err(Fault::InvalidLocation); }
+        if query.pairs || !Arc::ptr_eq(self.identity, &query.world) { return Err(Fault::InvalidLocation); }
         Ok(self.world.advance_entities(&mut query.rows, false).and_then(|row| row[0]))
     }
     pub fn advance_pair(&mut self, query: &mut MixedQuery) -> Outcome<Option<[u64; 2]>> {
-        if !query.pairs || !Rc::ptr_eq(self.session, &query.session) { return Err(Fault::InvalidLocation); }
+        if !query.pairs || !Arc::ptr_eq(self.identity, &query.world) { return Err(Fault::InvalidLocation); }
         Ok(self.world.advance_entities(&mut query.rows, true).map(|row| row.map(Option::unwrap)))
     }
     /// 按查询捕获时的必需列顺序交付安装见证，而不是重绑到当前安装。
     pub fn advance_rows(&mut self, query: &mut MixedQuery) -> Outcome<Option<[Option<(u64, Vec<Place>)>; 2]>> {
-        if !Rc::ptr_eq(self.session, &query.session) { return Err(Fault::InvalidLocation); }
+        if !Arc::ptr_eq(self.identity, &query.world) { return Err(Fault::InvalidLocation); }
         Ok(self.world.advance_entity_rows(&mut query.rows, query.pairs).map(|rows| rows.map(|row| {
             row.map(|row| (row.entity, (0..query.width).map(|field| Place {
                 root: query.rows.root(row, field), path: vec![],
@@ -390,7 +396,7 @@ impl<'code> MixedNativeContext<'_, 'code> {
         MixedRegionContext { driver: self.driver, metered: self.owner.is_some(), owner: self.owner }
     }
     pub fn world(&mut self) -> MixedWorld<'_> {
-        MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
+        self.driver.mixed_world()
     }
     /// 旧桥的资源编号入口；其他身份用 `runtime_ids` 对应的域。
     pub fn symbol(&self, name: &str) -> u32 { self.driver.world.resource_id(name) }
@@ -578,8 +584,8 @@ impl MixedNativeContext<'_, '_> {
     }
 
     pub fn resume(&mut self, continuation: &MixedVmContinuation) -> Result<Result<MixedVmOutcome, Failure>, String> {
-        if !Rc::ptr_eq(self.driver.mixed_identity.as_ref().unwrap(), &continuation.session) {
-            return Err("原生所持的 VM 续体不属于此会话".into());
+        if !Arc::ptr_eq(self.driver.world_id(), &continuation.world) {
+            return Err("原生所持的 VM 续体不属于当前世界".into());
         }
         if !continuation.committed.get() || continuation.frame >= self.driver.frame {
             return Err("原生所持的 VM 续体尚未提交或不在后续帧".into());
@@ -615,7 +621,7 @@ impl MixedNativeContext<'_, '_> {
                 // 原生调用者只暴露恢复函数。在回到调用者之前记录它正在等待的子栈。
                 self.suspended = Some(Rc::new(SuspendedPath::capture(&stack)));
                 Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
-                    session: self.driver.mixed_identity.as_ref().unwrap().clone(),
+                    world: self.driver.world_id().clone(),
                     committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
                     frame: if self.driver.visible_events.is_some() { self.driver.frame - 1 } else { self.driver.frame },
                     saved: save_stack(self.driver.code, stack, &self.driver.world),
@@ -725,7 +731,7 @@ impl SuspendedPath {
 pub struct MixedContinuation {
     path: SuspendedPath,
     discarded: Rc<Cell<bool>>,
-    session: Rc<()>,
+    world: Arc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
     saved: VmStack,
@@ -738,7 +744,7 @@ pub enum MixedOutcome {
 
 /// VM 产生的新任务；调度器按 `due` 排程，以 `start_task` 进入，不另计调用费。
 pub struct MixedLaunch {
-    session: Rc<()>,
+    world: Arc<()>,
     committed: Rc<Cell<bool>>,
     pub due: Option<u64>,
     launch: Launch,
@@ -755,8 +761,6 @@ pub enum MixedEffect {
 pub struct MixedSession<'a> {
     driver: Driver<'a>,
     identity: Rc<()>,
-    // 读档可复用程序和入口，但须使先前世界的所有位置见证失效。
-    location_world: std::sync::Arc<()>,
     roots: Vec<Option<Route>>,
     view_roots: Vec<Option<Route>>,
     view_calls: Option<Routes>,
@@ -790,8 +794,9 @@ impl Code {
         driver.publish_events = true;
         let identity = Rc::new(());
         driver.mixed_identity = Some(identity.clone());
+        driver.mixed_world_id = Some(Arc::default());
         MixedSession {
-            driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(),
+            driver, identity, roots: Vec::new(), view_roots: Vec::new(),
             view_calls: None, view_only: Vec::new(), local_layouts: self.cfg.work_local_layouts(),
             tasks: Vec::new(), kickoff_events: Vec::new(),
         }
@@ -948,8 +953,8 @@ impl<'code> MixedSession<'code> {
         due_frame: u64,
         launch: &MixedLaunch,
     ) -> Result<crate::save::SavedTimer, String> {
-        if !Rc::ptr_eq(&launch.session, &self.identity) {
-            return Err("定时器任务不属于此会话".into());
+        if !Arc::ptr_eq(&launch.world, self.driver.world_id()) {
+            return Err("定时器任务不属于当前世界".into());
         }
         self.driver.encode_launch_timer(due_frame, &launch.launch)
     }
@@ -992,7 +997,7 @@ impl<'code> MixedSession<'code> {
             args.push(Slot::data(json_val, &func.types[idx]));
         }
         Ok(MixedLaunch {
-            session: self.identity.clone(),
+            world: self.driver.world_id().clone(),
             committed: Rc::new(Cell::new(true)),
             due: Some(timer.due_frame),
             launch: Launch {
@@ -1046,7 +1051,7 @@ impl<'code> MixedSession<'code> {
             decoded.resources,
             decoded.entities,
         )?;
-        self.location_world = Default::default();
+        self.driver.mixed_world_id = Some(Arc::default());
         self.driver
             .hot
             .refresh_after_restore(self.driver.code, &self.driver.world);
@@ -1072,7 +1077,7 @@ impl<'code> MixedSession<'code> {
     ) -> Result<(), String> {
         let driver = &mut self.driver;
         driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, state, &mut convert)?;
-        self.location_world = Default::default();
+        driver.mixed_world_id = Some(Arc::default());
         self.kickoff_events = old.kickoff_events.iter().map(|event| {
             let ty = &event.layout;
             let value = convert(ty, ty, &event.value, &format!("根调用事件 {ty}"))?;
@@ -1088,8 +1093,8 @@ impl<'code> MixedSession<'code> {
 
     /// 只在查询阻塞者时将函数号解析为所属版本的名称。
     pub fn continuation_path(&self, continuation: &MixedContinuation) -> Result<String, String> {
-        if !Rc::ptr_eq(&self.identity, &continuation.session) {
-            return Err("续体不属于此会话".into());
+        if !Arc::ptr_eq(self.driver.world_id(), &continuation.world) {
+            return Err("续体不属于当前世界".into());
         }
         let mut calls = Vec::new();
         let mut tail = Some(&continuation.path);
@@ -1105,8 +1110,8 @@ impl<'code> MixedSession<'code> {
     /// 调度器决定放弃已提交的续体。释放跨原生边界的全部局部根，不推进帧或过期事件。
     /// 同一 next 链共享一个激活。撤销一个续体同时使其全部副本失效。
     pub fn discard_continuation(&mut self, continuation: MixedContinuation, others_pending: bool) -> Result<(), String> {
-        if !Rc::ptr_eq(&self.identity, &continuation.session) || !continuation.committed.get() {
-            return Err("不能取消其他会话或尚未提交的续体".into());
+        if !Arc::ptr_eq(self.driver.world_id(), &continuation.world) || !continuation.committed.get() {
+            return Err("不能取消其他世界或尚未提交的续体".into());
         }
         if continuation.discarded.replace(true) {
             return Err("续体已取消".into());
@@ -1129,7 +1134,7 @@ impl<'code> MixedSession<'code> {
     }
 
     pub fn launch_name(&self, launch: &MixedLaunch) -> Result<&str, String> {
-        if !Rc::ptr_eq(&self.identity, &launch.session) { return Err("任务不属于此会话".into()); }
+        if !Arc::ptr_eq(self.driver.world_id(), &launch.world) { return Err("任务不属于当前世界".into()); }
         Ok(&self.driver.code.funcs[launch.launch.target].name)
     }
 
@@ -1255,8 +1260,7 @@ impl MixedFrame<'_, '_> {
 
     /// 结构改动经世界适配层执行，避免绕过出生编号和查询失效处理。
     pub fn world(&mut self) -> MixedWorld<'_> {
-        let driver = &mut self.session.driver;
-        MixedWorld { world: &mut driver.world, cfg: &driver.code.cfg, session: &self.session.identity }
+        self.session.driver.mixed_world()
     }
 
     /// 原生栈帧与 VM 栈帧共用激活编号；活过挂起的激活应随续体保留。
@@ -1332,7 +1336,7 @@ impl MixedFrame<'_, '_> {
     /// 每帧尝试仅启动一次。整帧提交成功后才移除原件；回滚则丢弃本帧的新任务
     /// 和续体、保留原队列及顺序，重建帧账本后可用同一原件重试。
     pub fn start_task(&mut self, task: &MixedLaunch) -> Result<Result<MixedOutcome, Failure>, String> {
-        self.check(&task.session)?;
+        self.check_world(&task.world)?;
         if !Rc::ptr_eq(&task.committed, &self.committed) && !task.committed.get() {
             return Err("任务来自未提交的帧".into());
         }
@@ -1349,7 +1353,7 @@ impl MixedFrame<'_, '_> {
 
     /// 恢复已提交帧的逻辑续体；借用原件以便调度器在回滚后重试。
     pub fn resume(&mut self, continuation: &MixedContinuation) -> Result<Result<MixedOutcome, Failure>, String> {
-        self.check(&continuation.session)?;
+        self.check_world(&continuation.world)?;
         if continuation.discarded.get() {
             return Err("续体已取消".into());
         }
@@ -1370,8 +1374,10 @@ impl MixedFrame<'_, '_> {
 
     /// 取出区域启动的任务。调度器须随同整个原生帧回滚其队列增量。
     pub fn take_launches(&mut self) -> Vec<MixedLaunch> {
-        self.session.driver.launches.drain(..).map(|(due, launch)| MixedLaunch {
-            session: self.session.identity.clone(), committed: self.committed.clone(), due, launch,
+        let driver = &mut self.session.driver;
+        let world = driver.mixed_world_id.as_ref().unwrap();
+        driver.launches.drain(..).map(|(due, launch)| MixedLaunch {
+            world: world.clone(), committed: self.committed.clone(), due, launch,
         }).collect()
     }
 
@@ -1455,7 +1461,13 @@ impl MixedFrame<'_, '_> {
 
     fn check(&self, session: &Rc<()>) -> Result<(), String> {
         if self.faulted { return Err("混合帧已经故障".into()); }
-        if !Rc::ptr_eq(session, &self.session.identity) { return Err("混合入口或续体不属于此会话".into()); }
+        if !Rc::ptr_eq(session, &self.session.identity) { return Err("混合入口不属于此会话".into()); }
+        Ok(())
+    }
+
+    fn check_world(&self, world: &Arc<()>) -> Result<(), String> {
+        if self.faulted { return Err("混合帧已经故障".into()); }
+        if !Arc::ptr_eq(world, self.session.driver.world_id()) { return Err("混合任务或续体不属于当前世界".into()); }
         Ok(())
     }
 
@@ -1511,7 +1523,8 @@ impl MixedFrame<'_, '_> {
                 Ok(MixedOutcome::Returned(status.value(driver.code)))
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
-                frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
+                frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame },
+                world: driver.world_id().clone(), committed: self.committed.clone(),
                 path: SuspendedPath::capture(&stack),
                 discarded: Rc::new(Cell::new(false)),
                 saved: driver.sleep(stack),

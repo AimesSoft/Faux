@@ -42,6 +42,102 @@ fn assert_idle(session: &MixedSession<'_>, max_frames: usize) {
 }
 
 #[test]
+fn replacing_the_world_reuses_entries_but_rejects_old_work_before_touching_new_locals() {
+    let code = compile_text(r#"
+{"session":"reload","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{"n":["i32",7]},"components":{},"installed":[],"budget":128,"fuel":64}
+region root {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"p":{"Inout":"i32"}}}
+root:0 - Resource ["p","n"]
+root:1 ! Read ["n","p"]
+root:2 ! Schedule ["later",{"n":"n"},"n"]
+root:3 - Local ["p","n"]
+root:4 - Yield
+root:5 ! Read ["n","p"]
+root:6 - Return "n"
+region later {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{}}
+later:0 - Return "n"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let entry = session.link("root").unwrap();
+    let location = session.location(None, "n", &[]).unwrap();
+    let run = |session: &mut MixedSession<'_>| {
+        let mut meter = FrameMeter { budget: 128, fuel: 64 };
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        let MixedOutcome::Suspended(task) = frame.enter_root(&entry).unwrap().unwrap() else { panic!() };
+        let launch = frame.take_launches().pop().unwrap();
+        let query = frame.world().query(&[], &[]).unwrap();
+        frame.set_save_context(vec![], 1);
+        frame.commit().unwrap();
+        (task, launch, query)
+    };
+    let (old, queued, mut query) = run(&mut session);
+    let path = session.continuation_path(&old).unwrap();
+    let timer = session.encode_timer(7, &queued).unwrap();
+    let mut save = session.export_save_with_dropped(0, &[timer], 1).unwrap();
+    let mut meter = FrameMeter { budget: 128, fuel: 64 };
+    save.version += 1;
+    assert!(session.import_save(&save).is_err());
+    assert!(session.valid_location(&location));
+    let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.resume(&old).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    assert!(matches!(frame.start_task(&queued).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    assert_eq!(frame.world().advance(&mut query).unwrap(), None);
+    frame.rollback();
+
+    save.version -= 1;
+    let (_, timers) = session.import_save(&save).unwrap();
+    let restored = session.decode_timer(&timers[0]).unwrap();
+    let (new, _, mut fresh) = run(&mut session);
+    assert_eq!(session.continuation_path(&new).unwrap(), path);
+    assert!(!session.valid_location(&location));
+    assert!(session.continuation_path(&old).is_err());
+    assert!(session.launch_name(&queued).is_err());
+    assert!(session.encode_timer(7, &queued).is_err());
+    assert!(session.discard_continuation(old.clone(), true).is_err());
+    assert_eq!(session.driver.world.local_count(), 1);
+    let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+    assert!(frame.resume(&old).is_err());
+    assert!(frame.start_task(&queued).is_err());
+    assert_eq!(frame.world().advance(&mut query), Err(Fault::InvalidLocation));
+    assert_eq!(frame.world().advance(&mut fresh).unwrap(), None);
+    assert!(matches!(frame.start_task(&restored).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    assert!(matches!(frame.resume(&new).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 7));
+    frame.commit().unwrap();
+    assert_eq!(session.driver.world.local_count(), 0);
+}
+
+#[test]
+fn native_code_cannot_reenter_an_interpreter_continuation_from_a_replaced_world() {
+    let code = example();
+    let entries = Rc::new(OnceCell::new());
+    let targets = entries.clone();
+    let saved = OnceCell::new();
+    let native: MixedNative = Rc::new(move |ctx, _| {
+        let (pause, leaf) = targets.get().unwrap();
+        if let Some(task) = saved.get() {
+            assert!(ctx.resume(task).is_err());
+            let MixedVmOutcome::Returned(n) = ctx.enter(leaf, args()).unwrap()? else { panic!() };
+            return Ok(MixedNativeOutcome::Returned(n));
+        }
+        let MixedVmOutcome::Suspended(task) = ctx.enter(pause, args()).unwrap()? else { panic!() };
+        saved.set(task).ok().unwrap();
+        Ok(MixedNativeOutcome::Suspended(Rc::new(|_| panic!())))
+    });
+    let mut session = code.mixed_session_with_backend(&plan("outer"), |_| Some(native.clone())).unwrap();
+    entries.set((session.link("pause").unwrap(), session.link("leaf").unwrap())).ok().unwrap();
+    let outer = session.link("outer").unwrap();
+    let save = session.export_save(0, &[]).unwrap();
+    let mut meter = FrameMeter { budget: 128, fuel: 64 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter(&outer, args(), None).unwrap().unwrap(), MixedOutcome::Suspended(_)));
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    session.import_save(&save).unwrap();
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter(&outer, args(), None).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 12));
+    frame.commit().unwrap();
+}
+
+#[test]
 fn suspending_then_discarding_releases_nested_frames_and_their_arguments() {
     let code = example();
     let mut session = code.mixed_session();
