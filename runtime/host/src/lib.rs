@@ -6,7 +6,7 @@ use faux_exec::{
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Lease, Migration, Registration, Revision, reference_id},
+    evolution::{Error, Instance, Lease, Migration, Registration, Replay, Revision, reference_id},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -20,6 +20,8 @@ use std::{
 mod backend;
 use backend::{Backend, Callback, Entry, Handle};
 mod ffi;
+mod trial;
+use trial::Branch;
 mod worker;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
 
@@ -83,6 +85,35 @@ pub enum Command {
         id: u64,
     },
     Drain,
+    Trial {
+        generation: u64,
+        change: Change,
+        #[serde(default)]
+        migration: Migration,
+        #[serde(default)]
+        replay: Replay,
+    },
+    TrialStatus {
+        id: u64,
+    },
+    TrialSnapshot {
+        id: u64,
+    },
+    TrialWork {
+        id: u64,
+        entry: String,
+        args: Vec<Value>,
+    },
+    TrialDrain {
+        id: u64,
+    },
+    TrialRelease {
+        id: u64,
+        closure: u64,
+    },
+    Promote {
+        id: u64,
+    },
     Adopt(Change),
     Migrate {
         generation: u64,
@@ -97,6 +128,13 @@ struct Pending {
     io: Option<Receiver<(Callback, Reply)>>,
 }
 
+fn work_result(value: Option<Value>) -> Value {
+    match value {
+        Some(value) => json!({"status":"Completed","value":value}),
+        None => json!({"status":"Suspended"}),
+    }
+}
+
 pub struct Host {
     release: Release,
     instance: Backend,
@@ -106,6 +144,7 @@ pub struct Host {
     registrations: BTreeMap<u64, Registration>,
     handles: BTreeMap<u64, Handle>,
     borrows: BTreeMap<u64, Lease>,
+    trials: BTreeMap<u64, Branch>,
 }
 
 impl Host {
@@ -126,6 +165,7 @@ impl Host {
             registrations: BTreeMap::new(),
             handles: BTreeMap::new(),
             borrows: BTreeMap::new(),
+            trials: BTreeMap::new(),
         }
     }
 
@@ -180,6 +220,7 @@ impl Host {
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "closures":self.instance.closures().ids(),
+               "trials":self.trials.keys().collect::<Vec<_>>(),
                "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
     }
 
@@ -195,7 +236,7 @@ impl Host {
         }
         let returns_status = matches!(
             command,
-            Command::Drain | Command::Adopt(_) | Command::Migrate { .. }
+            Command::Drain | Command::Adopt(_) | Command::Migrate { .. } | Command::Promote { .. }
         );
         let result = self.execute(command);
         if installed {
@@ -249,6 +290,7 @@ impl Host {
                 if self.handles.remove(&id).is_none()
                     && self.borrows.remove(&id).is_none()
                     && self.registrations.remove(&id).is_none()
+                    && self.trials.remove(&id).is_none()
                 {
                     self.instance.closures().release(id)?;
                 }
@@ -264,10 +306,7 @@ impl Host {
                 if !self.entries.contains_key(&entry) {
                     return Err(Error::Failed(format!("无效的工作入口 {entry}")));
                 }
-                Ok(match self.instance.work(&entry, &args)? {
-                    Some(value) => json!({"status":"Completed","value":value}),
-                    None => json!({"status":"Suspended"}),
-                })
+                Ok(work_result(self.instance.work(&entry, &args)?))
             }
             Command::Register {
                 entry,
@@ -329,6 +368,43 @@ impl Host {
                 self.instance.drain_once()?;
                 Ok(Value::Null)
             }
+            Command::Trial {
+                generation,
+                change,
+                migration,
+                replay,
+            } => {
+                if generation != self.instance.generation()
+                    || change.base() != self.release.version()
+                {
+                    return Err(Error::Stale);
+                }
+                let trial = Branch::new(&self.instance, &self.release, &change, migration, replay)?;
+                let id = reference_id()?;
+                self.trials.insert(id, trial);
+                Ok(json!(id))
+            }
+            Command::TrialStatus { id } => Ok(self.trials.get(&id).ok_or(Error::Stale)?.status()),
+            Command::TrialSnapshot { id } => self.trials.get(&id).ok_or(Error::Stale)?.snapshot(),
+            Command::TrialWork { id, entry, args } => self
+                .trials
+                .get_mut(&id)
+                .ok_or(Error::Stale)?
+                .work(&entry, &args),
+            Command::TrialDrain { id } => self.trials.get_mut(&id).ok_or(Error::Stale)?.drain(),
+            Command::TrialRelease { id, closure } => {
+                self.trials
+                    .get(&id)
+                    .ok_or(Error::Stale)?
+                    .closures()
+                    .release(closure)?;
+                Ok(Value::Null)
+            }
+            Command::Promote { id } => self
+                .trials
+                .get(&id)
+                .ok_or(Error::Stale)?
+                .promote(&mut self.instance),
             Command::Adopt(change) => self.adopt(change, Migration::default()),
             Command::Migrate {
                 generation,

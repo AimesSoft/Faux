@@ -550,3 +550,170 @@ fn emit_now() { revise(2); publish(make(6)) }
         assert_eq!(call(host, "notebook::status", &[]), "Adopted");
     });
 }
+
+#[test]
+fn trial_replays_io_and_faults_in_order_without_touching_the_host_or_replacing_live_progress() {
+    use faux_pipeline::evolution::Error;
+    use std::sync::Arc;
+    let text = concat!(
+        include_str!("../../../examples/evolving/io.fx"),
+        r#"
+var total:i32=0
+fn add(n:i32)->i32 { total+=n; total }
+extern fn bonus(n:i32)->i32
+task late() { yield; total+=bonus(total) }
+fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32){x+n} }
+fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
+struct Box { hooks:[escaping fn(i32)->i32] = [] }
+var saved:Box=default
+fn attach() { saved.hooks=[make(9)] }
+"#
+    );
+    let path = std::env::temp_dir().join(format!("faux-no-trial-write-{}.dat", std::process::id()));
+    assert!(!path.exists());
+    exercise(text, |host, base, _| {
+        let change = base
+            .change(&json!([{"revise":"client::add","body":"{ total+=2*n; total }"}]))
+            .unwrap();
+        let cmd = |v: Value| serde_json::from_value::<Command>(v).unwrap();
+        let start =
+            |replay: Value| cmd(json!({"trial":{"generation":0,"change":change,"replay":replay}}));
+        let step = |id: &Value, name: &str, args: Value| {
+            cmd(json!({"trial_work":{"id":id,"entry":format!("client::{name}"),"args":args}}))
+        };
+        let status = |id: &Value| cmd(json!({"trial_status":{"id":id}}));
+        let state = |id: &Value| cmd(json!({"trial_snapshot":{"id":id}}));
+        let drain = |id: &Value| cmd(json!({"trial_drain":{"id":id}}));
+        let promote = |id: &Value| cmd(json!({"promote":{"id":id}}));
+        let data = json!([path, [65, 66]]);
+        let write = json!({"entry":"std.io::write_file","args":data,"result":{"Ok":{"Ok":17}}});
+        assert_eq!(call(host, "client::add", &[json!(3)]), 3);
+        let refused = run(host, start(json!([write])));
+        let missing = host.dispatch(step(&refused, "save", json!([path, [66]])), None);
+        assert!(matches!(missing, Err(Error::Unavailable(_))), "{missing:?}");
+        assert_eq!(run(host, status(&refused))["remaining"], 1);
+        assert!(matches!(
+            host.dispatch(step(&refused, "add", json!([10])), None),
+            Err(Error::Unavailable(_))
+        ));
+        assert_eq!(run(host, state(&refused))["resources"]["client::total"], 3);
+        assert!(matches!(
+            host.dispatch(promote(&refused), None),
+            Err(Error::Unavailable(_))
+        ));
+        let bad_layout = run(
+            host,
+            start(json!([{"entry":"std.io::unix_millis","args":[],"result":{"Ok":"bad"}}])),
+        );
+        assert!(matches!(
+            host.dispatch(step(&bad_layout, "time", json!([])), None),
+            Err(Error::Unavailable(_))
+        ));
+        assert_eq!(run(host, status(&bad_layout))["remaining"], 1);
+
+        let id = run(
+            host,
+            start(json!([
+                write,
+                {"entry":"std.io::poll_io","args":[17],"result":{"Ok":{"Ok":[67]}}},
+                {"entry":"client::bonus","args":[7],"result":{"Err":"offline"}},
+                {"entry":"client::bonus","args":[7],"result":{"Ok":8}}
+            ])),
+        );
+        let planned = run(host, status(&id));
+        assert_eq!(planned["version"], base.derive(&change).unwrap().version());
+        let saved = host
+            .dispatch(
+                step(&id, "save", data),
+                Some(Arc::new(|_, _| panic!("trial called live service"))),
+            )
+            .unwrap();
+        assert_eq!(saved["value"], json!({"Ok":17}));
+        assert_eq!(
+            run(host, step(&id, "result", json!([17])))["value"],
+            json!({"Ok":[67]})
+        );
+        assert_eq!(run(host, step(&id, "add", json!([2])))["value"], 7);
+        assert_eq!(
+            run(host, step(&id, "late", json!([])))["status"],
+            "Suspended"
+        );
+        assert!(matches!(
+            host.dispatch(drain(&id), None),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(run(host, status(&id))["remaining"], 1);
+        assert_eq!(run(host, state(&id))["resources"]["client::total"], 7);
+        assert_eq!(run(host, drain(&id))["remaining"], 0);
+        assert_eq!(run(host, state(&id))["resources"]["client::total"], 15);
+        let f = run(host, step(&id, "make", json!([6])))["value"].clone();
+        assert_eq!(run(host, step(&id, "apply", json!([f])))["value"], 11);
+        assert_eq!(
+            host.dispatch(invoke("client::apply", &[f.clone()]), None),
+            Err(Error::Stale)
+        );
+        run(
+            host,
+            cmd(json!({"trial_release":{"id":id,"closure":f["$closure"]}})),
+        );
+        run(host, step(&id, "attach", json!([])));
+        let copied = run(host, state(&id))["resources"]["client::saved"]["hooks"][0].clone();
+        let closure = copied["$closure"].as_u64().unwrap();
+        assert_eq!(run(host, step(&id, "apply", json!([copied])))["value"], 14);
+        run(
+            host,
+            cmd(json!({"trial_release":{"id":id,"closure":closure}})),
+        );
+        assert_eq!(run(host, status(&id))["closures"], json!([]));
+        assert!(!path.exists());
+        assert_eq!(call(host, "client::pending", &[]), json!([]));
+        assert_eq!(call(host, "client::add", &[json!(1)]), 4);
+        assert_eq!(run(host, promote(&id))["generation"], 1);
+        assert_eq!(call(host, "client::add", &[json!(1)]), 6);
+        for branch in [refused, bad_layout, id] {
+            assert_eq!(host.dispatch(promote(&branch), None), Err(Error::Stale));
+            run(host, cmd(json!({"release":{"id":branch}})));
+            assert_eq!(host.dispatch(status(&branch), None), Err(Error::Stale));
+        }
+        assert_eq!(run(host, Command::Status)["trials"], json!([]));
+    });
+}
+
+#[test]
+fn a_branch_that_updated_itself_is_not_the_original_candidate() {
+    use faux_pipeline::evolution::Error;
+    exercise(NOTEBOOK, |host, base, _| {
+        let change = base
+            .change(&json!([{"revise":"notebook::score","body":"{ n+4 }"}]))
+            .unwrap();
+        let id = run(
+            host,
+            Command::Trial {
+                generation: 0,
+                change,
+                migration: Default::default(),
+                replay: Default::default(),
+            },
+        )
+        .as_u64()
+        .unwrap();
+        let planned = run(host, Command::TrialStatus { id });
+        let call_branch = |name: &str| Command::TrialWork {
+            id,
+            entry: format!("notebook::{name}"),
+            args: vec![json!(1)],
+        };
+        assert_eq!(run(host, call_branch("revise"))["value"], 5);
+        let revised = run(host, Command::TrialStatus { id });
+        assert_ne!(revised["version"], planned["version"]);
+        assert_eq!(revised["generation"], 1);
+        assert_eq!(run(host, call_branch("score"))["value"], 6);
+        assert_eq!(
+            host.dispatch(Command::Promote { id }, None),
+            Err(Error::Stale)
+        );
+        assert_eq!(call(host, "notebook::score", &[json!(1)]), 2);
+        assert_eq!(run(host, Command::Status)["generation"], 0);
+        run(host, Command::Release { id });
+    });
+}

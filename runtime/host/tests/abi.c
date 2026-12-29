@@ -31,15 +31,22 @@ static void expect(const char *query, uint32_t code, const char *expected, FauxC
     api->release(result);
 }
 
-static uint64_t request_id(const char *query) {
+static uint64_t request_bytes(FauxSpan query) {
     FauxBuffer result;
-    assert(api->call(host, span(query), NULL, NULL, &result) == FAUX_OK);
+    uint32_t status = api->call(host, query, NULL, NULL, &result);
+    if (status != FAUX_OK) {
+        fwrite(result.data, 1, result.len, stderr);
+        fputc('\n', stderr);
+    }
+    assert(status == FAUX_OK);
     char text[40] = {0};
     assert(result.len < sizeof(text));
     memcpy(text, result.data, result.len);
     api->release(result);
     return strtoull(text, NULL, 10);
 }
+
+static uint64_t request_id(const char *query) { return request_bytes(span(query)); }
 
 static uint64_t begin(void) {
     return request_id("{\"begin\":{\"entry\":\"service::step\"}}");
@@ -147,9 +154,20 @@ static void exercise(void) {
     expect(query, FAUX_STALE, NULL, NULL);
 }
 
+static FauxSpan view(FauxBuffer data) { return (FauxSpan){data.data,data.len}; }
+static uint64_t branch(FauxBuffer request) {
+    uint64_t id = request_bytes(view(request));
+    char query[160];
+    snprintf(query, sizeof(query), "{\"trial_work\":{\"id\":%" PRIu64 ",\"entry\":\"service::external\",\"args\":[]}}", id);
+    expect(query, FAUX_OK, "{\"output\":[],\"status\":\"Completed\",\"value\":23}", bonus);
+    position("trial_status", id, FAUX_OK, NULL);
+    position("trial_snapshot", id, FAUX_OK, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[0]}}", FAUX_OK, "10", NULL);
+    return id;
+}
+
 #ifdef FAUX_NATIVE
 extern void *resolve(FauxSpan name);
-static FauxSpan view(FauxBuffer data) { return (FauxSpan){data.data,data.len}; }
 static void migrate(FauxBuffer fail, FauxBuffer scale) {
     FauxBuffer result;
     uint64_t handle = track_total();
@@ -174,11 +192,13 @@ static void migrate(FauxBuffer fail, FauxBuffer scale) {
     api->close(host);
 }
 
-static void update(FauxBuffer change, const char *profile) {
+static void update(FauxBuffer change, FauxBuffer request, const char *profile) {
     FauxBuffer report, result;
+    uint64_t trial = branch(request);
     uint64_t handle = track_total();
     uint64_t entry = register_step();
     uint64_t id = begin();
+    position("promote", trial, FAUX_BLOCKED, NULL);
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_BLOCKED);
     api->release(result);
     char query[128];
@@ -186,6 +206,8 @@ static void update(FauxBuffer change, const char *profile) {
     expect(query, FAUX_OK, NULL, NULL);
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
+    position("promote", trial, FAUX_STALE, NULL);
+    position("release", trial, FAUX_OK, "null");
     deliver(entry, 2, FAUX_OK, "22");
     position("release", entry, FAUX_OK, "null");
     position("read", handle, FAUX_OK, "22");
@@ -196,7 +218,9 @@ static void update(FauxBuffer change, const char *profile) {
     memcpy(text,report.data,report.len);
     assert(strstr(text,profile));
     if (!strcmp(profile, "Jit")) {
-        assert(strstr(text,"\"bytecode\":{}") && !strstr(text,"\"compiled\":[]"));
+        /* The matching branch still owned all required JIT code during adoption. */
+        assert(strstr(text,"\"bytecode\":{}") && strstr(text,"\"compiled\":[]"));
+        assert(strstr(text,"\"reused_jit\":[\"") && strstr(text,"\"compile_ns\":0"));
     } else {
         assert(!strstr(text,"\"bytecode\":{}") && strstr(text,"\"compiled\":[]"));
     }
@@ -211,13 +235,20 @@ int main(int argc, char **argv) {
     api = faux_host_api(1);
     assert(api && api->version == 1 && api->size >= sizeof(*api));
     FauxBuffer program = read_file(argv[1]);
+    FauxBuffer request = read_file(argv[argc - 1]);
     FauxBuffer result;
     assert(api->open((FauxSpan){program.data, program.len}, &host, &result) == 0);
     api->release(result);
     exercise();
+    uint64_t trial = branch(request);
+    position("promote", trial, FAUX_OK, NULL);
+    position("promote", trial, FAUX_STALE, NULL);
+    position("release", trial, FAUX_OK, "null");
+    position("trial_status", trial, FAUX_STALE, NULL);
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 7 && api->open_linked);
+    assert(argc == 8 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
     assert(!api->open_package);
 #else
@@ -231,7 +262,7 @@ int main(int argc, char **argv) {
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     exercise();
-    update(change,"Interpreter");
+    update(change,request,"Interpreter");
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     migrate(fail, scale);
@@ -241,7 +272,7 @@ int main(int argc, char **argv) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         exercise();
-        update(change,profile==FAUX_JIT ? "Jit":"Interpreter");
+        update(change,request,profile==FAUX_JIT ? "Jit":"Interpreter");
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         migrate(fail, scale);
@@ -251,7 +282,7 @@ int main(int argc, char **argv) {
     free(fail.data);
     free(scale.data);
 #else
-    assert(argc == 4);
+    assert(argc == 5);
     FauxBuffer notebook = read_file(argv[2]);
     assert(api->open((FauxSpan){notebook.data, notebook.len}, &host, &result) == FAUX_OK);
     free(notebook.data);
@@ -290,6 +321,7 @@ int main(int argc, char **argv) {
     position("release", entry, FAUX_OK, "null");
     api->close(host);
 #endif
+    free(request.data);
     free(program.data);
     puts("faux_host_api v1 passed");
 }

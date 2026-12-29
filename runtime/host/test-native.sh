@@ -42,4 +42,5 @@ fi
 "${CC:-clang}" -std=c11 -Wall -Wextra -Werror -DFAUX_NATIVE $linked_only -I runtime/include \
     runtime/host/tests/abi.c "$tmp/symbols.c" "$tmp/program.o" "$tmp/hosted.o" \
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
-"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale"
+sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
+"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/trial"
