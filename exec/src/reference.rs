@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, sync::{Arc, OnceLock}};
 
+mod observe;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Operand {
     Data(Value),
@@ -116,6 +118,9 @@ pub struct ObservedWrite {
     pub region: Id,
     pub site: Site,
     pub place: Place,
+    /// 这一步实际替换、加入或移除的记录布局。只在显式观察时计算。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub records: std::collections::BTreeSet<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1104,9 +1109,11 @@ impl Driver<'_, '_> {
                     Operand::Place(p) => p.clone(),
                     _ => unreachable!(),
                 };
-                let observe = |log: &mut Option<&mut Vec<ObservedWrite>>, dst: &Id| {
+                let observe = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, dst: &Id, removed: Option<&Value>| {
                     if let Some(writes) = log {
-                        writes.push(ObservedWrite { region: frame.region.clone(), site: step.site.clone(), place: place(dst) });
+                        let mut changed = ObservedWrite::at(&frame.region, &step.site, place(dst));
+                        changed.collect(world, cfg, data(ty(dst)), slots, &step.op, removed);
+                        writes.push(changed);
                     }
                 };
                 // 整段故障时观察与写入一起丢弃。空表删除和空数组 pop 只在下方实际取出值时记。
@@ -1118,7 +1125,7 @@ impl Driver<'_, '_> {
                         _ => None,
                     };
                     if let Some(dst) = destination {
-                        observe(&mut self.observed, dst);
+                        observe(&mut self.observed, &mut state.world, dst, None);
                     }
                 }
                 let queued = |target: &Id, args: &Names<Id>| Launch {
@@ -1349,12 +1356,12 @@ impl Driver<'_, '_> {
                             }
                             (ArrayPop, [array]) => {
                                 let removed = state.world.pop(&place(array))?;
-                                if removed.is_some() { observe(&mut self.observed, array); }
+                                if removed.is_some() { observe(&mut self.observed, &mut state.world, array, removed.as_ref()); }
                                 optional(removed)
                             }
                             (MapRemove, [map, key]) => {
                                 let removed = state.world.take_key(&place(map), &key_name(key))?;
-                                if removed.is_some() { observe(&mut self.observed, map); }
+                                if removed.is_some() { observe(&mut self.observed, &mut state.world, map, removed.as_ref()); }
                                 optional(removed)
                             }
                             (MapKeys, [map]) => {
@@ -1891,8 +1898,8 @@ impl Driver<'_, '_> {
                     }
                     Put(dst, key, src) => state.world.put(&place(dst), key_name(key), data(ty(src)), &val(src), cfg)?,
                     Remove(dst, key) => {
-                        if state.world.take_key(&place(dst), &key_name(key))?.is_some() {
-                            observe(&mut self.observed, dst);
+                        if let Some(removed) = state.world.take_key(&place(dst), &key_name(key))? {
+                            observe(&mut self.observed, &mut state.world, dst, Some(&removed));
                         }
                     }
                     Insert(dst, key, src) => state.world.resize(

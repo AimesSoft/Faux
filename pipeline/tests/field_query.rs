@@ -160,3 +160,74 @@ fn touch() {
         assert_eq!(owners(writes), ["stock::touch", "stock::touch"], "{info}");
     }
 }
+
+#[test]
+fn whole_value_stores_report_only_actual_nested_records_in_observations() {
+    let text = r#"module ledger : sim
+struct Line { qty:i32 }
+enum Choice { None, Some(Line) }
+struct Cart { lines:[Choice]=[] }
+struct Order { cart:Cart, tag:i32 }
+var order:Order=default
+var rows:Map<i32,Choice> = Map()
+fn replace(n:i32) { order=Order { cart:Cart{ lines:[Choice.Some(Line{qty:n})] },tag:1 } }
+fn nothing() { order=Order { cart:Cart{ lines:[Choice.None] },tag:1 } }
+fn tag() { order.tag=1 }
+fn clear() { order.cart.lines.clear() }
+fn through(f:sim fn(i32)) { f(3) }
+fn indirect() { through(replace) }
+fn change_case() { replace(1); nothing() }
+fn mixed() {
+    replace(1)
+    order.cart.lines.push(Choice.None)
+    let _=order.cart.lines.pop()
+    clear()
+    rows[1]=Choice.Some(Line{qty:5})
+    rows[2]=Choice.None
+    let _=rows.remove(2)
+    let _=rows.remove(1)
+}
+"#;
+    let release = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "ledger.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let field = "ledger::Line.qty";
+    let report = release.inspect(field).unwrap();
+    let possible = owners(&report["writers"]["possible"]);
+    assert!(possible.contains(&"ledger::replace".to_string()));
+    assert!(possible.contains(&"ledger::mixed".to_string()));
+    assert!(!possible.contains(&"ledger::tag".to_string()));
+    assert!(!possible.contains(&"ledger::through".to_string()));
+    assert!(
+        report["writers"]["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "indirect" && item["owner"] == "ledger::through")
+    );
+    let written = |name: &str| {
+        let log = release.observe(&format!("ledger::{name}"), &[]).unwrap();
+        let report = release.inspect_observed(field, &log).unwrap();
+        owners(&report["writers"]["observed"]["writes"])
+    };
+    assert!(written("nothing").is_empty());
+    assert!(written("tag").is_empty());
+    assert!(written("clear").is_empty());
+    assert_eq!(written("indirect"), ["ledger::replace"]);
+    assert_eq!(
+        written("change_case"),
+        ["ledger::replace", "ledger::nothing"]
+    );
+    assert_eq!(
+        written("mixed"),
+        [
+            "ledger::replace",
+            "ledger::clear",
+            "ledger::mixed",
+            "ledger::mixed"
+        ]
+    );
+}

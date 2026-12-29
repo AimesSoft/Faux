@@ -204,3 +204,97 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn indirect_replacements_of_ancestor_records_match_offline_and_live_field_queries() {
+    let program = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "service.fx".into(),
+        text: format!(
+            "{SOURCE}\n{}",
+            r#"
+fn replace(n:i32) { state=State { totals:Totals { value:n, other:0 } } }
+fn send(action:sim fn(i32), n:i32) { action(n) }
+fn overwrite(n:i32) { send(replace,n) }
+fn reject(n:i32)->i32 { overwrite(n); 1/(n-n) }
+"#
+        ),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let field = "service::Totals.value";
+    let dir = std::env::temp_dir().join(format!("faux-indirect-observe-{}", std::process::id()));
+    let installed = program.edit(&json!([
+        {"revise":"service::overwrite","body":"{ send(replace,n+4) }"},
+        {"revise":"service::replace","body":"{ state=State { totals:Totals { value:n*2, other:0 } } }"}
+    ])).unwrap();
+    let installed = Release::decode(&installed.encode().unwrap()).unwrap();
+    let initial = "service::overwrite";
+    let fault = "service::reject";
+    let inputs = [json!(3)];
+    for (version, expected) in [(&program, 3), (&installed, 14)] {
+        let mut reference = version.instantiate().unwrap();
+        let observed = version.observe(initial, &inputs).unwrap();
+        let report = version.inspect_observed(field, &observed).unwrap();
+        let writes = &report["writers"]["observed"]["writes"];
+        assert_eq!(writes.as_array().unwrap().len(), 1);
+        assert_eq!(writes[0]["owner"], "service::replace");
+        assert!(
+            report["writers"]["possible"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|site| site["owner"] == "service::replace" && site["key"] == writes[0]["key"])
+        );
+        assert!(
+            report["writers"]["unknown"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|site| site["owner"] == "service::send" && site["kind"] == "indirect")
+        );
+        assert!(version.observe(fault, &inputs).is_err());
+        reference.observe_field(field, 1).unwrap();
+        assert!(reference.invoke(fault, &inputs).is_err());
+        reference.invoke(initial, &inputs).unwrap();
+        let read = reference.inspect(field).unwrap();
+        let write = &read["writers"]["observed"]["segments"][0]["writes"][0];
+        assert_eq!(write["after"], expected);
+    }
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(program.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        for (version, before, after, backend) in [
+            (&program, 0, 3, "aot"),
+            (
+                &installed,
+                3,
+                14,
+                if profile == Profile::Jit {
+                    "jit"
+                } else {
+                    "interpreter"
+                },
+            ),
+        ] {
+            if live.current_release().version() != version.version() {
+                let plan = live.prepare(version.clone(), Migration::default()).unwrap();
+                live.adopt(plan).unwrap();
+            }
+            live.observe_field(field, 1).unwrap();
+            assert!(live.invoke(fault, &inputs).is_err());
+            live.invoke(initial, &inputs).unwrap();
+            let report = read(&mut live, "service::inspect", &[json!(field)]);
+            let observed = &report["writers"]["observed"];
+            let segment = &observed["segments"][0];
+            assert_eq!(observed["version"], version.version());
+            assert_eq!(segment["entry"], initial);
+            assert_eq!(segment["entryBackend"], backend);
+            assert_eq!(
+                segment["writes"],
+                json!([{"path":["resources","service::state","totals","value"],"before":before,"after":after}])
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

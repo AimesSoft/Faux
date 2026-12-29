@@ -6,8 +6,8 @@ use faux::core::{Member, Ty};
 use faux_exec::{
     abi::{Fact, Layout},
     ir::Config,
-    model::{Place, Projection, Root},
-    reference::{FrameMeter, Session},
+    model::{Projection, Root},
+    reference::{FrameMeter, ObservedWrite, Session},
 };
 
 pub(super) struct Field<'a> {
@@ -73,8 +73,44 @@ pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
     }
 }
 
+// 表键、登记号和函数签名不是可写内容。记录和变体只展开一层，
+// 反查包含关系时靠已访问集合截断递归类型。
+fn named_values<'a>(ty: &'a Ty, visit: &mut impl FnMut(&'a Id)) {
+    match ty {
+        Ty::Named { id } => visit(id),
+        Ty::App { head, arg } => match &**head {
+            Ty::Prim { name } if matches!(name.as_str(), "Id" | "set") => (),
+            Ty::App { head, .. } if matches!(&**head,Ty::Prim{name} if matches!(name.as_str(),"map"|"orderedMap")) => {
+                named_values(arg, visit)
+            }
+            _ => {
+                named_values(arg, visit);
+                named_values(head, visit);
+            }
+        },
+        _ => (),
+    }
+}
+
+fn enclosing<'a>(field: &Field<'a>, fields: &BTreeMap<String, Field<'a>>) -> BTreeSet<&'a Id> {
+    let mut parents = BTreeMap::<_, Vec<_>>::new();
+    for member in fields.values() {
+        named_values(&member.member.ty, &mut |id| {
+            parents.entry(id).or_default().push(member.owner)
+        });
+    }
+    let mut owners = BTreeSet::new();
+    let mut pending = vec![field.owner];
+    while let Some(id) = pending.pop() {
+        if owners.insert(id) {
+            pending.extend(parents.remove(id).unwrap_or_default());
+        }
+    }
+    owners
+}
+
 /// 反向走位置形成路径。复合赋值会先把左边保存到别名槽。
-fn assigns(nodes: &[&Node], write: &Node, field: &str, owner: &Id) -> bool {
+fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &BTreeSet<&Id>) -> bool {
     if !matches!(write.op, Op::Store | Op::Insert | Op::InsertKey) {
         return false;
     }
@@ -87,9 +123,14 @@ fn assigns(nodes: &[&Node], write: &Node, field: &str, owner: &Id) -> bool {
         let Some(dst) = nodes.iter().find(|n| n.key == edge.child) else {
             return false;
         };
-        if projected(dst, nodes).as_deref() == Some(field)
-            || matches!(&dst.ty,Ty::Named{id} if id == owner) && node.key == write.key
-        {
+        if node.key == write.key {
+            let mut whole = false;
+            named_values(&dst.ty, &mut |id| whole |= owners.contains(id));
+            if whole {
+                return true;
+            }
+        }
+        if projected(dst, nodes).as_deref() == Some(field) {
             return true;
         }
         node = match &dst.op {
@@ -109,7 +150,8 @@ fn assigns(nodes: &[&Node], write: &Node, field: &str, owner: &Id) -> bool {
     false
 }
 
-fn resources(cfg: &Config, place: &Place) -> Option<BTreeSet<String>> {
+fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
+    let place = &write.place;
     let mut layout = match &place.root {
         Root::Resource(root) => &cfg.resources.get(root)?.0,
         Root::Component(_, component, _) => cfg.components.get(component)?,
@@ -130,8 +172,10 @@ fn resources(cfg: &Config, place: &Place) -> Option<BTreeSet<String>> {
             _ => return None,
         };
     }
-    if let Layout::Record(fields) = cfg.layouts.get(layout)? {
-        names.extend(fields.iter().map(|(name, _)| format!("{layout}.{name}")));
+    for record in &write.records {
+        if let Some(Layout::Record(fields)) = cfg.layouts.get(record) {
+            names.extend(fields.iter().map(|(name, _)| format!("{record}.{name}")));
+        }
     }
     Some(names)
 }
@@ -230,7 +274,7 @@ impl Release {
             .map_err(|fault| format!("{:?} @ {}", fault.kind, fault.site))?;
         let mut observations = vec![];
         for write in writes {
-            let Some(fields) = resources(config, &write.place) else {
+            let Some(fields) = resources(config, &write) else {
                 continue;
             };
             let (owner, key, path): (String, String, Value) =
@@ -279,6 +323,7 @@ impl Release {
             return Err(format!("声明或成员不存在：{name}"));
         };
         let layout = key(field.owner);
+        let owners = enclosing(field, &fields);
         let mut uses = self.member_uses(name);
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
@@ -290,7 +335,7 @@ impl Release {
                     if mentioned(node, &nodes).iter().any(|s| s == name) {
                         uses.push(site());
                     }
-                    if assigns(&nodes, node, name, field.owner) {
+                    if assigns(&nodes, node, name, &owners) {
                         possible.push(site());
                     }
                     if matches!(&node.op, Op::Arguments { .. })
