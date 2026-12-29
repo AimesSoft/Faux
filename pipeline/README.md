@@ -64,6 +64,8 @@ out=$(mktemp -d)
 
 `release reference` 调用完就退出，输入文件保持原样。要继续读取采用结果或再次发布，可在[宿主](../runtime/host/README.md)中打开同一发布物并保留实例。依次调用 `notebook::revise(3)`、`notebook::status()`、`notebook::score(1)` 得到 2、`Adopted`、5，再用 `export` 取得新的定义图。观察窗口只记入成功提交的工作，采用新版本时清空。挂起任务的采用请求等到排空才结算，试验分支若自行换版，原晋升计划就会过期。
 
+`Release::compile` 把 `use` 引入的内嵌标准库、传递依赖和类型下标实现需要的基础库写入初版。显式给出的同名模块优先。编制变更时也会固定新引入的库。`Release::from_syntax` 要求传入完整模块。解码发布物和应用已编制的变更时不会从接收端补库。早期归档若缺少实际引用的模块，需要用原库重新编制。见[依赖往返测试](tests/release_dependencies.rs)。
+
 Rust 的 `Release::instantiate` 和 `Revision::from_release` 保留完整定义图。追加和撤销会核对原有语法、类型图和引入记录。只有类型化模块的 `Revision::from_modules` 没有可编辑发布物，不自动绑定 `std.program`。参考执行示例与反例见 [program.rs](tests/program.rs)，三种执行的相同工作历史见 [self_edit.rs](../runtime/host/tests/self_edit.rs)。
 
 `frames` 展示全速中端内联后的帧、原始子句、调用点及生效层。帧号仅适用于此版本的指定函数，不表示运行时机器地址。活实例可用 [faux-live 或 std.program](../examples/evolving/self_edit.md) 查询选定实现及其展开树。

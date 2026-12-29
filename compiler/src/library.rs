@@ -75,6 +75,12 @@ pub fn scheduler_registry(module: &str, name: &str) -> bool {
 
 pub use crate::framework::{column_role, scheduled_registries, scheduled_registry};
 
+/// 类型下标实现使用基础库的关联位置。普通同名接口不需要这份依赖。
+pub fn needs_index_prelude(file: &crate::ast::File) -> bool {
+    file.decls.iter().any(|decl|
+        matches!(&decl.kind, crate::ast::DeclKind::Impl { store: Some(_), .. }))
+}
+
 /// 与解析器的引入表一致：`use std.x.y` 优先取同名模块，找不到时才是 std.x 的成员。
 /// 已给出的下级包不会隐式取得父包的运行器或其他依赖。
 pub fn standard_module(import: &Use, supplied: impl FnOnce(&[String]) -> bool) -> Option<&str> {

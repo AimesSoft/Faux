@@ -31,7 +31,7 @@ def verify(work):
     test("compiler", "--test", "library", "--test", "host_calls")
     test("mid", "--test", "build", "--test", "checks", "--test", "eval")
     test("vm", "--lib", "--test", "differential")
-    test("pipeline", "--test", "frameworks")
+    test("pipeline", "--test", "frameworks", "--test", "release_dependencies")
     test("native", "--features", "faux-vm/count", "--test", "frameworks")
     test("runtime/host")
     for command in (["test-c.sh"], ["test-native.sh"], ["test-native.sh", "static"]):

@@ -103,7 +103,10 @@ pub fn emit_release_bindings(files: Vec<(String, ast::File)>) -> Result<(Vec<cor
 }
 
 fn emit_checked(files: Vec<(String, ast::File)>, bindings: Option<&mut emit::ReleaseBindings>) -> Result<Vec<core::Artifact>, Vec<String>> {
-    let (program, resolution, signatures, checked) = check_syntax(files)?;
+    // 可编辑发布物在编制时已经携带所需库，复核时不能改用接收方的隐式模块。
+    let (program, resolution, signatures, checked) = if bindings.is_some() {
+        check_explicit_syntax(files)?
+    } else { check_syntax(files)? };
     lower::validate(&program, &resolution, &signatures, &checked)
         .map_err(|diagnostics| report(&program, &diagnostics))?;
     emit::artifacts(&program, &resolution, &signatures, &checked, false, bindings)
@@ -169,7 +172,6 @@ pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections
 }
 
 fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
-    framework::imports(&mut files)?;
     forms::expand(&mut files)?;
     let mut program = resolve::Program { files };
     framework::registrations(&mut program)?;
@@ -187,7 +189,12 @@ fn infer_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program
     Ok((program, resolution, signatures, checked))
 }
 
-fn check_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
+    framework::imports(&mut files)?;
+    check_explicit_syntax(files)
+}
+
+fn check_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     let (program, mut resolution, signatures, mut checked) = infer_syntax(files)?;
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));

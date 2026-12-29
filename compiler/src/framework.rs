@@ -35,14 +35,11 @@ pub fn arguments(call: &Expr) -> &[Arg] {
 
 pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
     let supplied = |path: &[String]| files.iter().any(|(_, f)| f.module == path);
-    if let Some((_, game)) = files.iter().find(|(_, f)| f.module == ["std", "game"]) {
-        // 兼容库的列下标实现依赖基础库的接口，普通替换包不因此获得隐式依赖。
-        if !game.decls.iter().any(|d| matches!(&d.kind, DeclKind::Impl { iface, .. } if iface == &["TypeIndex"])) {
-            return Ok(());
-        }
-    } else if !files.iter().any(|(_, f)| f.uses.iter()
-        .any(|u| crate::library::standard_module(u, supplied) == Some("game"))) { return Ok(()); }
+    let game = !files.iter().any(|(_, f)| f.module == ["std", "game"]) && files.iter().any(|(_, f)| f.uses.iter()
+        .any(|u| crate::library::standard_module(u, supplied) == Some("game")));
+    if !game && !files.iter().any(|(_, f)| crate::library::needs_index_prelude(f)) { return Ok(()); }
     for name in ["core", "game"] {
+        if name == "game" && !game { continue; }
         let module = format!("std.{name}");
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }
         let text = crate::library::source(name).ok_or_else(|| vec![format!("请显式提供模块 {module}")])?;

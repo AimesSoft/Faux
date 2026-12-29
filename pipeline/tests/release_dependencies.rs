@@ -11,6 +11,174 @@ fn src(text: &str, extension: bool) -> SourceFile {
 }
 
 #[test]
+fn a_custom_type_index_does_not_import_an_implicit_prelude() {
+    let custom = src(
+        "module std.game : sim
+         interface TypeIndex {}
+         struct Cell { n:i32 }
+         impl TypeIndex for Cell {}
+         fn read()->i32 { Cell { n:11 }.n }",
+        false,
+    );
+    let files = [custom];
+    let compiled = faux::build(&files).unwrap();
+    assert_eq!(compiled.program.files.len(), 1);
+    let built = Release::compile(&files).unwrap();
+    let opened = Release::decode(&built.encode().unwrap()).unwrap();
+    assert_eq!(opened.modules().len(), 1);
+    assert_eq!(
+        opened
+            .instantiate()
+            .unwrap()
+            .invoke("std.game::read", &[])
+            .unwrap(),
+        11
+    );
+}
+
+#[test]
+fn the_optional_protocol_must_be_in_the_archive_when_used() {
+    let files = [src(
+        "module app : sim
+         use std.game.*
+         phase tick
+         system update in tick {}
+         fn read()->i32 { 42 }",
+        false,
+    )];
+    assert!(Release::from_syntax(faux::parse_sources(&files).unwrap(), 1).is_err());
+    let package = Release::compile(&files);
+    if faux::library::MODULES
+        .iter()
+        .any(|(name, _)| *name == "game")
+    {
+        let opened = Release::decode(&package.unwrap().encode().unwrap()).unwrap();
+        assert_eq!(
+            opened
+                .modules()
+                .iter()
+                .map(|m| m.pkg.as_str())
+                .collect::<Vec<_>>(),
+            ["std.core", "std.game", "app"]
+        );
+        assert_eq!(
+            opened
+                .instantiate()
+                .unwrap()
+                .invoke("app::read", &[])
+                .unwrap(),
+            42
+        );
+    } else {
+        let error = package.err().expect("缺少 std.game 时必须显式提供");
+        assert!(error.contains("app.fx"), "{error}");
+        let plain = src(
+            "module app : sim\nuse std.game.*\nfn read()->i32 { 42 }",
+            false,
+        );
+        let error = Release::compile(&[plain])
+            .err()
+            .expect("引入的模块必须存在");
+        assert!(error.contains("std.game"), "{error}");
+    }
+}
+
+#[test]
+fn a_first_publication_keeps_transitive_libraries_and_the_original_host_boundary() {
+    let main = src(
+        "module main : sim\nuse std.math.*\nfn read()->i32 { gcd(15,9) }",
+        false,
+    );
+    let extra = src("module more : sim\nfn value()->i32 { 12 }", true);
+    let package = Release::compile(&[main, extra]).unwrap();
+    let opened = Release::decode(&package.encode().unwrap()).unwrap();
+    assert_eq!(opened.hosts(), 4);
+    assert_eq!(
+        opened
+            .modules()
+            .iter()
+            .map(|m| m.pkg.as_str())
+            .collect::<Vec<_>>(),
+        ["std.core", "std.bits", "std.math", "main", "more"]
+    );
+    assert_eq!(
+        opened
+            .instantiate()
+            .unwrap()
+            .invoke("main::read", &[])
+            .unwrap(),
+        3
+    );
+    assert_eq!(opened.remove(&["more"]).unwrap().modules().len(), 4);
+    assert!(opened.remove(&["std.math"]).is_err());
+}
+
+#[test]
+fn provided_indexed_storage_pins_its_prelude_on_publication_and_in_a_change() {
+    let runner = "module std.game : sim
+        interface Service {}
+        struct Reading { n:i32 }
+        impl Service for Reading {}
+        var data<T:Service>: Map<i32, T> = Map()
+        impl<T:Service> TypeIndex<T> for i32 {
+            type Store = Map<i32, T>
+            alias store = data<T>
+        }
+        fn read()->i32 { let key=3; key[Reading]=Reading { n:19 }; data<Reading>[key].n }";
+    let inspect = |program: &Release| {
+        let opened = Release::decode(&program.encode().unwrap()).unwrap();
+        assert_eq!(
+            opened
+                .modules()
+                .iter()
+                .filter(|m| m.pkg == "std.core")
+                .count(),
+            1
+        );
+        assert_eq!(
+            opened
+                .instantiate()
+                .unwrap()
+                .invoke("std.game::read", &[])
+                .unwrap(),
+            19
+        );
+    };
+    let source = src(runner, false);
+    let direct = Release::compile(std::slice::from_ref(&source)).unwrap();
+    assert_eq!(direct.hosts(), 2);
+    inspect(&direct);
+    let qualified = runner
+        .replace("std.game", "catalog")
+        .replace("TypeIndex", "std.core.TypeIndex");
+    let files = [src(&qualified, false)];
+    assert_eq!(faux::build(&files).unwrap().program.files.len(), 2);
+    let other = Release::compile(&files).unwrap();
+    assert_eq!(other.hosts(), 2);
+    assert_eq!(
+        other
+            .instantiate()
+            .unwrap()
+            .invoke("catalog::read", &[])
+            .unwrap(),
+        19
+    );
+    assert!(Release::from_syntax(faux::parse_sources(&[source]).unwrap(), 1).is_err());
+    let base = Release::compile(&[src("module app : sim\nfn ready() {}", false)]).unwrap();
+    let change = base.change(&json!([{"add":runner}])).unwrap();
+    assert_eq!(change.edits().as_array().unwrap().len(), 2);
+    let added = base.derive(&change).unwrap();
+    assert_eq!(added.hosts(), 1);
+    inspect(&added);
+    let mut stripped = serde_json::to_value(&change).unwrap();
+    stripped["edits"].as_array_mut().unwrap().remove(0);
+    assert!(
+        base.derive(&serde_json::from_value(stripped).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
 fn newly_imported_standard_libraries_are_pinned_transitively_in_the_change() {
     let base = Release::compile(&[src("module base : sim\nfn step()->i32 { 1 }", false)]).unwrap();
     let text = "module dep : sim\nuse std.math.*\nfn local()->fix { unit(1.25) }";

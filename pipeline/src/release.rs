@@ -172,7 +172,8 @@ impl Release {
         if hosts == 0 || sources[hosts..].iter().any(|s| !s.is_mod) {
             return Err("先给出基础模块，再按顺序给出扩展".into());
         }
-        Self::from_syntax(parsed(sources)?, hosts)
+        let (files, hosts) = dependencies::initial(parsed(sources)?, hosts)?;
+        Self::from_syntax(files, hosts)
     }
 
     /// 结构化构造绕过文本解析器，名称解析、捕获和类型检查路径相同。
