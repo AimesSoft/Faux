@@ -459,3 +459,43 @@ fn parallel_batches_with_the_same_local_ordinal_can_be_linked_together() {
         assert_eq!(i.invoke("right::score", &[json!(7)]).unwrap(), 21);
     });
 }
+
+#[test]
+fn a_pending_background_build_keeps_reusable_batches_without_owning_the_old_program() {
+    both("reclaim-pending", BASE, |app| {
+        let mut online = Instance::shared(app.clone()).unwrap();
+        let changed = change(app.release(), A);
+        online
+            .adopt(
+                online
+                    .prepare(changed.clone(), Migration::default())
+                    .unwrap(),
+            )
+            .unwrap();
+        let old = online.watch();
+        let batches = old.live_batches();
+        assert_eq!(batches > 0, app.report().profile == Profile::Jit);
+        let request = online
+            .prepare_async(
+                change(&changed, "module api : sim\nfn value()->i32 { 23 }"),
+                Migration::default(),
+            )
+            .unwrap();
+        online
+            .adopt(
+                online
+                    .prepare(app.release().clone(), Migration::default())
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(!old.alive(), "未领取的准备结果仍保留整个旧程序");
+        assert_eq!(old.live_batches(), batches);
+        let stale = request.finish().unwrap();
+        if app.report().profile == Profile::Jit {
+            assert!(stale.report().reused_jit.contains("extra::stride"));
+        }
+        assert_eq!(online.adopt(stale), Err(Error::Stale));
+        assert_eq!(old.live_batches(), 0);
+        check(&online, app.release(), 2, 0);
+    });
+}

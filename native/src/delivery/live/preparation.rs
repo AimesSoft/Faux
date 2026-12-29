@@ -1,6 +1,6 @@
 //! 编译、选版不借用正在运行的实例。完成后在原线程联接本地调用窗口。
 use super::{Error, Executable, Instance, Migration, Plan, Release};
-use crate::delivery::{Selected, Selection};
+use crate::delivery::{Baseline, Selected, Selection};
 use faux_vm::{Code, PreparedCode};
 use std::{rc::Rc, sync::Arc, thread};
 
@@ -8,7 +8,8 @@ use std::{rc::Rc, sync::Arc, thread};
 pub struct Preparation {
     owner: Arc<()>,
     generation: u64,
-    current: Rc<Executable>,
+    base: String,
+    baseline: Rc<Baseline>,
     retained: crate::delivery::Retained,
     migration: Migration,
     worker: thread::JoinHandle<Result<(Release, Selected<PreparedCode>, Vec<String>), String>>,
@@ -28,13 +29,12 @@ impl Preparation {
         let selected = selected
             .map_code(PreparedCode::finish)
             .map_err(Error::Unavailable)?;
-        let candidate =
-            Executable::link(self.current.base.clone(), release, self.retained, selected)
-                .map_err(Error::Unavailable)?;
+        let candidate = Executable::link(self.baseline, release, self.retained, selected)
+            .map_err(Error::Unavailable)?;
         Ok(Plan {
             owner: self.owner,
             generation: self.generation,
-            base: self.current.release().version().into(),
+            base: self.base,
             migration: self.migration,
             candidate: Rc::new(candidate),
             observed: None,
@@ -49,7 +49,7 @@ impl Instance {
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
         migration.validate_origins(self.current_release(), &next)?;
         let (mut blockers, events) = self.preparation_blockers(&migration);
-        let current = self.executable().clone();
+        let current = self.executable();
         let old = current.loaded.clone();
         let before = self.current_release().clone();
         let check = migration.clone();
@@ -74,7 +74,9 @@ impl Instance {
         Ok(Preparation {
             owner: self.owner.clone(),
             generation: self.generation,
-            current,
+            // 后台持有用于检查的定义。原线程只保留联接所需的基础库、批次与版本号。
+            base: current.release().version().into(),
+            baseline: current.base.clone(),
             retained,
             migration,
             worker,
