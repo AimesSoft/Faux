@@ -196,3 +196,75 @@ fn ambiguous_root_moves_and_unavailable_history_are_not_silently_invented() {
     assert_eq!(i.value("statistics::samples"), Some(json!([])));
     assert_eq!(i.value("storage::total"), Some(json!(5)));
 }
+
+#[test]
+fn only_real_pins_keep_retired_versions_and_images_alive() {
+    let (p, q) = pair(COUNTER, CONVERSION);
+    let mut i = Instance::new(&p).unwrap();
+    let pin = i.pin("debugger");
+    let watch = p.watch();
+    drop(p);
+    i.adopt(&i.prepare(&q).unwrap()).unwrap();
+    assert!(watch.alive());
+    assert_eq!(i.pins(), vec![(0, "debugger".to_owned())]);
+    assert!(!pin.revision.same_program(i.revision()));
+    drop(pin);
+    assert!(!watch.alive());
+    assert!(i.pins().is_empty());
+    for iteration in 0..20 {
+        let next = Revision::from_modules(q.modules()[..2].to_vec(), 2).unwrap();
+        let watch = next.watch();
+        i.adopt(&i.prepare_rollback(&next, Migration::default()).unwrap())
+            .unwrap();
+        drop(next);
+        assert!(watch.alive());
+        i.adopt(&i.prepare(&q).unwrap()).unwrap();
+        assert!(!watch.alive());
+        assert_eq!(i.generation(), 3 + iteration * 2);
+    }
+}
+
+#[test]
+fn branch_uses_mock_and_promotion_rechecks_the_live_state() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let (p, q) = pair(
+        COUNTER,
+        r#"
+        module io : sim
+        use storage.*
+        extern fn receive() -> i32
+        fn read() { total += receive() }
+    "#,
+    );
+    let mut i = Instance::new(&p).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let track = calls.clone();
+    i.set_extern_handler(Some(Arc::new(move |name, _| {
+        assert_eq!(name, "io::receive");
+        track.fetch_add(1, Ordering::SeqCst);
+        Some(Ok(json!(7)))
+    })));
+    let mut plan = i.prepare(&q).unwrap();
+    i.preview(&mut plan).unwrap();
+    let mut no_io = i.trial(&plan, None).unwrap();
+    assert!(matches!(
+        no_io.invoke("io::read", &[]),
+        Err(Error::Unavailable(_))
+    ));
+    let mut trial = i
+        .trial(&plan, Some(Arc::new(|_, _| Some(Ok(json!(100))))))
+        .unwrap();
+    trial.invoke("io::read", &[]).unwrap();
+    assert_eq!(trial.value("storage::total"), Some(json!(104)));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    i.call("storage::one").unwrap();
+    i.promote(&trial).unwrap();
+    assert_eq!(i.value("storage::total"), Some(json!(5)));
+    i.call("io::read").unwrap();
+    assert_eq!(i.value("storage::total"), Some(json!(12)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(i.promote(&trial), Err(Error::Stale));
+}

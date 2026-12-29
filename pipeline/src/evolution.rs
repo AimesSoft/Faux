@@ -1,8 +1,10 @@
 //! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
 mod activity;
 mod migration;
+mod trial;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
+pub use trial::{Pin, Trial, Watch};
 
 use crate::{Loaded, Script, load_modules};
 use faux::{
@@ -14,7 +16,7 @@ use faux_exec::{
     reference::{ExecutionFault, FrameMeter, Session},
 };
 use serde_json::Value;
-use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -24,6 +26,7 @@ pub enum Error {
     Blocked(Vec<String>),
     Fault(ExecutionFault),
     Failed(String),
+    Unavailable(String),
 }
 
 impl std::fmt::Display for Error {
@@ -34,7 +37,7 @@ impl std::fmt::Display for Error {
             Self::Stale => f.write_str("采用计划已过期"),
             Self::Blocked(reasons) => write!(f, "无法换版：{}", reasons.join("、")),
             Self::Fault(fault) => write!(f, "{:?} at {}", fault.kind, fault.site),
-            Self::Failed(why) => f.write_str(why),
+            Self::Failed(why) | Self::Unavailable(why) => f.write_str(why),
         }
     }
 }
@@ -100,10 +103,17 @@ impl Change {
 }
 
 /// 版本同时保留组合前的定义与检查后的执行程序，不含实例状态。
+#[derive(Clone)]
 pub struct Revision {
-    definition: Definition,
+    definition: Arc<Definition>,
     parent_len: usize,
-    loaded: Loaded,
+    loaded: Arc<Loaded>,
+}
+
+impl AsRef<faux_exec::ir::Program> for Loaded {
+    fn as_ref(&self) -> &faux_exec::ir::Program {
+        &self.program
+    }
 }
 
 impl Revision {
@@ -145,8 +155,8 @@ impl Revision {
         }
         Ok(Self {
             parent_len: definition.modules.len() - 1,
-            definition,
-            loaded,
+            definition: Arc::new(definition),
+            loaded: Arc::new(loaded),
         })
     }
 
@@ -184,7 +194,7 @@ impl Revision {
 
 /// 默认在采用时读取最新状态。只有显式预演才固定读到的状态修订。
 pub struct Plan<'p> {
-    owner: Rc<()>,
+    owner: Arc<()>,
     generation: u64,
     next: &'p Revision,
     blockers: Vec<String>,
@@ -202,35 +212,37 @@ impl Plan<'_> {
 /// 受检位置保存实例、根见证及路径见证。句柄可复制，不持有内部地址。
 #[derive(Clone)]
 pub struct Handle {
-    owner: Rc<()>,
+    owner: Arc<()>,
     root_stamp: u64,
     place: Place,
 }
 
-/// 持有同一个参考会话。调用方负责让使用中的版本比实例活得更久。
+/// 持有当前版本。没有保留历史的强引用，外界可在发布后释放旧版本。
 pub struct Instance<'p> {
-    owner: Rc<()>,
+    owner: Arc<()>,
     generation: u64,
-    revision: &'p Revision,
+    revision: Revision,
     session: Session<'p>,
     activity: Activity,
     state_revision: u64,
+    pins: Vec<std::sync::Weak<Pin>>,
 }
 
 impl<'p> Instance<'p> {
-    pub fn new(revision: &'p Revision) -> Result<Self, Error> {
+    pub fn new(revision: &Revision) -> Result<Self, Error> {
         Ok(Self {
-            owner: Rc::new(()),
+            owner: Arc::new(()),
             generation: 0,
-            revision,
-            session: Session::new(&revision.loaded.program).map_err(Error::Failed)?,
+            revision: revision.clone(),
+            session: Session::new_shared(revision.loaded.clone()).map_err(Error::Failed)?,
             activity: Activity::default(),
             state_revision: 0,
+            pins: Vec::new(),
         })
     }
 
-    pub fn revision(&self) -> &'p Revision {
-        self.revision
+    pub fn revision(&self) -> &Revision {
+        &self.revision
     }
 
     pub fn generation(&self) -> u64 {
@@ -271,7 +283,7 @@ impl<'p> Instance<'p> {
     }
 
     pub fn resolve(&mut self, handle: &Handle) -> Result<Value, Error> {
-        if !Rc::ptr_eq(&self.owner, &handle.owner) {
+        if !Arc::ptr_eq(&self.owner, &handle.owner) {
             return Err(Error::Invalid);
         }
         let world = &mut self.session.world;
@@ -288,15 +300,15 @@ impl<'p> Instance<'p> {
         world.read(&handle.place).map_err(|_| Error::Stale)
     }
 
-    pub fn prepare(&self, next: &'p Revision) -> Result<Plan<'p>, Error> {
+    pub fn prepare<'r>(&self, next: &'r Revision) -> Result<Plan<'r>, Error> {
         self.prepare_with(next, Migration::default())
     }
 
-    pub fn prepare_with(
+    pub fn prepare_with<'r>(
         &self,
-        next: &'p Revision,
+        next: &'r Revision,
         migration: Migration,
-    ) -> Result<Plan<'p>, Error> {
+    ) -> Result<Plan<'r>, Error> {
         if next.parent_len != self.revision.modules().len()
             || !next.definition.extends(&self.revision.definition)
         {
@@ -306,18 +318,18 @@ impl<'p> Instance<'p> {
     }
 
     /// 显式撤销后缀变更。仍按当前数据准备迁移，成功后代次继续推进。
-    pub fn prepare_rollback(
+    pub fn prepare_rollback<'r>(
         &self,
-        next: &'p Revision,
+        next: &'r Revision,
         migration: Migration,
-    ) -> Result<Plan<'p>, Error> {
+    ) -> Result<Plan<'r>, Error> {
         if !self.revision.definition.extends(&next.definition) {
             return Err(Error::Conflict("撤销目标不是当前制品的精确前缀".into()));
         }
         Ok(self.plan(next, migration))
     }
 
-    fn plan(&self, next: &'p Revision, migration: Migration) -> Plan<'p> {
+    fn plan<'r>(&self, next: &'r Revision, migration: Migration) -> Plan<'r> {
         let mut blockers = self.blockers();
         blockers.extend(migration.closure_blockers(
             &self.revision.loaded,
@@ -333,8 +345,8 @@ impl<'p> Instance<'p> {
         }
     }
 
-    fn candidate(&self, plan: &Plan<'p>) -> Result<World, Error> {
-        if !Rc::ptr_eq(&self.owner, &plan.owner) {
+    fn candidate(&self, plan: &Plan<'_>) -> Result<World, Error> {
+        if !Arc::ptr_eq(&self.owner, &plan.owner) {
             return Err(Error::Invalid);
         }
         if self.generation != plan.generation
@@ -388,24 +400,25 @@ impl<'p> Instance<'p> {
     }
 
     /// 显式预演读取完整托管图。其后发生的工作会使预演失效。
-    pub fn preview(&self, plan: &mut Plan<'p>) -> Result<(), Error> {
+    pub fn preview(&self, plan: &mut Plan<'_>) -> Result<(), Error> {
         let world = self.candidate(plan)?;
         plan.preview = Some((self.state_revision, world));
         Ok(())
     }
 
     /// 一次尝试。阻塞可在排空旧工作后重试，过期计划必须重新准备。
-    pub fn adopt(&mut self, plan: &Plan<'p>) -> Result<(), Error> {
+    pub fn adopt(&mut self, plan: &Plan<'_>) -> Result<(), Error> {
         let world = self.candidate(plan)?;
         let next_generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
         self.session
-            .publish_migrated(&plan.next.loaded.program, world)
+            .publish_migrated(plan.next.loaded.clone(), world)
             .map_err(Error::Failed)?;
-        self.revision = plan.next;
+        self.revision = plan.next.clone();
         self.generation = next_generation;
+        self.pins.retain(|item| item.strong_count() != 0);
         Ok(())
     }
 
@@ -460,6 +473,14 @@ impl<'p> Instance<'p> {
             .map_err(Error::Fault)?;
         self.state_revision = state;
         Ok(())
+    }
+
+    pub fn set_extern_handler(&mut self, handler: Option<faux_exec::reference::ExternHandler>) {
+        self.session.set_extern_handler(handler);
+    }
+
+    pub fn take_host_requests(&mut self) -> Vec<faux_exec::reference::HostRequest> {
+        self.session.take_host_requests()
     }
 
     pub fn value(&self, name: &str) -> Option<Value> {

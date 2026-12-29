@@ -1,7 +1,7 @@
 use crate::{abi::*, check::data, ir::*, model::*, snapshot::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::{Arc, OnceLock}};
+use std::{borrow::Cow, collections::BTreeMap, sync::{Arc, OnceLock}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Operand {
@@ -60,9 +60,9 @@ pub struct State {
     /// 激活号计数：新的段取它加一。
     pub serial: u64,
 }
-pub type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
+pub type Addresses<'a> = Names<OnceLock<BTreeMap<Cow<'a, Site>, usize>>>;
 
-pub fn addresses(program: &Program) -> Addresses<'_> {
+pub fn addresses<'a>(program: &Program) -> Addresses<'a> {
     program.regions.keys().map(|id| (id.clone(), OnceLock::new())).collect()
 }
 
@@ -92,7 +92,7 @@ pub struct HostRequest {
 }
 
 struct Driver<'a, 'p> {
-    program: &'p Program,
+    program: &'a Program,
     addresses: &'a Addresses<'p>,
     trace: Option<&'a mut Vec<String>>,
     budget: u64,
@@ -164,9 +164,26 @@ pub struct FrameMeter {
     pub fuel: u64,
 }
 
+/// 引用构建期执行形，或持有可独立回收的发布版本。
+#[derive(Clone)]
+enum ProgramRef<'a> {
+    Borrowed(&'a Program),
+    Shared(Arc<dyn AsRef<Program> + Send + Sync>),
+}
+
+impl std::ops::Deref for ProgramRef<'_> {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        match self {
+            Self::Borrowed(program) => program,
+            Self::Shared(program) => program.as_ref().as_ref(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Session<'a> {
-    program: &'a Program,
+    program: ProgramRef<'a>,
     addresses: Arc<Addresses<'a>>,
     pub world: World,
     pub frame: u64,
@@ -189,10 +206,17 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     pub fn new(program: &'a Program) -> Result<Self, String> {
+        Self::create(ProgramRef::Borrowed(program))
+    }
+
+    pub fn new_shared(program: Arc<dyn AsRef<Program> + Send + Sync>) -> Result<Self, String> {
+        Self::create(ProgramRef::Shared(program))
+    }
+
+    fn create(program: ProgramRef<'a>) -> Result<Self, String> {
         program.check()?;
         Ok(Self {
-            program,
-            addresses: Arc::new(addresses(program)),
+            addresses: Arc::new(addresses(&program)),
             world: World::new(&program.config),
             frame: 0,
             events: vec![],
@@ -208,6 +232,7 @@ impl<'a> Session<'a> {
             snapshots: Snapshots::default(),
             published: vec![],
             serial: initial_serial(&program.config),
+            program,
             inputs: vec![],
         })
     }
@@ -252,7 +277,7 @@ impl<'a> Session<'a> {
             return Err("静止换版要求除会话标识外的执行配置完全一致".into());
         }
         let next_addresses = Arc::new(addresses(program));
-        self.program = program;
+        self.program = ProgramRef::Borrowed(program);
         self.addresses = next_addresses;
         Ok(())
     }
@@ -261,11 +286,12 @@ impl<'a> Session<'a> {
     /// 只在已核对版本、实例、资源和外部引用的发布区间内调用。
     pub fn publish_migrated(
         &mut self,
-        program: &'a Program,
+        program: Arc<dyn AsRef<Program> + Send + Sync>,
         world: World,
     ) -> Result<(), String> {
         let blockers = self.rebind_blockers();
         if !blockers.is_empty() { return Err(blockers.join("、")); }
+        let program = ProgramRef::Shared(program);
         program.check()?;
         let cfg = &program.config;
         let values = world.resource_snapshot();
@@ -276,7 +302,7 @@ impl<'a> Session<'a> {
         })) || world.roots().any(|(root,_)| matches!(root, Root::Local(..))) {
             return Err("迁移结果和目标执行布局不符".into());
         }
-        let next_addresses = Arc::new(addresses(program));
+        let next_addresses = Arc::new(addresses(&program));
         self.program = program;
         self.addresses = next_addresses;
         self.world = world;
@@ -392,7 +418,7 @@ impl<'a> Session<'a> {
 
     fn run_segment(
         &mut self,
-        program: &'a Program,
+        program: &Program,
         task: Task,
         position: u64,
         meter: &mut FrameMeter,
@@ -460,7 +486,7 @@ impl<'a> Session<'a> {
         view: bool,
         mut meter: FrameMeter,
     ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
-        let program = self.program;
+        let program = &*self.program;
         let region = program.regions.get(target).ok_or("根入口不存在")?;
         let params = &region.header.signature.params;
         if params.len() != values.len() {
@@ -516,7 +542,7 @@ impl<'a> Session<'a> {
         inputs: Vec<Event>,
         mut meter: FrameMeter,
     ) -> Result<Result<u64, ExecutionFault>, String> {
-        let program = self.program;
+        let program = &*self.program;
         if !systems.iter().all(|id| {
             program
                 .regions
@@ -834,7 +860,7 @@ impl Driver<'_, '_> {
                     .steps
                     .iter()
                     .enumerate()
-                    .map(|(index, step)| (&step.site, index))
+                    .map(|(index, step)| (Cow::Owned(step.site.clone()), index))
                     .collect()
             })[&frame.point];
             let step = &region.steps[pc];
