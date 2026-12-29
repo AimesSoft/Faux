@@ -98,6 +98,13 @@ var saved:Entry=Entry{amount:3}
 const tax:i32=5
 var ticket:i64=0
 fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn tune_consumer(member:Text)->Text {
+    let usage=read_property(inspect_definition(member),"/defaultUses/0")
+    let owner=read_property(usage,"/owner")
+    let candidate=patch_integer("policy::bonus",owner,"$entry","add",11)
+    ticket=request_adoption(candidate)
+    owner
+}
 fn tune(layer:Text,owner:Text)->Text {
     let site=read_property(inspect_definition(owner),"/sites/0")
     let candidate=patch_integer(layer,owner,read_property(site,"/key"),"add",10)
@@ -151,6 +158,26 @@ fn current()->i32 { saved.amount+saved.fee+tax }"}]))
         let mut full = Instance::new(full).unwrap();
         assert_eq!(full.invoke("extra::fresh", &[]).unwrap(), 44);
         assert_eq!(full.invoke("extra::current", &[]).unwrap(), 45);
+
+        // 重发后由字段反查省略实参的构造者。显式提供 amount 的状态根不在其中。
+        assert_eq!(
+            full.invoke("book::tune_consumer", &[json!("book::Entry.amount")])
+                .unwrap(),
+            "extra::fresh"
+        );
+        assert_eq!(full.invoke("book::status", &[]).unwrap(), "Adopted");
+        assert_eq!(full.invoke("extra::fresh", &[]).unwrap(), 55);
+        assert_eq!(full.invoke("extra::current", &[]).unwrap(), 45);
+        let report = full.executable().report();
+        assert!(report.aot.contains("extra::current"));
+        match profile {
+            Profile::Jit => {
+                assert!(report.compiled.contains("extra::fresh") && report.bytecode.is_empty())
+            }
+            Profile::Interpreter => {
+                assert!(report.bytecode.contains_key("extra::fresh") && report.compiled.is_empty())
+            }
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
 }
