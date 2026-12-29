@@ -23,6 +23,7 @@ mod batch;
 mod dependencies;
 mod fields;
 mod inline;
+mod legacy;
 mod query;
 mod revision;
 mod syntax;
@@ -239,7 +240,7 @@ impl Release {
             }
             if old_groups { stored.patch_groups.clone_from(&checked.patch_groups); }
         }
-        if result.modules() != archive.modules {
+        if result.modules() != archive.modules && !legacy::matches_guard_graph(&result, &archive.modules) {
             return Err("发布物的类型图与语法和绑定不一致".into());
         }
         Ok(result)
