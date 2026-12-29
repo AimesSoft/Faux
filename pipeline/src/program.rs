@@ -56,6 +56,8 @@ struct Request {
     waiting: Children,
     #[serde(skip)]
     generation: u64,
+    #[serde(skip)]
+    discard_result: bool,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -253,7 +255,7 @@ pub fn bind_with_queries(
                     .pending
                     .iter()
                     .chain(&mail.deferred)
-                    .any(|request| request.id == id)
+                    .any(|request| request.id == id && !request.discard_result)
                 {
                     "Pending"
                 } else {
@@ -266,7 +268,10 @@ pub fn bind_with_queries(
                     .unwrap_or_else(|| json!({"status":status}))))
             }
             ("forget_result", [Number(n)]) => {
-                mailbox.lock().unwrap().forget.push(n.as_u64().unwrap_or(0));
+                let mut mail = mailbox.lock().unwrap();
+                if let Some(id) = n.as_u64().filter(|&id| id > 0 && id <= mail.last) {
+                    mail.forget.push(id);
+                }
                 json!({})
             }
             _ => return None,
@@ -330,7 +335,7 @@ pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progre
     if instance.program().is_none() {
         return;
     }
-    let (requests, forget) = {
+    let requests = {
         let mut mail = instance.inbox().mail();
         let (root, suspended) = match &progress {
             Progress::Root {
@@ -356,9 +361,19 @@ pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progre
             item.generation = instance.generation();
         }
         mail.deferred.append(&mut pending);
-        (mail.take_ready(), forget)
+        if !forget.is_empty() {
+            let ids: std::collections::BTreeSet<_> = forget.into_iter().collect();
+            for id in &ids {
+                mail.results.remove(id);
+            }
+            // 释放结果不取消采用。仍在等子树的申请自己记住处置方式，结算后无需保留编号。
+            for item in &mut mail.deferred {
+                item.discard_result |= ids.contains(&item.id);
+            }
+        }
+        mail.take_ready()
     };
-    respond(instance, requests, forget);
+    respond(instance, requests);
 }
 
 impl Mail {
@@ -387,13 +402,17 @@ pub fn finish_deferred(instance: &mut impl LiveProgram) {
         }
         mail.take_ready()
     };
-    respond(instance, requests, Vec::new());
+    respond(instance, requests);
 }
 
-fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>, forget: Vec<u64>) {
+fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>) {
     for item in requests {
         let id = item.id;
+        let discard = item.discard_result;
         let result = request(instance, item);
+        if discard {
+            continue;
+        }
         let status = match &result {
             Ok(()) => "Adopted",
             Err(Error::Stale) => "Stale",
@@ -406,11 +425,5 @@ fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>, forget: Vec<
         let value = json!({"id":id,"status":status,"generation":instance.generation(),
                 "version":instance.program().map(Release::version),"error":result.err().map(|e|e.to_string())});
         instance.inbox().mail().results.insert(id, value);
-    }
-    if !forget.is_empty() {
-        let mut mail = instance.inbox().mail();
-        for id in forget {
-            mail.results.remove(&id);
-        }
     }
 }

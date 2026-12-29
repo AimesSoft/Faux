@@ -25,6 +25,10 @@ fn revise_only() {
     update = request_adoption(patch_integer("policy::new_weight", "batches::weight", "$entry", "add", 4))
 }
 fn update_one() { submit(); revise_only() }
+fn discard() { forget_result(update) }
+fn abort_discard(n:i32)->i32 { discard(); 1 / n }
+fn submit_unobserved() { revise(); discard() }
+fn submit_observed() { forget_result(update + 1); revise_only() }
 "#;
     Release::compile(&faux::library::complete(vec![SourceFile {
         path: "tasks.fx".into(),
@@ -88,6 +92,40 @@ impl Runner {
             Self::Native(i) => i.blockers(),
         }
     }
+}
+
+#[test]
+fn discarding_a_ticket_releases_its_future_result_without_cancelling_adoption() {
+    let cache = std::env::temp_dir().join(format!("faux-discard-{}", std::process::id()));
+    let base = release();
+    for mut r in runners(&base, &cache) {
+        r.invoke("revise", &[]).unwrap();
+        assert!(matches!(r.invoke("abort_discard", &[json!(0)]), Err(Error::Fault(_))));
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Pending");
+        r.step();
+        r.invoke("discard", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        assert_eq!(r.invoke("weight", &[json!(1)]).unwrap(), 1);
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 8);
+        if let Runner::Native(i) = &mut r {
+            *i = Instance::restore(i.executable().clone(), i.checkpoint().unwrap()).unwrap();
+            assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        }
+    }
+    for mut r in runners(&base, &cache) {
+        r.invoke("submit_unobserved", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        r.step();
+        r.step();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 8);
+        // 释放尚未签发的编号不得影响下一份申请。
+        r.invoke("submit_observed", &[]).unwrap();
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Conflict");
+    }
+    std::fs::remove_dir_all(cache).unwrap();
 }
 
 #[test]
