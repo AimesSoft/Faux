@@ -40,6 +40,19 @@ def check_dispatch(row, modes):
     """Check the frozen partition and observed edges independently of the source budget."""
     if len({row[key]['execution'] for key in modes}) != 1:
         raise ValueError('执行身份不一致')
+    # 即使源码运行器使用不同预算，也要直接对照同预算的各套交付结果。
+    # JSON 的 true 和 1 在 Python 中相等，按编码比较才能发现值类型的变化。
+    baseline = modes[0]
+    reference = row[baseline]['outcome']
+    required = {'attempts', 'committed', 'fault', 'snapshot', 'timed_frames'}
+    if missing := required - reference.keys():
+        raise ValueError(f'{baseline} 缺少执行结果 {sorted(missing)}')
+    for key in modes[1:]:
+        actual = row[key]['outcome']
+        for name in sorted((actual.keys() | reference.keys()) - {'native_frame_ns', 'oracle_frame_ns'}):
+            if (name not in actual or name not in reference
+                    or json.dumps(actual[name], sort_keys=True) != json.dumps(reference[name], sort_keys=True)):
+                raise ValueError(f'{key} 与 {baseline} 的执行结果 {name} 不同')
     vm, jit = row['interpreter'], row['jit']
     if sorted(vm['bytecode']) != sorted(jit['jit']) or vm['aot'] != jit['aot']:
         raise ValueError('两种增量策略选择了不同的入口集合')
