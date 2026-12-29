@@ -119,7 +119,7 @@ def compare_case(case, compiler, program, budget, delivery=False):
     if (case / 'control.json').is_file():
         args[3:3] = ['--control', case / 'control.json']
     # 有的用例故意死循环，要把整份预算跑完两遍才停，时限放宽。
-    result = invoke(program, 'compare-shared', *args, timeout=180)
+    result = invoke(program, 'compare-shared', *args, timeout=1200)
     if result.returncode:
         cause = result.stderr.strip()
         return str(name), ['未支持' if cause.startswith('未支持') else '失败', cause]
