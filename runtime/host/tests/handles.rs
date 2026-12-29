@@ -1456,3 +1456,56 @@ fn result(id:i64)->ChildResult { poll_child(id) }"#
         });
     }
 }
+
+#[test]
+fn debug_references_resolve_only_the_captured_plan_across_rollback_and_republication() {
+    let base = Release::compile(&[SourceFile {
+        path: "inspect.fx".into(),
+        text: "module ledger : sim\nfn total()->i32 { 2 }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"add":"module fees : sim\nfn quote()->i32 { ledger.total()+5 }"}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let undo = next.change(&json!([{"remove":"fees"}])).unwrap();
+    let mut other = Host::open(base.clone()).unwrap();
+    profiles(&base, |host| {
+        let pin = json!({"pin":{"generation":1,"origin":"billing breakpoint"}});
+        assert_eq!(call(host, pin.clone()), Err(Error::Stale));
+        call(host, json!({"adopt":change})).unwrap();
+        let report = call(host, json!("report")).unwrap();
+        let frames = call(host, json!({"frames":{"region":"fees::quote"}})).unwrap();
+        let definition = call(host, json!({"inspect":{"name":"fees::quote"}})).unwrap();
+        let id = call(host, pin.clone()).unwrap();
+        let query = json!({"pin_inspect":{"id":id, "name":"fees::quote"}});
+        let trace = json!({"pin_frames":{"id":id, "region":"fees::quote"}});
+        let plan = json!({"pin_report":{"id":id}});
+        let release = json!({"release":{"id":id}});
+        assert_eq!(call(&mut other, query.clone()), Err(Error::Stale));
+        assert_eq!(call(&mut other, release.clone()), Err(Error::Stale));
+        let status = call(host, json!({"adopt":undo})).unwrap();
+        assert_eq!(status["generation"], 2);
+        assert_eq!(status["pins"], json!([{"id":id,"generation":1,"origin":"billing breakpoint","version":next.version()}]));
+        assert_eq!(status["blockers"], json!([]));
+        assert!(call(host, json!({"inspect":{"name":"fees::quote"}})).is_err());
+        assert_eq!(call(host, query.clone()).unwrap(), definition);
+        assert_eq!(call(host, trace.clone()).unwrap(), frames);
+        assert_eq!(call(host, plan.clone()).unwrap(), report);
+        call(host, json!({"adopt":change})).unwrap();
+        assert_eq!(call(host, pin), Err(Error::Stale));
+        assert_eq!(call(host, trace.clone()).unwrap(), frames);
+        if report["profile"] == "Jit" {
+            let new = call(host, json!("report")).unwrap();
+            assert_eq!(new["compiled"], json!([]));
+            assert_eq!(new["reused_jit"], report["compiled"]);
+        }
+        call(host, release.clone()).unwrap();
+        for request in [query, trace, plan, release] {
+            assert_eq!(call(host, request), Err(Error::Stale));
+        }
+        assert_eq!(call(host, json!("status")).unwrap()["pins"], json!([]));
+        assert_eq!(call(host, json!({"invoke":{"entry":"fees::quote","args":[]}})).unwrap(), 7);
+    });
+}

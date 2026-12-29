@@ -410,12 +410,26 @@ static void update(FauxBuffer change, FauxBuffer request, FauxBuffer rollback, c
     }
     free(text);
     api->release(report);
+    uint64_t pin = request_id("{\"pin\":{\"generation\":1,\"origin\":\"sampled call\"}}");
+    char historical[128];
+    snprintf(historical, sizeof(historical),
+             "{\"pin_frames\":{\"id\":%" PRIu64 ",\"region\":\"service::step\"}}", pin);
+    char *frames = response(historical, FAUX_OK);
+    assert(strstr(frames, "adjust::more"));
     assert(api->call(host, view(rollback), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
     /* Content is back at the original version, but generation zero has retired. */
     position("promote", trial, FAUX_STALE, NULL);
     assert(api->call(host, view(request), NULL, NULL, &result) == FAUX_STALE);
     api->release(result);
+    contains("\"status\"", "sampled call", 1);
+    char *pinned = response(historical, FAUX_OK);
+    assert(!strcmp(frames, pinned));
+    free(frames);
+    free(pinned);
+    position("release", pin, FAUX_OK, "null");
+    expect(historical, FAUX_STALE, NULL, NULL);
+    contains("\"status\"", "sampled call", 0);
     deliver(entry, 2, FAUX_OK, "24");
     position("read", handle, FAUX_OK, "24");
     contains("\"roots\"", "\"generation\":2", 1);

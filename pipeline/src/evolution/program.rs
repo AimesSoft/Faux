@@ -16,7 +16,16 @@ impl super::Plan<'_> {
 }
 
 impl Revision {
-    fn report(&self) -> Value {
+    pub fn release(&self) -> Option<&Release> {
+        self.release.as_deref()
+    }
+
+    pub fn frames(&self, region: &str) -> Result<Value, String> {
+        let program = self.release().ok_or("没有完整发布物")?;
+        program::reference_frames(program, self.loaded(), region)
+    }
+
+    pub fn report(&self) -> Value {
         json!({"profile":"Reference", "execution_id":self.loaded().program.config.session,
             "version":self.release.as_deref().map(Release::version)})
     }
@@ -90,7 +99,7 @@ impl Instance<'_> {
     }
 
     pub fn current_release(&self) -> Option<&Release> {
-        self.revision.release.as_deref()
+        self.revision.release()
     }
 
     pub fn observe_field(&self, field: &str, limit: usize) -> Result<Value, String> {
@@ -102,8 +111,7 @@ impl Instance<'_> {
     }
 
     pub fn frames(&self, region: &str) -> Result<Value, String> {
-        let program = self.current_release().ok_or("没有完整发布物")?;
-        program::reference_frames(program, self.revision.loaded(), region)
+        self.revision.frames(region)
     }
 
     pub fn inspect(&self, id: &str) -> Result<Value, String> {

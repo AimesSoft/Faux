@@ -69,6 +69,14 @@ impl Instance {
     }
 }
 
+impl super::Executable {
+    /// 已保留版本的静态定义和实际选版，不混入其他代次的现场采样。
+    pub fn inspect(&self, id: &str) -> Result<Value, String> {
+        let info = self.release().inspect(id)?;
+        Ok(self.report().annotate_layouts(self.loaded(), info))
+    }
+}
+
 impl super::Report {
     pub(in crate::delivery) fn backend(&self, entry: &str) -> &'static str {
         let plan = self;

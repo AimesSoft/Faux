@@ -21,6 +21,7 @@ use std::{
 mod backend;
 use backend::{Backend, Callback, Entry, Handle};
 mod ffi;
+mod inspection;
 mod plans;
 mod trial;
 use trial::Branch;
@@ -48,6 +49,22 @@ pub enum Command {
         name: String,
     },
     Frames {
+        region: String,
+    },
+    Pin {
+        generation: u64,
+        origin: String,
+    },
+    PinReport {
+        id: u64,
+    },
+    PinInspect {
+        id: u64,
+        #[serde(default)]
+        name: String,
+    },
+    PinFrames {
+        id: u64,
         region: String,
     },
     CheckEdits {
@@ -218,6 +235,7 @@ pub struct Host {
     borrows: BTreeMap<u64, Borrow>,
     trials: BTreeMap<u64, Branch>,
     plans: plans::Plans,
+    pins: BTreeMap<u64, inspection::Pin>,
 }
 
 impl Drop for Host {
@@ -250,6 +268,7 @@ impl Host {
             borrows: BTreeMap::new(),
             trials: BTreeMap::new(),
             plans: Default::default(),
+            pins: BTreeMap::new(),
         }
     }
 
@@ -330,6 +349,7 @@ impl Host {
                "operation_details":operations, "borrow_details":borrows,
                "registrations":self.registrations.keys().collect::<Vec<_>>(),
                "closures":self.instance.closures().ids(),
+               "pins":self.pins.iter().map(|(&id,p)| p.status(id)).collect::<Vec<_>>(),
                "plans":self.plans.ids(), "draining":self.plans.draining(),
                "trials":self.trials.keys().collect::<Vec<_>>(),
                "handles":self.handles.keys().collect::<Vec<_>>(), "borrows":self.borrows.keys().collect::<Vec<_>>()})
@@ -437,6 +457,17 @@ impl Host {
                 std::mem::take(&mut self.output).into_iter().map(Value::String).collect(),
             )),
             Command::Checkpoint => self.checkpoint(),
+            Command::Pin { generation, origin } => {
+                if generation != self.instance.generation() {
+                    return Err(Error::Stale);
+                }
+                let id = reference_id()?;
+                self.pins.insert(id, inspection::Pin::new(&mut self.instance, origin));
+                Ok(json!(id))
+            }
+            Command::PinReport { id } => Ok(self.pins.get(&id).ok_or(Error::Stale)?.report()),
+            Command::PinInspect { id, name } => self.pins.get(&id).ok_or(Error::Stale)?.inspect(&name),
+            Command::PinFrames { id, region } => self.pins.get(&id).ok_or(Error::Stale)?.frames(&region),
             Command::Inspect { name } => self.instance.inspect(&name),
             Command::Frames { region } => self.instance.frames(&region),
             Command::CheckEdits { version, edits, name } => {
@@ -474,6 +505,7 @@ impl Host {
                     && self.borrows.remove(&id).is_none()
                     && self.registrations.remove(&id).is_none()
                     && self.trials.remove(&id).is_none()
+                    && self.pins.remove(&id).is_none()
                     && !self.plans.release(id)
                 {
                     self.instance.closures().release(id)?;

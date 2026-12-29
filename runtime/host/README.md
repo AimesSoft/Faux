@@ -50,14 +50,14 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `"requests"` | 取走未注册同步处理器的已提交外调请求，返回 `call` 和 `args` |
 | `"typed_requests"` | 取走同一个队列中的请求，每项另有发出时的 `version`、`generation` 和调用点的 `layout` |
 | `"output"` | 按提交顺序取走线上 `print` 文本数组，再次领取返回空数组 |
-| `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、注册、闭包、句柄和借用 |
+| `"status"` | 取版本、代次、阻塞者、待处理的操作、尚未释放的分支、调试引用、注册、闭包、句柄和借用 |
 | `"roots"` | 按版本和代次枚举持久根、实体出生号和实际安装的组件，返回布局名 |
 | `"snapshot"` | 复制当前根值和组件值，闭包以宿主引用号交付 |
 | `{"track":{"name":"service::total"}}` | 跟踪根的位置，返回句柄号 |
 | `{"track":{"entity":2,"name":"sensor::Reading","path":[{"Field":"value"}]}}` | 跟踪出生号为 2 的对象上的组件字段 |
 | `{"read":{"id":1}}` | 复核位置见证并复制当前值 |
 | `{"borrow":{"id":1,"origin":"serializer"}}` | 从有效句柄登记借用，返回单独的借用号 |
-| `{"release":{"id":2}}` | 释放一份注册、闭包、借用或句柄，返回 `null` |
+| `{"release":{"id":2}}` | 释放一份调试引用、注册、闭包、借用或句柄，返回 `null` |
 | `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳同步工作，按当前版本调用，返回值 |
 | `{"work":{"entry":"service::delayed","args":[3]}}` | 接纳按值传参的函数或任务，首次挂起返回 `{"status":"Suspended"}`，直接完成返回 `{"status":"Completed","value":结果}` |
 | `{"register":{"entry":"service::step","params":["i32"],"result":"i32"}}` | 校验参数及结果布局，注册逻辑入口，返回注册号 |
@@ -70,12 +70,18 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `"drain"` | 推进当前版本的挂起工作和延迟队列一次，返回当前状态 |
 | `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置。省略 `name` 时查看程序目录 |
 | `{"frames":{"region":"service::step"}}` | 查询当前执行计划中这个区域的展开帧、来源与实际实现 |
+| `{"pin":{"generation":1,"origin":"billing breakpoint"}}` | 保留当前代次的程序及执行计划，返回调试引用号。代次不符返回 `Stale` |
+| `{"pin_report":{"id":5}}` | 查询该引用保存的选版报告 |
+| `{"pin_inspect":{"id":5,"name":"service::step"}}` | 查保存的定义与来源。省略名称查程序目录 |
+| `{"pin_frames":{"id":5,"region":"service::step"}}` | 按保存的执行计划解析展开帧 |
 | `{"check_edits":{"version":"…","edits":[…],"name":"adjust::scale"}}` | 按指定版本检查编辑并查询候选。省略 `name` 查候选目录 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"prepare":{"generation":0,"change":{"base":"…","edits":[…]}}}` | 返回[采用计划](#保留计划等旧工作完成)的编号，可检查、预演、采用或排空 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
 | `"checkpoint"` | 原生实例排空并交付输出和请求后，保存完整定义和可恢复的状态 |
+
+`status.pins` 按引用号列出 `origin`、版本和代次。调试器可在采样时保留引用，在线上撤回相应定义后再解析旧帧。调试引用只延长定义和实现的寿命，不保存业务状态和现场采样，也不阻止换版。用 `{"release":{"id":5}}` 释放引用。释放后或从其他实例查询返回 `Stale`。
 
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
