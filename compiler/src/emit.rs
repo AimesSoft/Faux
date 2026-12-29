@@ -5,7 +5,7 @@ use crate::lexer::Pos;
 use crate::resolve::{LocalId, Program, Resolution, SymId, Target};
 use crate::types::{Signatures, Ty as Type};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
 fn prim(name: &str) -> Ty {
     Ty::Prim { name: name.into() }
@@ -37,6 +37,8 @@ fn mode(mode: ast::Mode) -> Mode {
 
 struct Context<'a> {
     instance_check: bool,
+    // 字面量也有可选择的子节点。存在节点级子句时保留求值树，不能先折叠成一个值。
+    node_targets: HashSet<SymId>,
     keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), (String, Option<Id>)>>,
     names: std::cell::RefCell<HashMap<LocalId, String>>,
     derived: std::cell::RefCell<Vec<Decl>>,
@@ -381,7 +383,7 @@ impl Context<'_> {
                 let ty = &self.sigs.states[&sym];
                 decl.kind = Kind::Resource;
                 decl.api.result = self.ty(ty);
-                if self.instance_check {
+                if self.instance_check || self.node_targets.contains(&sym) {
                     decl.body = self.initializers(file, value.iter())?;
                 } else if let Some(value) = value {
                     (decl.initial, decl.body) = self.initial(file, value)?;
@@ -398,7 +400,7 @@ impl Context<'_> {
             DeclKind::Const { value, .. } => {
                 decl.kind = Kind::Constant;
                 decl.api.result = self.ty(&self.sigs.consts[&sym]);
-                if self.instance_check {
+                if self.instance_check || self.node_targets.contains(&sym) {
                     decl.body = self.initializers(file, std::iter::once(value))?;
                 } else {
                     (decl.initial, decl.body) = self.initial(file, value)?;
@@ -2230,6 +2232,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         instance_check: bool, mut conditions: Option<&mut PatchConditions>) -> Result<Vec<Artifact>, String> {
     let ctx = Context {
         instance_check,
+        node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
         program,
         res,
         sigs,

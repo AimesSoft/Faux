@@ -721,14 +721,28 @@ fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: 
     Ok(literal(number, number.adjust_integer(&input, delta, scale, floor, cap)?))
 }
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
-    let ready = linked.decls.iter().filter(|(_, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource) && decl.initial.is_some())
+    let ready = linked.decls.iter().filter(|(_, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource)
+        && decl.generics.is_empty() && decl.initial.is_some())
         .map(|(id, _)| id.clone()).collect::<Vec<_>>();
-    ready.iter().try_for_each(|id| compose_constant(linked, id))
+    for id in ready {
+        let decl = linked.decls.get_mut(&id).unwrap();
+        let owner = linked.root_templates.get(&id).map_or(&decl.id, |(template, _)| template);
+        if linked.patches.iter().any(|p| &p.target.decl == owner && p.target.key == "$entry" && p.body.is_some()) {
+            // 后置、替换和包围通知可能引入别的常量甚至注册表依赖。
+            // 不能让其他初值先读到没有织入的字面量。
+            linked.pending_literals.insert(id, decl.initial.take().unwrap().value);
+        } else {
+            compose_constant(linked, &id)?;
+        }
+    }
+    Ok(())
 }
 /// 把模组对一个初值的数值调整算进去。
 fn compose_constant(linked: &mut Linked, id: &str) -> Check<()> {
     let decl = linked.decls.get_mut(id).unwrap();
-    let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
+    let owner = linked.root_templates.get(id).map_or(&decl.id, |(template, _)| template);
+    let patches = linked.patches.iter().filter(|patch|
+        &patch.target.decl == owner && patch.target.key == "$entry").collect::<Vec<_>>();
     if patches.is_empty() { return Ok(()); }
     let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;
     let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
@@ -759,19 +773,45 @@ fn compose_constant(linked: &mut Linked, id: &str) -> Check<()> {
 /// 一轮轮算到没有进展为止。`last` 表示注册表已经冻结，剩下的都是错误。
 pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Check<()> {
     loop {
-        let pending = linked.decls.iter().filter(|(_, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource)
-            && decl.generics.is_empty() && decl.initial.is_none() && decl.body.is_some())
+        let pending = linked.decls.iter().filter(|(id, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource)
+            && decl.generics.is_empty() && decl.initial.is_none() && (decl.body.is_some() || linked.pending_literals.contains_key(*id)))
             .map(|(id, _)| id.clone()).collect::<Vec<_>>();
         let (mut progress, mut failure) = (false, None);
         for id in &pending {
-            let decl = &linked.decls[id];
-            let body = decl.body.as_ref().unwrap();
-            let scope = Scope { linked, tables, owner: &decl.id, body, next: None, instance: None };
+            // 具体根有独立的初值，选择器仍指向模板声明，与泛型函数采用相同的类型实参替换。
+            let instance = linked.root_templates.get(id).map(|(template, arg)| {
+                crate::lower::specialized(linked, &linked.decls[&key(template)], std::slice::from_ref(arg))
+            }).transpose()?;
+            let decl = instance.as_ref().map_or(&linked.decls[id], |i| &i.decl);
+            let layers = linked.patches.iter().filter(|p|
+                p.target.decl == decl.id && p.target.key == "$entry").collect::<Vec<_>>();
+            let ordered = layers.iter().any(|p| p.body.is_some());
+            let literal = linked.pending_literals.get(id);
+            let body = decl.body.as_ref().or_else(|| layers.iter().find_map(|p| p.body.as_ref()))
+                .ok_or("初值缺表达式或通知体")?;
+            let scope = Scope { linked, tables, owner: &decl.id, body, next: None, instance: instance.as_ref() };
             let mut locals = Locals::default();
-            match locals.activation(Names::new(), |locals| evaluate(scope, &body.root, locals)) {
+            let compute = |locals: &mut Locals, _: Names<Slot>| match literal {
+                Some(value) => Ok(value.clone()),
+                None => evaluate(scope, &body.root, locals),
+            };
+            let result = locals.activation(Names::new(), |locals| {
+                if ordered { layered(scope, &layers, locals, None, &compute) }
+                else { compute(locals, Names::new()) }
+            });
+            match result {
                 Ok(value) => {
+                    if let Some(before) = linked.pending_literals.remove(id) && value != before {
+                        linked.changes.push(Change {
+                            key: Fact::Constant(id.clone()),
+                            before: before.to_string(),
+                            after: value.to_string(),
+                            patch: layers.iter().map(|p| key(&p.id)).collect::<Vec<_>>().join(","),
+                        });
+                    }
                     linked.decls.get_mut(id).unwrap().initial = Some(Initial::known(value));
-                    compose_constant(linked, id)?;
+                    // 纯数值组在这里一次归并并保留原有的溢出归因。节点上的调整由 evaluate 完成。
+                    if !ordered { compose_constant(linked, id)?; }
                     progress = true;
                 }
                 Err(Stop::Error(error)) => { failure.get_or_insert_with(|| format!("{id} 的初值算不出来：{error}")); }

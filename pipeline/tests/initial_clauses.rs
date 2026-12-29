@@ -1,0 +1,205 @@
+//! 常量和状态初值只在装载期求值。初值中的某个位置和声明边界分别接受变更。
+use faux::SourceFile;
+use faux_pipeline::release::Release;
+use serde_json::{Value, json};
+
+fn base(text: &str) -> Release {
+    Release::compile(&[SourceFile {
+        path: "absent/config.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }])
+    .unwrap()
+}
+fn edited(old: &Release, edits: Value) -> Release {
+    Release::decode(&old.edit(&edits).unwrap().encode().unwrap()).unwrap()
+}
+fn read(program: &Release) -> Value {
+    program
+        .instantiate()
+        .unwrap()
+        .invoke("config::read", &[])
+        .unwrap()
+}
+
+const CALC: &str = "module config : sim
+fn part(n:i32)->i32 { n+1 }
+const amount:i32 = #leaf part(1) * 2
+var count:i32 = #initial part(amount)
+fn read()->i32 { count }";
+
+#[test]
+fn local_adjustments_do_not_also_adjust_the_whole_initial_value() {
+    let root = base(CALC);
+    let next = edited(
+        &root,
+        json!([{"add":"module pricing : sim
+patch term on config.amount at #leaf { add 3 }
+patch offset on config.count at #initial { add 4 }"}]),
+    );
+    assert_eq!(read(&root), 5);
+    assert_eq!(read(&next), 15);
+    let further = edited(
+        &next,
+        json!([{"add":"module shipping : sim
+patch total on config.amount { add 1 }"}]),
+    );
+    assert_eq!(read(&further), 16);
+}
+
+#[test]
+fn expression_call_and_definition_layers_nest_in_the_declared_order() {
+    let root = base(CALC);
+    let wrap = "module pricing : sim
+fn scale(x:i32)->i32 { x*2 }
+patch term on config.amount at call part { around(n) { scale(next(n)) } }
+patch total on config.count { around { next()+10 } }";
+    let first = edited(&root, json!([{"add":wrap}]));
+    let second = edited(
+        &first,
+        json!([{"add":"module cart : sim
+patch plus on pricing.term at call scale { around(x) { next(x)+3 } }"}]),
+    );
+    assert_eq!(read(&first), 19);
+    assert_eq!(read(&second), 25);
+    assert!(second.remove(&["pricing"]).is_err());
+}
+
+#[test]
+fn a_folded_value_waits_for_its_new_dependencies_before_becoming_visible() {
+    let root = base(
+        "module config : sim
+const amount:i32 = 2
+fn extra()->i32 { 4 }
+const fee:i32 = extra()
+var count:i32 = amount+1
+fn read()->i32 { count }",
+    );
+    let first = edited(
+        &root,
+        json!([{"add":"module pricing : sim
+patch term on config.amount { around { next()+config.fee } }"}]),
+    );
+    assert_eq!(read(&first), 7);
+    let second = edited(&first, json!([{"revise":"config::extra","body":"{ 9 }"}]));
+    assert_eq!(read(&second), 12);
+    assert_eq!(read(&second.remove(&["pricing"]).unwrap()), 3);
+}
+
+#[test]
+fn declaration_advice_can_skip_a_faulting_initializer() {
+    let root = base(
+        "module config : sim
+const amount:i32 = 2
+var count:i32 = amount+1
+fn read()->i32 { count }",
+    );
+    let revised = edited(
+        &root,
+        json!([
+            {"revise":"config::amount","body":"{ 4 / 0 }"},
+            {"add":"module pricing : sim
+        patch intercept on config.amount { replace { 8 } }"}
+        ]),
+    );
+    assert_eq!(read(&revised), 9);
+}
+
+#[test]
+fn typed_structural_selectors_can_open_a_folded_record_and_a_boolean() {
+    let root = base(
+        "module config : sim
+struct Options { tax:i32, fee:i32 }
+var options:Options = Options { tax:3, fee:4 }
+const enabled:bool = false
+fn read()->i32 { if enabled { options.tax*10+options.fee } else { 0 } }",
+    );
+    let edits = json!([{"add":"module pricing : sim
+patch term on config.options at record > field tax > lit 3 { add 5 }
+patch active on config.enabled { map(flag) { flag == false } }"}]);
+    let revised = edited(&root, edits);
+    assert_eq!(read(&root), 0);
+    assert_eq!(read(&revised), 84);
+    assert_eq!(read(&revised.remove(&["pricing"]).unwrap()), 0);
+}
+
+#[test]
+fn a_generic_state_initializer_uses_the_same_patch_for_each_concrete_root() {
+    let root = base(
+        "module config : sim
+var count<T>:i32 = 3
+fn read()->i32 { count<i32>*10+count<bool> }",
+    );
+    let revised = edited(
+        &root,
+        json!([{"add":"module pricing : sim
+patch double on config.count { around { 2 * next() } }"}]),
+    );
+    assert_eq!(read(&root), 33);
+    assert_eq!(read(&revised), 66);
+}
+
+#[test]
+fn applying_a_new_initializer_does_not_replay_it_on_an_existing_instance() {
+    use faux_pipeline::evolution::{Migration, Revision};
+    let root = base(
+        "module config : sim
+var count:i32 = 2
+fn increment()->i32 { count+=1; count }
+fn read()->i32 { count }",
+    );
+    let delta = root
+        .change(&json!([{"add":"module pricing : sim
+patch term on config.count { around { next()*10 } }"}]))
+        .unwrap();
+    let target = root.derive(&delta).unwrap();
+    let revision = Revision::from_release(&target).unwrap();
+    for (migration, expected) in [
+        (Migration::default(), 3),
+        (Migration::default().initialize("config::count"), 20),
+    ] {
+        let mut instance = root.instantiate().unwrap();
+        assert_eq!(instance.invoke("config::increment", &[]).unwrap(), 3);
+        let plan = instance
+            .prepare_change(&root, &delta, &revision, migration)
+            .unwrap();
+        instance.adopt(&plan).unwrap();
+        assert_eq!(instance.invoke("config::read", &[]).unwrap(), expected);
+    }
+    assert_eq!(read(&target), 20);
+}
+
+#[test]
+fn loading_an_initializer_rechecks_the_woven_effects_from_the_typed_graph() {
+    let root = base(
+        "module config : sim
+const amount:i32 = 2
+var count:i32 = 1
+fn get()->i32 { 7 }",
+    );
+    for (operation, expected) in [("yield", "不可挂起入口"), ("config.count+=1", "世界效果")]
+    {
+        let change =
+            format!("module update : sim\npatch term on config.get {{ before {{ {operation} }} }}");
+        let edited = edited(&root, json!([{"add":change}]));
+        for destination in ["amount", "count"] {
+            let mut modules = edited.modules().to_vec();
+            modules[1].patches[0].target.decl.name = destination.into();
+            let binding = modules[1]
+                .imports
+                .iter_mut()
+                .find(|i| i.anchor.is_some())
+                .unwrap();
+            binding.target.name = destination.into();
+            binding.kind = match destination {
+                "count" => faux::core::Kind::Resource,
+                _ => faux::core::Kind::Constant,
+            };
+            let error = faux_pipeline::link::link(modules, None).err().unwrap();
+            assert!(
+                error.contains(expected) && error.contains(destination),
+                "{error}"
+            );
+        }
+    }
+}

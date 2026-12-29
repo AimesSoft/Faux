@@ -12,6 +12,9 @@ pub trait IdentityLedger {
 }
 pub struct Linked {
     pub decls: Names<Decl>,
+    /// 有定义层的折叠初值只有在最后一个依赖已求出后才对其他初值可见。
+    pub(crate) pending_literals: Names<serde_json::Value>,
+    pub(crate) root_templates: Names<(Id, Ty)>,
     pub(crate) rules: Vec<faux::instances::Rule>,
     pub(crate) closures: Names<(Id, Vec<Ty>)>,
     pub order: Vec<String>,
@@ -471,15 +474,19 @@ pub fn link_modules(
         }
     }
     let instances = faux::program_instances(&artifacts)?;
+    let mut root_templates = Names::new();
     for (id, arg) in instances.roots {
         let mut root = decls[&key(&id)].clone();
         let param = root.generics.remove(0);
         root.api.result = faux::instances::instantiate(&root.api.result, &[(param.name().into(), arg.clone())].into());
         root.id = id.specialized(&arg);
+        root_templates.insert(key(&root.id), (id, arg));
         decls.insert(key(&root.id), root);
     }
     let mut linked = Linked {
         decls,
+        pending_literals: Names::new(),
+        root_templates,
         rules,
         dispatch: instances.dispatch,
         closures: instances.closures.into_iter()
@@ -513,6 +520,60 @@ struct EffectPart<'a> {
     params: &'a [Slot],
     nodes: Vec<&'a Node>,
     layers: Vec<String>,
+}
+
+struct PlaceScope<'a> {
+    params: &'a [Slot],
+    positions: NamesRef<'a>,
+    bindings: NamesRef<'a>,
+}
+
+impl<'a> PlaceScope<'a> {
+    fn new(part: &EffectPart<'a>) -> Self {
+        let nodes = part.nodes.iter().copied();
+        Self {
+            params: part.params,
+            positions: nodes.clone().map(|n| (n.key.as_str(), n)).collect(),
+            bindings: nodes.filter_map(|n| match &n.op {
+                Op::Bind { slot } | Op::Alias { slot } => Some((slot.key.as_str(), n)),
+                _ => None,
+            }).collect(),
+        }
+    }
+}
+
+// 捕获的可写位置沿词法宿主追溯。host 中的局部变量与别名仍然属于原调用。
+fn place_root<'a>(
+    scopes: &BTreeMap<&'a str, PlaceScope<'a>>,
+    hosts: &BTreeMap<&'a str, &'a str>,
+    mut owner: &'a str,
+    mut place: Option<&'a str>,
+) -> PlaceRoot {
+    let mut seen = BTreeSet::new();
+    while let Some(id) = place {
+        if !seen.insert((owner, id)) { return PlaceRoot::Elsewhere; }
+        let Some(node) = scopes[owner].positions.get(id) else { return PlaceRoot::Elsewhere; };
+        place = match &node.op {
+            Op::LocalPos { slot } => {
+                let mut name = slot.as_str();
+                while let Some(captured) = name.strip_prefix("host.") {
+                    let Some(parent) = hosts.get(owner) else { return PlaceRoot::Elsewhere };
+                    owner = parent;
+                    name = captured;
+                }
+                let scope = &scopes[owner];
+                match scope.bindings.get(name).map(|node| &node.op) {
+                    Some(Op::Bind { .. }) => return PlaceRoot::Local,
+                    Some(Op::Alias { .. }) => scope.bindings[name].edges.first().map(|e| e.child.as_str()),
+                    None if scope.params.iter().any(|p| p.key == name && p.mode == Mode::Inout) => return PlaceRoot::Parameter,
+                    _ => return PlaceRoot::Elsewhere,
+                }
+            }
+            Op::Field { .. } | Op::Index | Op::Inside => node.edges.first().map(|e| e.child.as_str()),
+            _ => return PlaceRoot::Elsewhere,
+        };
+    }
+    PlaceRoot::Elsewhere
 }
 
 impl Linked {
@@ -571,7 +632,11 @@ impl Linked {
         let mut yields = Names::new();
         let mut callbacks = BTreeSet::new();
         let mut pure_callbacks = BTreeSet::new();
-        for EffectPart { id, params, nodes, layers } in self.effect_parts()? {
+        let parts = self.effect_parts()?;
+        let scopes: BTreeMap<_, _> = parts.iter().map(|part| (part.id.as_str(), PlaceScope::new(part))).collect();
+        let hosts = parts.iter().flat_map(|part| part.layers.iter().map(|id| (id.as_str(), part.id.as_str()))).collect();
+        for part in &parts {
+            let id = part.id.clone();
             let mut touches_world = false;
             let mut fx = Effects {
                 read: false,
@@ -587,50 +652,8 @@ impl Linked {
             };
             let mut edges = vec![];
             {
-                let nodes = nodes.iter().copied();
-                let positions = nodes
-                    .clone()
-                    .map(|node| (node.key.as_str(), node))
-                    .collect::<NamesRef<'_>>();
-                let bindings = nodes
-                    .clone()
-                    .filter_map(|node| match &node.op {
-                        Op::Bind { slot } | Op::Alias { slot } => Some((slot.key.as_str(), node)),
-                        _ => None,
-                    })
-                    .collect::<NamesRef<'_>>();
-                // 位置的根在哪里：这个函数自己的变量、它的可写形参，还是别处。
-                let place_root = |place: Option<&str>| {
-                    let mut current = place;
-                    let mut seen = BTreeSet::new();
-                    while let Some(id) = current {
-                        if !seen.insert(id) {
-                            return PlaceRoot::Elsewhere;
-                        }
-                        let Some(node) = positions.get(id) else {
-                            return PlaceRoot::Elsewhere;
-                        };
-                        current = match &node.op {
-                            Op::LocalPos { slot } => {
-                                match bindings.get(slot.as_str()).map(|node| &node.op) {
-                                    Some(Op::Bind { .. }) => return PlaceRoot::Local,
-                                    Some(Op::Alias { .. }) => bindings[slot.as_str()]
-                                        .edges
-                                        .first()
-                                        .map(|edge| edge.child.as_str()),
-                                    None if params.iter().any(|param| param.key == *slot && param.mode == Mode::Inout) => return PlaceRoot::Parameter,
-                                    _ => return PlaceRoot::Elsewhere,
-                                }
-                            }
-                            Op::Field { .. } | Op::Index | Op::Inside => {
-                                node.edges.first().map(|edge| edge.child.as_str())
-                            }
-                            _ => return PlaceRoot::Elsewhere,
-                        };
-                    }
-                    PlaceRoot::Elsewhere
-                };
-                for node in nodes {
+                let positions = &scopes[id.as_str()].positions;
+                for &node in &part.nodes {
                     let tick = match node.op {
                         Op::Apply { .. } | Op::CallFn => Some(Tick::Call),
                         Op::Next { .. } => Some(Tick::Next),
@@ -644,7 +667,7 @@ impl Linked {
                     }
                     // 交出去的可写位置在这里记账，被调函数里对形参的写就不必再算一遍。
                     let mut lend = |edge: Option<&Edge>| {
-                        touches_world |= edge.is_some_and(|edge| place_root(Some(&edge.child)) == PlaceRoot::Elsewhere);
+                        touches_world |= edge.is_some_and(|edge| place_root(&scopes, &hosts, &id, Some(edge.child.as_str())) == PlaceRoot::Elsewhere);
                     };
                     match &node.op {
                         Op::Apply { plan } | Op::Arguments { plan } => {
@@ -718,7 +741,7 @@ impl Linked {
                             yields.entry(id.clone()).or_insert_with(|| node.key.clone());
                         }
                         Op::Store | Op::Insert | Op::InsertKey => {
-                            let root = place_root(node.edges.first().map(|edge| edge.child.as_str()));
+                            let root = place_root(&scopes, &hosts, &id, node.edges.first().map(|edge| edge.child.as_str()));
                             fx.write |= root != PlaceRoot::Local;
                             touches_world |= root == PlaceRoot::Elsewhere;
                         }
@@ -745,7 +768,7 @@ impl Linked {
                     }
                 }
             }
-            edges.extend(layers);
+            edges.extend(part.layers.iter().cloned());
             graph.insert(id.clone(), edges);
             world_writes.insert(id.clone(), touches_world);
             effects.insert(id, fx);
@@ -808,9 +831,10 @@ impl Linked {
         let sources = EffectSources::new(&graph, &local, &origins);
         for (id, d) in &self.decls {
             let fx = &effects[id];
+            let staged = matches!(d.kind, Kind::Generator | Kind::Entry | Kind::Constant | Kind::Resource);
             if (d.nosuspend
                 || callbacks.contains(id)
-                || matches!(d.kind, Kind::Generator | Kind::Entry)
+                || staged
                 || self.domains[&d.id.pkg] == Domain::View)
                 && fx.suspend
             {
@@ -841,7 +865,7 @@ impl Linked {
             if d.id.derivation().is_some() && d.kind == Kind::Function && !d.effects.permits(fx) {
                 return Err(format!("派生函数超出效果上限：{id}"));
             }
-            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write && world_writes[id] || fx.external == Some(true)) {
+            if staged && (fx.read || fx.write && world_writes[id] || fx.external == Some(true)) {
                 return Err(format!("数据阶段有世界效果：{id}"));
             }
             if self.domains[&d.id.pkg] != Domain::Sim
