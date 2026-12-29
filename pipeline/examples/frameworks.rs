@@ -4,7 +4,7 @@ mod host;
 
 use faux_pipeline::evolution::{Error, Hold, Instance};
 use host::{Result, connection};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 
 pub fn service() -> Result<()> {
@@ -83,7 +83,34 @@ pub fn panel() -> Result<()> {
     Ok(())
 }
 
+impl host::Panel for Instance<'_> {
+    fn generation(&self) -> u64 {
+        Instance::generation(self)
+    }
+
+    fn state(&self) -> Value {
+        self.value("panel::panel").unwrap()
+    }
+
+    fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value> {
+        Ok(Instance::invoke(self, entry, args)?)
+    }
+
+    fn install(&mut self, edit: faux::SourceFile) -> Result<()> {
+        let next = host::extend(self.current_release().unwrap(), edit)?;
+        let revision = self.revision().derive_release(&next)?;
+        self.adopt(&self.prepare(&revision)?)?;
+        Ok(())
+    }
+}
+
+pub fn delayed_panel() -> Result<()> {
+    let (base, inspector, compact) = host::panel()?;
+    host::delayed_panel(&mut base.instantiate()?, inspector, compact)
+}
+
 fn main() -> Result<()> {
     service()?;
-    panel()
+    panel()?;
+    delayed_panel()
 }

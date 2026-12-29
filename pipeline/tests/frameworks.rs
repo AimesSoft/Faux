@@ -3,13 +3,8 @@
 mod examples;
 
 #[test]
-fn service_preserves_one_connection_across_two_releases() {
-    examples::service().unwrap();
-}
-
-#[test]
-fn ui_rebuilds_explicitly_and_rejects_stale_events() {
-    examples::panel().unwrap();
+fn late_presentation_and_clicks_cannot_replace_a_newer_panel() {
+    examples::delayed_panel().unwrap();
 }
 
 #[test]
@@ -129,4 +124,14 @@ fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
             .unwrap(),
         16
     );
+}
+
+#[test]
+fn service_preserves_one_connection_across_two_releases() {
+    examples::service().unwrap();
+}
+
+#[test]
+fn ui_rebuilds_explicitly_and_rejects_stale_events() {
+    examples::panel().unwrap();
 }

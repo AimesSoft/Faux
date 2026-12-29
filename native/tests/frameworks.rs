@@ -5,6 +5,13 @@ mod demo;
 use faux_native::delivery::Profile;
 
 #[test]
+fn late_presentation_and_clicks_cannot_replace_a_newer_panel() {
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        demo::delayed_panel(profile).unwrap();
+    }
+}
+
+#[test]
 fn service_changes_on_the_same_connection() {
     for profile in [Profile::Interpreter, Profile::Jit] {
         demo::service(profile).unwrap();

@@ -169,10 +169,36 @@ pub fn panel(profile: Profile) -> Result<()> {
     Ok(())
 }
 
+impl host::Panel for Pair {
+    fn generation(&self) -> u64 {
+        self.native.generation()
+    }
+
+    fn state(&self) -> Value {
+        self.native.snapshot().resources["panel::panel"].clone()
+    }
+
+    fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value> {
+        Pair::invoke(self, entry, args)
+    }
+
+    fn install(&mut self, edit: faux::SourceFile) -> Result<()> {
+        self.publish(edit, None)?;
+        Ok(())
+    }
+}
+
+pub fn delayed_panel(profile: Profile) -> Result<()> {
+    let (base, inspector, compact) = host::panel()?;
+    let mut ui = Pair::open(base, profile, "delayed-panel")?;
+    host::delayed_panel(&mut ui, inspector, compact)
+}
+
 fn main() -> Result<()> {
     for profile in [Profile::Interpreter, Profile::Jit] {
         service(profile)?;
         panel(profile)?;
+        delayed_panel(profile)?;
     }
     Ok(())
 }
