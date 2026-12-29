@@ -348,7 +348,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         }, &mut |_| {}, false);
         let mut access = verify.then(|| accesses.entry(key).or_default());
         part.walk(&mut |_| {}, &mut |expr| {
-            analysis.expression(fragment, file, expr, binding);
+            analysis.expression(fragment, file, expr, binding, access.as_deref_mut());
             if let Some(roots) = &mut access { roots.visit(&analysis, file, expr); }
         }, false);
     }
@@ -479,17 +479,12 @@ impl<'src> Analysis<'src> {
             _ => {}
         }
         match &expr.kind {
-            ExprKind::Index { base, .. } if self.entity(file, base) => Some(Alias::World),
+            ExprKind::Index { .. } if self.checked.column(file, expr).is_some() => Some(Alias::World),
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) | ExprKind::Try(base)
             | ExprKind::Labeled { inner: base, .. } | ExprKind::Unary { op: UnOp::Place, operand: base } => self.place(file, base),
             _ => None,
         }
     }
-
-    fn entity(&self, file: usize, expr: &Expr) -> bool {
-        self.checked.types.get(&(file, expr.id)) == Some(&Ty::Entity)
-    }
-
 
     fn call_expr(&self, binding: &Binding) -> Option<(usize, &'src Expr, &'src CallPlan)> {
         let file = self.res.symbols[binding.target.0].file;
@@ -533,7 +528,8 @@ impl<'src> Analysis<'src> {
         }
     }
 
-    fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>) {
+    fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>,
+        mut accesses: Option<&mut claims::Accesses>) {
         if matches!(self.place(file, expr), Some(Alias::World)) {
             part.direct.world.reads_world = true;
         }
@@ -572,6 +568,7 @@ impl<'src> Analysis<'src> {
                 } else if let Some(Ty::Function { params, sim, .. }) = self.checked.types.get(&(file, callee.id)) {
                     part.direct.world.reads_world |= *sim;
                     part.direct.world.writes_world |= *sim;
+                    if *sim && let Some(roots) = accesses { roots.record(None); }
                     for (arg, (mode, _)) in args.iter().zip(params) {
                         if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
                             part.direct.write(location);
@@ -592,18 +589,20 @@ impl<'src> Analysis<'src> {
                             part.edges.push(Edge { key: Key::Decl(binding.target), args: Some(positions) });
                         }
                     }
-                } else if let Some(name) = self.res.intrinsic_name(file, callee) {
-                    part.direct.world.reads_world |= crate::framework::query(name).is_some() || matches!(name.as_str(), "pairs" | "inputs" | "events" | "snapshot");
-                    part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule" | "emit");
-                } else if let ExprKind::Field { base, name } = &callee.kind {
-                    let entity = self.entity(file, base);
-                    if name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
-                        && let Some(location) = self.place(file, base)
-                    {
-                        part.direct.write(location);
+                } else if self.res.intrinsic_name(file, callee).is_some_and(|name| name == "schedule") {
+                    part.direct.world.writes_world = true;
+                } else if let Some(access) = crate::framework::call_access(self.res, self.checked, file, expr, |root| {
+                    if let Some(roots) = &mut accesses { roots.record(root); }
+                }) {
+                    match access {
+                        crate::framework::Access::Read => part.direct.world.reads_world = true,
+                        crate::framework::Access::Write => part.direct.world.writes_world = true,
                     }
-                    part.direct.world.reads_world |= entity && name == "has";
-                    part.direct.world.writes_world |= entity && matches!(name.as_str(), "add" | "remove");
+                } else if let ExprKind::Field { base, name } = &callee.kind
+                    && name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
+                    && let Some(location) = self.place(file, base)
+                {
+                    part.direct.write(location);
                 }
             }
             ExprKind::Record { fields, .. } => {

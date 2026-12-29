@@ -180,3 +180,73 @@ fn qualified_host_operations_obey_source_claims() {
         );
     }
 }
+
+#[test]
+fn column_contracts_follow_bound_access_even_with_an_ordinary_entity_in_scope() {
+    let runtime = SourceFile {
+        path: "std/game.fx".into(),
+        text: include_str!("../../std/game.fx").into(),
+        is_mod: false,
+    };
+    let files = |body: &str| {
+        library::complete(vec![
+            runtime.clone(),
+            file(
+                "sales",
+                &format!(
+                    "
+                use std.game
+                struct Entity {{ value:i32 }}
+                fn Entity.add(self:Entity, x:i32)->i32 {{ self.value+x }}
+                struct Cost {{ n:i32 }}
+                impl game.Component for Cost {{}}
+                struct Hidden {{}}
+                impl game.Component for Hidden {{}}
+                fn ordinary(x:Entity)->i32 pure {{ x.add(2) }}
+                {body}"
+                ),
+            ),
+        ])
+    };
+    for (body, allowed, read, write) in [
+        ("let _ = id.has::<Cost>()", "Cost", true, false),
+        ("id.add(Cost { n:2 })", "Cost", false, true),
+        ("id.remove::<Cost>()", "Cost", false, true),
+        ("id[Cost].n += 3", "Cost", true, true),
+        ("game.components<Cost>[id].n += 1", "Cost", true, true),
+        (
+            "for (_, c, _) in game.query2::<&Cost, Hidden?>() { c.n += 1 }",
+            "Cost,Hidden",
+            true,
+            true,
+        ),
+        (
+            "for (_, c) in game.query2::<Cost, not Hidden>() { let _ = c.n }",
+            "Cost,Hidden",
+            true,
+            false,
+        ),
+    ] {
+        let function =
+            |roots: &str| format!("fn apply(id:game.Entity) touches {roots} {{ {body} }}");
+        let modules =
+            emit_artifacts(&files(&function(allowed))).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        let effects = |name: &str| {
+            &modules
+                .iter()
+                .flat_map(|m| &m.decls)
+                .find(|d| d.id.pkg == "sales" && d.id.name == name)
+                .unwrap()
+                .effects
+        };
+        assert!(!effects("ordinary").read && !effects("ordinary").write);
+        let actual = effects("apply");
+        assert_eq!((actual.read, actual.write), (read, write), "{body}");
+        let (omit, why) = if allowed == "Cost" {
+            ("Hidden", "sales.Cost")
+        } else {
+            ("Cost", "sales.Hidden")
+        };
+        reject(&files(&function(omit)), why);
+    }
+}

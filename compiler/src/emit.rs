@@ -1416,9 +1416,10 @@ impl Tree<'_> {
                 self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
             }
             Block(body) => return self.source_block(body, &ty.unwrap()),
-            Call { callee, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+            Call { callee, .. } if let Field { base, name } = &callee.kind
+                && ctx.checked.types.get(&(self.file, base.id)) == Some(&Type::Entity)
+                && matches!(name.as_str(), "add" | "remove" | "has") => {
                 let args = crate::framework::arguments(expr);
-                let Field { base, name } = &callee.kind else { unreachable!() };
                 let entity = self.expr(base, false)?;
                 let arg = &args[0].value;
                 if name == "add" {
@@ -1431,7 +1432,18 @@ impl Tree<'_> {
                     let Target::Sym(id) = ctx.res.refs[&(self.file, arg.id)] else {
                         unreachable!()
                     };
-                    self.val(Op::Remove { id: ctx.id(id) }, unit(), pos, &[entity])
+                    let id = ctx.id(id);
+                    if name == "has" {
+                        // 只探测位置，不复制整个组件。实体或安装已失效都走失败臂。
+                        let slot = self.slot("probe", Ty::Named { id: id.clone() }, Mode::Ref);
+                        let place = self.node(Op::Component { id }, slot.ty.clone(), Access::Read, pos, &[entity]);
+                        let yes = self.val(Op::Lit { v: json!(true) }, prim("bool"), pos, &[]);
+                        let no = self.val(Op::Lit { v: json!(false) }, prim("bool"), pos, &[]);
+                        let checks = vec![Condition::Probe { slot }];
+                        self.val(Op::Conditions { checks }, prim("bool"), pos, &[place, yes, no])
+                    } else {
+                        self.val(Op::Remove { id }, unit(), pos, &[entity])
+                    }
                 }
             }
             Match { scrutinee, arms } => {

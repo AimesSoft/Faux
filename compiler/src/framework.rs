@@ -2,6 +2,8 @@
 use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Target}};
 
 mod bindings;
+mod access;
+pub(crate) use access::{Access, call_access};
 pub(crate) use bindings::Bindings;
 
 pub fn query(name: &str) -> Option<usize> {

@@ -10,6 +10,15 @@ pub(super) struct Accesses {
 }
 
 impl Accesses {
+    pub(super) fn record(&mut self, root: Option<SymId>) {
+        match root {
+            Some(root) => {
+                self.roots.insert(root.0);
+            }
+            None => self.unknown = true,
+        }
+    }
+
     pub(super) fn visit(&mut self, analysis: &Analysis<'_>, file: usize, expr: &Expr) {
         let res = analysis.res;
         let checked = analysis.checked;
@@ -31,44 +40,6 @@ impl Accesses {
             if let Some(Target::Sym(root)) = checked.store_roots.get(&(file, store.id)) {
                 self.roots.insert(root.0);
             }
-        }
-        let ExprKind::Call { callee, .. } = &expr.kind else {
-            return;
-        };
-        if let Some(name) = res.intrinsic_name(file, callee) {
-            if crate::framework::query(name).is_some() {
-                for arg in crate::framework::arguments(expr) {
-                    let term = match &arg.value.kind {
-                        ExprKind::Unary { operand, .. } | ExprKind::Try(operand) => {
-                            operand.as_ref()
-                        }
-                        _ => &arg.value,
-                    };
-                    if let Some(Target::Sym(column)) = res.refs.get(&(file, term.id)) {
-                        self.roots.insert(column.0);
-                    }
-                }
-            }
-            self.unknown |= matches!(name.as_str(), "snapshot" | "destroy" | "spawn");
-        } else if let ExprKind::Field { base, name } = &callee.kind
-            && analysis.entity(file, base)
-            && matches!(name.as_str(), "add" | "has" | "remove")
-            && let [arg] = crate::framework::arguments(expr)
-        {
-            match (
-                res.refs.get(&(file, arg.value.id)),
-                checked.types.get(&(file, arg.value.id)),
-            ) {
-                (_, Some(Ty::Record(id))) | (Some(Target::Sym(id)), _) => {
-                    self.roots.insert(id.0);
-                }
-                _ => self.unknown = true,
-            }
-        } else if matches!(
-            checked.types.get(&(file, callee.id)),
-            Some(Ty::Function { sim: true, .. })
-        ) {
-            self.unknown = true;
         }
     }
 }
