@@ -1,7 +1,7 @@
 use super::*;
 use faux::core::{Kind, PlanTarget, Ty};
 
-mod diff;
+pub(super) mod diff;
 mod registry;
 pub use diff::RevisionDiff;
 

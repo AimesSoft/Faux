@@ -134,7 +134,7 @@ impl RevisionDiff {
     }
 }
 
-pub(super) fn revision(definition: &Value) -> Check<String> {
+pub(in crate::release) fn revision(definition: &Value) -> Check<String> {
     // 兼容格式 1 的旧图。后补的外调摘要不会改变修订号。
     let mut original;
     let input = if definition["effects"].get("external").is_some() {
@@ -156,7 +156,7 @@ impl Release {
     // 顶层具名登记会生成一个只调用取值函数的登记体，以及包住原表达式的块。
     // 合成节点编号分配在文件末尾，其他声明的编辑可能挪动它们。修订比较只
     // 消去这些编号，保留目标、类型、求值次序和用户表达式的全部位置信息。
-    pub(super) fn registration_revision(&self, decl: &faux::core::Decl) -> Option<Value> {
+    pub(in crate::release) fn registration_revision(&self, decl: &faux::core::Decl) -> Option<Value> {
         let mut result;
         let form = self.form_index(&decl.id);
         let registration = self.entries.get(&decl.id);
@@ -200,7 +200,7 @@ impl Release {
 
     // 平铺的 after 还包含别的包对本声明写下的 before。那是组合结果，
     // 不是这个声明的修订。可选约束的生效与否同样由当前版本决定。
-    pub(super) fn patch_revision(&self, id: &Id, definition: &Value) -> Option<Value> {
+    pub(in crate::release) fn patch_revision(&self, id: &Id, definition: &Value) -> Option<Value> {
         if definition.get("advice").is_none() {
             return None;
         }

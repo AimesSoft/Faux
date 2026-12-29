@@ -98,6 +98,10 @@ impl Release {
             .get(clause(&id.name).0)
     }
 
+    pub(in crate::release) fn explicitly_retargeted(&self, id: &Id) -> bool {
+        self.original_selector(id).is_some()
+    }
+
     pub(in crate::release) fn introduced_target(&self, id: &Id, info: &mut Value) {
         let Some((first, unchanged)) = self.first_selector(id) else {
             return;
