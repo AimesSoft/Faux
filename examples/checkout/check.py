@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-FAUXC = ROOT / "compiler/target/release" / ("fauxc.exe" if os.name == "nt" else "fauxc")
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "compiler/target")).resolve()
+FAUXC = TARGET / "release" / ("fauxc.exe" if os.name == "nt" else "fauxc")
 HOST = HERE / "checkout.fx"
 PATCH = HERE / "free_shipping.fx"
 
