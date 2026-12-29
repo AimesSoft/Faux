@@ -1,4 +1,5 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
+mod package;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
     bundle::StaticBundle,

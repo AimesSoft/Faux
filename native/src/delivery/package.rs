@@ -1,0 +1,128 @@
+//! 同一份原生基础镜像可以有多个持久化的派生版本。清单最后发布，已经分发的
+//! 镜像只读，重新启动时重新校验候选、生成必要的增量实现。
+use super::*;
+use crate::bundle::{BUNDLE_ABI_VERSION, atomic_write};
+use faux_pipeline::resume::{LOWERING_VERSION, digest};
+use serde::Deserialize;
+use std::fs;
+
+const FORMAT: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Package {
+    format: u32,
+    abi: String,
+    lowering: String,
+    os: String,
+    arch: String,
+    library: String,
+    catalog: StaticBundle,
+    base: String,
+    current: String,
+    budget: u64,
+    fuel: u64,
+    depth: u64,
+}
+
+fn library_path(dir: &Path, hash: &str) -> PathBuf {
+    dir.join(format!("base-{hash}.{}", std::env::consts::DLL_EXTENSION))
+}
+
+impl Executable {
+    /// 把当前定义和可复用的基础镜像一起保存。只携带定义与前提，不保存 JIT 地址或堆。
+    pub fn export(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let src = self
+            .base
+            .path
+            .as_ref()
+            .ok_or("静态应用单独保存 Release，重启时使用已链接目录")?;
+        let bytes = fs::read(src).map_err(|e| e.to_string())?;
+        let hash = digest(&bytes);
+        let path = library_path(dir, &hash);
+        if path.exists() {
+            if fs::read(&path).map_err(|e| e.to_string())? != bytes {
+                return Err("已有基础镜像与实际内容不一致".into());
+            }
+        } else {
+            atomic_write(&path, &bytes)?;
+        }
+        let script = &self.base.script;
+        let package = Package {
+            format: FORMAT,
+            abi: BUNDLE_ABI_VERSION.into(),
+            lowering: LOWERING_VERSION.into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            library: hash,
+            catalog: self.base.catalog.clone(),
+            base: self.base.release.encode()?,
+            current: self.release.encode()?,
+            budget: script.budget,
+            fuel: script.fuel,
+            depth: script.depth,
+        };
+        atomic_write(
+            &dir.join("release.json"),
+            &serde_json::to_vec(&package).map_err(|e| e.to_string())?,
+        )
+    }
+
+    /// 构建机再发布。当前定义成为新基础，启动时所有路径都已提前编译。
+    pub fn republish(&self, dir: &Path, cache: &Path) -> Result<(), String> {
+        let s = &self.base.script;
+        let script = Script {
+            frames: 0,
+            call: None,
+            inputs: vec![],
+            budget: s.budget,
+            fuel: s.fuel,
+            depth: s.depth,
+        };
+        Self::build(self.release.clone(), script, cache, self.report.profile)?.export(dir)
+    }
+
+    /// 从可信应用目录装载签名镜像。清单内的当前版本可以脱离原工程继续编辑。
+    pub fn load(dir: &Path, profile: Profile) -> Result<Self, String> {
+        let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
+        let pkg: Package = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if pkg.format != FORMAT
+            || pkg.abi != BUNDLE_ABI_VERSION
+            || pkg.lowering != LOWERING_VERSION
+            || pkg.os != std::env::consts::OS
+            || pkg.arch != std::env::consts::ARCH
+        {
+            return Err("发布格式、ABI 或目标平台不匹配".into());
+        }
+        if pkg.library.len() != 64 || !pkg.library.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("原生镜像标识无效".into());
+        }
+        let path = library_path(dir, &pkg.library);
+        if !fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+            || digest(&fs::read(&path).map_err(|e| e.to_string())?) != pkg.library
+        {
+            return Err("基础镜像内容不符".into());
+        }
+        let script = Script {
+            frames: 0,
+            call: None,
+            inputs: vec![],
+            budget: pkg.budget,
+            fuel: pkg.fuel,
+            depth: pkg.depth,
+        };
+        let release = Release::decode(&pkg.current)?;
+        let loaded = release.load(&script)?;
+        let base = Rc::new(Baseline {
+            catalog: pkg.catalog,
+            library: Rc::new(unsafe { Library::open(&path) }?),
+            path: Some(path),
+            release: Release::decode(&pkg.base)?,
+            script,
+        });
+        Self::select(base, release, loaded, profile, None)
+    }
+}
