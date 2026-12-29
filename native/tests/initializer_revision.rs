@@ -230,7 +230,12 @@ fn edit()->i32 {
 fn installed()->Text { read_property(inspect_definition("extra::tip"),"/active") }
 fn enable()->i32 {
     let body=read_property(inspect_definition("billing::yes"),"/editableBody")
-    ticket=request_adoption(revise_definition("sale::active",body))
+    ticket=request_adoption(build_change("[{\"revise\":\"sale::adjust\",\"condition\":true,\"body\":" + body + "}]"))
+    step(1)
+}
+fn reset()->i32 {
+    let body=read_property(inspect_definition("sale::adjust"),"/condition/introducedBody")
+    ticket=request_adoption(build_change("[{\"revise\":\"sale::adjust\",\"condition\":true,\"body\":" + body + "}]"))
     step(1)
 }"#
         .into(),
@@ -288,6 +293,16 @@ patch adjust when active on billing.step { around(n) { #price scale(next(n)) } }
             assert_eq!(result, fresh.invoke("billing::step", &args).unwrap());
             assert_eq!(instance.invoke("sale::scale", &args).unwrap(), 2 * n);
         }
+        assert_eq!(instance.invoke("billing::reset", &[]).unwrap(), 7);
+        assert_eq!(instance.invoke("billing::status", &[]).unwrap(), "Adopted");
+        assert_eq!(instance.invoke("billing::installed", &[]).unwrap(), "false");
+        assert_eq!(instance.invoke("billing::step", &[json!(1)]).unwrap(), 2);
+        let plan = instance.executable().report();
+        assert!(
+            plan.aot.contains("billing::step")
+                && plan.compiled.is_empty()
+                && plan.bytecode.is_empty()
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }
