@@ -14,6 +14,7 @@ impl Release {
     pub fn preview_batch(&self, changes: &[Change]) -> Check<(Change, Self)> {
         let mut all = Vec::new();
         let mut removals = BTreeMap::new();
+        let mut dependencies = std::collections::HashSet::new();
         for (i, change) in changes.iter().enumerate() {
             if change.base() != self.version() {
                 return Err("变更预期的基础版本不符".into());
@@ -26,7 +27,14 @@ impl Release {
             for pkg in edits.iter().filter_map(|e| e.get("remove")?.as_str()) {
                 removals.insert(pkg, i);
             }
-            all.extend_from_slice(edits);
+            // 两份变化在同一基础上首次使用同一个库时，都会携带完整的库定义。
+            // 仅共享逐项相同且标为依赖的编辑。不同路径、版本或显式声明仍须报冲突。
+            for edit in edits {
+                if changes.len() > 1 && edit["dependency"] == true && !dependencies.insert(edit) {
+                    continue;
+                }
+                all.push(edit.clone());
+            }
         }
         let edits = Value::Array(all);
         let next = self.apply_edits(&edits)?;

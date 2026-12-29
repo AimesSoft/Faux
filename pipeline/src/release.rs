@@ -123,6 +123,9 @@ enum Edit {
         #[serde(deserialize_with = "module_syntax")]
         module: Box<ast::File>,
         path: Option<String>,
+        // 变更首次引入库时附带的模块。未标识的旧变更仍按显式模块处理。
+        #[serde(default)]
+        dependency: bool,
     },
     Remove {
         remove: String,
@@ -379,6 +382,9 @@ impl Release {
         let mut added = batch::Packages::default();
         let mut removed = BTreeSet::new();
         let mut revisions = Vec::new();
+        if !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Module { dependency: true, .. })) {
+            return Err("变更只有随附依赖，缺少编辑".into());
+        }
         for edit in edits {
             match edit {
                 Edit::Revise(edit) => revisions.push(edit),
@@ -394,7 +400,7 @@ impl Release {
                         added.source(file)?;
                     }
                 }
-                Edit::Module { module, path } => {
+                Edit::Module { module, path, .. } => {
                     added.source((
                         path.unwrap_or_else(|| format!("{}.fx", module.module.join("."))),
                         *module,

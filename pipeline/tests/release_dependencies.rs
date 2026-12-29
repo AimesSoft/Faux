@@ -365,3 +365,79 @@ fn a_saved_revision_contains_the_block_and_generic_state_arguments() {
             .is_err()
     );
 }
+
+#[test]
+fn independently_pinned_libraries_can_be_shared_without_merging_explicit_definitions() {
+    let base = Release::compile(&[src("module base : sim\nfn step()->i32 { 1 }", false)]).unwrap();
+    let inputs = ["left", "right", "third"].map(|name| {
+        json!({"add":format!(
+            "module {name} : sim\nuse std.math.*\nfn read()->i32 {{ gcd(21,14) }}"
+        )})
+    });
+    let changes = inputs
+        .each_ref()
+        .map(|edit| base.change(&json!([edit])).unwrap());
+    let (both, next) = base.preview_batch(&changes[..2]).unwrap();
+    assert_eq!(
+        next.version(),
+        base.edit(&json!(&inputs[..2])).unwrap().version()
+    );
+    let restored: Change = serde_json::from_str(&serde_json::to_string(&both).unwrap()).unwrap();
+    let next = base.derive_batch(&[restored, changes[2].clone()]).unwrap();
+    assert_eq!(next.version(), base.edit(&json!(inputs)).unwrap().version());
+    let mut instance = next.instantiate().unwrap();
+    for entry in ["left::read", "right::read", "third::read"] {
+        assert_eq!(instance.invoke(entry, &[]).unwrap(), 7);
+    }
+    assert!(
+        base.derive_batch(&[changes[0].clone(), changes[0].clone()])
+            .is_err()
+    );
+    let pending = serde_json::to_value(&changes[1]).unwrap();
+    let mut different = pending.clone();
+    different["edits"][1]["path"] = json!("elsewhere/std/bits.fx");
+    let different: Change = serde_json::from_value(different).unwrap();
+    assert!(base.derive(&different).is_ok());
+    assert!(base.derive_batch(&[changes[0].clone(), different]).is_err());
+    let mut invalid = pending.clone();
+    invalid["edits"].as_array_mut().unwrap().pop();
+    let only_dependencies: Change = serde_json::from_value(invalid).unwrap();
+    assert!(base.derive(&only_dependencies).is_err());
+    let mut explicit = pending;
+    for edit in explicit["edits"].as_array_mut().unwrap() {
+        edit.as_object_mut().unwrap().remove("dependency");
+    }
+    let explicit: Change = serde_json::from_value(explicit).unwrap();
+    assert!(base.derive(&explicit).is_ok());
+    assert!(base.derive_batch(&[changes[0].clone(), explicit]).is_err());
+}
+
+#[test]
+fn shared_dependencies_keep_the_submitted_library_when_the_receiver_has_no_copy() {
+    let base = Release::compile(&[src("module base : sim\nfn step()->i32 { 1 }", false)]).unwrap();
+    let (path, module) =
+        faux::parse_sources(&[src("module common : sim\nfn level()->i32 { 7 }", true)])
+            .unwrap()
+            .pop()
+            .unwrap();
+    let library = json!({"module":module,"path":path,"dependency":true});
+    let changes = ["left", "right"].map(|name| {
+        let text = format!("module {name} : sim\nuse common.*\nfn read()->i32 {{ level() }}");
+        base.change(&json!([library,{"add":text}])).unwrap()
+    });
+    let next = base.derive_batch(&changes).unwrap();
+    assert_eq!(next.modules().len(), 4);
+    let mut instance = next.instantiate().unwrap();
+    assert_eq!(instance.invoke("left::read", &[]).unwrap(), 7);
+    assert_eq!(instance.invoke("right::read", &[]).unwrap(), 7);
+    let (_, changed) =
+        faux::parse_sources(&[src("module common : sim\nfn level()->i32 { 9 }", true)])
+            .unwrap()
+            .pop()
+            .unwrap();
+    let mut other = serde_json::to_value(&changes[1]).unwrap();
+    other["edits"][0]["module"] = json!(changed);
+    let other: Change = serde_json::from_value(other).unwrap();
+    assert!(base.derive(&other).is_ok());
+    assert!(base.derive_batch(&[changes[0].clone(), other]).is_err());
+}

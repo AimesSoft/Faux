@@ -104,7 +104,7 @@ impl Release {
         uses(&imports, &provided, &mut pending);
         let mut pinned = resolve(provided, pending)?
             .into_iter()
-            .map(|(path, file)| json!({"module":file,"path":path}))
+            .map(|(path, file)| json!({"module":file,"path":path,"dependency":true}))
             .collect::<Vec<_>>();
         pinned.extend(body);
         Ok(Value::Array(pinned))

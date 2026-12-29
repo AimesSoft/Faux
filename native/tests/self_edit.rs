@@ -275,3 +275,50 @@ fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically()
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn the_running_program_can_combine_two_changes_with_the_same_new_import() {
+    let base = Release::compile(&[SourceFile {
+        path: "notebook.fx".into(),
+        text: format!(
+            "{}\nfn bind(text:Text)->Text {{ build_change(text) }}",
+            include_str!("../../examples/evolving/self_edit.fx")
+        ),
+        is_mod: false,
+    }])
+    .unwrap();
+    let edits = [("first", 6), ("second", 3)].map(|(module, mask)| {
+        json!({"add":format!(
+            "module {module} : sim\nuse std.bits.*\nfn read(n:i32)->i32 {{ bit_and(n,{mask}) }}"
+        )})
+    });
+    let next = base.edit(&json!(edits)).unwrap();
+    let exercise = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+        let changes = edits
+            .each_ref()
+            .map(|edit| call("notebook::bind", &[json!(json!([edit]).to_string())]));
+        assert_eq!(call("notebook::apply_batch", &[json!(changes)]), 2);
+        let version = call("notebook::version", &[]);
+        assert_eq!(version, next.version(), "{}", call("notebook::report", &[]));
+        assert_eq!(call("notebook::status", &[]), "Adopted");
+        assert_eq!(call("first::read", &[json!(5)]), 4);
+        assert_eq!(call("second::read", &[json!(5)]), 1);
+    };
+    let mut reference = base.instantiate().unwrap();
+    exercise(&mut |entry, args| reference.invoke(entry, args).unwrap());
+    let cache = std::env::temp_dir().join(format!("faux-shared-dep-{}", std::process::id()));
+    let build = |release, profile| {
+        let exe = Executable::build_program(release, Default::default(), &cache, profile).unwrap();
+        assert!(exe.report().bytecode.is_empty() && exe.report().compiled.is_empty());
+        Instance::new(exe).unwrap()
+    };
+    let mut full = build(next.clone(), Profile::default());
+    assert_eq!(full.invoke("first::read", &[json!(5)]).unwrap(), 4);
+    assert_eq!(full.invoke("second::read", &[json!(5)]).unwrap(), 1);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = build(base.clone(), profile);
+        exercise(&mut |entry, args| instance.invoke(entry, args).unwrap());
+        assert_eq!(instance.generation(), 1);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
