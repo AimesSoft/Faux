@@ -810,3 +810,44 @@ fn run() { stash(3); stash(3); drain() }
             .any(|item| item["kind"] == "commitBoundary")
     );
 }
+
+#[test]
+fn truncated_set_samples_do_not_hide_later_insertions() {
+    let program = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "stock.fx".into(),
+        is_mod: false,
+        text: r#"module stock : sim
+struct Key { tag:i32 }
+var seen:Set<Key> = Set()
+fn fill() { for i in 0..1025 { let _=seen.insert(Key{tag:i}) } }
+fn reset() { seen=Set() }
+fn add() { let _=seen.insert(Key{tag:7}) }
+"#
+        .into(),
+    }]))
+    .unwrap();
+    let mut live = program.instantiate().unwrap();
+    let field = "stock::Key.tag";
+    live.observe_field(field, 3).unwrap();
+    for name in ["stock::fill", "stock::reset", "stock::add"] {
+        live.invoke(name, &[]).unwrap();
+    }
+    let info = live.inspect(field).unwrap();
+    let samples = &info["writers"]["observed"];
+    assert_eq!(samples["truncated"], true);
+    assert!(
+        info["writers"]["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "locationLimit" && row["max"] == 1024)
+    );
+    let rows = &samples["segments"];
+    assert_eq!(rows[0]["writes"].as_array().unwrap().len(), 1024);
+    assert_eq!(rows[1]["writes"].as_array().unwrap().len(), 1024);
+    assert_eq!(rows[2]["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[2]["writes"][0]["after"], 7);
+    assert_eq!(rows[0]["truncated"], true);
+    assert_eq!(rows[1]["truncated"], true);
+    assert!(rows[2].get("truncated").is_none());
+}

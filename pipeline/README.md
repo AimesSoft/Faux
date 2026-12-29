@@ -295,6 +295,8 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 现场路径用 `{"key":"规范键名"}` 进入键本身，用原有字符串进入对应的表值。例如查询 `Map<Label,Label>` 中的 `Label.code`，新增条目时两条路径分别记录键的加入和表值写入。现场仅比较提交前后的位置，同一段内加入又移除的键只出现在离线记录里。见[键与表值对照](tests/field_query.rs)。
 
+每次现场采样最多保留 1,024 个匹配位置。相邻两次中有一次超过上限时，该段标记 `truncated`。只有上一次采样完整，才能确认新位置是本次加入的。只有本次采样完整，才能确认旧位置已撤下。后续完整采样恢复正常比较，整次观察仍保留 `locationLimit` 和截断标记。
+
 ## 编辑器查询与预检
 
 在 LSP 客户端配置 `faux-pipeline release lsp 发布物路径`，例如 `"$tool" release lsp "$out/pab"`。该进程通过标准输入输出接收 LSP 消息。每条消息使用以字节计数的 `Content-Length` 和 UTF-8 JSON。初始化响应的 `executeCommandProvider` 列出可用命令。

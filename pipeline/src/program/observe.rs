@@ -26,13 +26,28 @@ fn change(path: &Path, before: Option<&Value>, after: Option<&Value>) -> Value {
     if let Some(value) = after {
         record["after"] = value.clone();
     }
-    if path.iter().any(|part| matches!(part, Step::Key { .. })) {
+    if in_key(path) {
         record["kind"] = json!("membership");
     }
     record
 }
 
-type Values = BTreeMap<Path, Value>;
+fn in_key(path: &Path) -> bool {
+    path.iter().any(|part| matches!(part, Step::Key { .. }))
+}
+
+#[derive(Clone, Default)]
+struct Capture {
+    values: BTreeMap<Path, Value>,
+    truncated: bool,
+    unknown_keys: bool,
+}
+
+impl Capture {
+    fn can_confirm_absence(&self, path: &Path) -> bool {
+        !self.truncated && !(self.unknown_keys && in_key(path))
+    }
+}
 
 #[derive(Default, Clone)]
 pub(super) struct Monitor {
@@ -50,7 +65,7 @@ struct Watch {
 struct Window {
     watch: Watch,
     start: u64,
-    previous: Values,
+    previous: Capture,
     truncated: bool,
     unknown_keys: bool,
     report: Value,
@@ -103,7 +118,7 @@ impl Monitor {
 
     fn activate(&mut self, instance: &impl LiveProgram, watch: Watch) {
         self.window = (watch.limit > 0).then(|| {
-            let (previous, truncated, unknown_keys) = capture(instance, &watch.field);
+            let previous = capture(instance, &watch.field);
             let (execution_id, profile) = instance.execution();
             let report = json!({"source":"live","scope":"committedChanges","field":watch.field,
                 "version":instance.program().map(Release::version),"generation":instance.generation(),
@@ -112,9 +127,9 @@ impl Monitor {
             Window {
                 watch,
                 start: instance.state_revision(),
+                truncated: previous.truncated,
+                unknown_keys: previous.unknown_keys,
                 previous,
-                truncated,
-                unknown_keys,
                 report,
                 samples: vec![],
             }
@@ -135,24 +150,23 @@ impl Monitor {
         if let Some(window) = &mut self.window
             && window.samples.len() < window.watch.limit
         {
-            let (next, truncated, unknown_keys) = capture(instance, &window.watch.field);
+            let next = capture(instance, &window.watch.field);
+            let last = &window.previous;
             let mut writes = vec![];
-            for (path, before) in &window.previous {
-                match next.get(path) {
+            for (path, before) in &last.values {
+                match next.values.get(path) {
                     Some(after) if after != before => {
                         writes.push(change(path, Some(before), Some(after)))
                     }
-                    None if !truncated && !unknown_keys => {
+                    None if next.can_confirm_absence(path) => {
                         writes.push(change(path, Some(before), None))
                     }
                     _ => {}
                 }
             }
-            if !window.truncated && !window.unknown_keys {
-                for (path, after) in &next {
-                    if !window.previous.contains_key(path) {
-                        writes.push(change(path, None, Some(after)));
-                    }
+            for (path, after) in &next.values {
+                if last.can_confirm_absence(path) && !last.values.contains_key(path) {
+                    writes.push(change(path, None, Some(after)));
                 }
             }
             let mut sample =
@@ -165,11 +179,15 @@ impl Monitor {
             } else {
                 sample["drain"] = json!(true);
             }
+            // 判断缺失只看相邻两次采样，窗口汇总仍记住发生过的截断。
+            if last.truncated || next.truncated {
+                sample["truncated"] = json!(true);
+            }
             window.samples.push(sample);
-            window.truncated |= truncated;
-            window.unknown_keys |= unknown_keys;
+            window.truncated |= next.truncated;
+            window.unknown_keys |= next.unknown_keys;
             window.previous = if window.samples.len() == window.watch.limit {
-                Values::new()
+                Capture::default()
             } else {
                 next
             };
@@ -204,13 +222,11 @@ pub fn inspect(instance: &impl LiveProgram, id: &str) -> Result<Value, String> {
 
 // 路径以资源名或实体出生号和组件名开始，再按布局进入记录、容器和变体负载。
 // 超出上限时只对两边均能确认存在的位置报告更新，避免把截断误当删除。
-fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
+fn capture(instance: &impl LiveProgram, field: &str) -> Capture {
     struct Scan<'a> {
         cfg: &'a Config,
         field: &'a str,
-        values: Values,
-        truncated: bool,
-        unknown_keys: bool,
+        captured: Capture,
     }
     impl Scan<'_> {
         fn member(&mut self, path: &Path, owner: &str, name: &str, value: &Value) {
@@ -220,16 +236,16 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
                 .and_then(|tail| tail.strip_prefix('.'))
                 == Some(name)
             {
-                if self.values.len() == MAX_LOCATIONS {
-                    self.truncated = true;
+                if self.captured.values.len() == MAX_LOCATIONS {
+                    self.captured.truncated = true;
                 } else {
-                    self.values.insert(path.clone(), value.clone());
+                    self.captured.values.insert(path.clone(), value.clone());
                 }
             }
         }
 
         fn visit(&mut self, path: &mut Path, ty: &str, value: &Value) {
-            if self.truncated {
+            if self.captured.truncated {
                 return;
             }
             match self.cfg.layouts.get(ty) {
@@ -256,7 +272,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
                 Some(Layout::Array(item) | Layout::FixedArray(item, _)) => {
                     if let Some(items) = value.as_array() {
                         for (index, child) in items.iter().enumerate() {
-                            if self.truncated {
+                            if self.captured.truncated {
                                 break;
                             }
                             path.push(Step::Value(index.to_string()));
@@ -268,7 +284,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
                 Some(Layout::Map(index, item)) => {
                     if let Some(items) = value.as_object() {
                         for (key, child) in items {
-                            if self.truncated {
+                            if self.captured.truncated {
                                 break;
                             }
                             if let Some(decoded) = self.cfg.keys().parse(index, key) {
@@ -276,7 +292,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
                                 self.visit(path, index, &decoded);
                                 path.pop();
                             } else {
-                                self.unknown_keys = true;
+                                self.captured.unknown_keys = true;
                             }
                             path.push(Step::Value(key.clone()));
                             self.visit(path, item, child);
@@ -304,9 +320,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
     let mut scan = Scan {
         cfg,
         field,
-        values: Values::new(),
-        truncated: false,
-        unknown_keys: false,
+        captured: Capture::default(),
     };
     let (resources, entities) = instance.roots();
     for (id, value) in resources {
@@ -333,5 +347,5 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
             }
         }
     }
-    (scan.values, scan.truncated, scan.unknown_keys)
+    scan.captured
 }
