@@ -25,7 +25,12 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | --- | --- |
 | `"report"` | 查看执行配置、基础入口和实际编译的增量 |
 | `"requests"` | 取走未注册同步处理器的已提交无返回值请求 |
-| `"status"` | 取版本、代次、阻塞者和未结算操作号 |
+| `"status"` | 取版本、代次、阻塞者、未结算操作号及尚未释放的句柄号和借用号 |
+| `{"track":{"name":"service::total"}}` | 跟踪根的位置，返回句柄号 |
+| `{"track":{"entity":2,"name":"sensor::Reading","path":[{"Field":"value"}]}}` | 跟踪出生号为 2 的对象上的组件字段 |
+| `{"read":{"id":1}}` | 复核位置见证并复制当前值 |
+| `{"borrow":{"id":1,"origin":"serializer"}}` | 从有效句柄登记借用，返回单独的借用号 |
+| `{"release":{"id":2}}` | 释放一份借用或句柄，返回 `null` |
 | `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳新工作，按当前版本调用，返回值 |
 | `{"begin":{"entry":"service::step"}}` | 绑定当前版本的回调，返回操作号 |
 | `{"complete":{"id":1,"args":[4]}}` | 以原工作续体重入，返回回调的结果 |
@@ -37,6 +42,8 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
 | `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+
+句柄和借用只属于打开它们的实例。路径可以按顺序组合 `{"Field":"字段名"}`、`{"Case":"分支名"}`、`{"Index":0}` 和 `{"Key":"规范键名"}`。句柄不阻塞换版，兼容迁移时重绑。删除或重新构造位置后旧句柄返回 `FAUX_STALE`，仍须释放。借用固定当前布局，阻塞换版和导出程序，但业务可以继续更新数据。释放句柄不会替宿主结束借用。每个借用号都要单独调用 JSON `release` 命令，函数表中的 `release` 仍只释放本次调用的输出缓冲区。关闭实例时回收剩余引用。
 
 `migration` 接受与 [程序内请求和发布工具](../../examples/evolving/self_edit.md) 一致的操作数组。代次或版本不符返回 `FAUX_STALE`，还有回调在途时返回 `FAUX_BLOCKED`。转换函数在隔离会话中执行，故障时返回 `FAUX_FAILED`，旧实例的版本、代次和业务数据不变。
 

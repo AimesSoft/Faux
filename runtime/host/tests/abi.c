@@ -31,14 +31,28 @@ static void expect(const char *query, uint32_t code, const char *expected, FauxC
     api->release(result);
 }
 
-static uint64_t begin(void) {
+static uint64_t request_id(const char *query) {
     FauxBuffer result;
-    assert(api->call(host, span("{\"begin\":{\"entry\":\"service::step\"}}"), NULL, NULL, &result) == 0);
+    assert(api->call(host, span(query), NULL, NULL, &result) == FAUX_OK);
     char text[40] = {0};
     assert(result.len < sizeof(text));
     memcpy(text, result.data, result.len);
     api->release(result);
     return strtoull(text, NULL, 10);
+}
+
+static uint64_t begin(void) {
+    return request_id("{\"begin\":{\"entry\":\"service::step\"}}");
+}
+
+static uint64_t track_total(void) {
+    return request_id("{\"track\":{\"name\":\"service::total\"}}");
+}
+
+static void position(const char *action, uint64_t id, uint32_t status, const char *expected) {
+    char query[128];
+    snprintf(query, sizeof(query), "{\"%s\":{\"id\":%" PRIu64 "}}", action, id);
+    expect(query, status, expected, NULL);
 }
 
 static FauxBuffer read_file(const char *path) {
@@ -57,11 +71,21 @@ static void exercise(void) {
     expect("{}", FAUX_INVALID, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_FAULT, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_OK, "6", bonus);
+    uint64_t handle = track_total();
+    position("read", handle, FAUX_OK, "6");
     uint64_t id = begin();
     char query[128];
     snprintf(query, sizeof(query), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[4]}}", id);
     expect(query, FAUX_OK, "10", NULL);
     expect(query, FAUX_STALE, NULL, NULL);
+    position("read", handle, FAUX_OK, "10");
+    snprintf(query, sizeof(query), "{\"borrow\":{\"id\":%" PRIu64 ",\"origin\":\"worker\"}}", handle);
+    uint64_t borrow = request_id(query);
+    position("release", handle, FAUX_OK, "null");
+    position("read", handle, FAUX_STALE, NULL);
+    expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
+    position("release", borrow, FAUX_OK, "null");
+    position("release", borrow, FAUX_STALE, NULL);
     uint64_t second = begin();
     assert(id != second);
     snprintf(query, sizeof(query), "{\"cancel\":{\"id\":%" PRIu64 "}}", second);
@@ -74,6 +98,7 @@ extern void *resolve(FauxSpan name);
 static FauxSpan view(FauxBuffer data) { return (FauxSpan){data.data,data.len}; }
 static void migrate(FauxBuffer fail, FauxBuffer scale) {
     FauxBuffer result;
+    uint64_t handle = track_total();
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[10]}}", FAUX_OK, "10", NULL);
     uint64_t id = begin();
     assert(api->call(host, view(fail), NULL, NULL, &result) == FAUX_BLOCKED);
@@ -84,8 +109,11 @@ static void migrate(FauxBuffer fail, FauxBuffer scale) {
     assert(api->call(host, view(fail), NULL, NULL, &result) == FAUX_FAILED);
     api->release(result);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[0]}}", FAUX_OK, "10", NULL);
+    position("read", handle, FAUX_OK, "10");
     assert(api->call(host, view(scale), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
+    position("read", handle, FAUX_STALE, NULL);
+    position("release", handle, FAUX_OK, "null");
     assert(api->call(host, view(scale), NULL, NULL, &result) == FAUX_STALE);
     api->release(result);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "1012", NULL);
@@ -94,6 +122,7 @@ static void migrate(FauxBuffer fail, FauxBuffer scale) {
 
 static void update(FauxBuffer change, const char *profile) {
     FauxBuffer report, result;
+    uint64_t handle = track_total();
     uint64_t id = begin();
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_BLOCKED);
     api->release(result);
@@ -103,6 +132,8 @@ static void update(FauxBuffer change, const char *profile) {
     assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
     api->release(result);
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
+    position("read", handle, FAUX_OK, "22");
+    position("release", handle, FAUX_OK, "null");
     assert(api->call(host,span("\"report\""),NULL,NULL,&report) == FAUX_OK);
     char *text = calloc(report.len + 1, 1);
     assert(text);
