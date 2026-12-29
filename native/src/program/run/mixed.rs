@@ -261,6 +261,7 @@ struct Linked {
     machine_edges: Vec<Option<(Option<bool>, faux_vm::count::Bridge)>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
+    jit_sites: Option<std::sync::Arc<[Site]>>,
     step_sites: Vec<Site>,
     /// 本函数自己的冻结入口；原生调用者经 `_hosted` 桩直接调本函数时，回退沿它进入。
     itself: OnceCell<MixedEntry>,
@@ -553,7 +554,8 @@ impl MixedTable<'_> {
             steps: plan.steps,
             callees: OnceCell::new(),
             fields: OnceCell::new(),
-            sites: sites.unwrap_or_else(|| self.sites.clone()),
+            sites: self.sites.clone(),
+            jit_sites: sites,
             step_sites: self.program.regions[name].steps.iter().map(|step| step.site.clone()).collect(),
             itself: OnceCell::new(),
             hosted: OnceCell::new(),
@@ -1035,7 +1037,7 @@ impl Linked {
         };
         Err(call
             .context
-            .failure(kind, self.sites[site as usize].clone()))
+            .failure(kind, self.jit_sites.as_deref().unwrap_or(&self.sites)[site as usize].clone()))
     }
 }
 

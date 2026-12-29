@@ -7,7 +7,7 @@ use faux_exec::{
     abi::{Names, Version},
     ir::Site,
 };
-use std::{collections::BTreeMap, ffi::c_void, rc::Rc};
+use std::{collections::BTreeMap, ffi::c_void, sync::{Arc, Mutex}};
 #[cfg(not(faux_static_runtime))]
 use std::{
     ffi::{CStr, CString, c_char, c_int},
@@ -152,8 +152,11 @@ pub(crate) struct Machine {
     // 批次可由别的计划继续使用。记录最初生成代码的版本号，不持有旧版定义图。
     pub(crate) version: String,
     pub(crate) entries: Names<(usize, Version)>,
-    batch: Batch,
-    pub(crate) sites: Rc<[Site]>,
+    // LLJIT 一经物化只用于最后一次释放。Mutex 封存只能整体移交的对象，
+    // 各会话直接读取不可变地址表，不并发访问 LLVM 句柄。
+    _owner: Mutex<Batch>,
+    addresses: BTreeMap<String, usize>,
+    pub(crate) sites: Arc<[Site]>,
     pub(crate) scalar_entries: std::collections::BTreeSet<usize>,
 }
 
@@ -167,12 +170,12 @@ pub(crate) struct Batch {
     _disabled: std::convert::Infallible,
     sites: Vec<Site>,
     scalar_entries: std::collections::BTreeSet<usize>,
-    addresses: BTreeMap<String, Handle>,
+    addresses: BTreeMap<String, usize>,
 }
 
 // SAFETY: Batch 只在下面的编译器内构造。Api 只持有本批次打开的动态库句柄和
 // C 函数地址。独立的 LLJIT 已完全物化，里面没有指向宿主线程的回调或上下文。
-// 可以跨线程整体移交、销毁，激活后本地会话只持有 Rc<Machine>。
+// 可以跨线程整体移交、销毁，激活后各会话持有 Arc<Machine> 保证调用期间地址有效。
 unsafe impl Send for Batch {}
 
 impl Batch {
@@ -180,13 +183,14 @@ impl Batch {
         mut self,
         version: String,
         entries: Names<(usize, Version)>,
-    ) -> Rc<Machine> {
-        Rc::new(Machine {
+    ) -> Arc<Machine> {
+        Arc::new(Machine {
             version,
             entries,
             sites: std::mem::take(&mut self.sites).into(),
             scalar_entries: std::mem::take(&mut self.scalar_entries),
-            batch: self,
+            addresses: std::mem::take(&mut self.addresses),
+            _owner: Mutex::new(self),
         })
     }
 }
@@ -202,7 +206,7 @@ impl Drop for Batch {
 
 impl Machine {
     pub(crate) fn address(&self, symbol: &str) -> Option<Handle> {
-        self.batch.addresses.get(symbol).copied()
+        self.addresses.get(symbol).map(|&addr| addr as Handle)
     }
 
     #[cfg(faux_static_runtime)]
@@ -300,7 +304,7 @@ impl Machine {
                 if address == 0 {
                     return Err(format!("JIT 入口地址为空：{symbol}"));
                 }
-                machine.addresses.insert(symbol, address as Handle);
+                machine.addresses.insert(symbol, address as usize);
             }
         }
         Ok(machine)

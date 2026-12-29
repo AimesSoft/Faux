@@ -29,7 +29,7 @@ impl Pin {
 /// 仅持弱引用。一个版本退出以后，其仍然有效的机器码可能由其他版本共享。
 pub struct Watch {
     program: Weak<Executable>,
-    batches: Vec<Weak<Machine>>,
+    batches: Vec<std::sync::Weak<Machine>>,
 }
 
 impl Watch {
@@ -156,8 +156,8 @@ impl Instance {
     pub fn watch(&self) -> Watch {
         let mut batches = Vec::new();
         for generated in self.executable().generated.values() {
-            let weak = Rc::downgrade(generated);
-            if !batches.iter().any(|p| Weak::ptr_eq(p, &weak)) {
+            let weak = Arc::downgrade(generated);
+            if !batches.iter().any(|p| std::sync::Weak::ptr_eq(p, &weak)) {
                 batches.push(weak);
             }
         }

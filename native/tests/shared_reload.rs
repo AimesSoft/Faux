@@ -1,0 +1,79 @@
+//! 独立发布线程校验同一基础镜像。机器码可复用，调用表、状态和闭包不能跨线程借用。
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::release::Release;
+use serde_json::json;
+use std::{fs, sync::mpsc, thread};
+
+#[test]
+fn another_owner_rechecks_the_batch_and_outlives_its_first_session() {
+    let dir = std::env::temp_dir().join(format!("faux-shared-reload-{}", std::process::id()));
+    let package = dir.join("application");
+    let source = Release::compile(&[SourceFile {
+        path: "service.fx".into(),
+        is_mod: false,
+        text: "module ledger : sim\nvar total:i32=0\nfn credit(n:i32)->i32 { total+=n; total }"
+            .into(),
+    }])
+    .unwrap();
+    let next=source.edit(&json!([{"add":"module billing : sim\nfn post(n:i32)->i32 { ledger.credit(n)*2 }\nfn checked(n:i32)->i32 { 100/n }"}])).unwrap();
+    let base = Executable::build_program(source, Default::default(), &dir, Profile::Jit).unwrap();
+    let mut original = Instance::new(base.prepare(next.clone()).unwrap()).unwrap();
+    drop(base);
+    original.executable().export(&package).unwrap();
+    let before = original.watch();
+    let emitted = original.executable().report().compiled.clone();
+    assert!(emitted.contains("billing::post") && emitted.contains("billing::checked"));
+    let call = |app: &mut Instance, n| app.invoke("billing::post", &[json!(n)]).unwrap();
+    assert_eq!(call(&mut original, 3), 6);
+    let (ready, started) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let shared = package.clone();
+    let owner = thread::spawn(move || {
+        let exe = Executable::load(&shared, Profile::Jit).unwrap();
+        let report = exe.report();
+        ready
+            .send((report.reused_jit.clone(), report.compile_ns))
+            .unwrap();
+        assert!(report.bytecode.is_empty());
+        let mut second = Instance::new(exe).unwrap();
+        assert_eq!(call(&mut second, 9), 18);
+        wait.recv().unwrap();
+        assert_eq!(call(&mut second, 2), 22);
+        assert!(second.invoke("billing::checked", &[json!(0)]).is_err());
+        let updated = next
+            .edit(&json!([{"revise":"billing::checked","body":"{ 100/(n+1) }"}]))
+            .unwrap();
+        let plan = second
+            .prepare_async(updated, Default::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(plan.report().reused_jit.contains("billing::post"));
+        assert_eq!(
+            plan.report()
+                .compiled
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["billing::checked"]
+        );
+        second.adopt(plan).unwrap();
+        assert_eq!(second.invoke("billing::checked", &[json!(0)]).unwrap(), 100);
+        assert_eq!(call(&mut second, 1), 24);
+    });
+    let (reused, compile_ns) = started.recv().unwrap();
+    assert_eq!(call(&mut original, 1), 8);
+    drop(original);
+    let active = before.live_batches();
+    resume.send(()).unwrap();
+    owner.join().unwrap();
+    assert_eq!(reused, emitted);
+    assert_eq!(compile_ns, 0);
+    assert_eq!(active, 1);
+    assert_eq!(before.live_batches(), 0);
+    let reopened = Executable::load(&package, Profile::Jit).unwrap();
+    assert_eq!(reopened.report().compiled, emitted);
+    drop(reopened);
+    fs::remove_dir_all(dir).unwrap();
+}

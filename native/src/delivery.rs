@@ -25,12 +25,11 @@ use faux_pipeline::{
 use faux_vm::{Code, ExternHandler};
 use serde::Serialize;
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    rc::{Rc, Weak},
+    rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
@@ -95,74 +94,74 @@ pub struct Report {
     pub prepare_ns: u128,
 }
 
-// 机器码由发布线程持有。独立打开的目录只有在各自校验库和目录绑定后才共享候选。
-// 目录路径和当前定义都不是基础镜像的身份。
-thread_local! {
-    static JIT_POOLS: RefCell<BTreeMap<String, Weak<JitPool>>> = const { RefCell::new(BTreeMap::new()) };
-}
+// 只共享已经物化的代码和入口前提。每个装载者独立校验本地镜像及目录，
+// 在自己的线程上建立会话、调用表和宿主回调。执行普通调用时不查此表。
+static JIT_POOLS: Mutex<BTreeMap<String, Weak<JitPool>>> = Mutex::new(BTreeMap::new());
 
 #[derive(Default)]
 struct JitPool {
     binding: Option<String>,
-    live: RefCell<Vec<Weak<Machine>>>,
+    live: Mutex<Vec<Weak<Machine>>>,
     next: Arc<AtomicUsize>,
 }
 
 impl JitPool {
-    fn for_image(binding: String, profile: Profile) -> Rc<Self> {
+    fn for_image(binding: String, profile: Profile) -> Arc<Self> {
         if profile != Profile::Jit {
-            return Rc::default();
+            return Arc::default();
         }
-        JIT_POOLS.with(|pools| {
-            let mut pools = pools.borrow_mut();
-            if let Some(pool) = pools.get(&binding).and_then(Weak::upgrade) {
-                return pool;
-            }
-            let pool = Rc::new(Self {
-                binding: Some(binding.clone()),
-                live: RefCell::default(),
-                next: Arc::default(),
-            });
-            pools.insert(binding, Rc::downgrade(&pool));
-            pool
-        })
+        let mut pools = JIT_POOLS.lock().unwrap();
+        if let Some(pool) = pools.get(&binding).and_then(Weak::upgrade) {
+            return pool;
+        }
+        let pool = Arc::new(Self {
+            binding: Some(binding.clone()),
+            live: Mutex::default(),
+            next: Arc::default()
+        });
+        pools.insert(binding, Arc::downgrade(&pool));
+        pool
     }
 }
 
 impl Drop for JitPool {
     fn drop(&mut self) {
         if let Some(binding) = &self.binding {
-            // 线程析构时索引可能已先释放。
-            let _ = JIT_POOLS.try_with(|pools| pools.borrow_mut().remove(binding));
+            let mut pools = JIT_POOLS.lock().unwrap();
+            // 最后一个强引用释放到取得锁之前，另一线程可能已为同一镜像建了新表。
+            if pools.get(binding).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self)) {
+                pools.remove(binding);
+            }
         }
     }
 }
 
 #[test]
 fn releasing_the_last_image_removes_its_weak_index() {
-    let size = || JIT_POOLS.with(|pools| pools.borrow().len());
-    let before = size();
+    let indexed = |key: &str| JIT_POOLS.lock().unwrap().contains_key(key);
     let first = JitPool::for_image("one".into(), Profile::Jit);
     let second = JitPool::for_image("one".into(), Profile::Jit);
-    assert!(Rc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first, &second));
     drop(first);
     for i in 0..128 {
-        let pool = JitPool::for_image(format!("other{i}"), Profile::Jit);
-        assert!(!Rc::ptr_eq(&pool, &second));
-        assert_eq!(size(), before + 2);
+        let key = format!("other{i}");
+        let pool = JitPool::for_image(key.clone(), Profile::Jit);
+        assert!(!Arc::ptr_eq(&pool, &second));
+        assert!(indexed(&key));
         drop(pool);
-        assert_eq!(size(), before + 1);
+        assert!(!indexed(&key));
     }
     let interpreter = JitPool::for_image("one".into(), Profile::Interpreter);
-    assert!(!Rc::ptr_eq(&interpreter, &second));
+    assert!(!Arc::ptr_eq(&interpreter, &second));
+    assert!(indexed("one"));
     drop(second);
-    assert_eq!(size(), before);
+    assert!(!indexed("one"));
 }
 
-type Retained = BTreeMap<usize, Rc<Machine>>;
+type Retained = BTreeMap<usize, Arc<Machine>>;
 
 struct Baseline {
-    pool: Rc<JitPool>,
+    pool: Arc<JitPool>,
     catalog: StaticBundle,
     library: Rc<Library>,
     path: Option<PathBuf>,
@@ -179,7 +178,7 @@ pub struct Executable {
     image: Image,
     library: Rc<Library>,
     code: Code,
-    generated: Names<Rc<Machine>>,
+    generated: Names<Arc<Machine>>,
     report: Arc<Report>,
 }
 
@@ -268,7 +267,7 @@ impl Executable {
     ) -> Result<Self, String> {
         let loaded = release.load_program(limits)?;
         let base = Rc::new(Baseline {
-            pool: Rc::default(),
+            pool: Arc::default(),
             catalog,
             library: Rc::new(library),
             path: None,
@@ -349,9 +348,9 @@ impl Executable {
         // 验证动态符号、双向参数和位置窗口、调用槽以及恢复点，失败不能污染旧入口。
         drop(executable.session(None)?);
         if let Some(batch) = batch {
-            let mut live = executable.base.pool.live.borrow_mut();
+            let mut live = executable.base.pool.live.lock().unwrap();
             live.retain(|weak| weak.strong_count() > 0);
-            live.push(Rc::downgrade(&batch));
+            live.push(Arc::downgrade(&batch));
         }
         Arc::get_mut(&mut executable.report).unwrap().prepare_ns += start.elapsed().as_nanos();
         Ok(executable)
@@ -434,7 +433,7 @@ impl Selection {
         let mut retained = Retained::new();
         let mut prior = Names::<Vec<_>>::new();
         if profile == Profile::Jit {
-            base.pool.live.borrow_mut().retain(|weak| {
+            base.pool.live.lock().unwrap().retain(|weak| {
                 let Some(machine) = weak.upgrade() else {
                     return false;
                 };

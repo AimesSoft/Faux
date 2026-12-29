@@ -68,7 +68,7 @@ extern "C" fn profiled(context: *const rt::RegionContextV2, data: *mut c_void) -
 pub(super) struct Bridge {
     entry: Entry,
     leaf: Option<rt::RegionEntryV2>,
-    machine: Rc<crate::jit::Machine>,
+    machine: std::sync::Arc<crate::jit::Machine>,
     jit: faux_vm::count::JitEntry,
     targets: Vec<Option<(rt::RegionEntryV2, hosted::Entry, Profile)>>,
 }

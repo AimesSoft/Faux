@@ -180,7 +180,7 @@ impl Drop for World {
 pub struct Library(Symbols);
 
 enum Symbols {
-    Overlay(Rc<Library>, Names<Rc<crate::jit::Machine>>),
+    Overlay(Rc<Library>, Names<std::sync::Arc<crate::jit::Machine>>),
     #[cfg(not(faux_static_runtime))]
     Dynamic(*mut c_void),
     Linked(fn(&str) -> Option<*mut c_void>),
@@ -188,11 +188,11 @@ enum Symbols {
 }
 
 impl Library {
-    pub(crate) fn overlay(base: Rc<Self>, machines: Names<Rc<crate::jit::Machine>>) -> Rc<Self> {
+    pub(crate) fn overlay(base: Rc<Self>, machines: Names<std::sync::Arc<crate::jit::Machine>>) -> Rc<Self> {
         if machines.is_empty() { base } else { Rc::new(Self(Symbols::Overlay(base, machines))) }
     }
 
-    fn jit_sites(&self, index: usize) -> Option<Rc<[Site]>> {
+    fn jit_sites(&self, index: usize) -> Option<std::sync::Arc<[Site]>> {
         let Symbols::Overlay(_, entries) = &self.0 else { return None };
         entries.get(&format!("region{index}")).map(|machine| machine.sites.clone())
     }
