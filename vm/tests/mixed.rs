@@ -964,3 +964,202 @@ alt:1 - Return "n"
     frame.close_activation(activation);
     frame.commit().unwrap();
 }
+
+#[test]
+fn deferred_native_recursion_returns_on_the_same_work_stack() {
+    let program = format!("{}\n{}", include_str!("../../exec/samples/default.exec"), r#"
+region relay {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+relay:0 ! Call ["value","echo",{"value":"value"}]
+relay:3 - Return "value"
+"#);
+    let code = compile_text(&program).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("echo", Meter::Inherited), Binding::Signed("walk".into())),
+    ] };
+    for (callee, depth, crossings) in [("echo", 100_000, 0), ("relay", 10_000, 10_000)] {
+        let target = Rc::new(std::cell::OnceCell::new());
+        let child = target.clone();
+        let walk: MixedNative = Rc::new(move |ctx, args| {
+            assert!(ctx.metered());
+            let [MixedArgument::Value(n)] = args.as_slice() else { panic!() };
+            let n = n.as_u64().unwrap();
+            if n == 0 { return Ok(MixedNativeOutcome::Returned(json!(0))); }
+            let activation = ctx.activation();
+            let (budget, fuel) = ctx.meter();
+            *budget -= 1;
+            *fuel -= 1;
+            Ok(ctx.defer_call(child.get().unwrap(), vec![MixedArgument::Value(json!(n - 1))], false, Rc::new(move |ctx, value| {
+                assert!(ctx.metered());
+                assert_eq!(ctx.activation(), activation);
+                assert_eq!(value, n - 1);
+                Ok(MixedNativeOutcome::Returned(json!(n)))
+            })).unwrap())
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(walk.clone())).unwrap();
+        target.set(session.link(callee).unwrap()).ok().unwrap();
+        let entry = session.link("echo").unwrap();
+        let owner = session.link("old").unwrap();
+        let mut meter = FrameMeter { budget: depth + crossings, fuel: depth + crossings };
+        let mut frame = session.begin(9, vec![], &mut meter).unwrap();
+        faux_vm::count::start();
+        let result = frame.enter(&entry, vec![MixedArgument::Value(json!(depth))], Some(&owner)).unwrap().unwrap();
+        let stats = faux_vm::count::take();
+        assert!(matches!(result, MixedOutcome::Returned(value) if value == depth));
+        if faux_vm::count::ENABLED {
+            assert_eq!((stats.native_to_vm, stats.vm_to_native), (crossings, crossings));
+            assert_eq!(stats.native_calls, depth + 1);
+            assert_eq!(stats.ops, crossings * 2);
+            assert_eq!(stats.bridges.iter().map(|edge| edge.calls).sum::<u64>(), crossings);
+        }
+        frame.commit().unwrap();
+        assert_eq!((meter.budget, meter.fuel), (0, 0));
+    }
+}
+
+#[test]
+fn deferred_next_keeps_the_activation_across_real_yields_and_retries() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("old", Meter::Base), Binding::Signed("wrapper".into())),
+    ] };
+    let other = code.mixed_session().link("body").unwrap();
+    let targets = Rc::new(std::cell::OnceCell::new());
+    let entries = targets.clone();
+    let wrapper: MixedNative = Rc::new(move |ctx, args| {
+        let (body, echo) = entries.get().unwrap();
+        assert!(ctx.metered());
+        let activation = ctx.activation();
+        let local = ctx.local_place("i32", &json!(19)).unwrap();
+        assert!(ctx.defer_call(&other, vec![], true, Rc::new(|_, _| panic!())).err().unwrap().contains("会话"));
+        assert!(ctx.defer_call(echo, vec![], true, Rc::new(|_, _| panic!())).is_err());
+        assert!(ctx.defer_call(body, vec![], true, Rc::new(|_, _| panic!())).is_err());
+        Ok(ctx.defer_call(body, args, true, Rc::new(move |ctx, value| {
+            assert_eq!(ctx.activation(), activation);
+            assert!(ctx.metered());
+            assert_eq!(ctx.take_local(&local, "i32"), Ok(json!(19)));
+            let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+            ctx.world().store_place_word(&count, value.as_u64().unwrap()).unwrap();
+            Ok(MixedNativeOutcome::Returned(value))
+        })).unwrap())
+    });
+    let mut session = code.mixed_session_with_backend(&plan, |_| Some(wrapper.clone())).unwrap();
+    targets.set((session.link("body").unwrap(), session.link("echo").unwrap())).ok().unwrap();
+    let entry = session.link("old").unwrap();
+    let mut meter = FrameMeter { budget: 0, fuel: 0 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let args = [4, 2].map(|n| MixedArgument::Value(json!(n)));
+    faux_vm::count::start();
+    let MixedOutcome::Suspended(first) = frame.enter(&entry, args.into(), None).unwrap().unwrap() else { panic!() };
+    let stats = faux_vm::count::take();
+    if faux_vm::count::ENABLED { assert_eq!((stats.native_to_vm, stats.vm_to_native), (1, 0)); }
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    let path = session.continuation_path(&first).unwrap();
+    let (parent, child) = path.split_once(" → ").unwrap();
+    assert_eq!(parent.strip_prefix("old#").unwrap(), child.strip_prefix("body#").unwrap());
+
+    let mut meter = FrameMeter { budget: 1, fuel: 0 };
+    let mut frame = session.begin_segment(1, 7, vec![], &mut meter, None).unwrap();
+    let Err(failure) = frame.resume(&first).unwrap() else { panic!() };
+    assert_eq!((failure.kind, failure.site, failure.frame, failure.segment), (Fault::FuelExhausted, site("body.echo:1"), 1, 7));
+    assert!(frame.commit().is_err());
+    let mut meter = FrameMeter { budget: 1, fuel: 1 };
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    let MixedOutcome::Suspended(second) = frame.resume(&first).unwrap().unwrap() else { panic!() };
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    assert_eq!((meter.budget, meter.fuel), (0, 0));
+    for commit in [false, true] {
+        let mut frame = session.begin(2, vec![], &mut meter).unwrap();
+        assert!(matches!(frame.resume(&second).unwrap().unwrap(), MixedOutcome::Returned(value) if value == 6));
+        if commit { frame.commit().unwrap(); } else { frame.rollback(); }
+        assert_eq!(session.snapshot().resources["count"], if commit { 6 } else { 0 });
+    }
+}
+
+#[test]
+fn deferred_calls_require_the_child_prepared_by_this_activation() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("wrong".into())),
+    ] };
+    for ignore_child in [false, true] {
+        let targets = Rc::new(std::cell::OnceCell::new());
+        let entries = targets.clone();
+        let wrong: MixedNative = Rc::new(move |ctx, _| {
+            let (body, echo) = entries.get().unwrap();
+            let args = [1, 2].map(|n| MixedArgument::Value(json!(n)));
+            assert!(ctx.defer_call(body, args.into(), false, Rc::new(|_, _| panic!())).is_err());
+            if ignore_child {
+                let args = || vec![MixedArgument::Value(json!(1))];
+                let _ = ctx.defer_call(echo, args(), false, Rc::new(|_, _| panic!())).unwrap();
+                assert!(ctx.defer_call(echo, args(), false, Rc::new(|_, _| panic!())).is_err());
+                Ok(MixedNativeOutcome::Returned(json!(1)))
+            } else {
+                Ok(MixedNativeOutcome::Call(Rc::new(|_, _| panic!())))
+            }
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(wrong.clone())).unwrap();
+        targets.set((session.link("body").unwrap(), session.link("echo").unwrap())).ok().unwrap();
+        let entry = session.link("effect").unwrap();
+        let mut meter = FrameMeter { budget: 0, fuel: 0 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        faux_vm::count::start();
+        let Err(failure) = frame.enter_root(&entry).unwrap() else { panic!() };
+        assert_eq!(faux_vm::count::take().native_to_vm, 0);
+        assert_eq!((failure.kind, failure.site), (Fault::HostError, site("effect:0")));
+        assert!(frame.commit().is_err());
+    }
+}
+
+#[cfg(feature = "count")]
+#[test]
+fn vm_entry_counts_the_deferred_work_until_it_returns_or_faults() {
+    use std::cell::Cell;
+    thread_local! { static ALLOCATIONS: Cell<u64> = const { Cell::new(0) }; }
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("first".into())),
+        (key("echo", Meter::Base), Binding::Signed("second".into())),
+        (key("old", Meter::Base), Binding::Signed("last".into())),
+    ] };
+    for fails in [false, true] {
+        let target = Rc::new(std::cell::OnceCell::new());
+        let entry = target.clone();
+        let bridge = faux_vm::count::Bridge::link("effect", None, "echo", faux_vm::count::Direction::AotToJit, None);
+        let first: MixedNative = Rc::new(move |ctx, _| {
+            ALLOCATIONS.set(ALLOCATIONS.get() + 2);
+            ctx.measure_child(&bridge);
+            let args = vec![MixedArgument::Value(json!(1))];
+            Ok(ctx.defer_call(entry.get().unwrap(), args, false, Rc::new(|_, result| {
+                ALLOCATIONS.set(ALLOCATIONS.get() + 3);
+                Ok(MixedNativeOutcome::Returned(result))
+            })).unwrap())
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |binding| match binding {
+            Binding::Signed(name) if name == "first" => Some(first.clone()),
+            Binding::Signed(name) if name == "second" => Some(Rc::new(move |ctx, _| {
+                ALLOCATIONS.set(ALLOCATIONS.get() + 5);
+                if fails { return Err(ctx.failure(Fault::HostError, site("echo:0"))); }
+                Ok(MixedNativeOutcome::Returned(json!(1)))
+            })),
+            _ => Some(Rc::new(|_, _| Ok(MixedNativeOutcome::Returned(json!(4))))),
+        }).unwrap();
+        target.set(session.link("echo").unwrap()).ok().unwrap();
+        let main = session.link("main").unwrap();
+        let mut run = || {
+            let mut meter = FrameMeter { budget: 2, fuel: 0 };
+            let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+            assert_eq!(frame.enter_root(&main).unwrap().is_err(), fails);
+            frame.rollback();
+        };
+        faux_vm::count::start();
+        run();
+        let stats = faux_vm::count::take();
+        let rows = faux_vm::count::measure_requests(&stats.bridges, || ALLOCATIONS.get(), run).unwrap();
+        assert_eq!(rows[0].key.target, "effect");
+        assert_eq!(rows[0].requests, Some(if fails { 2 } else { 5 }));
+        assert_eq!(rows[1].key.target, "echo");
+        assert_eq!(rows[1].requests, Some(5));
+    }
+}

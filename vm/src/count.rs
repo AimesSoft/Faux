@@ -10,7 +10,7 @@ use serde::Serialize;
 
 mod bridge;
 #[cfg(feature = "count")]
-pub(crate) use bridge::enter_value;
+pub(crate) use bridge::{Guard, PendingSpans, enter_value};
 pub use bridge::{Bridge, BridgeKey, BridgeStats, Direction, measure_requests};
 
 /// 当前构建是否包含运行计数器。

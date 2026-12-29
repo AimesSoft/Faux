@@ -174,6 +174,34 @@ mod imp {
         _local: PhantomData<Rc<()>>,
     }
 
+    /// 调用原生后若原生再交出子帧，分配计数须等到它返回。首次真正
+    /// 挂起或故障则按调用相反顺序结算所有窗口，不保存到下段的续体里。
+    #[derive(Default)]
+    pub(crate) struct PendingSpans(Vec<(usize, Option<Guard>, Option<Guard>)>);
+
+    impl PendingSpans {
+        pub(crate) fn save(&mut self, depth: usize, parent: Option<Guard>, child: Option<Guard>) {
+            let active = |span: &Guard| span.window.is_some();
+            if child.as_ref().is_some_and(active) || parent.as_ref().is_some_and(active) {
+                // 同一层可能既由解释端进入，又转调另一个后端。先关闭内层。
+                self.0.push((depth, child, parent));
+            }
+        }
+
+        pub(crate) fn resume(&mut self, depth: usize) -> Option<Guard> {
+            if self.0.last()?.0 != depth { return None; }
+            let (_, child, parent) = self.0.pop().unwrap();
+            drop(child);
+            parent
+        }
+    }
+
+    impl Drop for PendingSpans {
+        fn drop(&mut self) {
+            while self.0.pop().is_some() {}
+        }
+    }
+
     pub(super) fn enter(key: &BridgeKey) -> Guard {
         record(|row| row == key, || key.clone())
     }
@@ -253,7 +281,7 @@ mod imp {
 }
 
 #[cfg(feature = "count")]
-pub(crate) use imp::enter_value;
+pub(crate) use imp::{PendingSpans, enter_value};
 #[cfg(feature = "count")]
 pub use imp::{Guard, measure_requests};
 #[cfg(feature = "count")]

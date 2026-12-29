@@ -1506,9 +1506,14 @@ impl Driver<'_> {
         stack: &mut Stack,
     ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
+        // 只有刚退回原生调用者的这一轮持有结果。真实挂起时尚未返回，
+        // 工作栈只需保存可重复调用的 AfterCall。
+        let mut native_result = None;
+        #[cfg(feature = "count")]
+        let mut spans = crate::count::PendingSpans::default();
         loop {
             #[cfg(feature = "portable")]
-            let canonical_stack = stack.has_suspendable(self.code);
+            let canonical_stack = self.mixed_identity.is_none() && stack.has_suspendable(self.code);
             let frame = stack.last_mut().unwrap();
             crate::count::seen(self.code, frame.func, self.count);
             let func = &self.code.funcs[frame.func];
@@ -1538,13 +1543,17 @@ impl Driver<'_> {
                 let crossing = frame.result.is_some() && matches!(native, mixed::NativeState::Enter(_));
                 if crossing { crate::count::crossing(true); }
                 #[cfg(feature = "count")]
-                let _span = crossing.then(|| {
-                    let parent = stack.frames.iter().rev().nth(1)?;
-                    let caller = &self.code.funcs[parent.func];
-                    let pc = parent.pc.checked_sub(1)?;
-                    let unsplit = matches!(caller.ops.get(pc), Some(Ins::Enter { .. }));
-                    Some(crate::count::enter_value(&caller.name, caller.sites.get(pc), unsplit, &func.name))
-                });
+                let span = if matches!(native, mixed::NativeState::AfterCall(_)) {
+                    spans.resume(stack.frames.len())
+                } else {
+                    crossing.then(|| {
+                        let parent = stack.frames.iter().rev().nth(1)?;
+                        let caller = &self.code.funcs[parent.func];
+                        let pc = parent.pc.checked_sub(1)?;
+                        let unsplit = matches!(caller.ops.get(pc), Some(Ins::Enter { .. }));
+                        Some(crate::count::enter_value(&caller.name, caller.sites.get(pc), unsplit, &func.name))
+                    }).flatten()
+                };
                 #[cfg(feature = "count")]
                 let frame = stack.last_mut().unwrap();
                 let args = match &native {
@@ -1556,13 +1565,24 @@ impl Driver<'_> {
                             _ => unreachable!(),
                         }
                     }).collect()),
-                    mixed::NativeState::Resume(..) => None,
+                    mixed::NativeState::Resume(..) | mixed::NativeState::AfterCall(_) => None,
                 };
-                let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func, suspended: None };
-                let previous = crate::count::enter_native(context.driver.count);
+                let mut context = MixedNativeContext {
+                    driver: self, activation: frame.activation, owner: frame.owner, target: frame.func,
+                    suspended: None, child: None,
+                    #[cfg(feature = "count")]
+                    child_span: None,
+                };
+                let previous = if matches!(native, mixed::NativeState::AfterCall(_)) {
+                    crate::count::flush(context.driver.count);
+                    crate::count::switch(crate::count::Owner::Native)
+                } else {
+                    crate::count::enter_native(context.driver.count)
+                };
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
                     mixed::NativeState::Resume(resume, _) => resume(&mut context),
+                    mixed::NativeState::AfterCall(resume) => resume(&mut context, native_result.take().unwrap()),
                 };
                 crate::count::switch(previous);
                 let result = result?;
@@ -1573,13 +1593,21 @@ impl Driver<'_> {
                     segment: context.driver.segment,
                     site: func.sites.first().cloned().unwrap_or_else(|| Site { node: func.name.clone(), ordinal: 0 }),
                 };
-                match result {
-                    MixedNativeOutcome::Suspended(resume) => {
+                match (result, context.child) {
+                    (MixedNativeOutcome::Call(resume), Some(child)) => {
+                        if child.native.is_none() { crate::count::crossing(false); }
+                        frame.native = Some(mixed::NativeState::AfterCall(resume));
+                        #[cfg(feature = "count")]
+                        spans.save(stack.frames.len(), span, context.child_span);
+                        stack.frames.push(child);
+                        continue;
+                    }
+                    (MixedNativeOutcome::Suspended(resume), None) => {
                         if !func.suspendable { return Err(invalid()); }
                         frame.native = Some(mixed::NativeState::Resume(resume, context.suspended));
                         return Ok(SegmentExit::Suspended);
                     }
-                    MixedNativeOutcome::Returned(value) => {
+                    (MixedNativeOutcome::Returned(value), None) => {
                         if !context.driver.fits.internal(&value, &func.result, context.driver.snapshots.len()) { return Err(invalid()); }
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
@@ -1589,9 +1617,14 @@ impl Driver<'_> {
                             }
                             return Ok(SegmentExit::Native(value));
                         };
-                        parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
+                        if let Some(dst) = exited.result {
+                            parent.regs.set(dst, Slot::data(value, &Ty::Value(func.result.clone())));
+                        } else {
+                            native_result = Some(value);
+                        }
                         continue;
                     }
+                    _ => return Err(invalid()),
                 }
             }
             if func.optimized {
@@ -3325,7 +3358,11 @@ impl Driver<'_> {
                     self.world.leave(exited.activation);
                 }
                 if let Some(parent) = stack.last_mut() {
-                    parent.regs.set(exited.result.unwrap(), value);
+                    if let Some(dst) = exited.result {
+                        parent.regs.set(dst, value);
+                    } else {
+                        native_result = Some(value.value(&func.types[src]));
+                    }
                     if FAST && !TRACE && !exited.layer && exited.window.is_none() {
                         if let RegisterStorage::Active(mut slots) = exited.regs.storage {
                             slots.side.clear();

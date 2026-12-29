@@ -52,10 +52,13 @@ pub enum MixedArgument {
 pub type MixedNative = Rc<dyn Fn(&mut MixedNativeContext<'_, '_>, Vec<MixedArgument>) -> MixedNativeResult>;
 /// 原生续体必须是可重复恢复的逻辑快照；失败或回滚后可能用同一个续体重试。
 pub type MixedNativeResume = Rc<dyn Fn(&mut MixedNativeContext<'_, '_>) -> MixedNativeResult>;
+type AfterCall = Rc<dyn Fn(&mut MixedNativeContext<'_, '_>, Value) -> MixedNativeResult>;
 pub type MixedNativeResult = Result<MixedNativeOutcome, Failure>;
 pub enum MixedNativeOutcome {
     Returned(Value),
     Suspended(MixedNativeResume),
+    /// 由 `MixedNativeContext::defer_call` 签发；子帧在当前工作栈上执行。
+    Call(AfterCall),
 }
 
 /// 原生区域在其内部调用 VM 时，保留这个句柄作为自己的逻辑续体的一部分。
@@ -91,6 +94,7 @@ pub enum MixedVmOutcome {
 pub(super) enum NativeState {
     Enter(MixedNative),
     Resume(MixedNativeResume, Option<Rc<SuspendedPath>>),
+    AfterCall(AfterCall),
 }
 
 #[derive(Clone)]
@@ -355,6 +359,9 @@ pub struct MixedNativeContext<'frame, 'code> {
     pub(super) owner: Option<usize>,
     pub(super) target: usize,
     pub(super) suspended: Option<Rc<SuspendedPath>>,
+    pub(super) child: Option<Frame>,
+    #[cfg(feature = "count")]
+    pub(super) child_span: Option<crate::count::Guard>,
 }
 
 impl<'code> MixedNativeContext<'_, 'code> {
@@ -508,10 +515,29 @@ impl MixedNativeContext<'_, '_> {
 
     /// 进入签名中的直接下层。调用者负责 `next` 的计费和完整实参窗口；共享激活，不提前释放局部位置。
     pub fn enter_next(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>) -> Result<Result<MixedVmOutcome, Failure>, String> {
-        if self.driver.code.funcs[self.target].lower != Some(entry.target) {
-            return Err("入口不是当前区域的直接下层".into());
-        }
         self.enter_region(entry, args, true)
+    }
+
+    /// 从这里开始统计 `defer_call` 的跨界传输，直到子调用返回、故障或首次真正挂起。
+    #[inline]
+    pub fn measure_child(&mut self, _profile: &crate::count::Bridge) {
+        #[cfg(feature = "count")]
+        { self.child_span = Some(_profile.enter()); }
+    }
+
+    /// 完成互斥和计费后把子调用交给当前执行循环，直接返回这里得到的结果。
+    /// 子帧正常返回时，在原激活上调用 `resume`。只有真正的挂起才交还调度器；
+    /// 此时 `resume` 也随工作保存，回滚后可重试。传入 `next` 时须提供完整窗口。
+    pub fn defer_call(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, next: bool, resume: AfterCall)
+        -> Result<MixedNativeOutcome, String>
+    {
+        if self.child.is_some() { return Err("当前入口已交出子调用".into()); }
+        let child = self.prepare_call(entry, args, next)?;
+        if !self.driver.code.funcs[self.target].suspendable && self.driver.code.funcs[child.func].suspendable {
+            return Err("同步入口不能交出可挂起的子调用".into());
+        }
+        self.child = Some(child);
+        Ok(MixedNativeOutcome::Call(resume))
     }
 
     pub fn enqueue(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, delay: Option<i32>) -> Result<Outcome<()>, String> {
@@ -548,11 +574,20 @@ impl MixedNativeContext<'_, '_> {
         Ok(self.execute(stack))
     }
 
-    fn enter_region(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, layer: bool) -> Result<Result<MixedVmOutcome, Failure>, String> {
+    fn prepare_call(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, layer: bool) -> Result<Frame, String> {
         if !Rc::ptr_eq(self.driver.mixed_identity.as_ref().unwrap(), &entry.session) {
             return Err("入口不属于此混合会话".into());
         }
-        let stack = prepare_entry::<true>(self.driver, entry, args.into_iter(), self.owner, layer.then_some(self.activation))?;
+        if layer && self.driver.code.funcs[self.target].lower != Some(entry.target) {
+            return Err("入口不是当前区域的直接下层".into());
+        }
+        prepare_entry::<true>(self.driver, entry, args.into_iter(), self.owner, layer.then_some(self.activation))
+    }
+
+    fn enter_region(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, layer: bool) -> Result<Result<MixedVmOutcome, Failure>, String> {
+        let child = self.prepare_call(entry, args, layer)?;
+        if child.native.is_none() { crate::count::crossing(false); }
+        let stack = self.driver.stack_with(child);
         Ok(self.execute(stack))
     }
 
@@ -576,7 +611,7 @@ impl MixedNativeContext<'_, '_> {
     }
 }
 
-fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, owner: Option<usize>, shared: Option<u64>) -> Result<Stack, String> {
+fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, owner: Option<usize>, shared: Option<u64>) -> Result<Frame, String> {
     let mut slots = std::mem::take(&mut driver.argument_slots);
     if let Err(error) = arguments_into::<INTERNAL>(driver, entry, args, false, &mut slots) {
         slots.clear();
@@ -584,7 +619,6 @@ fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEnt
         return Err(error);
     }
     let (target, native) = driver.resolve_call(entry.target, owner);
-    if INTERNAL && native.is_none() { crate::count::crossing(false); }
     let activation = shared.unwrap_or_else(|| {
         driver.serial += 1;
         driver.serial
@@ -596,7 +630,7 @@ fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEnt
     for (reg, slot) in slots.drain(..).enumerate() { frame.regs.set(reg, slot); }
     driver.argument_slots = slots;
     frame.native = native;
-    Ok(driver.stack_with(frame))
+    Ok(frame)
 }
 
 fn arguments(driver: &Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, disjoint: bool) -> Result<Result<Vec<Slot>, ()>, String> {
@@ -1262,7 +1296,8 @@ impl MixedFrame<'_, '_> {
     {
         let owner = self.owner(meter_owner)?;
         self.check_entry(entry)?;
-        let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
+        let frame = prepare_entry::<false>(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
+        let stack = self.session.driver.stack_with(frame);
         Ok(self.execute(stack))
     }
 
@@ -1273,7 +1308,8 @@ impl MixedFrame<'_, '_> {
     {
         let owner = self.owner(meter_owner)?;
         self.check_entry(entry)?;
-        let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
+        let frame = prepare_entry::<false>(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
+        let stack = self.session.driver.stack_with(frame);
         Ok(self.execute(stack))
     }
 
