@@ -117,3 +117,94 @@ fn folded_conditions_and_values_are_rechecked_after_a_request_from_the_distribut
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn state_initializers_are_editable_objects_and_only_replay_when_explicitly_requested() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/preferences.fx".into(),
+        is_mod: false,
+        text: r#"module preferences : sim
+use std.program.*
+struct Settings { level:i32 = 5 }
+var active:Settings=default
+var preset:Settings=Settings { level:12 }
+var ticket:i64=0
+fn read()->i32 { active.level }
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn install()->i32 {
+    active.level+=2
+    let body=read_property(inspect_definition("preferences::preset"),"/editableBody")
+    ticket=request_adoption(revise_definition("preferences::active",body))
+    read()
+}
+fn reset()->i32 {
+    let body=read_property(inspect_definition("preferences::active"),"/introducedBody")
+    let change=revise_definition("preferences::active",body)
+    ticket=request_migration(change,"[{\"initialize\":\"preferences::active\"}]")
+    read()
+}"#
+        .into(),
+    }]);
+    let initial = Release::compile(&files).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-state-revision-{}", std::process::id()));
+    let app = dir.join("app");
+    let code = dir.join("code");
+    Executable::build_program(initial, Default::default(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(code).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(instance.invoke("preferences::read", &[]).unwrap(), 5);
+        assert_eq!(instance.invoke("preferences::install", &[]).unwrap(), 7);
+        assert_eq!(
+            instance.invoke("preferences::status", &[]).unwrap(),
+            "Adopted"
+        );
+        assert_eq!(instance.invoke("preferences::read", &[]).unwrap(), 7);
+        let report = instance.executable().report();
+        assert!(report.aot.contains("preferences::read"));
+        assert!(report.compiled.is_empty() && report.bytecode.is_empty());
+        let current = Release::decode(&instance.current_release().encode().unwrap()).unwrap();
+        let full = fresh.get_or_insert_with(|| {
+            let exe = Executable::build_program(
+                current.clone(),
+                Default::default(),
+                &dir.join("fresh"),
+                Profile::default(),
+            )
+            .unwrap();
+            Instance::new(exe).unwrap()
+        });
+        assert_eq!(full.current_release().version(), current.version());
+        assert_eq!(full.invoke("preferences::read", &[]).unwrap(), 12);
+        assert_eq!(
+            current
+                .instantiate()
+                .unwrap()
+                .invoke("preferences::read", &[])
+                .unwrap(),
+            12
+        );
+        adopt(
+            &mut instance,
+            json!([{"revise":"preferences::Settings.level","body":"{ 8 }"}]),
+        );
+        assert_eq!(instance.invoke("preferences::reset", &[]).unwrap(), 7);
+        assert_eq!(
+            instance.invoke("preferences::status", &[]).unwrap(),
+            "Adopted"
+        );
+        assert_eq!(instance.invoke("preferences::read", &[]).unwrap(), 8);
+        assert_eq!(
+            instance
+                .current_release()
+                .inspect("preferences::active")
+                .unwrap()["editableBody"],
+            json!({"default":true})
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
