@@ -354,8 +354,8 @@ impl Live {
             let generation = self.instance.generation();
             let mut branch = None;
             let mut sample = None;
-            let result = serde_json::from_str::<Action>(&line)
-                .map_err(|e| Error::Failed(e.to_string()))
+            let result = faux_pipeline::release::decode_document::<Action>(line.as_bytes())
+                .map_err(Error::Failed)
                 .and_then(|action| {
                     branch = action.branch().map(str::to_owned);
                     let input = match &action {

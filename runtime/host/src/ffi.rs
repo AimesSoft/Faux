@@ -278,7 +278,7 @@ unsafe extern "C" fn call(
         respond(out, || {
             let host = host.as_ref().ok_or(Error::Invalid)?;
             let command: Command =
-                serde_json::from_slice(input(request)?).map_err(|_| Error::Invalid)?;
+                faux_pipeline::release::decode_document(input(request)?).map_err(|_| Error::Invalid)?;
             let mut guard = host.try_lock().map_err(|e| match e {
                 TryLockError::WouldBlock => Error::Blocked(vec!["另一次工作尚在执行".into()]),
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),

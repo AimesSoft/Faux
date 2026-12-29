@@ -627,3 +627,37 @@ fn sample_the_accepted_version_even_when_a_call_adopts_or_faults() {
         }
     }
 }
+
+#[test]
+fn prepared_structured_change_reopens_and_runs_with_its_original_version() {
+    use faux_pipeline::release::Release;
+
+    let app = App::from_source(
+        "documents",
+        "module inputs : sim\nfn total(n:i32)->i32 { n }",
+    );
+    app.run(
+        "interpreter",
+        "base",
+        &[json!({"op":"archive","path":"base.json"})],
+        true,
+    );
+    let read = |name| Release::decode(&fs::read_to_string(app.0.join(name)).unwrap()).unwrap();
+    let base = read("base.json");
+    let sum = vec!["n"; 60].join(" + ");
+    let addon =
+        format!("module edits : sim\npatch sum on inputs.total {{ replace(n) {{ {sum} }} }}");
+    let (change, expected) = base.preview(&json!([{"add":addon}])).unwrap();
+    let actions = [
+        json!({"op":"prepare","change":change}),
+        json!({"op":"adopt"}),
+        json!({"op":"call","entry":"inputs::total","args":[7],"sample":true}),
+        json!({"op":"archive","path":"saved.json"}),
+    ];
+    for profile in ["jit", "interpreter"] {
+        let rows = app.run(profile, "base", &actions, true);
+        assert_eq!(rows[2]["result"], 420);
+        assert_eq!(rows[2]["sample"]["version"], expected.version());
+        assert_eq!(read("saved.json").version(), expected.version());
+    }
+}

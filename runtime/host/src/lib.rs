@@ -488,8 +488,8 @@ impl Host {
                 if !blockers.is_empty() {
                     return Err(Error::Blocked(blockers));
                 }
-                serde_json::from_str(&self.release.encode().map_err(Error::Failed)?)
-                    .map_err(|e| Error::Failed(e.to_string()))
+                let data = self.release.encode().map_err(Error::Failed)?;
+                faux_pipeline::release::decode_document(data.as_bytes()).map_err(Error::Failed)
             }
         }
     }

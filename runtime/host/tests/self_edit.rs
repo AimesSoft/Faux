@@ -795,3 +795,21 @@ fn a_branch_that_updated_itself_is_not_the_original_candidate() {
         run(host, Command::Release { id });
     });
 }
+
+#[test]
+fn an_application_can_republish_the_deep_expression_it_adopted() {
+    let sum = vec!["n"; 60].join(" + ");
+    let module = format!("module edits : sim\npatch sum on notebook.score {{ replace(n) {{ {sum} }} }}");
+    let edits = json!([{"add":module}]);
+    exercise(NOTEBOOK, |host, base, _| {
+        let arguments = [json!(edits.to_string())];
+        assert_eq!(call(host, "notebook::compose", &arguments), 2);
+        assert_eq!(call(host, "notebook::status", &[]), "Adopted");
+        assert_eq!(call(host, "notebook::score", &[json!(7)]), 420);
+        let encoded = run(host, Command::Export).to_string();
+        let reopened = Release::decode(&encoded).unwrap();
+        assert_eq!(base.edit(&edits).unwrap().version(), reopened.version());
+        let mut fresh = Host::open(reopened).unwrap();
+        assert_eq!(call(&mut fresh, "notebook::score", &[json!(9)]), 540);
+    });
+}
