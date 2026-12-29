@@ -345,6 +345,9 @@ fn render_implemented(out: &mut String, parsed: &ParsedModule, name: &str, index
 /// 目录和索引里跟在名字后面的说明。
 fn item_note(parsed: &ParsedModule, meta: &DeclMeta, index: &SymbolIndex) -> String {
     let mut notes = vec![];
+    if meta.private {
+        notes.push("`private`".to_string());
+    }
     if meta.external {
         notes.push("`extern`".to_string());
     }
@@ -842,7 +845,7 @@ fn render_decl(
             }
             out.push_str(&format!(
                 "- 目标（`on`）：{}\n",
-                base_ctx.link_path(&patch.target)
+                base_ctx.link_edit_target(&patch.target)
             ));
             out.push_str(&format!(
                 "- 落点（`at`）：{}\n",
@@ -1024,7 +1027,7 @@ pub fn render_index(modules: &[ParsedModule], index: &SymbolIndex) -> String {
                 inline_code(&meta.display_name),
                 mod_name,
                 meta.anchor,
-                if meta.external { String::new() } else { item_note(parsed, meta, index) },
+                if meta.external && !meta.private { String::new() } else { item_note(parsed, meta, index) },
                 inline_code(mod_name),
                 mod_name
             ));

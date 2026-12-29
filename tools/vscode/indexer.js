@@ -119,7 +119,7 @@ const BUILTIN_VALUES = new Map([
 ]);
 
 const KEYWORDS = [
-  'module', 'use', 'struct', 'unique', 'enum',
+  'module', 'use', 'private', 'struct', 'unique', 'enum',
   'interface', 'impl', 'type', 'registry', 'form', 'stage', 'define', 'generate',
   'const', 'fn', 'task', 'action', 'extend', 'patch', 'extern',
   'let', 'var', 'alias', 'if', 'else', 'guard', 'match', 'for', 'in', 'while',
@@ -470,7 +470,7 @@ function compactSlice(text, startOffset, endOffset) {
 }
 
 const TOP_LEVEL_STARTERS = new Set([
-  'was', 'extern', 'struct', 'unique', 'enum', 'interface', 'impl', 'registry',
+  'private', 'was', 'extern', 'struct', 'unique', 'enum', 'interface', 'impl', 'registry',
   'form', 'stage', 'define', 'generate', 'var', 'const', 'fn', 'task', 'action',
   'extend', 'patch',
 ]);
@@ -1064,6 +1064,7 @@ function parseDocument(filePath, text) {
     const declStart = tok();
     const doc = extractDoc(docComments, declStart.line);
 
+    const isPrivate = eat('private');
     // Optional `was old.Path`
     let wasPath = null;
     if (eat('was')) {
@@ -1130,6 +1131,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         range: makeRange(declStart, endTok),
         selectionRange: aliasTok ? makeRange(aliasTok, aliasTok) : (ifacePath ? ifacePath.range : makeRange(selTok, selTok)),
         children,
@@ -1169,6 +1171,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1203,6 +1206,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1230,6 +1234,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1271,6 +1276,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1296,6 +1302,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: namePath ? namePath.range : makeRange(kwTok, kwTok),
@@ -1330,6 +1337,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1386,6 +1394,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, endTok),
         selectionRange: namePath ? namePath.range : makeRange(kwTok, kwTok),
@@ -1420,6 +1429,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: targetName,
         range: makeRange(declStart, endTok),
         selectionRange: targetPath ? targetPath.range : makeRange(kwTok, kwTok),
@@ -1465,6 +1475,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: targetName,
         targetRange,
         range: makeRange(declStart, endTok),
@@ -1514,6 +1525,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: registry ? registry.text : null,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
@@ -1544,6 +1556,7 @@ function parseDocument(filePath, text) {
         doc,
         was: wasPath,
         external,
+        private: isPrivate,
         target: null,
         range: makeRange(declStart, block ? block.endTok : headerEnd),
         selectionRange: makeRange(nameTok, nameTok),
@@ -1925,7 +1938,7 @@ class WorkspaceIndex {
     if (state) return { type: stripTypeName(state.symbol.type), used: 1 };
     for (let split = parts.length - 1; split >= 1; split--) {
       const docs = this._docsInModule(parts.slice(0, split).join('.'));
-      const hit = this._findDeclInDocs(docs, parts[split]).find(r => r.symbol.kind === 'var');
+      const hit = this._findDeclInDocs(doc, docs, parts[split]).find(r => r.symbol.kind === 'var');
       if (hit) return { type: stripTypeName(hit.symbol.type), used: split + 1 };
     }
     return { type: null, used: 0 };
@@ -1941,10 +1954,11 @@ class WorkspaceIndex {
     return type;
   }
 
-  _findDeclInDocs(docs, name) {
+  _findDeclInDocs(doc, docs, name, edit = false) {
     const results = [];
     for (const d of docs) {
       for (const decl of d.decls) {
+        if (!edit && decl.private && decl.moduleName !== doc.moduleName) continue;
         if (decl.kind === 'extend') continue;
         if (decl.name === name) {
           results.push({ filePath: d.filePath, range: decl.range, selectionRange: decl.selectionRange, symbol: decl });
@@ -1966,22 +1980,22 @@ class WorkspaceIndex {
     };
 
     // 1. Same file
-    for (const hit of this._findDeclInDocs([doc], name)) push(hit);
+    for (const hit of this._findDeclInDocs(doc, [doc], name)) push(hit);
     if (results.length) return results;
 
     // 2. Same module
     if (doc.moduleName) {
-      for (const hit of this._findDeclInDocs(this._docsInModule(doc.moduleName), name)) push(hit);
+      for (const hit of this._findDeclInDocs(doc, this._docsInModule(doc.moduleName), name)) push(hit);
       if (results.length) return results;
     }
 
     // 3. Explicit `use a.b.{Name}` or `use a.b.Name`
     for (const u of doc.uses) {
       if (u.kind === 'some' && u.names.includes(name)) {
-        for (const hit of this._findDeclInDocs(this._docsInModule(u.path), name)) push(hit);
+        for (const hit of this._findDeclInDocs(doc, this._docsInModule(u.path), name)) push(hit);
       } else if (u.kind === 'itself' && u.parts.length >= 2 && u.parts[u.parts.length - 1] === name) {
         const mod = u.parts.slice(0, -1).join('.');
-        for (const hit of this._findDeclInDocs(this._docsInModule(mod), name)) push(hit);
+        for (const hit of this._findDeclInDocs(doc, this._docsInModule(mod), name)) push(hit);
       }
     }
     if (results.length) return results;
@@ -1989,17 +2003,17 @@ class WorkspaceIndex {
     // 4. Wildcard `use a.b.*`
     for (const u of doc.uses) {
       if (u.kind === 'all') {
-        for (const hit of this._findDeclInDocs(this._docsInModule(u.path), name)) push(hit);
+        for (const hit of this._findDeclInDocs(doc, this._docsInModule(u.path), name)) push(hit);
       }
     }
     if (results.length) return results;
 
     // 5. Auto-imported `std.core`
-    for (const hit of this._findDeclInDocs(this._docsInModule('std.core'), name)) push(hit);
+    for (const hit of this._findDeclInDocs(doc, this._docsInModule('std.core'), name)) push(hit);
     if (results.length) return results;
 
     // 6. Workspace fallback
-    for (const hit of this._findDeclInDocs(Array.from(this.documents.values()), name)) push(hit);
+    for (const hit of this._findDeclInDocs(doc, Array.from(this.documents.values()), name)) push(hit);
     return results;
   }
 
@@ -2024,6 +2038,7 @@ class WorkspaceIndex {
 
     for (const d of orderedDocs) {
       for (const decl of d.decls) {
+        if (decl.private && decl.moduleName !== doc.moduleName) continue;
         // Record fields / Enum variants / Interface methods & assoc types
         if (decl.name === typeName && ['struct', 'unique struct', 'enum', 'interface', 'extend'].includes(decl.kind)) {
           for (const child of decl.children || []) {
@@ -2051,7 +2066,7 @@ class WorkspaceIndex {
     return results;
   }
 
-  _resolveQualifiedPath(doc, parts) {
+  _resolveQualifiedPath(doc, parts, edit = false) {
     if (!parts || parts.length === 0) return [];
     const full = parts.join('.');
 
@@ -2065,7 +2080,7 @@ class WorkspaceIndex {
       const symRest = parts.slice(split).join('.');
       const modDocs = this._docsInModule(modPrefix);
       if (modDocs.length) {
-        const hits = this._findDeclInDocs(modDocs, symRest);
+        const hits = this._findDeclInDocs(doc, modDocs, symRest, edit);
         if (hits.length) return hits;
         // Could also be `mod.Type.member`
         if (parts.length - split === 2) {
@@ -2074,6 +2089,7 @@ class WorkspaceIndex {
           const memberHits = [];
           for (const d of modDocs) {
             for (const decl of d.decls) {
+              if (decl.private && decl.moduleName !== doc.moduleName) continue;
               if (decl.name === typeName) {
                 for (const c of decl.children || []) {
                   if (c.name === memberName) {
@@ -2096,7 +2112,7 @@ class WorkspaceIndex {
         if (u.kind === 'itself' && u.parts[u.parts.length - 1] === alias) {
           const modDocs = this._docsInModule(u.path);
           if (modDocs.length) {
-            const hits = this._findDeclInDocs(modDocs, rest);
+            const hits = this._findDeclInDocs(doc, modDocs, rest);
             if (hits.length) return hits;
           }
         }
@@ -2134,7 +2150,7 @@ class WorkspaceIndex {
       // If cursor is on a patch header `patch ... on <target> at [expr] #anchor`, check target's file first
       const patchDecl = doc.decls.find(d => d.kind === 'patch' && line >= d.range.start.line && line <= d.range.end.line);
       if (patchDecl && patchDecl.target) {
-        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'));
+        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'), true);
         for (const td of targetDefs) {
           const tDoc = this.getDocument(td.filePath);
           if (!tDoc) continue;
@@ -2163,7 +2179,7 @@ class WorkspaceIndex {
       d => d.kind === 'patch' && d.targetRange && positionInRange(line, character, d.targetRange)
     );
     if (patchDecl && patchDecl.target) {
-      const targetHits = this._resolveQualifiedPath(doc, patchDecl.target.split('.'));
+      const targetHits = this._resolveQualifiedPath(doc, patchDecl.target.split('.'), true);
       if (targetHits.length) return targetHits;
     }
 
@@ -2186,6 +2202,7 @@ class WorkspaceIndex {
       for (const d of this.documents.values()) {
         if (!visibleMods.has(d.moduleName) && d.filePath !== doc.filePath) continue;
         for (const decl of d.decls) {
+          if (decl.private && decl.moduleName !== doc.moduleName) continue;
           if (decl.shortName === ctx.word && decl.ownerType) {
             memberFallback.push({ filePath: d.filePath, range: decl.range, selectionRange: decl.selectionRange, symbol: decl });
           }
@@ -2300,7 +2317,7 @@ class WorkspaceIndex {
       // If inside a patch header targeting another routine, include its anchors first
       const patchDecl = doc.decls.find(d => d.kind === 'patch' && line >= d.range.start.line && line <= d.range.end.line);
       if (patchDecl && patchDecl.target) {
-        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'));
+        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'), true);
         for (const td of targetDefs) {
           const tDoc = this.getDocument(td.filePath);
           if (!tDoc) continue;
@@ -2371,8 +2388,10 @@ class WorkspaceIndex {
         }
       }
       if (targetModName) {
+        const editing = targetModName === qualifierStr && /\bon\s+$/.test(before.slice(0, dotMatch.index));
         for (const md of this._docsInModule(targetModName)) {
           for (const decl of md.decls) {
+            if (!editing && decl.private && md.moduleName !== doc.moduleName) continue;
             if (decl.kind === 'extend' || decl.kind === 'impl' || decl.ownerType) continue;
             if (matchesPrefix(decl.name)) {
               push({
@@ -2449,6 +2468,7 @@ class WorkspaceIndex {
     for (const modName of visibleMods) {
       for (const d of this._docsInModule(modName)) {
         for (const decl of d.decls) {
+          if (decl.private && d.moduleName !== doc.moduleName) continue;
           if (decl.kind === 'extend' || decl.kind === 'impl' || decl.ownerType) continue;
           if (matchesPrefix(decl.name)) {
             push({

@@ -221,6 +221,30 @@ async function testIndexerRealFiles() {
   assert.ok(i32Hover && i32Hover.contents.includes('32 位有符号整数'), 'i32 悬停文档缺失');
 }
 
+function testPrivateNames() {
+  const idx = new WorkspaceIndex();
+  const a = '/quote.fx', b = '/client.fx';
+  idx.updateDocument(a, [
+    'module quote : sim',
+    'private fn adjust(n:i32)->i32 { n+1 }',
+    'fn total(n:i32)->i32 { adjust(n) }',
+  ].join('\n'));
+  const lines = [
+    'module client : sim',
+    'use quote.*',
+    'fn bad()->i32 { quote.adjust(1) }',
+    'fn bad2()->i32 { adjust(1) }',
+    'patch edit on quote.adjust { map(x) { x+1 } }',
+  ];
+  idx.updateDocument(b, lines.join('\n'));
+  assert.ok(idx.findDefinitions(a, 2, 25)[0].symbol.private);
+  for (const line of [2, 3, 4]) {
+    const pos = lines[line].indexOf('adjust') + 2;
+    assert.equal(idx.findDefinitions(b, line, pos).length, line === 4 ? 1 : 0);
+    assert.equal(idx.getCompletions(b, line, pos).some(i => i.label === 'adjust'), line === 4);
+  }
+}
+
 async function testIndexerFullFeatures() {
   const index = new WorkspaceIndex();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-idx-'));
@@ -713,6 +737,7 @@ async function main() {
   console.log('✓ 静态资产（package.json / 语法高亮 / 片段）校验通过');
   await testIndexerRealFiles();
   console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
+  testPrivateNames();
   await testIndexerFullFeatures();
   console.log('✓ 全语法特性索引、大纲、跳转定义、悬停、上下文补全与 providers 桥接校验通过');
   await testCheckDiagnosticsAndE2E();

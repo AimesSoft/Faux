@@ -222,6 +222,7 @@ pub struct DeclMeta {
     /// 例如 `extern unique struct`、`fn`、`impl` 等语法前缀标签；条目用它的形式名。
     pub kind_keyword: String,
     pub external: bool,
+    pub private: bool,
     /// 用于标题、目录和索引展示的名称（不会出现 `$impl.N`）。
     pub display_name: String,
     /// 注册进全局符号表的可引用名称；`extend` / `define` / 匿名 `impl` 为 `None`。
@@ -322,6 +323,7 @@ impl ParsedModule {
                 category,
                 kind_keyword,
                 external,
+                private: matches!(item, Item::Decl(idx) if file.decls[idx].private),
                 display_name,
                 symbol_name,
                 anchor,
@@ -468,6 +470,7 @@ fn classify_decl(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SymbolTarget {
+    private: bool,
     pub module: String,
     pub anchor: String,
     pub name: String,
@@ -577,11 +580,13 @@ impl SymbolIndex {
             for meta in &parsed.decl_metas {
                 if let Some(sym_name) = &meta.symbol_name {
                     let target = SymbolTarget {
+                        private: meta.private,
                         module: parsed.module_name.clone(),
                         anchor: meta.anchor.clone(),
                         name: sym_name.clone(),
                     };
                     mod_entry.entry(sym_name.clone()).or_insert_with(|| target.clone());
+                    if meta.private { continue; }
                     unique_global
                         .entry(sym_name.clone())
                         .and_modify(|slot| *slot = None)
@@ -702,6 +707,7 @@ impl SymbolIndex {
                     Item::Form(_) => continue,
                 };
                 let target = SymbolTarget {
+                    private: false,
                     module: parsed.module_name.clone(),
                     anchor: meta.anchor.clone(),
                     name: name.clone(),
@@ -759,7 +765,8 @@ impl<'a> LinkContext<'a> {
     }
 
     fn lookup_in_module(&self, module: &str, name: &str) -> Option<SymbolTarget> {
-        self.index.by_module.get(module)?.get(name).cloned()
+        let target = self.index.by_module.get(module)?.get(name)?;
+        (!target.private || module == self.current_module).then(|| target.clone())
     }
 
     /// `name` 是否由 `use` 从 `module` 引入。
@@ -943,6 +950,20 @@ impl<'a> LinkContext<'a> {
     pub fn link_target(&self, label: &str, target: &SymbolTarget) -> String {
         let href = SymbolIndex::href(self.current_module, target);
         format!("[{}]({})", inline_code(label), href)
+    }
+
+    pub fn link_edit_target(&self, path: &[String]) -> String {
+        if self.resolve_path(path).is_none() {
+            for split in (1..path.len()).rev() {
+                if let Some(module) = self.index.by_module.get(&path[..split].join("."))
+                    && let Some(target) = module.get(&path[split..].join("."))
+                    && target.private
+                {
+                    return self.link_target(&path.join("."), target);
+                }
+            }
+        }
+        self.link_path(path)
     }
 
     pub fn link_path(&self, path: &[String]) -> String {

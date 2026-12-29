@@ -558,6 +558,18 @@ patch more on inc { map(v) { v } }
     }
 
     #[test]
+    fn private_names_are_documented_and_linkable_as_edit_targets() {
+        let docs = render_sources(&[
+            ("lib.fx", "module lib : sim\nprivate struct Secret {}\nprivate fn inner()->i32 { 2 }"),
+            ("app.fx", "module app : sim\nuse lib.*\nfn bad(a:Secret) {}\npatch edit on lib.inner { add 3 }"),
+        ]).unwrap();
+        assert!(docs.index.contains("[`inner`](lib.md#fn-inner)（`private`）"), "{}", docs.index);
+        let page = &docs.pages["app"];
+        assert!(page.contains("[`lib.inner`](lib.md#fn-inner)"), "{page}");
+        assert!(!page.contains("lib.md#struct-secret"), "{page}");
+    }
+
+    #[test]
     fn cross_module_links_and_index_generation() {
         let mod_a = r#"
 /// 基础类型与接口。
