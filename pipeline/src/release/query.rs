@@ -110,11 +110,11 @@ pub(super) fn site_references(node: &Node, nodes: &[&Node]) -> (Vec<String>, Opt
 // 函数值沿着不可写的局部追到最初的计算，真正调用的实现仍属 indirect。
 // 这里列的是计算函数值所需的引用，不把它们添加到调用本身的直接依赖。
 pub(super) fn describe_callee(release: &Release, owner:&Id, node: &Node, item: &mut Value) {
-    describe_indexed_callee(node, &release.nodes(owner), &release.callee_index(owner), item)
+    describe_indexed_callee(release, node, &release.nodes(owner), &release.fields(), &release.callee_index(owner), item)
 }
 
 pub(super) fn describe_indexed_callee<'a>(
-    node: &Node, nodes: &[&'a Node],
+    release: &Release, node: &Node, nodes: &[&'a Node], fields: &BTreeMap<String, fields::Field<'_>>,
     index: &std::cell::OnceCell<faux::lineage::CallBindings<'a>>, item: &mut Value,
 ) {
     let node = if node.op == Op::Block && node.key.ends_with("$expr") {
@@ -129,7 +129,7 @@ pub(super) fn describe_indexed_callee<'a>(
     let Some((source, path)) = index.source(node) else { return };
     let mut source_info = json!(source);
     let mut refs = site_references(source, nodes).0;
-    refs.extend(fields::mentioned(source, nodes));
+    refs.extend(release.mentioned(source, nodes, fields));
     source_info["references"] = json!(refs);
     let bindings = |path:Vec<&Node>| path.into_iter().filter_map(|binding| {
         let (slot, alias) = match &binding.op {
@@ -302,6 +302,7 @@ impl Release {
     ) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
+        let fields = self.fields();
         for (name, (id, _)) in self.definitions() {
             let guard = self.conditions.get(id);
             let nodes = self.nodes(id);
@@ -324,7 +325,7 @@ impl Release {
                         .or_default()
                         .insert(registry.clone());
                 }
-                for dep in deps {
+                for dep in deps.into_iter().chain(self.mentioned(node, &nodes, &fields)) {
                     if output.as_ref() != Some(&dep) {
                         let kind = match &node.op {
                             _ if guard.is_some_and(|c| c.sites.contains(&node.key)) => "condition",
@@ -365,10 +366,9 @@ impl Release {
                 users.entry(target).or_default().insert(owner.clone());
             }
         }
-        let fields = self.fields();
         let members = fields::member_names(&fields);
-        for (name, field) in fields {
-            let nodes = self.member_nodes(&field);
+        for (name, field) in &fields {
+            let nodes = self.member_nodes(field);
             if let Some(id) = field.body_owner() {
                 users.entry(key(id)).or_default().insert(name.clone());
             }
@@ -379,15 +379,19 @@ impl Release {
                 }
                 for reference in references
                     .into_iter()
-                    .chain(fields::mentioned(node, &nodes))
+                    .chain(self.mentioned(node, &nodes, &fields))
                 {
-                    at(&name, &reference, "field", &node.key, Some(&node.site));
+                    at(name, &reference, "field", &node.key, Some(&node.site));
                     users.entry(reference).or_default().insert(name.clone());
                 }
             }
-            users.entry(name).or_default().insert(key(field.owner));
+            users.entry(name.clone()).or_default().insert(key(field.owner));
         }
         for patch in self.patches() {
+            for member in self.case_members(patch, &fields) {
+                at(&key(&patch.id), &member, "pattern", "$entry", None);
+                users.entry(member).or_default().insert(key(&patch.id));
+            }
             let raw = key(&patch.target.decl);
             let owner = members.get(&raw).unwrap_or(&raw);
             let source = if locations && patch.target.key != "$entry" {
@@ -526,7 +530,7 @@ impl Release {
             for node in &nodes {
                 let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));
                 let (mut deps, _) = site_references(node, &nodes);
-                deps.extend(fields::mentioned(node, &nodes));
+                deps.extend(self.mentioned(node, &nodes, &fields));
                 if (!condition || ordinal == 0) && !member_bodies.contains_key(owner)
                     && deps.iter().any(|dep| dep == name) {
                     let mut usage = json!({"owner":owner,"key":node.key,"site":node.site});
@@ -542,7 +546,7 @@ impl Release {
                     }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
-                    describe_indexed_callee(node, &nodes, &calls, &mut item);
+                    describe_indexed_callee(self, node, &nodes, &fields, &calls, &mut item);
                     if condition {
                         item["condition"] = json!(true);
                         item["owner"] = json!(format!("{}::{name_of_patch}", target.pkg));
@@ -613,8 +617,11 @@ impl Release {
         if !form_arguments.is_empty() {
             info["formArguments"] = Value::Array(form_arguments);
         }
-        if let Some((_, target)) = self.selectors().find(|(patch, _)| *patch == id) {
-            info["editableTarget"] = fields::editable_target(target, &member_bodies);
+        if let Some(patch) = self.patches().find(|patch| &patch.id == id) {
+            if matches!(patch.advice, faux::core::Advice::ExtraCase { .. }) {
+                info["patternReferences"] = json!(self.case_members(patch, &fields));
+            }
+            info["editableTarget"] = fields::editable_target(&patch.target, &member_bodies);
             self.introduced_target(id, &mut info);
         }
         // 外部实现仍为未知。列出本版所有实际调用形，让工具按布局构造试验记录。

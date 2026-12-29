@@ -128,3 +128,150 @@ fn explicit_extension_uses_are_bound_before_folding_and_wildcards_stay_open() {
         moved.inspect("user::*").unwrap()["origin"]
     );
 }
+
+#[test]
+fn closures_introduced_by_revision_include_the_explicit_member_provider() {
+    let base = compile()
+        .edit(&json!([{"add":"module client : sim\nuse store.*\nfn cost(n:i32)->i32 {n}"}]))
+        .unwrap();
+    let alt = base
+        .edit(&json!([{"remove":"feature"},{"add":FEATURE.replace("=9","=99")}]))
+        .unwrap();
+    let revise = |program: &Release| {
+        program.edit(&json!([{"revise":"client::cost","body":"{ let f=fn(x:i32) { fresh().fee+x }; f(n) }"}])).unwrap()
+    };
+    let a = revise(&base);
+    let b = revise(&alt);
+    let body = a.inspect("client::cost").unwrap();
+    let id = body["anonymous"][0].as_str().unwrap();
+    assert_eq!(
+        a.instantiate()
+            .unwrap()
+            .invoke("client::cost", &[json!(1)])
+            .unwrap(),
+        10
+    );
+    assert_eq!(
+        b.instantiate()
+            .unwrap()
+            .invoke("client::cost", &[json!(1)])
+            .unwrap(),
+        100
+    );
+    assert_eq!(
+        a.inspect("client::cost").unwrap()["origin"],
+        b.inspect("client::cost").unwrap()["origin"]
+    );
+    let revised = restore(
+        a.edit(&json!([{"revise":id,"body":"{ x+20 }"},{"remove":"feature"}]))
+            .unwrap(),
+    );
+    assert_eq!(
+        a.inspect(id).unwrap()["origin"],
+        revised.inspect(id).unwrap()["origin"]
+    );
+    assert_eq!(
+        revised
+            .instantiate()
+            .unwrap()
+            .invoke("client::cost", &[json!(1)])
+            .unwrap(),
+        21
+    );
+    assert_ne!(
+        a.inspect(id).unwrap()["origin"],
+        b.inspect(id).unwrap()["origin"]
+    );
+}
+
+#[test]
+fn nested_pattern_uses_are_bidirectional() {
+    let source = "module client : sim
+use store.*
+fn simple(k:Kind)->i32 { if let Kind.Extra(n)=k {n} else {0} }
+fn nested(w:Wrapper)->i32 { match w { Wrapper.Some(Kind.Extra(n))=>n, _=>0 } }
+fn grouped(w:Wrapper)->i32 { if let Wrapper.Some(Kind.Extra(n))=w {n} else {0} }";
+    let base = restore(compile().edit(&json!([{"add":source}])).unwrap());
+    let member = "store::Kind.Extra";
+    let refs = base.inspect(member).unwrap()["uses"].clone();
+    let next = restore(
+        base.edit(&json!([{"revise":member,"body":"{ Kind.Value(n) }"}]))
+            .unwrap(),
+    );
+    let diff = base.revision_locations(&next).unwrap();
+    for owner in ["client::simple", "client::nested", "client::grouped"] {
+        let detail = base.inspect(owner).unwrap();
+        assert!(
+            diff.paths(owner)
+                .contains(&vec![owner.to_string(), member.to_string()])
+        );
+        let traces = diff.traces(owner, member);
+        assert_eq!(traces.len(), 2);
+        for trace in traces {
+            assert_eq!(trace["links"][0]["sites"][0]["source"]["pkg"], "client");
+        }
+        assert!(
+            refs.as_array().unwrap().iter().any(|r| r["owner"] == owner),
+            "{owner} {detail}"
+        );
+        assert!(detail["sites"].as_array().unwrap().iter().any(|site| {
+            site["references"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(member))
+        }));
+    }
+}
+
+#[test]
+fn row_and_advice_patterns_reference_their_own_members() {
+    let mut store = STORE.to_owned();
+    store.push_str("\nfn evaluate(k:Kind)->i32 { match k { Kind.Base=>0, Kind.Value(n)=>n } }\nregistry Items:Kind\ndefine Items.basic=Kind.Base");
+    let apply = "module user : sim
+use store.*
+patch evaluate_fee on store.evaluate at match Kind {case Kind.Extra(n) { n*2 }}
+fn total(all:[Kind])->i32 {
+    var sum=0
+    for Kind.Extra(n) in all { sum+=n }
+    for (_,Kind.Extra(n)) in Items { sum+=n }
+    sum
+}";
+    let base = Release::compile(&[SourceFile {
+        path: "store.fx".into(),
+        text: store,
+        is_mod: false,
+    }])
+    .unwrap()
+    .edit(&json!([{"add":FEATURE},{"add":apply}]))
+    .unwrap();
+    let base = restore(base);
+    let member = "store::Kind.Extra";
+    let refs = base.inspect(member).unwrap()["uses"].clone();
+    assert_eq!(
+        refs.as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["owner"] == "user::total")
+            .count(),
+        2
+    );
+    assert!(
+        refs.as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["owner"] == "user::evaluate_fee")
+    );
+    assert_eq!(
+        base.inspect("user::total").unwrap()["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["references"].as_array().unwrap().contains(&json!(member)))
+            .count(),
+        2
+    );
+    assert_eq!(
+        base.inspect("user::evaluate_fee").unwrap()["patternReferences"],
+        json!([member])
+    );
+}

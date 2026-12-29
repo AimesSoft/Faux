@@ -133,10 +133,25 @@ fn current(
     if owners.is_empty() {
         return Ok(owners);
     }
-    let mut record = |owner: &Owner, node: &Node| {
+    // 原包的引入记录未必含有后来才引用的扩展。只记录本次匿名函数
+    // 在其词法声明里实际使用的成员，不能让其他函数的依赖改变它的身份。
+    if release.extension_uses.contains_key(&module.pkg) {
+        fields.get_or_insert_with(|| release.fields());
+    }
+    let mut record = |owner: &Owner, node: &Node, nodes: &[&Node]| {
         let Some(source) = owners.get_mut(owner) else {
             return;
         };
+        if let Some(fields) = &fields {
+            for name in release.mentioned(node, nodes, fields) {
+                if let Some(field) = fields.get(&name).filter(|field| field.extension) {
+                    let provider = &release.modules()[field.package].pkg;
+                    if provider != &module.pkg {
+                        source.bindings.insert(name, packages[provider.as_str()].clone());
+                    }
+                }
+            }
+        }
         for name in query::references(node).0 {
             if let Some((pkg, _)) = name.split_once("::")
                 && pkg != module.pkg
@@ -149,14 +164,16 @@ fn current(
     for scope in faux::lineage::scopes(module) {
         let owner = enclosing(release, file, scope.id);
         if let Some(body) = scope.body {
-            for node in &body.nodes {
-                record(&owner, node);
+            let nodes = body.nodes.iter().collect::<Vec<_>>();
+            for node in &nodes {
+                record(&owner, node, &nodes);
             }
         }
     }
     for decl in module.decls.iter().filter(|d| !d.default_nodes.is_empty()) {
         let locations = parameters::locations(decl);
-        for node in &decl.default_nodes {
+        let nodes = decl.default_nodes.iter().collect::<Vec<_>>();
+        for node in &nodes {
             if let Some(parameter) = locations.get(node.key.as_str()) {
                 record(
                     &Owner {
@@ -166,6 +183,7 @@ fn current(
                         form_argument: None,
                     },
                     node,
+                    &nodes,
                 );
             }
         }
@@ -180,8 +198,9 @@ fn current(
             condition: false,
             form_argument: None,
         };
-        for node in release.member_nodes(field) {
-            record(&owner, node);
+        let nodes = release.member_nodes(field);
+        for node in &nodes {
+            record(&owner, node, &nodes);
         }
     }
     Ok(owners)

@@ -100,37 +100,169 @@ fn field_use(node: &Node, nodes: &[&Node]) -> Option<String> {
     projected(read_place(node, nodes)?, nodes)
 }
 
-pub(super) fn mentioned(node: &Node, nodes: &[&Node]) -> Vec<String> {
-    match &node.op {
-        Op::Construct { form, names } if matches!(form.as_str(), "record" | "variant") => {
-            let Ty::Named { id } = &node.ty else {
-                return vec![];
-            };
-            names
-                .iter()
-                .map(|name| format!("{}.{name}", key(id)))
-                .collect()
+// 逐层按已绑定的枚举和负载类型展开。不同枚举的同名分支不能混用。
+fn pattern_members(
+    pattern: &faux::core::Pattern,
+    ty: &Ty,
+    fields: &BTreeMap<String, Field<'_>>,
+    uses: &mut Vec<String>,
+) {
+    use faux::core::Pattern;
+    let tuple = |items: &[Pattern], ty: &Ty, uses: &mut Vec<String>| {
+        if let Some(types) = crate::lower::tuple_items(ty) {
+            for (pattern, ty) in items.iter().zip(types) {
+                pattern_members(pattern, ty, fields, uses);
+            }
         }
-        Op::MatchOn { patterns } => {
-            let Some(source) = node
-                .edges
-                .first()
+    };
+    match (pattern, ty) {
+        (Pattern::Tuple { items }, ty) => tuple(items, ty, uses),
+        (Pattern::Tag { name, payload }, Ty::Named { id }) => {
+            let member = format!("{}.{name}", key(id));
+            let Some(field) = fields.get(&member) else {
+                return;
+            };
+            uses.push(member);
+            match payload.as_slice() {
+                [] => (),
+                [item] => pattern_members(item, &field.member.ty, fields, uses),
+                many => tuple(many, &field.member.ty, uses),
+            }
+        }
+        _ => (),
+    }
+}
+
+impl Release {
+    // 遍历节点只保留游标。循槽绑定回到这次打开的序列或注册表，得到行类型。
+    fn row_members(
+        &self,
+        pattern: &faux::core::Pattern,
+        node: &Node,
+        nodes: &[&Node],
+        fields: &BTreeMap<String, Field<'_>>,
+        uses: &mut Vec<String>,
+    ) -> Option<()> {
+        use faux::core::{CursorSource, Pattern};
+        let first = |n: &Node| {
+            let input = n.edges.first()?;
+            nodes.iter().copied().find(|child| child.key == input.child)
+        };
+        let Op::Local { slot } = &first(node)?.op else {
+            return None;
+        };
+        let binding = nodes
+            .iter()
+            .find(|n| matches!(&n.op, Op::Bind { slot: s } if &s.key == slot))?;
+        let open = first(binding)?;
+        let Op::OpenCursor { source } = &open.op else {
+            return None;
+        };
+        match source {
+            CursorSource::Inputs { id } => {
+                pattern_members(pattern, &Ty::Named { id: id.clone() }, fields, uses);
+            }
+            CursorSource::Registry { id } => {
+                let Pattern::Tuple { items } = pattern else {
+                    return None;
+                };
+                let registry = self
+                    .modules()
+                    .iter()
+                    .flat_map(|m| &m.decls)
+                    .find(|d| d.id == *id)?;
+                pattern_members(items.get(1)?, &registry.api.result, fields, uses);
+            }
+            CursorSource::Sequence => {
+                let Ty::App { head, arg } = &first(open)?.ty else {
+                    return None;
+                };
+                match &**head {
+                    Ty::App { head, arg: element } if matches!(&**head, Ty::Prim { name } if name == "fixedArray") => {
+                        pattern_members(pattern, element, fields, uses)
+                    }
+                    Ty::App { head, arg: key } if matches!(&**head, Ty::Prim { name } if name == "orderedMap") =>
+                    {
+                        let Pattern::Tuple { items } = pattern else {
+                            return None;
+                        };
+                        pattern_members(items.first()?, key, fields, uses);
+                        pattern_members(items.get(1)?, arg, fields, uses);
+                    }
+                    _ => pattern_members(pattern, arg, fields, uses),
+                }
+            }
+            CursorSource::Rows { .. } => (),
+        }
+        Some(())
+    }
+
+    // 附加分支的模式属于子句入口，在宿主匹配点获取被匹配值的类型。
+    pub(super) fn case_members(
+        &self,
+        patch: &Patch,
+        fields: &BTreeMap<String, Field<'_>>,
+    ) -> Vec<String> {
+        let mut uses = vec![];
+        if let faux::core::Advice::ExtraCase { pattern } = &patch.advice {
+            let nodes = self.nodes(&patch.target.decl);
+            if let Some(subject) = nodes
+                .iter()
+                .find(|n| n.key == patch.target.key)
+                .and_then(|matched| matched.edges.first())
                 .and_then(|e| nodes.iter().find(|n| n.key == e.child))
-            else {
-                return vec![];
-            };
-            let Ty::Named { id } = &source.ty else {
-                return vec![];
-            };
-            patterns
-                .iter()
-                .filter_map(|pattern| match pattern {
-                    faux::core::Pattern::Tag { name, .. } => Some(format!("{}.{name}", key(id))),
-                    _ => None,
-                })
-                .collect()
+            {
+                pattern_members(pattern, &subject.ty, fields, &mut uses);
+            }
         }
-        _ => field_use(node, nodes).into_iter().collect(),
+        uses
+    }
+
+    pub(super) fn mentioned(
+        &self,
+        node: &Node,
+        nodes: &[&Node],
+        fields: &BTreeMap<String, Field<'_>>,
+    ) -> Vec<String> {
+        let subject = |i: usize| {
+            let edge = node.edges.get(i)?;
+            Some(&nodes.iter().find(|n| n.key == edge.child)?.ty)
+        };
+        let mut uses = vec![];
+        match &node.op {
+            Op::Construct { form, names } if matches!(form.as_str(), "record" | "variant") => {
+                if let Ty::Named { id } = &node.ty {
+                    uses.extend(names.iter().map(|name| format!("{}.{name}", key(id))));
+                }
+            }
+            Op::MatchOn { patterns } => {
+                if let Some(ty) = subject(0) {
+                    for pattern in patterns {
+                        pattern_members(pattern, ty, fields, &mut uses);
+                    }
+                }
+            }
+            Op::Conditions { checks } => {
+                for (i, check) in checks.iter().enumerate() {
+                    if let faux::core::Condition::Present { pattern } = check
+                        && let Some(ty) = subject(i)
+                    {
+                        let inner = match ty {
+                            Ty::App { head, arg } if matches!(&**head, Ty::Prim { name } if name == "optional") => {
+                                &**arg
+                            }
+                            _ => ty,
+                        };
+                        pattern_members(pattern, inner, fields, &mut uses);
+                    }
+                }
+            }
+            Op::AdvanceRow { pattern, .. } => {
+                let _ = self.row_members(pattern, node, nodes, fields, &mut uses);
+            }
+            _ => uses.extend(field_use(node, nodes)),
+        }
+        uses
     }
 }
 
@@ -292,13 +424,14 @@ impl Release {
     // 对外同时保留可编辑的成员身份，便于从被调用者反查。
     pub(super) fn member_uses(&self, name: &str, mut visit: impl FnMut(&Node, &Value)) -> Vec<Value> {
         let mut uses = vec![];
-        for (owner, field) in self.fields() {
-            let nodes = self.member_nodes(&field);
+        let fields = self.fields();
+        for (owner, field) in &fields {
+            let nodes = self.member_nodes(field);
             for node in &nodes {
                 if query::site_references(node, &nodes)
                     .0
                     .into_iter()
-                    .chain(mentioned(node, &nodes))
+                    .chain(self.mentioned(node, &nodes, &fields))
                     .any(|dep| dep == name)
                 {
                     let usage = json!({"owner":owner,"key":node.key,"site":node.site});
@@ -390,6 +523,11 @@ impl Release {
             .flat_map(|m| &m.decls)
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
         let mut uses = self.member_uses(name, |_, _| {});
+        for patch in self.patches() {
+            if self.case_members(patch, &fields).iter().any(|id| id == name) {
+                uses.push(json!({"owner":key(&patch.id),"key":"$entry","kind":"pattern"}));
+            }
+        }
         let member_bodies = fields.values().filter_map(Field::body_owner).collect::<BTreeSet<_>>();
         // 关闭的通知仍可修改，共享条件只有一处词法使用。写入者只统计执行图。
         for scope in self.definitions_by_module().flat_map(faux::lineage::scopes) {
@@ -398,7 +536,7 @@ impl Release {
             }
             let nodes = scope.nodes().collect::<Vec<_>>();
             for node in &nodes {
-                if !mentioned(node, &nodes).iter().any(|s| s == name) {
+                if !self.mentioned(node, &nodes, &fields).iter().any(|s| s == name) {
                     continue;
                 }
                 let condition = self.conditions.get(scope.id)
@@ -476,9 +614,9 @@ impl Release {
                 if let Some(kind) = open {
                     unresolved.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }
-                deps.extend(mentioned(node, &nodes));
+                deps.extend(self.mentioned(node, &nodes, &fields));
                 item["references"] = json!(deps);
-                query::describe_indexed_callee(node, &nodes, &calls, &mut item);
+                query::describe_indexed_callee(self, node, &nodes, &fields, &calls, &mut item);
                 item
             })
             .collect::<Vec<_>>();
