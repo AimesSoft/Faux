@@ -340,6 +340,16 @@ impl<'a> Loader<'a> {
             if let Op::MakeFn { target } = &node.op {
                 let callee = self.declarations.get(&key(target)).copied()
                     .ok_or_else(|| failure(site, format!("函数值目标 `{}` 不存在", name(target))))?;
+                // fn(x:T){[x]} 可以保留 x。若 T 被推为 fn()，将它作为 fn(fn())
+                // 交给调用方，就会凭空承诺不保留回调。只允许原声明已有此承诺。
+                if let Ty::Fn(signature) = &ty {
+                    let borrowed = |ty: &Ty| matches!(ty, Ty::Fn(f) if !f.escaping);
+                    if signature.params.iter().zip(&callee.api.params)
+                        .any(|(actual, declared)| borrowed(&actual.ty) && !borrowed(&declared.ty))
+                    {
+                        return Err(failure(site, "函数值的普通形参不能特化为不逃逸回调，请使用 `escaping`".into()));
+                    }
+                }
                 let types = callee.generics.iter().map(|param| Ty::Var { name: param.name().into() }).collect::<Vec<_>>();
                 let actuals = types.iter().map(|ty| {
                     let Ty::Var { name } = ty else { unreachable!() };

@@ -119,3 +119,46 @@ fn next_can_swap_checked_values_but_cannot_substitute_a_borrow() {
         }
     }
 }
+
+#[test]
+fn generic_lambda_cannot_claim_a_borrowing_parameter_through_a_type_annotation() {
+    let text = "module callbacks : sim
+        fn maker<T>(context:[T])->escaping fn(T)->[T] { fn(x:T){ [x] } }
+        var retained:[fn()->i32]=[]
+        fn receive(f:fn()->i32) {
+            let keep:escaping fn(fn()->i32)->[fn()->i32]=maker(retained)
+            retained=keep(f)
+        }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    rejected(&[source(text, false)], "特化");
+    run(
+        &[source(
+            &text.replace("fn()->i32", "escaping fn()->i32"),
+            false,
+        )],
+        27,
+    );
+    let borrow = "module callbacks : sim
+        fn maker<T>(value:T)->escaping fn(fn(T)->T)->T { fn(cb:fn(T)->T){ cb(value) } }
+        fn receive(f:fn(i32)->i32)->i32 { let apply=maker(15); apply(f) }
+        fn entry()->i32 { let x=12; receive(fn(n:i32){ x+n }) }";
+    run(&[source(borrow, false)], 27);
+}
+
+#[test]
+fn a_blanket_method_can_retain_self_even_when_the_receiver_is_a_function() {
+    let text = "module callbacks : sim
+        interface Values { fn store(self,x:Self)->[Self] }
+        impl<T> Values for T { fn store(self,x:Self)->[Self] { [x] } }
+        fn named()->i32 { 7 }
+        var retained:[fn()->i32]=[named]
+        fn receive(f:fn()->i32) { retained=#here retained[0].store(f) }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    rejected(&[source(text, false)], "只能调用");
+    let named = text.replace("store(f)", "store(named)");
+    let patch = "module observer : sim
+        patch log on callbacks.receive at #here { around(first,ready){ next(first,host.f) } }";
+    rejected(&[source(&named, false), source(patch, true)], "next");
+    let same = patch.replace("host.f", "ready");
+    run(&[source(&named, false), source(&same, true)], 7);
+}

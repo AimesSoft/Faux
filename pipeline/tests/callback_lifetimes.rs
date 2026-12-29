@@ -293,3 +293,39 @@ fn changing_a_nested_callback_lifetime_rechecks_both_sides_of_a_call() {
         rejected(modules,reason);
     }
 }
+
+#[test]
+fn a_specialized_lambda_cannot_claim_to_borrow_a_value_parameter() {
+    let text = "module callbacks : sim
+        fn maker<T>(context:[T])->escaping fn(T)->[T] { fn(x:T){ [x] } }
+        var retained:[escaping fn()->i32]=[]
+        fn receive(f:escaping fn()->i32) {
+            let keep:escaping fn(escaping fn()->i32)->[escaping fn()->i32]=maker(retained)
+            retained=keep(f)
+        }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    let files = [source(text, false)];
+    let mut app = Release::compile(&files).unwrap().instantiate().unwrap();
+    assert_eq!(app.invoke("callbacks::entry", &[]).unwrap(), 27);
+    rejected(borrowed(&files), "特化");
+}
+
+#[test]
+fn method_calls_and_next_use_the_declared_self_parameter() {
+    let service = "module callbacks : sim
+        interface Values { fn store(self,x:Self)->[Self] }
+        impl<T> Values for T { fn store(self,x:Self)->[Self] { [x] } }
+        fn named()->i32 { 7 }
+        var retained:[escaping fn()->i32]=[named]
+        fn receive(f:escaping fn()->i32) { retained=#here retained[0].store(f) }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    rejected(borrowed(&[source(service, false)]), "只能调用");
+    let named = service.replace("store(f)", "store(named)");
+    let patch = "module observer : sim
+        patch log on callbacks.receive at #here { around(first,ready){ next(first,host.f) } }";
+    rejected(borrowed(&[source(&named, false), source(patch, true)]), "next");
+    let same = patch.replace("host.f", "ready");
+    let files = [source(&named.replace("escaping ", ""), false), source(&same, true)];
+    let mut app = Release::compile(&files).unwrap().instantiate().unwrap();
+    assert_eq!(app.invoke("callbacks::entry", &[]).unwrap(), 7);
+}

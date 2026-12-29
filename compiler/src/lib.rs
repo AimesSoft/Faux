@@ -79,7 +79,7 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let woven_ownership = !checked.bindings.is_empty() && (checked.has_transfers
         || checked.bindings.iter().any(|b| b.params.iter().any(|(_,mode)| *mode == ast::Mode::Own)));
     let woven_fallback = checked.bindings.iter().any(|b| matches!(resolution.symbols[b.target.0].kind, resolve::SymKind::Fallback(_)));
-    if checked.state_args.is_empty() && !monomorph::checks_snapshots(&program)
+    if !checks_instances_early(&program, &resolution, &checked)
         && (nested_linear || woven_ownership || woven_fallback || needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
@@ -272,6 +272,17 @@ fn check_syntax(mut files: Vec<(String, ast::File)>) -> Result<(resolve::Program
     check_explicit_syntax(files, None)
 }
 
+// 这些约束等到实例确定才能复核。源码执行、编辑语法图与发射制品都要
+// 在这里检查同一组实参与织入通知，避免显式类型标注擦掉泛型形参来源。
+fn checks_instances_early(program: &resolve::Program, resolution: &resolve::Resolution, checked: &check::Checked) -> bool {
+    use types::Ty;
+    !checked.state_args.is_empty() || monomorph::checks_snapshots(program)
+        || resolution.lambda_ids.keys().any(|key| {
+            matches!(checked.types.get(key), Some(Ty::Function { params, .. }) if params.iter()
+                .any(|(_, ty)| matches!(ty, Ty::Param(_) | Ty::Associated(..))))
+        })
+}
+
 fn check_explicit_syntax(
     files: Vec<(String, ast::File)>,
     forms: Option<&mut emit::FormBindings>,
@@ -281,9 +292,7 @@ fn check_explicit_syntax(
         return Err(report(&program, &checked.diagnostics));
     }
     resolution.refs.extend(checked.store_roots.drain());
-    // 快照生命周期和泛型状态根在类型实例确定后才能复核。源码执行、
-    // 编辑语法图与发射制品都在此处看到相同的实参与织入通知。
-    if !checked.state_args.is_empty() || monomorph::checks_snapshots(&program) {
+    if checks_instances_early(&program, &resolution, &checked) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|e| vec![e])?;
         let instances = program_instances(&artifacts).map_err(|e| vec![e])?;
         checked.action_instances = instances.actions;
