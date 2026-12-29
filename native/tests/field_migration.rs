@@ -464,3 +464,72 @@ var archived:Label=Label{weight:99}
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn discarding_an_event_callback_preserves_the_window_and_reports_any_other_copy() {
+    let host = r#"
+module notice : sim
+use std.game.*
+struct Mark { value:i32, pinned:[escaping fn(i32)->i32]=[] }
+impl Event for Mark {}
+"#;
+    let source = r#"
+module source : sim
+use notice.*
+use std.game.*
+extend Mark { notify:[escaping fn(i32)->i32]=[] }
+fn send(retain:bool) {
+    let f:escaping fn(i32)->i32=fn(x:i32){x+5}
+    var m=Mark{value:8}
+    m.notify.push(f)
+    if retain { m.pinned.push(f) }
+    emit(m)
+}
+"#;
+    let target = "module target : sim\nfn version()->i32 { 2 }";
+    let (base, change, next) = versions(vec![support::runner()], host, source, target);
+    let revision = Revision::from_release(&next).unwrap();
+    let migration = Migration::default().discard_field("notice::Mark", "notify");
+    let cache =
+        std::env::temp_dir().join(format!("faux-move-event-callback-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        for retained in [true, false] {
+            live.invoke("source::send", &[json!(retained)]).unwrap();
+            reference
+                .invoke("source::send", &[json!(retained)])
+                .unwrap();
+            let plan = live
+                .prepare_async(next.clone(), migration.clone())
+                .unwrap()
+                .finish()
+                .unwrap();
+            let other = reference
+                .prepare_change(&base, &change, &revision, migration.clone())
+                .unwrap();
+            assert_eq!(plan.blockers(), other.blockers());
+            assert_eq!(
+                plan.blockers().len(),
+                usize::from(retained),
+                "{:?}",
+                plan.blockers()
+            );
+            if retained {
+                assert!(plan.blockers()[0].contains("notice::Mark.pinned.0"));
+                assert!(matches!(live.adopt(&plan), Err(Error::Blocked(_))));
+                assert!(matches!(reference.adopt(&other), Err(Error::Blocked(_))));
+                live.drain_once().unwrap();
+                reference.drain_once().unwrap();
+            } else {
+                live.adopt(plan).unwrap();
+                reference.adopt(&other).unwrap();
+                assert_eq!(live.snapshot().events, reference.events());
+                assert_eq!(reference.events()[0].value, json!({"value":8,"pinned":[]}));
+            }
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

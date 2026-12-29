@@ -558,7 +558,7 @@ impl Migration {
                 blockers.push(format!("未知根 {name}"));
                 continue;
             };
-            match self.check_stored_value(old, next, name, ty, value, name) {
+            match self.check_stored_value(old, next, Some(name), ty, value, name) {
                 Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                 Err(other) => blockers.push(other.to_string()),
                 Ok(()) => {}
@@ -574,7 +574,7 @@ impl Migration {
                     blockers.push(format!("未知组件 {path}"));
                     continue;
                 };
-                match self.check_stored_value(old, next, name, ty, value, &path) {
+                match self.check_stored_value(old, next, Some(name), ty, value, &path) {
                     Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                     Err(other) => blockers.push(other.to_string()),
                     Ok(()) => {}
@@ -585,21 +585,23 @@ impl Migration {
     }
 
     /// 明确丢弃字段只解绑这份存储。调用转换函数必须读完整旧值，不能夹带旧环境。
-    fn check_stored_value(
+    /// 已提交事件没有根名，候选窗口仍使用原事件类型。
+    pub(super) fn check_stored_value(
         &self,
         old: &Loaded,
         next: Option<&Loaded>,
-        root: &str,
+        root: Option<&str>,
         ty: &str,
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        let Some(target) = self.retained_target(root).filter(|_| !self.drop_fields.is_empty()) else {
+        if self.drop_fields.is_empty() || root.is_some_and(|name| self.retained_target(name).is_none()) {
             return self.ensure_no_closure(old, ty, value, path);
-        };
-        let installed = old.program.config.components.contains_key(root);
-        let to = next.and_then(|loaded| {
-            Closures::root_layout(loaded, installed, target)
+        }
+        let installed = root.is_some_and(|name| old.program.config.components.contains_key(name));
+        let to = next.and_then(|loaded| match root {
+            Some(name) => Closures::root_layout(loaded, installed, self.retained_target(name)?),
+            None => Some(ty),
         });
         // 同一个组件类型的值也能出现在资源、映射值或另一安装中。
         // 只有实际迁向指定布局时，才适用该布局对上的 discardField。

@@ -172,7 +172,7 @@ impl Migration {
             let path = format!("已提交事件[{i}] {ty}");
             if functions
                 && let Err(Error::Blocked(paths)) =
-                    self.ensure_no_closure(old, ty, &event.value, &path)
+                    self.check_stored_value(old, Some(next), None, ty, &event.value, &path)
             {
                 blockers.extend(paths);
                 continue;
