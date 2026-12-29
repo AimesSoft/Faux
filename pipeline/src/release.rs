@@ -188,6 +188,9 @@ impl Release {
     pub fn version(&self) -> &str {
         &self.version
     }
+    pub(crate) fn definition_origin(&self, name: &str) -> Option<&Value> {
+        self.origins.get(name)
+    }
     pub fn modules(&self) -> &[Artifact] {
         &self.archive.modules
     }

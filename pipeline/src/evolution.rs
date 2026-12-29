@@ -3,10 +3,12 @@ mod activity;
 mod migration;
 mod origins;
 mod program;
+mod registration;
 mod trial;
 mod work;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
+pub use registration::Registration;
 pub use trial::{Pin, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 

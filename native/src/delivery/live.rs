@@ -4,6 +4,7 @@ mod data;
 mod preparation;
 pub use preparation::Preparation;
 mod program;
+mod registration;
 mod trial;
 mod work;
 use super::{Executable, ExternHandler, Loaded, Release, Report};

@@ -66,6 +66,11 @@ fn profiles(name: &str, run: impl Fn(&mut Instance, &Release)) {
 fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values() {
     profiles("drain", |instance, after| {
         let mut other = Instance::shared(instance.executable().clone()).unwrap();
+        let registered = instance.register_entry("service::add").unwrap();
+        assert!(instance.register_entry("service::pending").is_err());
+        assert_eq!(registered.signature().result, "i32");
+        assert_eq!(other.deliver(&registered, &[json!(3)]), Err(Error::Invalid));
+        let message = std::thread::spawn(move || (registered, [json!(3)]));
         let migration =
             Migration::default().convert("service::total", "service::total", "convert::unit");
         let after = after
@@ -102,10 +107,15 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
             Err(Error::Invalid)
         );
         let mut times = 0;
+        let (entry, args) = message.join().unwrap();
         instance
             .drain_and_adopt(&plan, Instant::now() + Duration::from_secs(5), |running| {
                 times += 1;
                 assert!(matches!(running.begin("new"), Err(Error::Blocked(_))));
+                assert!(matches!(
+                    running.deliver(&entry, &args),
+                    Err(Error::Blocked(_))
+                ));
                 assert!(matches!(
                     running.work("service::add", &[json!(1)]),
                     Err(Error::Blocked(_))
@@ -127,6 +137,7 @@ fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values(
         assert_eq!(instance.generation(), 1);
         assert_eq!(instance.snapshot().resources["service::total"], 70);
         assert_eq!(instance.invoke("service::add", &[json!(1)]).unwrap(), 72);
+        assert_eq!(instance.deliver(&entry, &args).unwrap(), 78);
         assert_eq!(
             instance.drain_and_adopt(&plan, Instant::now(), |_| panic!()),
             Err(Error::Stale)

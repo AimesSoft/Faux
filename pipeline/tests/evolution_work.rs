@@ -33,6 +33,9 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
     let (p, q) = versions();
     let mut i = Instance::new(&p).unwrap();
     let mut other = Instance::new(&p).unwrap();
+    let registered = i.register_entry("service::commit").unwrap();
+    assert_eq!(other.deliver(&registered, &[json!(3)]), Err(Error::Invalid));
+    assert!(i.register_entry("service::repeat").is_err());
     let parent = i.begin("request").unwrap();
     let child = parent.child("worker").unwrap();
     assert_eq!(
@@ -55,6 +58,10 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
             Err(Error::Blocked(_))
         ));
         assert!(matches!(session.begin("new"), Err(Error::Blocked(_))));
+        assert!(matches!(
+            session.deliver(&registered, &[json!(3)]),
+            Err(Error::Blocked(_))
+        ));
         let callback = operation.complete(operation.id()).unwrap();
         assert_eq!(callback.resume(session, &[json!(3)])?, 3);
         Ok(())
@@ -62,7 +69,7 @@ fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
     .unwrap();
     assert!(!operation.pending());
     assert!(operation.cancel(operation.id()).is_none());
-    assert_eq!(i.invoke("service::commit", &[json!(3)]).unwrap(), 9);
+    assert_eq!(i.deliver(&registered, &[json!(3)]).unwrap(), 9);
 }
 
 #[test]

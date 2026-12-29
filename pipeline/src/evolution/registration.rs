@@ -1,0 +1,178 @@
+//! 尚未被接纳的消息只携带注册项和值。注册项持有声明身份与值契约，
+//! 不持有执行版本、工作、闭包或机器码。已发出的操作仍用 Continuation。
+use super::{Error, Instance, Loaded, Release};
+use faux::core::{Domain, Kind};
+use faux_exec::abi::{Layout, Names, Signature, Ty};
+use serde_json::Value;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Clone)]
+pub struct Registration(Arc<Entry>);
+
+struct Entry {
+    owner: Arc<()>,
+    name: String,
+    contract: Contract,
+    checked: AtomicU64,
+}
+
+#[derive(PartialEq, Eq)]
+struct Contract {
+    origin: Value,
+    domain: Domain,
+    signature: Signature,
+    layouts: Names<Layout>,
+    order: Names<Vec<String>>,
+    members: Names<Value>,
+}
+
+impl Contract {
+    fn read(loaded: &Loaded, release: Option<&Release>, name: &str) -> Result<Self, Error> {
+        let decl = loaded
+            .linked
+            .decls
+            .get(name)
+            .filter(|decl| {
+                decl.kind == Kind::Function
+                    && decl.api.captures.is_empty()
+                    && decl.id.derivation().is_none()
+            })
+            .ok_or_else(|| Error::Failed(format!("不能注册非独立函数 {name}")))?;
+        let region = loaded
+            .program
+            .regions
+            .get(name)
+            .ok_or_else(|| Error::Failed(format!("缺少同步入口 {name}")))?;
+        loaded.check_synchronous(name).map_err(Error::Failed)?;
+        let signature = &region.header.signature;
+        let mut pending = vec![&signature.result];
+        for (_, arg) in &signature.params {
+            let Ty::Value(ty) = arg else {
+                return Err(Error::Failed(format!("入口 {name} 必须按值传参")));
+            };
+            pending.push(ty);
+        }
+
+        let origin = match release {
+            Some(release) => release
+                .definition_origin(name)
+                .cloned()
+                .ok_or_else(|| Error::Failed(format!("没有入口 {name} 的声明身份")))?,
+            // 早期参考接口只允许追加。没有引入记录时保守比较组合前的声明。
+            None => Value::String(crate::resume::digest(
+                &serde_json::to_vec(decl).map_err(|e| Error::Failed(e.to_string()))?,
+            )),
+        };
+        let mut result = Contract {
+            origin,
+            domain: loaded.linked.domains[&decl.id.pkg].clone(),
+            signature: signature.clone(),
+            layouts: Names::new(),
+            order: Names::new(),
+            members: Names::new(),
+        };
+        let config = &loaded.program.config;
+        // 即使样本恰为空数组，也必须检查元素、映射键、和型的所有分支及其声明身份。
+        while let Some(ty) = pending.pop() {
+            if result.layouts.contains_key(ty) {
+                continue;
+            }
+            let layout = &config.layouts[ty];
+            if ty.starts_with("$fn:") || matches!(layout, Layout::Snapshot | Layout::SaveTicket) {
+                return Err(Error::Failed(format!("入口 {name} 的 {ty} 不能随消息重绑")));
+            }
+            if let Some(order) = config.order.get(ty) {
+                result.order.insert(ty.clone(), order.clone());
+            }
+            if let Some(release) = release {
+                let mut record = |id: &str| {
+                    if let Some(origin) = release.definition_origin(id) {
+                        result.members.insert(id.to_owned(), origin.clone());
+                    }
+                };
+                record(ty);
+                if let Layout::Record(fields) = layout {
+                    for key in fields.keys() {
+                        record(&format!("{ty}.{key}"));
+                    }
+                }
+            }
+            match layout {
+                Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item),
+                Layout::Map(key, item) => pending.extend([key, item]),
+                _ => pending.extend(layout.member_types()),
+            }
+            result.layouts.insert(ty.clone(), layout.clone());
+        }
+        Ok(result)
+    }
+}
+
+impl Registration {
+    pub fn new(
+        owner: Arc<()>,
+        generation: u64,
+        loaded: &Loaded,
+        release: Option<&Release>,
+        name: &str,
+    ) -> Result<Self, Error> {
+        Ok(Self(Arc::new(Entry {
+            owner,
+            name: name.into(),
+            contract: Contract::read(loaded, release, name)?,
+            checked: AtomicU64::new(generation),
+        })))
+    }
+
+    pub fn signature(&self) -> &Signature {
+        &self.0.contract.signature
+    }
+
+    /// 每个新代次首次进入时复核。由实例在串行接纳区内检查并执行。
+    pub fn resolve(
+        &self,
+        owner: &Arc<()>,
+        generation: u64,
+        loaded: &Loaded,
+        release: Option<&Release>,
+    ) -> Result<&str, Error> {
+        let entry = &self.0;
+        if !Arc::ptr_eq(&entry.owner, owner) {
+            return Err(Error::Invalid);
+        }
+        if entry.checked.load(Ordering::Relaxed) != generation {
+            let current = Contract::read(loaded, release, &entry.name).map_err(|_| Error::Stale)?;
+            if current != entry.contract {
+                return Err(Error::Stale);
+            }
+            entry.checked.store(generation, Ordering::Relaxed);
+        }
+        Ok(&entry.name)
+    }
+}
+
+impl Instance<'_> {
+    pub fn register_entry(&self, name: &str) -> Result<Registration, Error> {
+        Registration::new(
+            self.owner.clone(),
+            self.generation,
+            self.revision().loaded(),
+            self.current_release(),
+            name,
+        )
+    }
+
+    pub fn deliver(&mut self, entry: &Registration, args: &[Value]) -> Result<Value, Error> {
+        self.accepting()?;
+        let name = entry.resolve(
+            &self.owner,
+            self.generation,
+            self.revision().loaded(),
+            self.current_release(),
+        )?;
+        self.execute(name, args, None)
+    }
+}
