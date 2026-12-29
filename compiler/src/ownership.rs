@@ -436,6 +436,28 @@ impl Window<'_> {
     }
 }
 
+impl Body {
+    /// 该体移交的整槽，包括用 move 显式交出的普通值形参。
+    pub fn transferred_slots(&self) -> BTreeSet<&str> {
+        let consumed = self
+            .nodes
+            .iter()
+            .flat_map(|n| &n.edges)
+            .filter(|e| e.r#use == Use::Consume)
+            .map(|e| e.child.as_str())
+            .collect::<BTreeSet<_>>();
+        self.nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                Op::LocalPos { slot } if consumed.contains(node.key.as_str()) => {
+                    Some(slot.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 fn check_body(
     owner: &Id,
     api: &Interface,
@@ -443,17 +465,7 @@ fn check_body(
     clause: Option<&Patch>,
     layers: &Layers,
 ) -> Check<()> {
-    let used = body
-        .nodes
-        .iter()
-        .flat_map(|n| &n.edges)
-        .filter(|e| e.r#use == Use::Consume)
-        .filter_map(|e| body.nodes.iter().find(|n| n.key == e.child))
-        .filter_map(|n| match &n.op {
-            Op::LocalPos { slot } => Some(slot.as_str()),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
+    let used = body.transferred_slots();
     let tracked = |slot: &Slot| slot.mode == Mode::Own || used.contains(slot.key.as_str());
     for param in api.params.iter().filter(|s| tracked(s)) {
         let mut visible = Visible::from([param.key.clone()]);

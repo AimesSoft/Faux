@@ -222,3 +222,122 @@ fn aliases_and_added_match_arms_cannot_recover_an_already_moved_slot() {
     reject(&[jobs, add]);
     compare(&[jobs, &add.replace("host.x", "host.n")], 1);
 }
+
+#[test]
+fn ordinary_inputs_can_be_moved_into_an_owned_slot_but_positions_cannot() {
+    let jobs = "module jobs : sim
+        fn pair(n:i32,v:own i32)->i32 { n+10*v }
+        fn run(n:i32)->i32 { let v=n+2; #charge pair(n,move v) }";
+    let edit = "module fees : sim
+        patch adjust on jobs.run at #charge { around(n,v) { next(v,move n) } }";
+    compare(&[jobs, edit], 13);
+    compare(
+        &[jobs, &edit.replace("jobs.run at #charge", "jobs.pair")],
+        13,
+    );
+    let invalid = edit.replace("next(v,move n)", "next(v,move n)+n");
+    let files = sources(&[jobs, &invalid]);
+    assert!(faux::build(&files).is_err());
+    assert!(Release::compile(&files).is_err());
+
+    let borrowed = jobs
+        .replace("pair(n:i32", "pair(n:ref i32")
+        .replace("pair(n,move", "pair(&n,move");
+    let pass = edit.replace("next(v,move n)", "next(&n,move v)");
+    compare(&[&borrowed, &pass], 31);
+    let bad = pass.replace("move v", "move n");
+    assert!(Release::compile(&sources(&[&borrowed, &bad])).is_err());
+    let mut graph = faux::emit_artifacts(&sources(&[&borrowed, &pass])).unwrap();
+    let nodes = &mut graph[1].patches[0].body.as_mut().unwrap().nodes;
+    for node in nodes {
+        if let faux::core::Op::LocalPos { slot } = &mut node.op
+            && slot == "v"
+        {
+            *slot = "n".into();
+        }
+    }
+    let message = faux_pipeline::link::link(graph, None).err().unwrap();
+    assert!(message.contains("消耗整个拥有槽"), "{message}");
+}
+
+#[test]
+fn frozen_and_runtime_calls_consume_owned_arguments_at_the_same_point() {
+    let jobs = format!(
+        "{HOST}
+        const frozen:i32=run(1)
+        fn total()->i32 {{100*frozen+run(1)}}"
+    );
+    let patch = "module fee : sim
+        patch adjust on jobs.apply { around(input) {
+            let n=input+1
+            next(move n)+next(move 7)+input
+        } }";
+    let indirect = jobs.replace("apply(move x)", "invoke(move x)").replace(
+        "fn run(n",
+        "fn invoke(x:own i32)->i32 { let f:fn(own i32)->i32=apply; f(move x) }\nfn run(n",
+    );
+    for host in [&jobs, &indirect] {
+        let base = Release::compile(&sources(&[host])).unwrap();
+        let edited = base.edit(&json!([{"add":patch}])).unwrap();
+        let restored = Release::decode(&edited.encode().unwrap()).unwrap();
+        for (program, texts, expected) in [
+            (&base, vec![host.as_str()], 202),
+            (&restored, vec![host.as_str(), patch], 1212),
+        ] {
+            let mut source =
+                faux::run::Session::new(faux::build(&sources(&texts)).unwrap().code, &[]).unwrap();
+            assert_eq!(
+                source.call("jobs.total", vec![]).unwrap(),
+                Value::Int(expected.into())
+            );
+            assert_eq!(
+                program
+                    .instantiate()
+                    .unwrap()
+                    .invoke("jobs::total", &[])
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn a_staged_slot_with_a_null_payload_can_only_be_transferred_once() {
+    let text = "module jobs : sim
+fn empty(n:own i32?)->i32 { n ?? 2 }
+fn run(n:i32)->i32 { let x:i32?=none; let y:i32?=none; empty(move x)+empty(move y) }
+const frozen:i32=run(1)
+fn total()->i32 { frozen }";
+    let mut modules = faux::emit_artifacts(&sources(&[text])).unwrap();
+    let good = Release::compile(&sources(&[text])).unwrap();
+    assert_eq!(
+        good.instantiate()
+            .unwrap()
+            .invoke("jobs::total", &[])
+            .unwrap(),
+        4
+    );
+    let run = modules[0]
+        .decls
+        .iter_mut()
+        .find(|d| d.id.name == "run")
+        .unwrap();
+    let mut slots = run
+        .body
+        .as_mut()
+        .unwrap()
+        .nodes
+        .iter_mut()
+        .filter_map(|n| match &mut n.op {
+            faux::core::Op::LocalPos { slot } => Some(slot),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(slots.len(), 2);
+    *slots[1] = slots[0].clone();
+    // 早期链接允许依赖尚未冻结的登记表，最后求值发生在完整装载时。
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let why = faux_pipeline::load(modules, &script).err().unwrap();
+    assert!(why.contains("移交"), "{why}");
+}

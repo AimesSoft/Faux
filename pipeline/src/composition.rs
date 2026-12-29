@@ -276,7 +276,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                         if param.mode == Mode::Own {
                             let owned = match &source.op {
                                 Op::LocalPos { slot } => !slot.starts_with("host.") && (
-                                    patch.api.params.iter().any(|s| &s.key == slot && s.mode == Mode::Own)
+                                    patch.api.params.iter().any(|s| &s.key == slot && matches!(s.mode, Mode::Own | Mode::Val))
                                     || body.nodes.iter().any(|n| matches!(&n.op, Op::Bind { slot: s } if &s.key == slot))),
                                 Op::Local { .. } => false,
                                 _ => source.access == Access::Value,

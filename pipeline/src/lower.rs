@@ -1745,11 +1745,12 @@ impl Builder<'_> {
             .collect::<Vec<_>>();
         let mut scope = Env::new();
         if let Some(call) = call && matches!(patch.advice, c::Advice::Around | c::Advice::Replace) {
+            let transfers = patch.body.as_ref().map(c::Body::transferred_slots).unwrap_or_default();
             for param in &patch.api.params {
                 let src = call.args.get(&param.key).ok_or("调用位点缺少形参")?;
-                // 调用位点的 own 形参是通知自己的可写槽，可以移交给 next。
+                // 交给下游的值形参也要从本层的槽取走。没有移交的普通值仍直接传递。
                 let local = match self.slot(src)? {
-                    Ty::Value(ty) if param.mode == c::Mode::Own => {
+                    Ty::Value(ty) if param.mode == c::Mode::Own || transfers.contains(param.key.as_str()) => {
                         let place = self.temp(Ty::Inout(ty.clone()));
                         self.emit(id, Op::Local(place.clone(), src.clone()));
                         (place, Ty::Inout(ty))

@@ -84,7 +84,8 @@ const DEPTH: usize = 96;
 #[derive(Default)]
 struct Locals {
     slots: Names<Slot>,
-    values: Vec<Value>,
+    // None 只表示已移交，合法的 unit / 空可选值仍是 Some(Null)。
+    values: Vec<Option<Value>>,
     rows: Tables,
     registrations: Vec<(String, String, String)>,
     /// 已按实参写出的泛型函数。
@@ -110,18 +111,18 @@ fn part_mut<'a>(value: &'a mut Value, step: &str) -> Option<&'a mut Value> {
 impl Locals {
     fn data(&mut self, value: Value) -> Slot {
         let index = self.values.len();
-        self.values.push(value);
+        self.values.push(Some(value));
         Slot::Data(index, vec![])
     }
     fn read(&self, slot: &Slot) -> Check<Value> {
         let Slot::Data(index, path) = slot else { return Err("阶段游标不是值".into()) };
-        let mut value = &self.values[*index];
+        let mut value = self.values[*index].as_ref().ok_or("阶段值已移交")?;
         for step in path { value = part(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
         Ok(value.clone())
     }
     fn place(&mut self, slot: &Slot) -> Check<&mut Value> {
         let Slot::Data(index, path) = slot else { return Err("阶段游标不是值".into()) };
-        let mut value = &mut self.values[*index];
+        let mut value = self.values[*index].as_mut().ok_or("阶段值已移交")?;
         for step in path { value = part_mut(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
         Ok(value)
     }
@@ -443,6 +444,23 @@ fn binary(name: &str, ty: &Ty, result: &Ty, left: &Value, right: &Value) -> Chec
     let value = number.binary(op, &raw(left)?, &right).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?;
     Ok(if op.comparison() { value } else { literal(crate::lower::number(result).unwrap_or(number), value) })
 }
+// 消耗整槽与交出临时值分开处理。局部位置本身不是可求值的表达式，
+// 这里取走其内容。织入后的所有权检查已排除用别名再次取用。
+fn argument_value(scope: Scope<'_>, edge: &Edge, locals: &mut Locals) -> Flow<Value> {
+    if edge.r#use == Use::Consume {
+        let source = node(&scope.body.nodes, &edge.child)?;
+        if matches!(source.op, Op::LocalPos { .. }) {
+            if let Slot::Data(index, path) = position(scope, &edge.child, locals)? && path.is_empty() {
+                return locals.values[index].take().ok_or_else(|| "阶段值已移交".into());
+            }
+            return Err("阶段移交要求整个自有槽".into());
+        }
+        if source.access != Access::Value || matches!(source.op, Op::Local { .. }) {
+            return Err("只能移交整个自有槽或新求出的值".into());
+        }
+    }
+    evaluate(scope, &edge.child, locals)
+}
 /// 先求完显式实参和默认值，再进入调用位点的子句。包住表达式的子句在外层节点上。
 fn apply(scope: Scope<'_>, n: &Node, plan: &Plan, layers: &[&Patch], locals: &mut Locals) -> Flow<Value> {
     let Scope { linked, body, .. } = scope;
@@ -464,7 +482,7 @@ fn apply(scope: Scope<'_>, n: &Node, plan: &Plan, layers: &[&Patch], locals: &mu
         given.push(if matches!(mode, Some(Mode::Ref | Mode::Inout)) {
             position(scope, &edge.child, locals)?
         } else {
-            let value = evaluate(scope, &edge.child, locals)?;
+            let value = argument_value(scope, edge, locals)?;
             locals.data(value)
         });
     }
@@ -638,7 +656,7 @@ fn evaluate_node(scope: Scope<'_>, n: &Node, locals: &mut Locals) -> Flow<Value>
                 let slot = if place && !matches!(edge.r#use, Use::Consume) {
                     position(scope, &edge.child, locals)?
                 } else {
-                    let value = evaluate(scope, &edge.child, locals)?;
+                    let value = argument_value(scope, edge, locals)?;
                     locals.data(value)
                 };
                 window.insert(name.clone(), slot);
@@ -727,6 +745,9 @@ fn evaluate_node(scope: Scope<'_>, n: &Node, locals: &mut Locals) -> Flow<Value>
             return Ok(Value::Null);
         }
         Op::Load => {
+            if let Some(edge) = n.edges.first() && edge.r#use == Use::Consume {
+                return argument_value(scope, edge, locals);
+            }
             let place = position(scope, child(0)?, locals)?;
             return Ok(locals.read(&place)?);
         }
