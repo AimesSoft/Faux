@@ -1,8 +1,13 @@
 //! 以同一份修改后的定义图作参考。先从初版构建交付物，再从磁盘独立装入两个实例。
-use super::{Control, Path, Script, Value, compare_shared, json, read};
+use super::{
+    Control, Effects, ExecutionFault, MixedScheduler, Path, Presentation, Script, Value,
+    compare_shared, json, read,
+};
 use faux::SourceFile;
 use faux_native::delivery::{Executable, Profile};
+use faux_pipeline::Loaded;
 use faux_pipeline::release::Release;
+use faux_vm::{Failure, extern_json::JsonExtern};
 
 pub(super) fn compare(
     dir: &Path,
@@ -65,13 +70,12 @@ pub(super) fn compare(
         faux_vm::count::start();
         let result = compare_shared(
             exe.mixed_session()?,
-            &oracle.program,
+            &oracle,
             script,
-            oracle.systems(),
-            oracle.views(),
             kickoff.as_deref(),
             &inputs,
             controls,
+            true,
         );
         let counts = faux_vm::count::take();
         if (full || report.profile == Profile::Jit) && counts.ops != 0 {
@@ -87,7 +91,11 @@ pub(super) fn compare(
     let initial = Executable::build(base, script.clone(), &cache, Profile::Interpreter)?;
     initial.export(&package)?;
     drop(initial);
-    let mut results = json!({"version":target.version(), "counted":faux_vm::count::ENABLED});
+    // 追加扩展时首次引入的标准库也有自己的包序和计量归属。
+    // 源码解释器需要同一份输入清单，不能再次根据最终导入集合自动补库。
+    let files = target.syntax().iter().map(|(path, _)| path).collect::<Vec<_>>();
+    let mut results = json!({"version":target.version(), "counted":faux_vm::count::ENABLED,
+        "files":files,"hosts":target.hosts()});
     if !mods.is_empty() {
         let native =
             Executable::build(target.clone(), script.clone(), &cache, Profile::Interpreter)?;
@@ -107,4 +115,79 @@ pub(super) fn compare(
     }
     println!("{results}");
     Ok(())
+}
+
+impl Effects {
+    // 既要比较宿主请求的顺序，也要保留它们与内建表现操作的交错。
+    pub(super) fn presentation(
+        &self,
+        requests: &[faux_exec::reference::HostRequest],
+    ) -> Vec<Value> {
+        self.overlay
+            .iter()
+            .map(|event| match event {
+                Presentation::Builtin(overlay) => overlay.value(),
+                Presentation::Host(index) => json!(requests[*index]),
+            })
+            .collect()
+    }
+}
+
+pub(super) fn snapshot(
+    loaded: &Loaded,
+    scheduler: &MixedScheduler<'_>,
+    codec: &JsonExtern,
+    effects: &Effects,
+    fault: Option<Failure>,
+    view_errors: Vec<Failure>,
+) -> Result<Value, String> {
+    let describe = |failure: Failure| {
+        let item = ExecutionFault {
+            kind: failure.kind,
+            frame: failure.frame,
+            segment: failure.segment,
+            site: failure.site,
+        };
+        let line = loaded.resolve_fault_info(&item).line;
+        let mut value = loaded.dump_fault(item)?;
+        value["line"] = json!(line);
+        Ok::<_, String>(value)
+    };
+    let mut world = scheduler.session().snapshot();
+    let mut result = loaded.dump_world(
+        |id| {
+            world
+                .resources
+                .remove(id)
+                .ok_or_else(|| format!("缺少资源 {id}"))
+        },
+        world.entities,
+        &world.events,
+    )?;
+    let requests = effects
+        .requests
+        .iter()
+        .map(|request| codec.request(request))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut overlay = effects.presentation(&requests);
+    for event in &mut overlay {
+        if let Some(call) = event["call"].as_str() {
+            event["call"] = Value::String(call.replace("::", "."));
+        }
+    }
+    result["frame"] = json!(scheduler.frame());
+    result["fault"] = json!(fault.map(describe).transpose()?);
+    result["registries"] = json!(loaded.dump_registries()?);
+    result["viewErrors"] = Value::Array(
+        view_errors
+            .into_iter()
+            .map(describe)
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    result["overlay"] = Value::Array(overlay);
+    result["tasks"] = json!(scheduler.task_count());
+    result["mods"] = json!(loaded.mods());
+    result["output"] = json!(effects.output);
+    result["log"] = json!(effects.log);
+    Ok(result)
 }

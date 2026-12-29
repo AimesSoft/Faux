@@ -134,11 +134,16 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
     Ok(())
 }
 
+enum Presentation {
+    Builtin(faux_vm::Overlay),
+    Host(usize),
+}
+
 #[derive(Default)]
 struct Effects {
     output: Vec<String>,
     log: Vec<String>,
-    overlay: Vec<faux_vm::Overlay>,
+    overlay: Vec<Presentation>,
     requests: Vec<faux_vm::HostRequest>,
 }
 
@@ -152,8 +157,11 @@ impl Effects {
                 } else {
                     format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
                 }),
-                faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(value),
-                faux_vm::MixedEffect::HostRequest(request) => self.requests.push(request),
+                faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(Presentation::Builtin(value)),
+                faux_vm::MixedEffect::HostRequest(request) => {
+                    if view { self.overlay.push(Presentation::Host(self.requests.len())); }
+                    self.requests.push(request);
+                }
                 faux_vm::MixedEffect::Overlay(_) => (),
             }
         }
@@ -181,9 +189,12 @@ fn compare_effects(
     Ok(())
 }
 
-fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script: &Script,
-    systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>], controls: &[Control],
+fn compare_shared(session: faux_vm::MixedSession<'_>, loaded: &faux_pipeline::Loaded, script: &Script,
+    kickoff: Option<&str>, inputs: &[Vec<Event>], controls: &[Control], snapshot: bool,
 ) -> Result<Value, String> {
+    let program = &loaded.program;
+    let systems = loaded.systems();
+    let views = loaded.views();
     let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
     let roots = link(systems)?;
     let presentation = link(views)?;
@@ -208,7 +219,10 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
         if snapshot.events != oracle.events || scheduler.task_count() != oracle.task_count() {
             return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
         }
-        compare_effects(&codec, &effects.requests, effects.overlay.iter().map(faux_vm::Overlay::value), oracle, attempt)?;
+        let decoded = effects.requests.iter().map(|request| codec.request(request)).collect::<Result<Vec<_>, _>>()?;
+        if decoded != oracle.host_requests || effects.presentation(&decoded) != oracle.overlay {
+            return Err(format!("第 {attempt} 次尝试外部请求或表现输出顺序不同"));
+        }
         if effects.output != oracle.output || effects.log != oracle.log {
             return Err(format!("第 {attempt} 次尝试外壳效果不同"));
         }
@@ -227,6 +241,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let warmup = std::env::var("N6_WARMUP").ok().map(|value| value.parse::<u64>().map_err(|_| "预热帧数不合法")).transpose()?.unwrap_or(0);
     let (mut attempts, mut timed, mut native_ns, mut oracle_ns) = (0, 0, 0, 0);
     let mut failure = None;
+    let mut view_errors = vec![];
     let mut controls = controls.iter();
     loop {
         if failure.is_some() || attempts >= script.frames {
@@ -272,6 +287,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
                     if failures.iter().map(mixed_fault).collect::<Vec<_>>() != expected {
                         return Err(format!("第 {attempts} 次尝试表现域故障不同"));
                     }
+                    view_errors = failures;
                     oracle.output = presented.output;
                     oracle.log = presented.log;
                     oracle.overlay = presented.overlay;
@@ -279,13 +295,18 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
                 }
                 failure = None;
             }
-            (Err(actual), Err(expected)) if mixed_fault(&actual) == fault(&expected) => failure = Some(mixed_fault(&actual)),
+            (Err(actual), Err(expected)) if mixed_fault(&actual) == fault(&expected) => failure = Some(actual),
             (actual, expected) => return Err(format!("第 {attempts} 次尝试段数或故障不同：{:?} ≠ {:?}", actual.map(|(segments, _)| segments).map_err(|failure| mixed_fault(&failure)), expected.map_err(|failure| fault(&failure)))),
         }
         check(&scheduler, &mut oracle, &effects, attempts)?;
         if attempts % 100 == 0 { eprintln!("共享世界已核对 {attempts} 帧"); }
     }
-    Ok(json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}))
+    let mut result = json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure.as_ref().map(mixed_fault),
+        "timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns});
+    if snapshot {
+        result["snapshot"] = delivery::snapshot(loaded, &scheduler, &codec, &effects, failure, view_errors)?;
+    }
+    Ok(result)
 }
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -637,7 +658,7 @@ fn run() -> Result<(), String> {
         }
         let session = unsafe { table.session(&code, plan) }?;
         if matches!(mode.as_str(), "compare-shared" | "compare-mixed") {
-            println!("{}", compare_shared(session, program, &script, systems, views, kickoff.as_deref(), &inputs, &controls)?);
+            println!("{}", compare_shared(session, &loaded, &script, kickoff.as_deref(), &inputs, &controls, false)?);
             return Ok(());
         }
         println!("共享世界冻结入口链接通过：{}", plan.entries.len());

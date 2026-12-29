@@ -16,7 +16,8 @@ TARGET = Path(os.environ.get('CARGO_TARGET_DIR', NATIVE / 'target')) / os.enviro
 
 
 sys.path.insert(0, str(ROOT))
-from conformance.run import expected_rejection
+from conformance.run import equal, expected_rejection, field, verify
+from pipeline.compare import faults
 
 
 def modules(sources):
@@ -33,6 +34,26 @@ def run_case(case, compiler, program, budget, delivery=False):
         return compare_case(case, compiler, program, budget, delivery)
     except subprocess.TimeoutExpired as error:
         return str(case.relative_to(ROOT / 'conformance')), ['超时', str(error.cmd[0])]
+
+
+def check_delivery(row, modes, source, expect):
+    """Compare delivery with the source interpreter, including semantic fault identity."""
+    verify(source, expect)
+    expected = faults(source)
+    if sorted(row['interpreter']['bytecode']) != sorted(row['jit']['jit']):
+        raise ValueError('两种增量策略选择了不同的入口集合')
+    for key in modes:
+        snapshot = row[key]['outcome']['snapshot']
+        # 逐字段检查还包括用例指明的来源行号，跨后端比较按语义位点。
+        for path, value in expect['fields'].items():
+            if not equal(field(snapshot, path), value):
+                raise ValueError(f'{key} {path} 期望 {value!r}，得到 {field(snapshot, path)!r}')
+        actual = faults(snapshot)
+        if actual.keys() != expected.keys():
+            raise ValueError(f'{key} 快照字段集合不同')
+        for name, value in expected.items():
+            if not equal(actual[name], value):
+                raise ValueError(f'{key} {name} 与源码执行不同，{actual[name]!r} ≠ {value!r}')
 
 
 def compare_case(case, compiler, program, budget, delivery=False):
@@ -55,7 +76,8 @@ def compare_case(case, compiler, program, budget, delivery=False):
     parser.add_argument('--input', action='append', default=[])
     parser.add_argument('--call')
     parser.add_argument('--dump', action='store_true')
-    options = parser.parse_args(shlex.split((case / 'run.txt').read_text()))
+    arguments = shlex.split((case / 'run.txt').read_text())
+    options = parser.parse_args(arguments)
     inputs = [[] for _ in range(options.frames)]
     for item in options.input:
         frame, event, value = item.split(':', 2)
@@ -101,6 +123,25 @@ def compare_case(case, compiler, program, budget, delivery=False):
             actual = row[key]['outcome']
             if actual['committed'] != expect['frame'] or bool(actual['fault']) != ('fault' in expect):
                 return str(name), ['失败', '提交帧或故障与预期不符', row]
+        # 源码命令行固定使用 200M 预算。其他预算仍与同一预算的执行形参考逐帧比较。
+        row['sourceComparison'] = budget == 200000000
+        if row['sourceComparison']:
+            # 初版之后引入的库属于扩展。完整保留发布物的包序和归属，包括源码的计量规则。
+            sources = []
+            for index, path in enumerate(row['files']):
+                if index >= row['hosts']:
+                    sources.append('--mod')
+                sources.append((ROOT if path.startswith('std/') else case) / path)
+            source_run = invoke(compiler, 'run', *sources,
+                                *arguments, *([] if options.dump else ['--dump']),
+                                *([] if '--frames' in arguments else ['--frames', str(options.frames)]),
+                                timeout=1200)
+            if source_run.returncode:
+                return str(name), ['失败', '源码执行失败', source_run.stderr.strip()]
+            try:
+                check_delivery(row, modes, json.loads(source_run.stdout.splitlines()[-1]), expect)
+            except (IndexError, ValueError, KeyError, TypeError) as error:
+                return str(name), ['失败', str(error), row]
         return str(name), ['增量一致' if incremental else '全原生一致', row]
     sources = full if invoke(compiler, source).returncode else [source]
     emitted = invoke(compiler, 'emit', *sources, '-o', out)
