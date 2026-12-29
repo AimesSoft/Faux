@@ -19,6 +19,19 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 
 [面板](panel.fx) 使用带稳定标识的组件，点击携带显示代次和目标标识。[检查器](inspector.fx) 给现有状态增加默认宽度。组件在显式重建时出现。[紧凑布局](compact.fx) 移除正在拖动的组件，重建会取消拖动并保留仍存在的输入框和选中项。原位置上的新组件不接受旧点击。示例在内存中检查布局和事件，不需要窗口系统。
 
+## 注册消息入口与重建闭包
+
+[接收器](receiver.fx) 把校准参数保存为普通记录。宿主用 [C 函数表](../../runtime/host/README.md) 的 `register` 登记 `receiver::receive` 及其 `i32 → i32` 签名。每次接纳消息，`receive` 都调用 `rebuild`，用当时的校准记录构造闭包。宿主只保留注册号和消息值。直接登记包含函数值的消息会失败。
+
+校准偏移为 7 时，两条消息都带输入 5。其中一条以 `begin` 接纳，另一条仍在收件箱里。程序通过 `std.program` 查询放大公式，将其结构化函数体移植到 `rebuild`。旧回调还在等待，第一次请求得到 `Blocked`。宿主用 `complete` 完成旧操作，得到 12。再次请求才得到 `Adopted`。随后用原注册号 `deliver` 第二条消息，得到 17。把校准偏移改为 1 后再投递，得到 11。
+
+以下命令分别运行三种执行方式的宿主回归和参考执行器上的 C11 客户端。回归还会导出修改后的程序，重新打开后传入校准参数并复核放大公式。
+
+```sh
+cargo test --locked --offline --manifest-path runtime/host/Cargo.toml --test self_edit a_registered_listener
+CC=clang sh runtime/host/test-c.sh
+```
+
 ## 程序发起的 I/O
 
 [io.fx](io.fx) 使用 [std.io](../../std/io.fx) 提交文件、TCP 和时钟操作。使用以下命令可交互查询一次时钟。

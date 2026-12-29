@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
     free(fail.data);
     free(scale.data);
 #else
-    assert(argc == 3);
+    assert(argc == 4);
     FauxBuffer notebook = read_file(argv[2]);
     assert(api->open((FauxSpan){notebook.data, notebook.len}, &host, &result) == FAUX_OK);
     free(notebook.data);
@@ -228,6 +228,26 @@ int main(int argc, char **argv) {
     api->release(edited);
     api->release(result);
     expect("{\"invoke\":{\"entry\":\"notebook::score\",\"args\":[1]}}", FAUX_OK, "5", NULL);
+    api->close(host);
+    FauxBuffer receiver = read_file(argv[3]);
+    assert(api->open((FauxSpan){receiver.data, receiver.len}, &host, &result) == FAUX_OK);
+    free(receiver.data);
+    api->release(result);
+    uint64_t entry = request_id("{\"register\":{\"entry\":\"receiver::receive\",\"params\":[\"i32\"],\"result\":\"i32\"}}");
+    expect("{\"invoke\":{\"entry\":\"receiver::configure\",\"args\":[7]}}", FAUX_OK, NULL, NULL);
+    deliver(entry, 5, FAUX_OK, "12");
+    uint64_t work = request_id("{\"begin\":{\"entry\":\"receiver::receive\"}}");
+    const char *update = "{\"invoke\":{\"entry\":\"receiver::update\",\"args\":[]}}";
+    const char *status = "{\"invoke\":{\"entry\":\"receiver::status\",\"args\":[]}}";
+    expect(update, FAUX_OK, NULL, NULL);
+    expect(status, FAUX_OK, "\"Blocked\"", NULL);
+    char complete[128];
+    snprintf(complete, sizeof(complete), "{\"complete\":{\"id\":%" PRIu64 ",\"args\":[5]}}", work);
+    expect(complete, FAUX_OK, "12", NULL);
+    expect(update, FAUX_OK, NULL, NULL);
+    expect(status, FAUX_OK, "\"Adopted\"", NULL);
+    deliver(entry, 5, FAUX_OK, "17");
+    position("release", entry, FAUX_OK, "null");
     api->close(host);
 #endif
     free(program.data);

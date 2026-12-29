@@ -308,3 +308,65 @@ patch wrap on notebook.score { around(n) { scale(next(n)) } }"}]);
         );
     });
 }
+
+#[test]
+fn a_registered_listener_rebuilds_its_captures_from_live_data_after_self_revision() {
+    exercise(
+        include_str!("../../../examples/evolving/receiver.fx"),
+        |host, base, _| {
+            let entry = "receiver::receive";
+            let id = run(
+                host,
+                Command::Register {
+                    entry: entry.into(),
+                    params: vec!["i32".into()],
+                    result: "i32".into(),
+                },
+            )
+            .as_u64()
+            .unwrap();
+            let deliver = || Command::Deliver {
+                id,
+                args: vec![json!(5)],
+            };
+            call(host, "receiver::configure", &[json!(7)]);
+            assert_eq!(run(host, deliver()), 12);
+
+            // 两条实参相同的消息，只有第一条已经接纳。它的回调阻止换版。
+            let operation = run(
+                host,
+                Command::Begin {
+                    entry: entry.into(),
+                },
+            )
+            .as_u64()
+            .unwrap();
+            call(host, "receiver::update", &[]);
+            assert_eq!(call(host, "receiver::status", &[]), "Blocked");
+            assert_eq!(
+                run(
+                    host,
+                    Command::Complete {
+                        id: operation,
+                        args: vec![json!(5)]
+                    }
+                ),
+                12
+            );
+            assert_eq!(run(host, Command::Status)["generation"], 0);
+
+            // 请求只尝试一次。明确重试后，原注册号进入新程序。
+            call(host, "receiver::update", &[]);
+            assert_eq!(call(host, "receiver::status", &[]), "Adopted");
+            assert_eq!(run(host, deliver()), 17);
+            call(host, "receiver::configure", &[json!(1)]);
+            assert_eq!(run(host, deliver()), 11);
+            run(host, Command::Release { id });
+            let saved = Release::decode(&run(host, Command::Export).to_string()).unwrap();
+            assert_ne!(base.version(), saved.version());
+            let mut restored = Host::open(saved).unwrap();
+            call(&mut restored, "receiver::configure", &[json!(7)]);
+            assert_eq!(call(&mut restored, entry, &[json!(5)]), 17);
+        },
+    );
+}
