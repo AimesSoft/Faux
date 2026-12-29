@@ -216,6 +216,15 @@ impl Release {
     }
 
     fn checked(files: Vec<Syntax>, hosts: usize, introductions: Introductions) -> Check<Self> {
+        Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new())
+    }
+
+    fn checked_with_additions(
+        files: Vec<Syntax>,
+        hosts: usize,
+        introductions: Introductions,
+        appending: &BTreeSet<String>,
+    ) -> Check<Self> {
         if files.iter().any(|(_, f)| {
             f.implicit || f.module.is_empty() || f.uses.iter().any(|u| u.path.is_empty())
         }) {
@@ -233,7 +242,7 @@ impl Release {
         // 数据阶段的冲突属于整批定义，与执行设备和实例无关。保留档案中的未织入图。
         crate::stage::freeze(&mut linked)?;
         let order = linked.patches.into_iter().map(|p| p.id).collect();
-        let mut archive = Archive {
+        let archive = Archive {
             format: FORMAT.into(),
             language: LANGUAGE.into(),
             hosts,
@@ -243,7 +252,6 @@ impl Release {
             introductions,
             project: None,
         };
-        let version = archive.version()?;
         let aliases = fields::aliases(&archive.modules);
         let folded_initializers = bindings.folded_initializers.into_iter()
             .map(|(id, body)| (aliases.get(&key(&id)).cloned().unwrap_or(id), body))
@@ -263,9 +271,11 @@ impl Release {
             folded_initializers: Arc::new(folded_initializers),
             member_aliases: Arc::new(aliases),
             extension_uses: Arc::new(bindings.extension_uses),
-            version,
+            version: String::new(),
             origins: Arc::default(),
         };
+        release.record_additions(appending)?;
+        release.version = Arc::make_mut(&mut release.archive).version()?;
         revision::validate(&release)?;
         release.origins = Arc::new(release.definition_origins()?);
         Ok(release)
@@ -541,16 +551,16 @@ impl Release {
         if let Some(pkg) = missing.first() {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
-        let (mut added, patches) = added.split();
+        let (mut added, patches, appending) = added.split(self, &removed)?;
         if let Some(snapshot) = &self.archive.project {
             for (path, _) in &mut added {
                 *path = format!("{}{}", snapshot.prefix(), path);
             }
         }
-        if layout.is_none() && added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
+        if layout.is_none() && added.is_empty() && patches.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
             return Err("缺少变更".into());
         }
-        let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves)?;
+        let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves, &appending)?;
         for (at, pkg) in hosts {
             let replacement = added
                 .iter()
@@ -581,7 +591,7 @@ impl Release {
             self.hosts()
         };
         let generated = self.relocate_generated(&mut files, &removed, &moved, &targets)?;
-        let result = Self::checked(files, host_count, introductions)?;
+        let result = Self::checked_with_additions(files, host_count, introductions, &appending)?;
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;

@@ -67,6 +67,16 @@ impl Release {
                         return Err(format!("{} 的修订与目标转移来自不同变更", key(&clause)));
                     }
                 }
+                for name in change.edits().as_array().unwrap().iter()
+                    .filter_map(|edit| edit.get("patch")?.as_str())
+                {
+                    let id = qualified(name)?;
+                    if removals.get(id.pkg.as_str()).is_some_and(|owner| *owner != i)
+                        && self.modules().iter().any(|module| module.pkg == id.pkg)
+                    {
+                        return Err(format!("{} 的所属模块已被另一份变更撤销", key(&id)));
+                    }
+                }
                 let inherited: BTreeSet<_> = self
                     .modules()
                     .iter()
@@ -74,6 +84,7 @@ impl Release {
                     .map(|m| m.pkg.clone())
                     .collect();
                 part.check_targets(&next, |id| !inherited.contains(&id.pkg)
+                    || !self.origins.contains_key(&key(id))
                     || retargets.get(id) == Some(&i),
                     &Default::default())?;
                 let removed_elsewhere = removals.iter()
@@ -163,11 +174,31 @@ impl Packages {
         });
     }
 
-    pub fn split(mut self) -> (Vec<Syntax>, Vec<Pending>) {
+    pub fn split(mut self, base: &Release, removed: &BTreeSet<String>)
+        -> Check<(Vec<Syntax>, Vec<Pending>, BTreeSet<String>)>
+    {
         let mut files = vec![];
         let mut patches = vec![];
+        let mut appending = BTreeSet::new();
         for pkg in self.order {
-            let package = self.packages.remove(&pkg).unwrap();
+            let mut package = self.packages.remove(&pkg).unwrap();
+            if package.source.is_none() && !removed.contains(&pkg)
+                && let Some(at) = base.modules().iter().position(|m| m.pkg == pkg)
+            {
+                if at < base.hosts() {
+                    return Err(format!("不能向基础模块 {pkg} 追加扩展子句"));
+                }
+                // 现有扩展在本批之前已引入，原有子句的顺序和局部序号不动。
+                for patch in &mut package.patches {
+                    if base.origins.contains_key(&key(&patch.id)) {
+                        return Err(format!("重复声明：{}", key(&patch.id)));
+                    }
+                    patch.before = false;
+                }
+                appending.insert(pkg);
+                patches.extend(package.patches);
+                continue;
+            }
             files.push(
                 package
                     .source
@@ -175,7 +206,7 @@ impl Packages {
             );
             patches.extend(package.patches);
         }
-        (files, patches)
+        Ok((files, patches, appending))
     }
 }
 

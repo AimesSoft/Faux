@@ -222,6 +222,12 @@ impl Release {
             let bodies = self.derived_bodies(module, file, &packages)?;
             for (ordinal, id) in revision::definition_order(module, file).enumerate() {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
+                if let Some(addition) = self.addition_identity(&id)? {
+                    origin["change"] = json!(digest(
+                        &serde_json::to_vec(&(change, &addition)).map_err(|e| e.to_string())?
+                    ));
+                    origin["addition"] = json!(addition);
+                }
                 if let Some(derived) = id.derivation() {
                     origin["change"] = json!(bodies[&id]);
                     origin["ordinal"] = json!(derived.node);
@@ -243,14 +249,7 @@ impl Release {
                 origins.insert(key(&id), origin);
             }
         }
-        // 子句若指向后来引入的派生体，宿主包的来源不足以区分不同分支。
-        for (id, anchor) in self.selectors() {
-            let Some(target) = self.original_derived_origin(id, &anchor.decl, &origins)? else { continue; };
-            let origin = origins.get_mut(&key(id)).unwrap();
-            origin["change"] = json!(digest(
-                &serde_json::to_vec(&(&origin["change"], target)).map_err(|e| e.to_string())?
-            ));
-        }
+        self.bind_clause_origins(&mut origins)?;
         for (name, field) in self.fields() {
             let at = field.package;
             if let Some(default) = field

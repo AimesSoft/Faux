@@ -4,6 +4,7 @@ use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
 
 mod choices;
+mod additions;
 mod closures;
 mod condition;
 mod forms;
@@ -53,6 +54,8 @@ pub(super) struct Introduction {
     closures: Vec<closures::Source>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     selectors: BTreeMap<String, retarget::Original>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additions: Vec<additions::Addition>,
 }
 
 pub(super) type Introductions = BTreeMap<String, Introduction>;
@@ -247,12 +250,13 @@ pub(super) fn validate(release: &Release) -> Check<()> {
         .collect::<BTreeMap<_, _>>();
     for (pkg, initial) in introductions {
         syntax::validate(&initial.file)?;
+        let template = initial.with_additions(release, pkg)?;
         let file = current
             .get(pkg)
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
         closures::validate(release, file, &initial.closures)?;
         retarget::validate(release, pkg, initial)?;
-        if signature(&initial.file, initial)? != signature(file, initial)? {
+        if signature(&template, initial)? != signature(file, initial)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
         if initial.group.is_none()
@@ -399,6 +403,7 @@ impl Release {
         added: &[Syntax],
         edits: Vec<BodyEdit>,
         moves: &[Retarget],
+        appending: &BTreeSet<String>,
     ) -> Check<(Introductions, Targets)> {
         let mut introductions = self.archive.introductions.clone();
         introductions.retain(|name, _| !removed.contains(name));
@@ -424,7 +429,7 @@ impl Release {
                         })
             })
             .collect::<Vec<_>>();
-        if edits.is_empty() && changed_orders.is_empty() && moves.is_empty() {
+        if edits.is_empty() && changed_orders.is_empty() && moves.is_empty() && appending.is_empty() {
             return Ok((introductions, targets));
         }
         let groups = self.introduction_groups()?;
@@ -464,6 +469,7 @@ impl Release {
                         group: None,
                         closures: vec![],
                         selectors: BTreeMap::new(),
+                        additions: vec![],
                     }
                 });
                 initial.group = Some(group.clone());
@@ -478,7 +484,10 @@ impl Release {
         }
         let fields = self.fields();
         let mut prepared = vec![];
-        let mut changed_files = BTreeSet::new();
+        let mut changed_files = appending.clone();
+        for pkg in appending {
+            remember(pkg)?;
+        }
         for edit in &edits {
             let id = batch::target(&edit.revise)?;
             let field = fields.get(&edit.revise);

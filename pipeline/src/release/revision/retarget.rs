@@ -16,7 +16,7 @@ pub(super) struct Original {
     owner: String,
     key: Option<String>,
     origin: Value,
-    // 若原目标本身是包装匿名函数的子句，目标来源还包括那次匿名函数的引入。
+    // 原目标本身若包装后来引入的匿名函数或子句，另存其初次绑定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     derived_target: Option<Value>,
 }
@@ -26,6 +26,12 @@ fn selector<'a>(file: &'a File, name: &str) -> Option<&'a ast::Patch> {
         DeclKind::Patch(patch) if patch.name == name => Some(patch),
         _ => None,
     })
+}
+
+impl Introduction {
+    fn selector(&self, name: &str) -> Option<&ast::Patch> {
+        selector(&self.file, name).or_else(|| self.addition(name)?.patch())
+    }
 }
 
 pub(super) fn validate(release: &Release, pkg: &str, introduction: &Introduction) -> Check<()> {
@@ -38,11 +44,21 @@ pub(super) fn validate(release: &Release, pkg: &str, introduction: &Introduction
             return Err(format!("原选择器缺少绑定：{}", key(&id)));
         };
         let owner = batch::target(&original.owner)?;
-        let bound = introduction
-            .group
-            .as_ref()
-            .ok_or("原选择器缺少引入绑定")?
-            .binding(pkg, target)?;
+        let mut bound = if let Some(entry) = introduction.addition(name) {
+            if entry.owner != original.owner {
+                return Err(format!("原选择器与追加子句的目标不符：{}", key(&id)));
+            }
+            entry.binding.clone()
+        } else {
+            introduction
+                .group
+                .as_ref()
+                .ok_or("原选择器缺少引入绑定")?
+                .binding(pkg, target)?
+        };
+        if let Some(addition) = original.origin.get("addition") {
+            bound = digest(&serde_json::to_vec(&(bound, addition)).map_err(|e| e.to_string())?);
+        }
         let same_change = if let Some(derived) = owner.derivation() {
             original.origin["ordinal"] == derived.node && original.derived_target.is_none()
         } else if let Some(parent) = &original.derived_target {
@@ -50,7 +66,9 @@ pub(super) fn validate(release: &Release, pkg: &str, introduction: &Introduction
         } else {
             change == bound
         };
-        let patch = selector(&introduction.file, name).ok_or("原选择器没有对应的子句")?;
+        let patch = introduction
+            .selector(name)
+            .ok_or("原选择器没有对应的子句")?;
         let site_ok = match &patch.site {
             Site::Boundary | Site::Clause(_) => original.key.as_deref() == Some("$entry"),
             Site::Anchor { name, whole } => original.key.as_deref().is_none_or(|key| {
@@ -64,7 +82,6 @@ pub(super) fn validate(release: &Release, pkg: &str, introduction: &Introduction
             || clause(name).1 != 0
             || change.len() != 64
             || !change.bytes().all(|c| c.is_ascii_hexdigit())
-            || (target != pkg && !introduction.dependencies.contains(target))
             || (original.origin.get("extension").is_none() && owner.pkg != target)
         {
             return Err(format!("原选择器与引入记录不符：{}", key(&id)));
@@ -86,7 +103,7 @@ impl Release {
         let Some(initial) = self.archive.introductions.get(&id.pkg) else {
             return Some((current, true));
         };
-        let first = selector(&initial.file, name)?;
+        let first = initial.selector(name)?;
         Some((first, json!(current.site) == json!(first.site)))
     }
 
@@ -162,20 +179,62 @@ impl Release {
         Ok(())
     }
 
-    // 子句若初次引入时指向一个派生体，其身份仍须携带那个派生体的来源。
-    pub(in crate::release) fn original_derived_origin(
+    // 目标可能排在使用者之后。沿着首次选择器关系从内向外绑定，
+    // 让每层子句分别记住追加目标的来源，重绑不改变这个来源。
+    pub(in crate::release) fn bind_clause_origins(
+        &self,
+        origins: &mut BTreeMap<String, Value>,
+    ) -> Check<()> {
+        let selectors = self
+            .selectors()
+            .map(|(id, target)| (id, &target.decl))
+            .collect::<BTreeMap<_, _>>();
+        let mut pending = vec![];
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for (&id, &target) in &selectors {
+            if self.original_selector(id).is_none() && selectors.contains_key(target) {
+                children.entry(target).or_default().push(id);
+            } else {
+                pending.push(id);
+            }
+        }
+        while let Some(id) = pending.pop() {
+            if let Some(target) = self.original_extra_origin(id, selectors[id], origins)? {
+                let origin = origins.get_mut(&key(id)).ok_or("找不到子句的引入身份")?;
+                if target.is_string() {
+                    origin["viaAddition"] = json!(true);
+                }
+                origin["change"] = json!(digest(
+                    &serde_json::to_vec(&(&origin["change"], target)).map_err(|e| e.to_string())?
+                ));
+            }
+            if let Some(users) = children.remove(id) {
+                pending.extend(users);
+            }
+        }
+        Ok(())
+    }
+
+    // 直接目标在包之后引入时，包的来源无法区分派生体或追加子句的不同分支。
+    fn original_extra_origin(
         &self,
         id: &Id,
         target: &Id,
         origins: &BTreeMap<String, Value>,
     ) -> Check<Option<Value>> {
+        let addition = |origin: &Value| {
+            (origin.get("addition").is_some() || origin["viaAddition"] == true)
+                .then(|| origin["change"].clone())
+        };
         if let Some(old) = self.original_selector(id) {
-            return Ok(batch::target(&old.owner)?
-                .derivation()
-                .map(|_| old.origin.clone()));
+            return Ok(if batch::target(&old.owner)?.derivation().is_some() {
+                Some(old.origin.clone())
+            } else {
+                addition(&old.origin)
+            });
         }
         if target.derivation().is_none() {
-            return Ok(None);
+            return Ok(origins.get(&key(target)).and_then(addition));
         }
         origins
             .get(&key(target))
@@ -211,7 +270,7 @@ impl Release {
                 .ok_or_else(|| format!("原目标没有来源：{owner}"))?;
             let derived_target =
                 if let Some((id, target)) = self.selectors().find(|(id, _)| **id == old.decl) {
-                    self.original_derived_origin(id, &target.decl, &self.origins)?
+                    self.original_extra_origin(id, &target.decl, &self.origins)?
                 } else {
                     None
                 };

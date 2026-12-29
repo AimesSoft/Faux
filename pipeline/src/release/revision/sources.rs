@@ -122,6 +122,7 @@ impl Release {
                     group: None,
                     closures: vec![],
                     selectors: BTreeMap::new(),
+                    additions: vec![],
                 });
             initial.group = Some(group.clone());
         }

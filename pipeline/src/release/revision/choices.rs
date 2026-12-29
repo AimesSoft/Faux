@@ -278,7 +278,7 @@ impl Release {
             .filter(|(_, file)| !removed.contains(&file.module.join(".")))
             .cloned()
             .collect::<Vec<_>>();
-        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves)?;
+        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves, &BTreeSet::new())?;
         let moved = moves
             .into_iter()
             .map(|m| qualified(&m.retarget))

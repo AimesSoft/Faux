@@ -227,6 +227,12 @@ impl Release {
         let mut result = BTreeMap::new();
         for source in saved.iter().chain(next.values()) {
             let change = source.digest(packages[module.pkg.as_str()])?;
+            // 不同分支追加的同名子句，即使后来修订成同一个体，捕获的词法来源仍不同。
+            let change = if let Some(origin) = self.addition_identity(&source.owner)? {
+                digest(&serde_json::to_vec(&(&change, origin)).map_err(|e| e.to_string())?)
+            } else {
+                change
+            };
             for id in &source.retained {
                 result.insert(id.clone(), change.clone());
             }
@@ -237,6 +243,9 @@ impl Release {
     pub(in crate::release) fn introduced_body(&self, file: &File, id: &Id) -> Check<Value> {
         if let Some(initial) = self.archive.introductions.get(&id.pkg) {
             if id.derivation().is_none() {
+                if let Some(entry) = initial.addition(&id.name) {
+                    return self.published_body(&entry.file(&id.pkg), id);
+                }
                 return self.published_body(&initial.file, id);
             }
             if let Some(source) = initial.closures.iter().find(|s| s.retained.contains(id)) {
