@@ -589,6 +589,8 @@ impl Image {
     pub fn stripped_for_bundle(&self) -> Self {
         let mut copy = self.clone();
         copy.ll.clear();
+        // 仅物化本次 JIT 批次时使用，与目录反序列化时的空表一致。
+        copy.scalar_entries.clear();
         for entry in &mut copy.hosted {
             entry.source.clear();
         }

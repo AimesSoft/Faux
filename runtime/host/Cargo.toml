@@ -9,7 +9,7 @@ crate-type = ["rlib", "staticlib"]
 
 [features]
 default = ["native", "faux/embedded-game", "faux-pipeline/count"]
-native = ["dep:faux-native", "dep:faux-vm"]
+native = ["dep:faux-native", "dep:faux-vm", "serde_json/raw_value"]
 
 [dependencies]
 faux-native = { path = "../../native", optional = true, default-features = false }

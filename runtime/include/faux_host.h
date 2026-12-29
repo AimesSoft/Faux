@@ -43,8 +43,12 @@ typedef struct {
        Static-only targets expose open_linked and leave open_package NULL.
        Directory is a UTF-8 path to a trusted application package. */
     uint32_t (*open_package)(FauxSpan directory, uint32_t profile, FauxHost **instance, FauxBuffer *out);
-    /* Supply release, catalog and symbols from one trusted build. The resolver is
-       borrowed during open. Its function addresses must remain valid for the process. */
+    /* Supply release, catalog and symbols from one trusted build. To reopen a
+       changed program, pass {"base": <trusted release>, "current": <export>}
+       as release, the original catalog bytes and the generated resolver. This
+       checks the base/catalog identity and replans the current definitions.
+       A new instance starts with fresh state. The resolver is borrowed during
+       open. Its function addresses must remain valid for the process. */
     uint32_t (*open_linked)(FauxSpan release, FauxSpan catalog, FauxResolve resolver,
                             FauxHost **instance, FauxBuffer *out);
 } FauxHostApi;

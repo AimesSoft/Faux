@@ -20,7 +20,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limits = Default::default();
     let loaded = release.load_program(limits)?;
     let (catalog, image) = StaticBundle::build(&loaded, None, &loaded.execution_domains())?;
-    fs::write(out.join("catalog.json"), serde_json::to_vec(&catalog)?)?;
+    let bytes = serde_json::to_vec(&catalog)?;
+    let id = faux_host::linked_identity(&release, &bytes);
+    fs::write(out.join("catalog.json"), bytes)?;
     let (_, source) = image.hosted_source().unwrap_or_default();
     fs::write(out.join("n3.h"), include_str!("../../include/n3.h"))?;
     fs::write(
@@ -35,6 +37,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          typedef uint32_t (*FauxBridge)(void *,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t *,const uint64_t *);\n\
          void *resolve(FauxSpan name) {\n",
     );
+    bindings.push_str(&format!(
+        "if(name.len=={n} && !memcmp(name.data,\"{id}\",{n})) return (void*)&resolve;\n",
+        n = id.len()
+    ));
     for (name, entry) in catalog.static_entries() {
         if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err("静态入口名无效".into());

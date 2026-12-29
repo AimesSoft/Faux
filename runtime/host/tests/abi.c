@@ -214,6 +214,123 @@ static void initial_report(void) {
     contains("\"report\"", "\"reused_jit\":[]", 1);
 }
 
+static FauxBuffer command(FauxSpan query) {
+    FauxBuffer result;
+    assert(api->call(host, query, NULL, NULL, &result) == FAUX_OK);
+    return result;
+}
+
+static void same_output(const char *query, FauxBuffer expected) {
+    FauxBuffer actual = command(span(query));
+    assert(actual.len == expected.len && !memcmp(actual.data, expected.data, actual.len));
+    api->release(actual);
+}
+
+/* The interpreter never compiles a batch. Only the preparation duration varies. */
+static char *selection(void) {
+    FauxBuffer report = command(span("\"report\""));
+    char *text = calloc(report.len + 1, 1);
+    assert(text);
+    memcpy(text, report.data, report.len);
+    api->release(report);
+    const char *key = "\"prepare_ns\":";
+    char *start = strstr(text, key);
+    assert(start);
+    start += strlen(key);
+    char *end = start + strspn(start, "0123456789");
+    assert(end != start);
+    memmove(start, end, strlen(end) + 1);
+    return text;
+}
+
+static void open_revision(FauxSpan base, FauxSpan current, FauxSpan catalog, uint32_t expected) {
+    const char *left = "{\"base\":", *right = ",\"current\":";
+    size_t length = strlen(left) + base.len + strlen(right) + current.len + 1;
+    uint8_t *data = malloc(length);
+    assert(data);
+    memcpy(data, left, strlen(left));
+    memcpy(data + strlen(left), base.data, base.len);
+    memcpy(data + strlen(left) + base.len, right, strlen(right));
+    memcpy(data + length - 1 - current.len, current.data, current.len);
+    data[length - 1] = '}';
+    FauxBuffer result;
+    assert(api->open_linked((FauxSpan){data, length}, catalog, resolve, &host, &result) == expected);
+    assert((host != NULL) == (expected == FAUX_OK));
+    api->release(result);
+    free(data);
+}
+
+static void reopen(FauxSpan base, FauxSpan catalog, FauxSpan change, FauxSpan undo) {
+    const char *call = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}";
+    const char *inspect = "{\"inspect\":{\"name\":\"service::step\"}}";
+    FauxBuffer result;
+    assert(api->open(base, &host, &result) == FAUX_OK);
+    api->release(result);
+    FauxBuffer original = command(span("\"export\""));
+    api->release(command(change));
+    FauxBuffer reference = command(span("\"export\""));
+    api->close(host);
+
+    assert(api->open_linked(base, catalog, resolve, &host, &result) == FAUX_OK);
+    api->release(result);
+    same_output("\"export\"", original);
+    api->release(command(change));
+    contains("\"report\"", "\"aot\":[\"", 1);
+    contains("\"report\"", "\"bytecode\":{}", 0);
+    char *before = selection();
+    same_output("\"export\"", reference);
+    FauxBuffer edited = command(span("\"export\""));
+    FauxBuffer definition = command(span(inspect));
+    api->close(host);
+
+    /* Reject swapped bases, a different catalog, and an invalid current definition. */
+    open_revision(view(edited), base, catalog, FAUX_UNAVAILABLE);
+    uint8_t *different = malloc(catalog.len + 1);
+    assert(different);
+    memcpy(different, catalog.data, catalog.len);
+    different[catalog.len] = '\n';
+    open_revision(base, view(edited), (FauxSpan){different, catalog.len + 1}, FAUX_UNAVAILABLE);
+    free(different);
+    open_revision(base, span("{}"), catalog, FAUX_CONFLICT);
+    char *unbound = calloc(edited.len + 1, 1);
+    assert(unbound);
+    memcpy(unbound, edited.data, edited.len);
+    char *pkg = strstr(unbound, "\"pkg\":\"service\"");
+    assert(pkg);
+    pkg[strlen("\"pkg\":\"")] = 'X';
+    open_revision(base, span(unbound), catalog, FAUX_CONFLICT);
+    free(unbound);
+    open_revision(base, view(original), catalog, FAUX_OK);
+    initial_report();
+    same_output("\"export\"", original);
+    api->close(host);
+    assert(api->open(view(edited), &host, &result) == FAUX_OK);
+    api->release(result);
+    expect(call, FAUX_OK, "12", NULL);
+    FauxBuffer snapshot = command(span("\"snapshot\""));
+    api->close(host);
+
+    open_revision(base, view(edited), catalog, FAUX_OK);
+    char *after = selection();
+    assert(strcmp(before, after) == 0);
+    free(before);
+    free(after);
+    same_output("\"export\"", reference);
+    same_output(inspect, definition);
+    expect(call, FAUX_OK, "12", NULL);
+    same_output("\"snapshot\"", snapshot);
+    api->release(command(undo));
+    initial_report();
+    same_output("\"export\"", original);
+    expect(call, FAUX_OK, "14", NULL);
+    api->close(host);
+    api->release(snapshot);
+    api->release(definition);
+    api->release(edited);
+    api->release(reference);
+    api->release(original);
+}
+
 static void migrate(FauxBuffer fail, FauxBuffer scale) {
     FauxBuffer result;
     uint64_t handle = track_total();
@@ -304,7 +421,7 @@ int main(int argc, char **argv) {
     expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
     api->close(host);
 #ifdef FAUX_NATIVE
-    assert(argc == 9 && api->open_linked);
+    assert(argc == 10 && api->open_linked);
 #ifdef FAUX_LINKED_ONLY
     assert(!api->open_package);
 #else
@@ -313,6 +430,9 @@ int main(int argc, char **argv) {
     FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
     FauxBuffer fail = read_file(argv[5]), scale = read_file(argv[6]);
     FauxBuffer rollback = read_file(argv[7]);
+    FauxBuffer undo = read_file(argv[8]);
+    reopen(view(program), view(catalog), view(change), view(undo));
+    free(undo.data);
     assert(api->open(view(program),&host,&result)==FAUX_OK);
     api->release(result);
     migrate(fail, scale);

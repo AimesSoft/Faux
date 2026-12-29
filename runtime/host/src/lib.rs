@@ -23,6 +23,8 @@ mod ffi;
 mod trial;
 use trial::Branch;
 mod worker;
+#[cfg(feature = "native")]
+pub use ffi::linked_identity;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
 
 #[cfg(test)]

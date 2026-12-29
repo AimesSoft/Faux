@@ -14,6 +14,11 @@ cargo run --locked --offline --manifest-path pipeline/Cargo.toml -- release chan
     cat "$tmp/back.json"
     printf ',"migration":[]}}'
 } > "$tmp/rollback"
+{
+    printf '{"adopt":'
+    cat "$tmp/back.json"
+    printf '}'
+} > "$tmp/undo"
 printf '{"adopt":' > "$tmp/command"
 cat "$tmp/change.json" >> "$tmp/command"
 printf '}' >> "$tmp/command"
@@ -87,4 +92,4 @@ fi
     runtime/host/tests/abi.c "$tmp/symbols.c" "$tmp/program.o" "$tmp/hosted.o" \
     "$target/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"
 sh runtime/host/tests/trial.sh "$tmp/change.json" > "$tmp/trial"
-"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/trial"
+"$tmp/abi" "$tmp/program.json" "$tmp/catalog.json" "$tmp/application" "$tmp/command" "$tmp/fail" "$tmp/scale" "$tmp/rollback" "$tmp/undo" "$tmp/trial"

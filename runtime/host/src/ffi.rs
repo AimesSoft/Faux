@@ -175,6 +175,27 @@ unsafe extern "C" fn open_package(
 }
 
 #[cfg(feature = "native")]
+/// 静态重开时核对发布物和目录来自同一份宿主构建。地址表仍须由宿主提供并信任。
+pub fn linked_identity(base: &Release, catalog: &[u8]) -> String {
+    format!(
+        "faux_linked_{}_{}",
+        base.version(),
+        faux_pipeline::resume::digest(catalog)
+    )
+}
+
+#[cfg(feature = "native")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedRevision<'a> {
+    // 各归档使用各自的解码上限。借用原始片段也能保留重复字段诊断。
+    #[serde(borrow)]
+    base: &'a serde_json::value::RawValue,
+    #[serde(borrow)]
+    current: &'a serde_json::value::RawValue,
+}
+
+#[cfg(feature = "native")]
 unsafe extern "C" fn open_linked(
     release: Span,
     catalog: Span,
@@ -191,8 +212,28 @@ unsafe extern "C" fn open_linked(
             target.write(ptr::null_mut());
             let resolver = resolve.ok_or(Error::Invalid)?;
             let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
-            let release = Release::decode(text).map_err(Error::Conflict)?;
             let bytes = input(catalog)?.to_vec();
+            let (release, current) = match serde_json::from_str::<LinkedRevision>(text) {
+                Ok(records) => {
+                    let base = Release::decode(records.base.get()).map_err(Error::Conflict)?;
+                    let id = linked_identity(&base, &bytes);
+                    if resolver(Span {
+                        data: id.as_ptr(),
+                        len: id.len(),
+                    })
+                    .is_null()
+                    {
+                        return Err(Error::Unavailable(
+                            "基础发布物与静态目录或符号表不同源".into(),
+                        ));
+                    }
+                    let program =
+                        Release::decode(records.current.get()).map_err(Error::Conflict)?;
+                    let current = (program.version() != base.version()).then_some(program);
+                    (base, current)
+                }
+                Err(_) => (Release::decode(text).map_err(Error::Conflict)?, None),
+            };
             let catalog: StaticBundle =
                 serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
             let mut symbols = Vec::new();
@@ -218,6 +259,10 @@ unsafe extern "C" fn open_linked(
                 let executable =
                     Executable::linked_program(release, Default::default(), catalog, library)
                         .map_err(Error::Unavailable)?;
+                let executable = match current {
+                    Some(program) => executable.prepare(program).map_err(Error::Conflict)?,
+                    None => executable,
+                };
                 Host::native(executable)
             })
         })
@@ -276,8 +321,8 @@ unsafe extern "C" fn call(
     unsafe {
         respond(out, || {
             let host = host.as_ref().ok_or(Error::Invalid)?;
-            let command: Command =
-                faux_pipeline::release::decode_document(input(request)?).map_err(|_| Error::Invalid)?;
+            let command: Command = faux_pipeline::release::decode_document(input(request)?)
+                .map_err(|_| Error::Invalid)?;
             let mut guard = host.try_lock().map_err(|e| match e {
                 TryLockError::WouldBlock => Error::Blocked(vec!["另一次工作尚在执行".into()]),
                 TryLockError::Poisoned(_) => Error::Failed("宿主不可用".into()),
