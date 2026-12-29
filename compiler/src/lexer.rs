@@ -27,11 +27,7 @@ impl fmt::Display for Tok {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct Pos {
-    pub line: u32,
-    pub col: u32,
-}
+pub use crate::ast::Pos;
 
 #[derive(Clone, Debug)]
 pub struct Token {

@@ -3,12 +3,29 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, Expr, ExprKind, File, NodeId, Stmt, StmtKind, Type};
 
+pub(super) fn empty(pkg: &str) -> File {
+    ast::File {
+        module: pkg.split('.').map(str::to_owned).collect(),
+        implicit: false,
+        domain: "sim".into(),
+        uses: vec![],
+        forms: vec![],
+        applications: vec![],
+        nodes: 0,
+        state_args: Default::default(),
+        decls: vec![],
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditableBody {
     pub(super) block: Block,
     #[serde(default)]
     state_args: Vec<(NodeId, Type)>,
+    // 单独解析文本时根块最后编号。保留相对编号，使预检的未命名位置及旧变更可复现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    relative: bool,
 }
 
 #[derive(Deserialize)]
@@ -188,9 +205,19 @@ pub(super) fn extract(file: &File, body: &Block) -> EditableBody {
         }
     });
     EditableBody {
+        relative: false,
         block: body.clone(),
         state_args,
     }
+}
+
+pub(super) fn parsed_body(text: &str, target: &str) -> Check<EditableBody> {
+    let mut file = empty(&batch::target(target)?.pkg);
+    let block =
+        faux::parse_replacement(text, &mut file).map_err(|why| format!("{target}:{why}"))?;
+    let mut body = extract(&file, &block);
+    body.relative = true;
+    Ok(body)
 }
 
 pub(super) fn application<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Application> {
@@ -259,6 +286,7 @@ impl EditableBody {
             nodes.insert(expr.id);
         });
         Some(Self {
+            relative: false,
             block: block.clone(),
             state_args: self
                 .state_args
@@ -460,18 +488,25 @@ impl Input {
     pub(super) fn insert(&self, file: &mut File, target: &str) -> Check<Block> {
         match self {
             Input::Implicit { .. } => Err(format!("{target}: 只有状态根可以改为 default")),
+            // 兼容旧版已保存的文本变更。新变更编制时已固定为结构化块。
             Input::Text(text) => {
-                let tokens = faux::lexer::lex(text)
-                    .map_err(|e| format!("{target}:{}:{}: {}", e.pos.line, e.pos.col, e.message))?;
-                faux::parser::parse_body(tokens, file)
-                    .map_err(|e| format!("{target}:{}:{}: {}", e.pos.line, e.pos.col, e.message))
+                faux::parse_replacement(text, file).map_err(|e| format!("{target}:{e}"))
             }
             Input::Structured(body) => {
                 let mut tree = serde_json::to_value(body).map_err(|e| e.to_string())?;
                 let mut mapped = BTreeMap::new();
+                let offset = file.nodes;
                 nodes(&mut tree, &mut |old, _| {
-                    file.nodes = file.nodes.checked_add(1).ok_or("节点号耗尽")?;
-                    let new = NodeId(file.nodes);
+                    let next = if body.relative {
+                        if old.0 > body.block.id.0 {
+                            return Err(format!("相对节点号越界：{}", old.0));
+                        }
+                        offset.checked_add(old.0)
+                    } else {
+                        file.nodes.checked_add(1)
+                    };
+                    let new = NodeId(next.filter(|n| *n < u32::MAX).ok_or("节点号耗尽")?);
+                    file.nodes = file.nodes.max(new.0);
                     if mapped.insert(old, new).is_some() {
                         return Err(format!("节点号重复：{}", old.0));
                     }

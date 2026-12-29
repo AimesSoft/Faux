@@ -1,5 +1,5 @@
 //! 标准运行器对库声明的降级。这里识别的是注册表和接口的完整身份，不是声明关键字。
-use crate::{ast::*, lexer, parser, resolve::{as_path, Program, Resolution, Target}};
+use crate::{ast::*, resolve::{as_path, Program, Resolution, Target}};
 
 mod bindings;
 mod access;
@@ -46,8 +46,8 @@ pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
         let module = format!("std.{name}");
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }
         let text = crate::library::source(name).ok_or_else(|| vec![format!("请显式提供模块 {module}")])?;
-        let tokens = lexer::lex(text).map_err(|e| vec![format!("{module}: {}", e.message)])?;
-        let mut file = parser::parse(tokens).map_err(|e| vec![format!("{module}:{}: {}", e.pos.line, e.message)])?;
+        let source = crate::SourceFile { path: module.clone(), text: text.into(), is_mod: false };
+        let (_, mut file) = crate::parse_sources(&[source])?.pop().unwrap();
         file.implicit = true;
         if module == "std.core" {
             file.decls.retain(|d| matches!(d.kind, DeclKind::Interface { .. }));

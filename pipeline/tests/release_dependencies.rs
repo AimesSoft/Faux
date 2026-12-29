@@ -142,3 +142,58 @@ fn reloading_a_custom_event_library_cannot_skip_its_new_type_bound() {
         .unwrap();
     assert_eq!(value.kind, faux::core::Kind::Record);
 }
+
+#[test]
+fn a_saved_revision_contains_the_block_and_generic_state_arguments() {
+    let program = "module store : sim
+        var hits<T>:i32 = 0
+        fn value(x:i32)->i32 { hits<i32> + x }
+        fn run()->i32 { hits<bool> = 9; value(2) }";
+    let base = Release::compile(&[src(program, false)]).unwrap();
+    let edits = json!([
+        {"revise":"store::value","body":"{ hits<bool> * x }"},
+        {"add":"module extra : sim\npatch edit on store.value { add 1 }"}
+    ]);
+    let (change, candidate) = base.preview(&edits).unwrap();
+    let encoded = serde_json::to_string(&change).unwrap();
+    let saved: Change = serde_json::from_str(&encoded).unwrap();
+    let body = &saved.edits()[0]["body"];
+    assert!(body["block"].is_object());
+    assert_eq!(body["stateArgs"].as_array().unwrap().len(), 1);
+    assert!(saved.edits()[1]["module"].is_object());
+    let before = Release::decode(&base.encode().unwrap()).unwrap();
+    let applied = before.derive(&saved).unwrap();
+    assert_eq!(applied.version(), candidate.version());
+    assert_eq!(applied.version(), base.edit(&edits).unwrap().version());
+    assert_eq!(
+        applied
+            .instantiate()
+            .unwrap()
+            .invoke("store::run", &[])
+            .unwrap(),
+        19
+    );
+    // 旧工具把修订保存成文本。相对编号必须保留其节点和候选身份。
+    let mut legacy = serde_json::to_value(&change).unwrap();
+    legacy["edits"][0]["body"] = edits[0]["body"].clone();
+    let old = before
+        .derive(&serde_json::from_value(legacy).unwrap())
+        .unwrap();
+    assert_eq!(old.encode().unwrap(), applied.encode().unwrap());
+
+    let mut invalid = serde_json::to_value(&change).unwrap();
+    invalid["edits"][0]["body"]["block"]["id"] = json!(1);
+    assert!(
+        before
+            .derive(&serde_json::from_value(invalid).unwrap())
+            .is_err()
+    );
+
+    let mut malformed = serde_json::to_value(&change).unwrap();
+    malformed["edits"][0]["body"]["stateArgs"][0][0] = json!(u32::MAX);
+    assert!(
+        before
+            .derive(&serde_json::from_value(malformed).unwrap())
+            .is_err()
+    );
+}

@@ -72,22 +72,11 @@ impl Packages {
         let mut patches = vec![];
         for pkg in self.order {
             let package = self.packages.remove(&pkg).unwrap();
-            files.push(package.source.unwrap_or_else(|| {
-                (
-                    format!("{pkg}.fx"),
-                    ast::File {
-                        module: pkg.split('.').map(str::to_owned).collect(),
-                        implicit: false,
-                        domain: "sim".into(),
-                        uses: vec![],
-                        forms: vec![],
-                        applications: vec![],
-                        nodes: 0,
-                        state_args: Default::default(),
-                        decls: vec![],
-                    },
-                )
-            }));
+            files.push(
+                package
+                    .source
+                    .unwrap_or_else(|| (format!("{pkg}.fx"), syntax::empty(&pkg))),
+            );
             patches.extend(package.patches);
         }
         (files, patches)

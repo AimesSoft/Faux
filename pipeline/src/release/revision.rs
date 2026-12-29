@@ -22,6 +22,16 @@ pub(super) struct BodyEdit {
     targets: BTreeMap<String, String>,
 }
 
+impl BodyEdit {
+    // 编制后的变更只带结构。接收端重查绑定及类型，无需再次解析文本。
+    pub(super) fn pinned(self, mut edit: Value) -> Check<Value> {
+        if let syntax::Input::Text(text) = self.body {
+            edit["body"] = json!(syntax::parsed_body(&text, &self.revise)?);
+        }
+        Ok(edit)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Introduction {

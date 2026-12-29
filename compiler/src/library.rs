@@ -1,14 +1,22 @@
 //! 标准库的源文件随编译器一起发布。程序 `use` 到哪个 `std` 模块，就补上哪个；没用到的不读也不编译。
 
-use crate::{SourceFile, ast::{Imported, Path, Use}, lexer, parser};
+use crate::{SourceFile, ast::{Imported, Use}};
+#[cfg(not(faux_structured_only))]
+use crate::{ast::Path, lexer, parser};
+#[cfg(not(faux_structured_only))]
 use std::collections::BTreeSet;
 
+#[cfg(faux_structured_only)]
+pub const MODULES: &[(&str, &str)] = &[];
+
+#[cfg(not(faux_structured_only))]
 macro_rules! modules {
     ($($(#[$attr:meta])* $name:literal)*) => {
         /// 标准库的全部模块：模块名和源码。
         pub const MODULES: &[(&str, &str)] = &[$($(#[$attr])* ($name, include_str!(concat!("../../std/", $name, ".fx")))),*];
     };
 }
+#[cfg(not(faux_structured_only))]
 modules! {
     "core" "program" "io" "tasks"
     #[cfg(feature = "embedded-game")] "game"
@@ -16,6 +24,12 @@ modules! {
     "voxel" "worldgen" "names" "motion" "color" "canvas" "rig" "cloth" "machine" "toys" "assets" "channel" "shell" "tide"
 }
 
+#[cfg(faux_structured_only)]
+pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
+    sources
+}
+
+#[cfg(not(faux_structured_only))]
 /// 补上源文件里用到而没有给出的标准库模块，连同它们自己用到的。补上的模块排在最前面，算作本体；
 /// 已经给出的模块（哪怕内容不同）不再补，所以宿主可以带上自己改过的版本。
 pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
@@ -72,6 +86,7 @@ pub fn standard_module(import: &Use, supplied: impl FnOnce(&[String]) -> bool) -
     }
 }
 
+#[cfg(not(faux_structured_only))]
 fn header(text: &str) -> Option<(Path, Vec<Use>)> {
     // 补库不吞掉语法错误，后续全文件解析仍负责报告其位置。
     parser::imports(lexer::lex(text).ok()?).ok()

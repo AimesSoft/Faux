@@ -2,8 +2,13 @@
 
 //! 语法树。每个表达式和语句都带一个节点号；补丁靠它寻址。
 
-use crate::lexer::Pos;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Pos {
+    pub line: u32,
+    pub col: u32,
+}
 
 pub type Name = String;
 pub type Path = Vec<Name>;

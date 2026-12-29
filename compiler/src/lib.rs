@@ -5,11 +5,17 @@ pub mod core;
 pub mod emit;
 pub mod check;
 pub mod code;
+#[cfg(not(faux_structured_only))]
 pub mod lexer;
+#[cfg(faux_structured_only)]
+pub mod lexer {
+    pub use crate::ast::Pos;
+}
 pub mod library;
 pub mod lineage;
 pub mod instances;
 pub mod lower;
+#[cfg(not(faux_structured_only))]
 pub mod parser;
 pub mod resolve;
 pub mod run;
@@ -105,6 +111,27 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     check_syntax(parse_sources(sources)?)
 }
 
+#[cfg(faux_structured_only)]
+const NO_SOURCE: &str = "此运行器没有文本前端，请提供完整发布物或结构化编辑";
+
+#[cfg(faux_structured_only)]
+pub fn parse_sources(_: &[SourceFile]) -> Result<Vec<(String, ast::File)>, Vec<String>> {
+    Err(vec![NO_SOURCE.into()])
+}
+
+#[cfg(faux_structured_only)]
+pub fn parse_replacement(_: &str, _: &mut ast::File) -> Result<ast::Block, String> {
+    Err(NO_SOURCE.into())
+}
+
+#[cfg(not(faux_structured_only))]
+pub fn parse_replacement(text: &str, file: &mut ast::File) -> Result<ast::Block, String> {
+    let at = |pos: ast::Pos, message: String| format!("{}:{}: {message}", pos.line, pos.col);
+    let tokens = lexer::lex(text).map_err(|e| at(e.pos, e.message))?;
+    parser::parse_body(tokens, file).map_err(|e| at(e.pos, e.message))
+}
+
+#[cfg(not(faux_structured_only))]
 pub fn parse_sources(sources: &[SourceFile]) -> Result<Vec<(String, ast::File)>, Vec<String>> {
     let mut files = vec![];
     let mut errors = vec![];
