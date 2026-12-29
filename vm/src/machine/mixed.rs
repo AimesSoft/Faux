@@ -1061,6 +1061,10 @@ impl<'code> MixedSession<'code> {
             events: self.committed_events(),
         }
     }
+    /// 检查事件可见窗口，无需解包事件或复制其载荷。
+    pub fn has_committed_events(&self) -> bool {
+        !self.kickoff_events.is_empty() || self.driver.world.has_frame_events()
+    }
     pub fn committed_events(&self) -> Vec<Event> {
         let mut events = self.driver.world.frame_events(&self.driver.code.cfg);
         events.extend_from_slice(&self.kickoff_events);

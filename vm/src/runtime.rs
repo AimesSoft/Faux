@@ -1210,12 +1210,18 @@ impl World {
     pub(crate) fn pending_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
         self.pending_packets(cfg).map(|(_, _, event)| event).collect()
     }
+    pub(crate) fn has_frame_events(&self) -> bool {
+        self.data.packets().any(|(_, packet)| {
+            matches!(packet.packet, rt::Packet::Event(..)) && self.in_frame(packet)
+        })
+    }
+    fn in_frame(&self, packet: &rt::Envelope) -> bool {
+        packet.published && packet.frame.checked_add(1) == Some(self.data.frame())
+    }
     fn frame_packets<'a>(&'a self, cfg: &'a Config)
         -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a
     {
-        self.event_packets(cfg, |packet| {
-            packet.published && packet.frame.checked_add(1) == Some(self.data.frame())
-        })
+        self.event_packets(cfg, |packet| self.in_frame(packet))
     }
     fn pending_packets<'a>(&'a self, cfg: &'a Config)
         -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a

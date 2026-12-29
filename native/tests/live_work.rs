@@ -63,6 +63,19 @@ fn profiles(name: &str, run: impl Fn(&mut Instance, &Release)) {
 }
 
 #[test]
+fn idle_service_poll_keeps_preview_valid() {
+    profiles("idle", |instance, after| {
+        let mut plan = instance.prepare(after.clone(), Migration::default()).unwrap();
+        instance.preview(&mut plan).unwrap();
+        for _ in 0..3 {
+            assert_eq!(instance.drain_once().unwrap(), 0);
+        }
+        instance.adopt(plan).unwrap();
+        assert_eq!(instance.invoke("service::add", &[json!(3)]).unwrap(), 6);
+    });
+}
+
+#[test]
 fn drain_resumes_old_callbacks_and_delayed_work_before_converting_latest_values() {
     profiles("drain", |instance, after| {
         let mut other = Instance::shared(instance.executable().clone()).unwrap();

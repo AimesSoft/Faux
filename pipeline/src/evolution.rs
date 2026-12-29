@@ -761,6 +761,11 @@ impl<'p> Instance<'p> {
             crate::program::finish_deferred(self);
             return Ok(());
         }
+        // 没有工作或待过期事件时，轮询不提交空帧，也不使已有迁移预演过期。
+        if !queued && self.events().is_empty() {
+            crate::program::finish_deferred(self);
+            return Ok(());
+        }
         let state = self.next_state()?;
         // 框架的 step 会清空上一帧的请求。活实例保留宿主尚未领取的所有提交。
         let mut prior = self.session.take_host_requests();

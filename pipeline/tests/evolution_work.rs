@@ -29,6 +29,19 @@ fn versions() -> (Revision, Revision) {
 }
 
 #[test]
+fn idle_service_poll_keeps_preview_valid() {
+    let (base, next) = versions();
+    let mut service = Instance::new(&base).unwrap();
+    let mut plan = service.prepare(&next).unwrap();
+    service.preview(&mut plan).unwrap();
+    for _ in 0..3 {
+        service.drain_once().unwrap();
+    }
+    service.adopt(&plan).unwrap();
+    assert_eq!(service.invoke("service::commit", &[json!(3)]).unwrap(), 6);
+}
+
+#[test]
 fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
     let (p, q) = versions();
     let mut i = Instance::new(&p).unwrap();

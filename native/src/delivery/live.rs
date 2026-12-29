@@ -587,6 +587,11 @@ impl Instance {
             faux_pipeline::program::finish_deferred(self);
             return Ok(1);
         }
+        // 空闲轮询仍结算已释放的旧工作，但不创建新帧或状态修订。
+        if !queued && !self.bound.session.scheduler.session().has_committed_events() {
+            faux_pipeline::program::finish_deferred(self);
+            return Ok(0);
+        }
         let next = self
             .revision
             .checked_add(1)

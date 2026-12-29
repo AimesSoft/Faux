@@ -32,7 +32,7 @@ impl Instance {
         if !session.host_requests.is_empty() || !session.output.is_empty() {
             blockers.push("还有未取走的宿主请求或输出".into());
         }
-        if !session.scheduler.session().committed_events().is_empty() {
+        if session.scheduler.session().has_committed_events() {
             blockers.push("已发布事件仍在可见窗口内".into());
         }
         if !blockers.is_empty() {
