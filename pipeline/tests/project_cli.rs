@@ -424,3 +424,92 @@ fn split_calls_require_a_reviewed_target_and_preserve_it_after_reopening() {
         7
     );
 }
+
+// 等到子进程打开写锁才替换文件，保证这次保存发生在编译之后。
+#[cfg(target_os = "linux")]
+#[test]
+fn publication_rechecks_the_entire_input_batch_after_waiting_for_the_lock() {
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    let ws = Workspace::build("late-save");
+    let late_save = |args: &[&str], path: &str, updated: &str| {
+        let root = ws.0.join(args[1]);
+        fs::create_dir_all(&root).unwrap();
+        let lock_path = root.join("publish.lock");
+        let lock = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&lock_path)
+            .unwrap();
+        lock.lock().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+            .current_dir(&ws.0)
+            .args(["release", "project"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let fds = format!("/proc/{}/fd", child.id());
+        while !fs::read_dir(&fds)
+            .unwrap()
+            .flatten()
+            .any(|fd| fs::read_link(fd.path()).as_ref().ok() == Some(&lock_path))
+        {
+            assert!(child.try_wait().unwrap().is_none(), "{args:?}");
+            assert!(Instant::now() < deadline, "{args:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ws.write(path, updated);
+        drop(lock);
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Stale"),
+            "{args:?} {out:?}"
+        );
+        assert_eq!(ws.read(path), updated);
+    };
+
+    let initial = ws.project(&["checkout", "store", "draft"]);
+    ws.write("draft/rule.fx", rule(4));
+    ws.write("moves", "{}");
+    ws.write("edits", "[]");
+    let publish = [
+        "publish", "store", "draft", "--moves", "moves", "--edits", "edits",
+    ];
+    late_save(&publish, "moves", r#"{"rule.fx":"price.fx"}"#);
+    ws.write("moves", "{}");
+    late_save(&publish, "edits", r#"[{"remove":"correction"}]"#);
+    ws.write("edits", "[]");
+    late_save(&publish, "draft/rule.fx", &rule(6));
+    assert_eq!(pair(&ws.project(&["inspect", "store"])), pair(&initial));
+    ws.project(&publish);
+    ws.project(&["export", "store", "copy"]);
+    assert_eq!(ws.receive("copy"), 9);
+
+    fs::create_dir(ws.0.join("src")).unwrap();
+    ws.write("src/service.fx", SERVICE);
+    let build = ["build", "new", "src", "service.fx"];
+    late_save(
+        &build,
+        "src/service.fx",
+        &format!("// 新保存的原文\n{SERVICE}"),
+    );
+    assert!(!ws.0.join("new/current.json").exists());
+    ws.project(&build);
+    ws.project(&["checkout", "new", "fresh"]);
+    assert_eq!(ws.read("fresh/service.fx"), ws.read("src/service.fx"));
+
+    ws.project(&["export", "new", "other", "--source"]);
+    ws.project(&["export", "store", "source", "--source"]);
+    let import = ["import", "restored", "source", "--source"];
+    late_save(&import, "source", &ws.read("other"));
+    assert!(!ws.0.join("restored/current.json").exists());
+    assert_eq!(
+        pair(&ws.project(&import)),
+        pair(&ws.project(&["inspect", "new"]))
+    );
+}

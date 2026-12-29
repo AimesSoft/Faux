@@ -223,7 +223,19 @@ impl ProjectStore {
 
     /// 首次发布传 None。此后传入生成候选时读取的基础版，竞争失败不改变当前记录。
     pub fn publish(&self, base: Option<&Release>, candidate: &Release) -> Result<(), String> {
+        self.publish_checked(base, candidate, || Ok(()))
+    }
+
+    /// 输入来自仍可修改的文件时，在归档完成后、切换记录前复核同一批输入。
+    /// 检查期间持有仓库写锁，检查函数只能读取输入，不能再次发布。
+    pub fn publish_checked(
+        &self,
+        base: Option<&Release>,
+        candidate: &Release,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let (_lock, head) = self.prepare(base, candidate)?;
+        check()?;
         replace(&self.root.join(HEAD), &head)
     }
 
@@ -236,9 +248,9 @@ impl ProjectStore {
         files: &[SourceFile],
         candidate: &Release,
     ) -> Result<(), String> {
-        let (_lock, head) = self.prepare(Some(base), candidate)?;
-        Self::verify_draft(draft, base, files)?;
-        replace(&self.root.join(HEAD), &head)
+        self.publish_checked(Some(base), candidate, || {
+            Self::verify_draft(draft, base, files)
+        })
     }
 
     /// 签出到不存在或空的目录。已经写出的任何草稿都不会被覆盖。
@@ -296,7 +308,7 @@ impl ProjectStore {
     }
 
     /// 生成候选耗时可能较长。提交前重新确认用户交付的基础及整批文件。
-    fn verify_draft(draft: &Path, base: &Release, files: &[SourceFile]) -> Result<(), String> {
+    pub fn verify_draft(draft: &Path, base: &Release, files: &[SourceFile]) -> Result<(), String> {
         let (manifest, now) = read_batch(draft)?;
         let record = manifest.base.ok_or("草稿清单缺少签出时的基础版本")?;
         if now != files || !record.confirms(&draft.join(BASE), base)? {

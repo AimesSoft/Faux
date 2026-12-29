@@ -1,5 +1,5 @@
 //! 直接编辑签出的完整源码。所有写入只落在新目录、新文件或仓库发布记录。
-use super::{json as read_json, open, read};
+use super::read;
 use faux::SourceFile;
 use faux_pipeline::release::{
     Change, ProjectStore, Release, decode_document, project_diff, project_file_diff, validate_path,
@@ -22,6 +22,30 @@ merge 另存合并后的文件，重新检查但不发布。发布时须再给�
 
 fn pair(release: &Release) -> Value {
     json!({"version":release.version(),"projectRevision":release.project_revision()})
+}
+
+// 移动表、附加编辑和导入的归档可能在草稿目录之外，目录清点看不到它们。
+#[derive(Default)]
+struct PublicationInputs<'a>(Vec<(&'a Path, String)>);
+
+impl<'a> PublicationInputs<'a> {
+    fn load(&mut self, path: &'a str) -> Result<&str, String> {
+        let path = Path::new(path);
+        self.0.push((path, read(path)?));
+        Ok(&self.0.last().unwrap().1)
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        for (path, text) in &self.0 {
+            if read(path).as_ref() != Ok(text) {
+                return Err(format!(
+                    "Stale：检查期间输入文件已改变或无法读取，请重新检查 {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn inputs(root: &Path, paths: &[String]) -> Result<Vec<SourceFile>, String> {
@@ -57,14 +81,17 @@ fn draft(
 ) -> Result<Value, String> {
     let mut moves = None;
     let mut edits = None;
+    let mut attached = PublicationInputs::default();
     while let [flag, path, rest @ ..] = options {
         match flag.as_str() {
             "--moves" if moves.is_none() => {
                 moves = Some(decode_document::<BTreeMap<String, String>>(
-                    read(Path::new(path))?.as_bytes(),
+                    attached.load(path)?.as_bytes(),
                 )?)
             }
-            "--edits" if edits.is_none() => edits = Some(read_json(path)?),
+            "--edits" if edits.is_none() => {
+                edits = Some(decode_document(attached.load(path)?.as_bytes())?)
+            }
             _ => return Err(USAGE.into()),
         }
         options = rest;
@@ -122,7 +149,10 @@ fn draft(
         report["projectRevision"] = json!(candidate.project_revision());
         if publish {
             // 生成候选或等待仓库锁时，外部编辑器可能已有新保存的文件。
-            store.publish_draft(draft, &base, &files, &candidate)?;
+            store.publish_checked(Some(&base), &candidate, || {
+                ProjectStore::verify_draft(draft, &base, &files)?;
+                attached.verify()
+            })?;
         }
         Ok(())
     })();
@@ -158,10 +188,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         ("build", [dir, paths @ ..]) => {
             let files = inputs(Path::new(dir), paths)?;
             let candidate = Release::compile_project(&files)?;
-            if files != inputs(Path::new(dir), paths)? {
-                return Err("检查期间工程发生变化，请重新提交整批文件".into());
-            }
-            store.publish(None, &candidate)?;
+            store.publish_checked(None, &candidate, || {
+                if files != inputs(Path::new(dir), paths)? {
+                    return Err("Stale：检查期间工程发生变化，请重新提交整批文件".into());
+                }
+                Ok(())
+            })?;
             pair(&candidate)
         }
         ("inspect", []) => store.current()?.project_info()?,
@@ -173,23 +205,27 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             draft(&store, Path::new(dir), Some(Path::new(new)), false, options)?
         }
         ("import", [file, rest @ ..]) => {
+            let mut archives = PublicationInputs::default();
             let (source, base) = match rest {
                 [] => (false, None),
                 [flag] if flag == "--source" => (true, None),
-                [flag, path] if flag == "--base" => (false, Some(open(path)?)),
+                [flag, path] if flag == "--base" => {
+                    (false, Some(Release::decode(archives.load(path)?)?))
+                }
                 [source, flag, path] | [flag, path, source]
                     if source == "--source" && flag == "--base" =>
                 {
-                    (true, Some(open(path)?))
+                    (true, Some(Release::decode(archives.load(path)?)?))
                 }
                 _ => return Err(USAGE.into()),
             };
+            let bytes = archives.load(file)?;
             let candidate = if source {
-                Release::decode_project(&read(Path::new(file))?)?
+                Release::decode_project(bytes)?
             } else {
-                open(file)?
+                Release::decode(bytes)?
             };
-            store.publish(base.as_ref(), &candidate)?;
+            store.publish_checked(base.as_ref(), &candidate, || archives.verify())?;
             pair(&candidate)
         }
         ("export", [file, rest @ ..]) => {
