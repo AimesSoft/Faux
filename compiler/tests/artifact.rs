@@ -283,3 +283,24 @@ patch maybe when flag and other on total {{ add 1 }}"),
         assert_eq!(items[0].patches.len(), count);
     }
 }
+
+#[test]
+fn folded_away_clauses_still_have_targets_and_condition_dependencies() {
+    let file = faux::SourceFile { path: "fee.fx".into(), is_mod: false, text:
+        "module fees : sim
+const active:bool = false
+fn price(n:i32)->i32 { #amount (n+1) }
+patch adjust when active on price at #amount { before {}, after {} }".into() };
+    let files = faux::parse_sources(&[file]).unwrap();
+    let (artifacts, conditions) = faux::emit_release(files.clone()).unwrap();
+    assert_eq!(artifacts, faux::emit_syntax(files).unwrap());
+    assert!(artifacts[0].patches.is_empty());
+    let id = |name:&str| faux::core::Id::named("fees".into(),name.into());
+    for name in ["adjust", "adjust@2"] {
+        let condition = &conditions[&id(name)];
+        assert_eq!(condition.enabled, Some(false));
+        assert_eq!(condition.target.decl, id("price"));
+        assert_eq!(condition.target.key, "amount");
+        assert_eq!(condition.references, [id("active")]);
+    }
+}

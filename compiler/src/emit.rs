@@ -2204,7 +2204,19 @@ pub fn write_version_with_prior(sources: &[crate::SourceFile], dir: &Path, base:
     Ok(())
 }
 
-pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked, instance_check: bool) -> Result<Vec<Artifact>, String> {
+/// 活跃制品省去恒假的子句。编辑发布物还需要其绑定及构成条件的引用，
+/// 以便再次开启时核对目标。enabled 为 None 表示执行时才决定。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PatchCondition {
+    pub target: Anchor,
+    pub enabled: Option<bool>,
+    pub references: Vec<Id>,
+}
+
+pub type PatchConditions = BTreeMap<Id, PatchCondition>;
+
+pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
+                        instance_check: bool, mut conditions: Option<&mut PatchConditions>) -> Result<Vec<Artifact>, String> {
     let ctx = Context {
         instance_check,
         program,
@@ -2336,12 +2348,9 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         let (path, module) = &program.files[file];
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
-        // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
-        let when = match patch.when.as_ref().map(|when| (when, crate::effects::known(program, res, file, when))) {
-            Some((_, Some(false))) => continue,
-            Some((when, None)) => Some(when),
-            _ => None,
-        };
+        let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, file, when));
+        if enabled == Some(false) && conditions.is_none() { continue; }
+        let when = patch.when.as_ref().filter(|_| enabled.is_none());
         if let Some(when) = when && instance_check {
             let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
             artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
@@ -2360,6 +2369,23 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         };
         let target = lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
         let anchor = Anchor { decl: target.clone(), key };
+        if let (Some(conditions), Some(expression)) = (conditions.as_deref_mut(), patch.when.as_ref()) {
+            let mut references = std::collections::BTreeSet::new();
+            crate::walk::expr(expression, &mut |_| {}, &mut |expr| {
+                if let Some(Target::Sym(id) | Target::Method(id) | Target::Entry(id, _)
+                    | Target::MissingEntry(id) | Target::Variant(id, _)) = res.refs.get(&(file, expr.id))
+                {
+                    references.insert(ctx.id(*id));
+                }
+            });
+            let record = PatchCondition { target: anchor.clone(), enabled, references: references.into_iter().collect() };
+            for number in 0..patch.advice.len() {
+                let mut id = ctx.id(sym);
+                if number != 0 { id.name = format!("{}@{}", id.name, number + 1); }
+                conditions.insert(id, record.clone());
+            }
+            if enabled == Some(false) { continue; }
+        }
         let mut api = if binding.node.is_none() {
             declaration.ok_or("缺少目标声明的边界签名")?.1.clone()
         } else {

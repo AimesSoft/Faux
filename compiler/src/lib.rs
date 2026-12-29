@@ -57,7 +57,7 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
     })) {
-        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|error| vec![error])?;
+        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|error| vec![error])?;
         validate_instances(&artifacts).map_err(|error| vec![error])?;
     }
     let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
@@ -75,10 +75,20 @@ pub fn emit_artifacts(sources: &[SourceFile]) -> Result<Vec<core::Artifact>, Vec
 
 /// 编译已构造的语法图。解析源码与读取发布物从此处共用同一检查路径。
 pub fn emit_syntax(files: Vec<(String, ast::File)>) -> Result<Vec<core::Artifact>, Vec<String>> {
+    emit_checked(files, None)
+}
+
+/// 编译可编辑发布物时，保留不会出现在执行图中的条件绑定。
+pub fn emit_release(files: Vec<(String, ast::File)>) -> Result<(Vec<core::Artifact>, emit::PatchConditions), Vec<String>> {
+    let mut conditions = emit::PatchConditions::new();
+    Ok((emit_checked(files, Some(&mut conditions))?, conditions))
+}
+
+fn emit_checked(files: Vec<(String, ast::File)>, conditions: Option<&mut emit::PatchConditions>) -> Result<Vec<core::Artifact>, Vec<String>> {
     let (program, resolution, signatures, checked) = check_syntax(files)?;
     lower::validate(&program, &resolution, &signatures, &checked)
         .map_err(|diagnostics| report(&program, &diagnostics))?;
-    emit::artifacts(&program, &resolution, &signatures, &checked, false)
+    emit::artifacts(&program, &resolution, &signatures, &checked, false, conditions)
         .map_err(|error| vec![error])
 }
 
@@ -145,7 +155,7 @@ fn check_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, re
     }
     resolution.refs.extend(checked.store_roots.drain());
     if !checked.state_args.is_empty() {
-        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|e| vec![e])?;
+        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|e| vec![e])?;
         for (id, arg) in program_instances(&artifacts).map_err(|e| vec![e])?.roots {
             let index = resolution.symbols.iter().position(|sym| sym.module == id.pkg && sym.name == id.name).unwrap();
             checked.instances.push((resolve::SymId(index), arg));
