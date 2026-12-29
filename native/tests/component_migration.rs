@@ -162,6 +162,7 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
             valid.clone().relocate(marker, label),
             valid.clone().relocate(reading, label),
             valid.clone().discard(marker),
+            valid.clone().discard_field(marker, "rank"),
             Migration::default()
                 .convert(reading, reading, "sensor::scale")
                 .discard(tag),

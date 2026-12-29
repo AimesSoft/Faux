@@ -23,33 +23,46 @@ pub(super) fn visit(
     ty: &str,
     value: &Value,
     path: &dyn Display,
+    retain: &impl Fn(&str, &str) -> bool,
     found: &mut impl FnMut(&dyn Display, &Value) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     if ty.starts_with("$fn:") {
         return found(path, value);
     }
+    let mut child = |key: &dyn Display, t: &str, item: &Value| {
+        visit(
+            layouts,
+            t,
+            item,
+            &format_args!("{path}.{key}"),
+            retain,
+            found,
+        )
+    };
     match (&layouts[ty], value) {
         (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(items)) => {
             for (i, item) in items.iter().enumerate() {
-                visit(layouts, t, item, &format_args!("{path}.{i}"), found)?;
+                child(&i, t, item)?;
             }
         }
         (Layout::Map(_, t), Value::Object(items)) => {
             for (key, item) in items {
-                visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+                child(key, t, item)?;
             }
         }
         (Layout::Record(fields), Value::Object(items)) => {
             for (key, t) in fields {
-                if let Some(item) = items.get(key) {
-                    visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+                if retain(ty, key)
+                    && let Some(item) = items.get(key)
+                {
+                    child(key, t, item)?;
                 }
             }
         }
         (Layout::Sum(tags), Value::Object(items)) => {
             for (key, item) in items {
                 if let Some(t) = tags.get(key) {
-                    visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+                    child(key, t, item)?;
                 }
             }
         }

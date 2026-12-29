@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default, Clone, Debug)]
 pub struct Migration {
     discard: BTreeSet<String>,
-    drop_fields: BTreeSet<(String, String)>,
+    drop_fields: BTreeMap<String, BTreeSet<String>>,
     initialize: BTreeSet<String>,
     transforms: Vec<(String, String, Option<String>)>,
 }
@@ -77,8 +77,34 @@ impl Migration {
     }
 
     pub fn discard_field(mut self, layout: impl Into<String>, field: impl Into<String>) -> Self {
-        self.drop_fields.insert((layout.into(), field.into()));
+        self.drop_fields
+            .entry(layout.into())
+            .or_default()
+            .insert(field.into());
         self
+    }
+
+    fn drops_field(&self, layout: &str, field: &str) -> bool {
+        self.drop_fields
+            .get(layout)
+            .is_some_and(|fields| fields.contains(field))
+    }
+
+    fn validate_drops(&self, old: &Loaded, next: &Loaded) -> Result<(), Error> {
+        let before = &old.program.config;
+        let after = &next.program.config;
+        for (layout, fields) in &self.drop_fields {
+            // 重命名的组件仍会保留同名成员，须对照实际目标布局。
+            let target = self.retained_target(layout).unwrap_or(layout);
+            for field in fields {
+                if !matches!(before.layouts.get(layout), Some(Layout::Record(items)) if items.contains_key(field))
+                    || matches!(after.layouts.get(target), Some(Layout::Record(items)) if items.contains_key(field))
+                {
+                    return Err(blocked(format!("待删除的成员无效：{layout}.{field}")));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 指定根的唯一旧身份。新旧类型一致时递归迁移其内容。
@@ -136,6 +162,7 @@ impl Migration {
     ) -> Result<MigratedState, Error> {
         let before = &old.program.config;
         let after = &next.program.config;
+        self.validate_drops(old, next)?;
         let mut resource_plan = self.clone();
         resource_plan
             .transforms
@@ -271,6 +298,7 @@ impl Migration {
         resources: &Names<Value>,
         run: impl FnMut(&str, &Value) -> Result<Value, Error>,
     ) -> Result<Names<Value>, Error> {
+        self.validate_drops(old, next)?;
         self.migrate_resources(old, next, resources, &|| false, run)
     }
 
@@ -311,13 +339,6 @@ impl Migration {
         for root in &self.initialize {
             if !after.resources.contains_key(root) {
                 return Err(blocked(format!("待初始化的根不存在：{root}")));
-            }
-        }
-        for (layout, field) in &self.drop_fields {
-            if !matches!(before.layouts.get(layout), Some(Layout::Record(fields)) if fields.contains_key(field))
-                || matches!(after.layouts.get(layout), Some(Layout::Record(fields)) if fields.contains_key(field))
-            {
-                return Err(blocked(format!("待删除的成员无效：{layout}.{field}")));
             }
         }
         let mut output = Names::new();
@@ -407,7 +428,7 @@ impl Migration {
                 blockers.push(format!("未知根 {name}"));
                 continue;
             };
-            match self.ensure_no_closure(old, ty, value, name) {
+            match self.check_stored_value(old, name, ty, value, name) {
                 Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                 Err(other) => blockers.push(other.to_string()),
                 Ok(()) => {}
@@ -438,7 +459,7 @@ impl Migration {
                     blockers.push(format!("未知组件 {path}"));
                     continue;
                 };
-                match self.ensure_no_closure(old, ty, value, &path) {
+                match self.check_stored_value(old, name, ty, value, &path) {
                     Err(Error::Blocked(reasons)) => blockers.extend(reasons),
                     Err(other) => blockers.push(other.to_string()),
                     Ok(()) => {}
@@ -448,6 +469,23 @@ impl Migration {
         blockers
     }
 
+    /// 明确丢弃字段只解绑这份存储。调用转换函数必须读完整旧值，不能夹带旧环境。
+    fn check_stored_value(
+        &self,
+        old: &Loaded,
+        root: &str,
+        ty: &str,
+        value: &Value,
+        path: &str,
+    ) -> Result<(), Error> {
+        if self.drop_fields.is_empty() || self.retained_target(root).is_none() {
+            return self.ensure_no_closure(old, ty, value, path);
+        }
+        Self::check_closures(old, ty, value, path, |record, field| {
+            !self.drops_field(record, field)
+        })
+    }
+
     pub(super) fn ensure_no_closure(
         &self,
         old: &Loaded,
@@ -455,12 +493,22 @@ impl Migration {
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
+        Self::check_closures(old, ty, value, path, |_, _| true)
+    }
+
+    fn check_closures(
+        old: &Loaded,
+        ty: &str,
+        value: &Value,
+        path: &str,
+        retain: impl Fn(&str, &str) -> bool,
+    ) -> Result<(), Error> {
         let layouts = &old.program.config.layouts;
         if !layouts.contains_key(ty) || !fits(value, ty, layouts) {
             return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {ty}")));
         }
         let mut blockers = vec![];
-        let _ = super::closures::visit(layouts, ty, value, &path, &mut |site, closure| {
+        let _ = super::closures::visit(layouts, ty, value, &path, &retain, &mut |site, closure| {
             blockers.push(closure_reason(site, closure));
             std::ops::ControlFlow::Continue(())
         });
@@ -529,7 +577,7 @@ impl Migration {
                 let mut record = serde_json::Map::new();
                 for name in a.keys() {
                     if !b.contains_key(name)
-                        && !self.drop_fields.contains(&(from.into(), name.clone()))
+                        && !self.drops_field(from,name)
                     {
                         return Err(blocked(format!("删除 {path}.{name} 需要明确处置")));
                     }

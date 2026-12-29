@@ -653,3 +653,77 @@ fn convert(n:i32)->i32 { let f=fn(x:i32){x*10}; f(n)+2 }
         assert_eq!(call(host, read).unwrap(), 42);
     });
 }
+
+#[test]
+fn dropping_a_field_unbinds_only_that_field_not_other_copies_of_the_closure() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "rules.fx".into(),
+        text: r#"
+module rules : sim
+struct Rule { value:i32, retained:[escaping fn(i32)->i32]=[] }
+var rules:[Rule]=[]
+fn add() { rules.push(Rule { value:7 }) }
+fn detach() { rules[0].retained=[] }
+fn apply(f:escaping fn(i32)->i32)->i32 { f(3) }
+"#
+        .into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let change = base
+        .change(&json!([{"add":r#"
+module temp : sim
+use rules.*
+extend Rule { callbacks:[escaping fn(i32)->i32]=[] }
+fn attach(n:i32) {
+    let f:escaping fn(i32)->i32 = fn(x:i32){ x+n }
+    rules[0].callbacks=[f]
+    rules[0].retained=[f]
+}
+"#}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let back = next.change(&json!([{"remove":"temp"}])).unwrap();
+    let remove = json!({"migrate":{"generation":1,"change":back,"migration":[{"discardField":["rules::Rule","callbacks"]}]}});
+    profiles(&base, |host| {
+        call(host, json!({"invoke":{"entry":"rules::add","args":[]}})).unwrap();
+        let forward = json!({"adopt":change});
+        call(host, forward.clone()).unwrap();
+        call(host, json!({"invoke":{"entry":"temp::attach","args":[2]}})).unwrap();
+        let paths = call(host, json!("status")).unwrap()["stored_blockers"].clone();
+        assert_eq!(paths.as_array().unwrap().len(), 2);
+        let blocked = call(host, remove.clone());
+        assert!(
+            matches!(&blocked,Err(Error::Blocked(paths)) if paths.len()==1 && paths[0].contains("rules::rules.0.retained.0")),
+            "{blocked:?}"
+        );
+        call(host, json!({"invoke":{"entry":"rules::detach","args":[]}})).unwrap();
+        let id = call(host,json!({"track":{"name":"rules::rules","path":[{"Index":0},{"Field":"callbacks"},{"Index":0}]}})).unwrap();
+        let read = json!({"read":{"id":id}});
+        let copied = call(host, read.clone()).unwrap();
+        let closure = copied["$closure"].as_u64().unwrap();
+        let blocked = call(host, remove.clone());
+        assert!(
+            matches!(&blocked,Err(Error::Blocked(paths)) if paths.iter().any(|path| path.contains(&format!("→ {closure} →")))),
+            "{blocked:?}"
+        );
+        assert_eq!(
+            call(
+                host,
+                json!({"invoke":{"entry":"rules::apply","args":[copied]}})
+            )
+            .unwrap(),
+            5
+        );
+        call(host, json!({"release":{"id":closure}})).unwrap();
+        assert_eq!(call(host, remove.clone()).unwrap()["generation"], 2);
+        assert_eq!(call(host, read.clone()), Err(Error::Stale));
+        assert_eq!(
+            call(host, json!("snapshot")).unwrap()["resources"]["rules::rules"],
+            json!([{"value":7,"retained":[]}])
+        );
+        call(host, forward).unwrap();
+        assert_eq!(call(host, read), Err(Error::Stale));
+        call(host, json!({"release":{"id":id}})).unwrap();
+    });
+}
