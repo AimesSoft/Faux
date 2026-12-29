@@ -4,12 +4,17 @@
 //! 模组给和型加的回退体或模组新增的接口实现给它（或它的被调者）加了世界读写、`yield` 之后，
 //! 闭合出来的效果就比声明值多。这些测试用"本体制品 + 单独编译的模组制品"这一组输入，和真实
 //! 选版流程一致：本体制品先发布，模组对着它编译，织入时本体函数的声明效果仍是未织入时的值。
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux_exec::abi::Fact;
 use faux_pipeline::link::link_modules;
 use std::path::Path;
 
 fn emit(directory: &Path, sources: &[faux::SourceFile]) {
-    faux::emit::write(sources, directory).unwrap();
+    let mut inputs = vec![support::runner()];
+    inputs.extend_from_slice(sources);
+    faux::emit::write(&inputs, directory).unwrap();
 }
 
 fn artifact(directory: &Path, name: &str) -> faux::core::Artifact {

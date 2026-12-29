@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     abi::{Fields, Layout},
@@ -74,6 +77,7 @@ fn register_wgpu_color_externs(session: &mut Session<'_>) {
 
 fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),

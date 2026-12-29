@@ -1,12 +1,17 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, run::Session};
 use faux_pipeline::{Script, load_modules};
 use serde_json::{Value, json};
 
-fn run(host: &str, extra: Option<&str>, entry: &str, key: &str, expected: Value) {
+fn run(host: &str, libraries: &[SourceFile], extra: Option<&str>, entry: &str, key: &str, expected: Value) {
     let mut sources = vec![
         SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
         SourceFile { path: "host.fx".into(), text: host.into(), is_mod: false },
     ];
+    sources.extend_from_slice(libraries);
+    let hosts = sources.len();
     if let Some(text) = extra {
         sources.push(SourceFile { path: "extra.fx".into(), text: text.into(), is_mod: true });
     }
@@ -16,7 +21,7 @@ fn run(host: &str, extra: Option<&str>, entry: &str, key: &str, expected: Value)
     assert_eq!(snapshot["resources"][key], expected);
 
     let script: Script = serde_json::from_value(json!({"call":entry, "frames":1})).unwrap();
-    let mut loaded = load_modules(faux::emit_artifacts(&sources).unwrap(), 2, &script).unwrap();
+    let mut loaded = load_modules(faux::emit_artifacts(&sources).unwrap(), hosts, &script).unwrap();
     loaded.program.check().unwrap();
     let mut snapshots = vec![];
     loaded.run(&script, |frame| snapshots.push(frame)).unwrap();
@@ -28,8 +33,8 @@ fn run(host: &str, extra: Option<&str>, entry: &str, key: &str, expected: Value)
 fn command_tool_with_and_without_new_step() {
     let host = include_str!("../../conformance/general/calculator/host.fx");
     let extra = include_str!("../../conformance/general/calculator/mod_step.fx");
-    run(host, None, "calculator.run", "tape", json!({"value":3,"memory":1,"count":4}));
-    run(host, Some(extra), "calculator.run", "tape", json!({"value":9,"memory":3,"count":4,"step":3}));
+    run(host, &[], None, "calculator.run", "tape", json!({"value":3,"memory":1,"count":4}));
+    run(host, &[], Some(extra), "calculator.run", "tape", json!({"value":9,"memory":3,"count":4,"step":3}));
 }
 
 #[test]
@@ -46,7 +51,7 @@ fn run() {
     components<H>[e] = H { n: 5 }
     old.n += 1
     result = e[H].n
-}", None, "app.run", "result", json!(6));
+}", &[support::runner()], None, "app.run", "result", json!(6));
 }
 
 #[test]
@@ -68,5 +73,5 @@ fn run() {
     k[A] = A { n: 4 }
     k[B] = B { n: 5 }
     result = table<A>[k].n + k[B].n
-}", None, "app.run", "result", json!(9));
+}", &[], None, "app.run", "result", json!(9));
 }

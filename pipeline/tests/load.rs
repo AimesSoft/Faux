@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::core::{Artifact, Domain};
 use faux_pipeline::{
     Script,
@@ -26,6 +29,7 @@ fn binding_anchor_checks_linear_advice_in_artifact() {
     let dir = std::env::temp_dir().join(format!("faux-binding-advice-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
+        support::runner(),
         faux::SourceFile { path: "host.fx".into(), is_mod: false,
             text: include_str!("../../conformance/patches/selector-binding-branch/host.fx").into() },
         faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
@@ -64,6 +68,7 @@ fn early_return_in_node_around_yields_the_node_result() {
     let dir = std::env::temp_dir().join(format!("faux-node-return-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
+        support::runner(),
         faux::SourceFile { path: "host.fx".into(), is_mod: false,
             text: include_str!("../../conformance/patches/around-call-early-return/host.fx").into() },
         faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
@@ -101,6 +106,7 @@ fn legacy_array_lengths_link_with_typed_imports() {
     let dir = std::env::temp_dir().join(format!("faux-legacy-arrays-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
+        support::runner(),
         faux::SourceFile { path: "host.fx".into(), is_mod: false, text: "module host : sim; use std.game.*\nphase p\nstruct ValuesState { xs: [i32; 2] }; var values: ValuesState = default\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { values.xs[0] = sum(&values.xs) }".into() },
         faux::SourceFile { path: "mod.fx".into(), is_mod: true, text: "module mod : sim\npatch plus on host.sum { around(xs) { next(&xs) + xs[1] + 1 } }".into() },
     ];
@@ -307,7 +313,7 @@ fn next_transfers_owned_slots_but_not_replacements() {
     let read = |file: &str| faux::core::decode(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
     let temp = std::env::temp_dir().join(format!("c22b-own-{}", std::process::id()));
     std::fs::create_dir(&temp).unwrap();
-    faux::emit::write(&[faux::SourceFile {
+    faux::emit::write(&[support::runner(), faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
         text: "module base : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn id(x:i32) -> i32 { x }\nsystem tick in p { out.n = id(3) }".into(),
     }], &temp).unwrap();
@@ -550,14 +556,15 @@ system tick in active {
     };
     let dir = std::env::temp_dir().join(format!("N10-probe-test-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(std::slice::from_ref(&source), &dir).and_then(|()| {
+    let inputs = [support::runner(), source];
+    let emitted = faux::emit::write(&inputs, &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("probes.json")).unwrap();
         faux::core::decode(&text)
     });
     std::fs::remove_dir_all(&dir).unwrap();
     let script: Script = serde_json::from_value(json!({"frames":1})).unwrap();
     let mut loaded = load(vec![emitted.unwrap()], &script).unwrap();
-    let mut reference = faux::run::Session::new(faux::build(&[source]).unwrap().code, &[]).unwrap();
+    let mut reference = faux::run::Session::new(faux::build(&inputs).unwrap().code, &[]).unwrap();
     loaded.run(&script, |state| {
         assert!(reference.step(vec![]));
         let expected: serde_json::Value = serde_json::from_str(&reference.snapshot()).unwrap();
@@ -585,7 +592,7 @@ system tick in active {
     };
     let dir = std::env::temp_dir().join(format!("N10-probe-fault-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(&[source], &dir).and_then(|()| {
+    let emitted = faux::emit::write(&[support::runner(), source], &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("probe_fault.json")).unwrap();
         faux::core::decode(&text)
     });
@@ -645,14 +652,15 @@ system tick in active { if out.n == 0 { start run(); digit(9) } }
     };
     let dir = std::env::temp_dir().join(format!("N10-cleanup-test-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(std::slice::from_ref(&source), &dir).and_then(|()| {
+    let inputs = [support::runner(), source];
+    let emitted = faux::emit::write(&inputs, &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("cleanup.json")).unwrap();
         faux::core::decode(&text)
     });
     std::fs::remove_dir_all(&dir).unwrap();
     let script: Script = serde_json::from_value(json!({"frames":3})).unwrap();
     let mut loaded = load(vec![emitted.unwrap()], &script).unwrap();
-    let mut reference = faux::run::Session::new(faux::build(&[source]).unwrap().code, &[]).unwrap();
+    let mut reference = faux::run::Session::new(faux::build(&inputs).unwrap().code, &[]).unwrap();
     let mut values = vec![];
     loaded
         .run(&script, |state| {
@@ -685,7 +693,7 @@ system tick in active {
     };
     let dir = std::env::temp_dir().join(format!("N10-cleanup-fault-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(&[source], &dir).and_then(|()| {
+    let emitted = faux::emit::write(&[support::runner(), source], &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("cleanup_fault.json")).unwrap();
         faux::core::decode(&text)
     });
@@ -720,7 +728,7 @@ system tick in active {
     };
     let dir = std::env::temp_dir().join(format!("N10-pattern-test-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(&[source], &dir).and_then(|()| {
+    let emitted = faux::emit::write(&[support::runner(), source], &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("patterns.json")).unwrap();
         faux::core::decode(&text)
     });
@@ -737,6 +745,7 @@ system tick in active {
 #[test]
 fn integer_adjustments_apply_overflow_policy_once() {
     let sources = [
+        support::runner(),
         faux::SourceFile {
             path: "adjust.fx".into(),
             is_mod: false,
@@ -838,6 +847,7 @@ fn records_layers_at_each_anchor() {
 #[test]
 fn records_extension_fallback_in_the_using_body() {
     let sources = [
+        support::runner(),
         faux::SourceFile {
             path: "host.fx".into(),
             text: concat!(
@@ -877,7 +887,7 @@ fn records_extension_fallback_in_the_using_body() {
 #[test]
 fn static_overlap_is_rejected_in_both_windows() {
     use faux::core::Op;
-    let files = [faux::SourceFile { path: "source.fx".into(), is_mod: false, text: r#"module source : sim; use std.game.*
+    let files = [support::runner(), faux::SourceFile { path: "source.fx".into(), is_mod: false, text: r#"module source : sim; use std.game.*
 phase active
 struct ValuesState { left: i32, right: i32 }; var values: ValuesState = default
 fn bump(a: inout i32, b: inout i32) { a += 1; b += 1 }
@@ -942,7 +952,7 @@ patch wrap on tick at call bump {
             is_mod: false,
         };
         let addon = faux::SourceFile { path: addon.path.clone(), text: addon.text.clone(), is_mod: true };
-        faux::emit::write(&[source, addon], &dir).unwrap();
+        faux::emit::write(&[support::runner(), source, addon], &dir).unwrap();
         let modules = ["inline_window", "inline_advice"].into_iter().map(|module| {
             faux::core::decode(&std::fs::read_to_string(dir.join(format!("{module}.json"))).unwrap()).unwrap()
         }).collect::<Vec<_>>();
@@ -1042,7 +1052,7 @@ system count in active {
     };
     let dir = std::env::temp_dir().join(format!("N10-registry-test-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let emitted = faux::emit::write(&[source], &dir).and_then(|()| {
+    let emitted = faux::emit::write(&[support::runner(), source], &dir).and_then(|()| {
         let text = std::fs::read_to_string(dir.join("registry_test.json")).unwrap();
         faux::core::decode(&text)
     });

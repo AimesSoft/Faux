@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux_exec::{
     abi::{Domain, EntryKey, EntryKind, Fact, Fields, Layout, Meter, Names},
     ir::{Config, Program},
@@ -206,7 +209,7 @@ fn lowered_sites_and_region_identities_use_declarations() {
     let directory = std::env::temp_dir().join(format!("faux-facts-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     faux::emit::write(
-        &[faux::SourceFile {
+        &[support::runner(), faux::SourceFile {
             path: "base.fx".into(),
             is_mod: false,
             text: r#"module base : sim; use std.game.*

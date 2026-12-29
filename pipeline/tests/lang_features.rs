@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     model::{Place, Root},
@@ -8,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 fn base_sources(extra: Vec<SourceFile>) -> Vec<SourceFile> {
-    let mut sources = vec![SourceFile {
+    let mut sources = vec![support::runner(), SourceFile {
         path: "std/core.fx".into(),
         text: include_str!("../../std/core.fx").into(),
         is_mod: false,
@@ -21,7 +24,8 @@ fn default_script() -> Script {
     serde_json::from_value(json!({ "frames": 1 })).unwrap()
 }
 
-fn run_single_frame(sources: Vec<SourceFile>, hosts: usize) -> (faux_pipeline::Loaded, BTreeMap<String, Value>) {
+fn run_single_frame(sources: Vec<SourceFile>) -> (faux_pipeline::Loaded, BTreeMap<String, Value>) {
+    let hosts = sources.iter().filter(|s| !s.is_mod).count();
     let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|e| panic!("编译失败：{e:?}"));
     let loaded = load_modules(artifacts, hosts, &default_script())
         .unwrap_or_else(|e| panic!("装载失败：{e}"));
@@ -99,7 +103,7 @@ system run in tick {
 "#
         .into(),
     }]);
-    let (_, resources) = run_single_frame(sources, 2);
+    let (_, resources) = run_single_frame(sources);
     assert_eq!(
         resources["game::out"],
         json!({ "sum": 15, "drained": 60, "bounded": 7 })
@@ -148,7 +152,7 @@ extend Point {
             .into(),
         },
     ]);
-    let (_, resources) = run_single_frame(sources, 2);
+    let (_, resources) = run_single_frame(sources);
     let expected = json!({ "x": 10, "y": 2, "note": { "some": 7 }, "z": 99 });
     assert_eq!(resources["game::state"]["p"], expected);
     assert_eq!(resources["game::state"]["same"], expected);
@@ -228,9 +232,10 @@ system run in tick {
 "#
         .into(),
     }]);
+    let hosts = sources.iter().filter(|s| !s.is_mod).count();
     let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|e| panic!("编译失败：{e:?}"));
     let script = default_script();
-    let mut loaded = load_modules(artifacts, 2, &script).unwrap_or_else(|e| panic!("装载失败：{e}"));
+    let mut loaded = load_modules(artifacts, hosts, &script).unwrap_or_else(|e| panic!("装载失败：{e}"));
     let mut states = vec![];
     loaded.run(&script, |state| states.push(state)).unwrap();
     let bag = &states[0]["resources"]["bag"];
@@ -315,7 +320,7 @@ system run in tick {
 "#
         .into(),
     }]);
-    let (_, resources) = run_single_frame(sources, 2);
+    let (_, resources) = run_single_frame(sources);
     assert_eq!(
         resources["game::out"],
         json!({
@@ -373,8 +378,9 @@ extend Season {
             .into(),
         },
     ]);
+    let hosts = sources.iter().filter(|s| !s.is_mod).count();
     let artifacts = faux::emit_artifacts(&sources).unwrap();
-    let loaded = load_modules(artifacts, 2, &default_script()).unwrap();
+    let loaded = load_modules(artifacts, hosts, &default_script()).unwrap();
 
     // 验证 unit_enums 只包含纯无参枚举，且保持声明/扩展后的变体顺序
     let enums = loaded.unit_enums();
