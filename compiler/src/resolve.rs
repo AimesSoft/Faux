@@ -8,6 +8,8 @@ use crate::ast::*;
 use crate::lexer::Pos;
 use std::collections::{HashMap, HashSet};
 
+pub(crate) mod default_fields;
+
 pub struct Program {
     pub files: Vec<(String, File)>,
 }
@@ -582,6 +584,9 @@ impl<'a> Resolver<'a> {
                     let symbol = &self.out.symbols[id.0];
                     crate::core::Id::named(symbol.module.clone(), symbol.name.clone())
                 });
+                if let Some(owner) = &mut ctx.owner {
+                    default_fields::restore_scope(owner);
+                }
                 let pos = decl.pos;
                 match &decl.kind {
                     DeclKind::Record { fields, .. } => self.fields(ctx, fields, pos),

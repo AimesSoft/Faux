@@ -18,7 +18,10 @@ pub(super) struct Field<'a> {
     pub extension: bool,
 }
 
-impl Field<'_> {
+impl<'a> Field<'a> {
+    pub(super) fn initializer(&self) -> Option<&'a Id> {
+        self.member.initial.as_ref()?.from.as_ref()
+    }
     pub(super) fn id(&self) -> Id {
         Id::named(
             self.owner.pkg.clone(),
@@ -220,12 +223,7 @@ impl Release {
     pub(super) fn member_nodes<'a>(&'a self, field: &Field<'a>) -> Vec<&'a Node> {
         if let Some(tree) = &field.member.fallback_tree {
             tree.body.nodes.iter().collect()
-        } else if let Some(id) = field
-            .member
-            .initial
-            .as_ref()
-            .and_then(|init| init.from.as_ref())
-        {
+        } else if let Some(id) = field.initializer() {
             self.nodes(id)
         } else {
             vec![]
@@ -332,6 +330,7 @@ impl Release {
             .flat_map(|m| &m.decls)
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
         let mut uses = self.member_uses(name);
+        let initializers = fields.values().filter_map(Field::initializer).collect::<BTreeSet<_>>();
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
         for module in self.modules() {
@@ -347,7 +346,7 @@ impl Release {
                 let nodes = scope.nodes().collect::<Vec<_>>();
                 for node in &nodes {
                     let site = || json!({"owner":key(scope.id),"key":node.key,"site":node.site});
-                    if mentioned(node, &nodes).iter().any(|s| s == name) {
+                    if !initializers.contains(scope.id) && mentioned(node, &nodes).iter().any(|s| s == name) {
                         uses.push(site());
                     }
                     let changes = match &node.op {
@@ -404,10 +403,15 @@ impl Release {
             .collect::<Vec<_>>();
         let revision =
             digest(&serde_json::to_vec(&self.member_content(field)).map_err(|e| e.to_string())?);
+        let layers = self.order.iter().filter_map(|id| {
+            let p = self.patches().find(|p| &p.id == id)?;
+            (Some(&p.target.decl) == field.initializer()).then(||
+                json!({"id":key(id),"key":p.target.key,"advice":p.advice}))
+        }).collect::<Vec<_>>();
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
             "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"sites":sites,"unknown":unresolved,
-            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,"anonymous":anonymous,
+            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,"anonymous":anonymous,"layers":layers,
             "writers":{"possible":possible,"unknown":unknown,"observed":null},
             "implementations":implementations,"unavailable":why}),
         )

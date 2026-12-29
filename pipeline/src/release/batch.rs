@@ -151,6 +151,13 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
     let mut check = |expr: &ast::Expr| {
         found |= matches!(&expr.kind,ast::ExprKind::Labeled { label: name, .. } if name == label);
     };
+    if let Some(field) = release.fields().get(&key(target))
+        && let Some((_, file)) = files.iter().find(|(_, f)| f.module.join(".") == release.modules()[field.package].pkg)
+        && let Some(expr) = field.expression(file)
+    {
+        faux::walk::expr(expr, &mut check_stmt, &mut check);
+        return found || statement;
+    }
     for (_, file) in files
         .iter()
         .filter(|(_, file)| file.module.join(".") == target.pkg)
@@ -224,14 +231,21 @@ pub(super) fn apply(
         before,
     } in patches
     {
-        let site = site(release, files, &target, &anchor);
+        // 匿名函数体的节点仍以匿名函数为目标，选择器在它的词法声明内求解。
+        let member = target.derivation().and_then(|_| {
+            let (_, file) = release.syntax().iter().find(|(_, f)| f.module.join(".") == target.pkg)?;
+            let owner = release.closure_owner(file, &target);
+            release.fields().contains_key(&key(&owner)).then_some(owner)
+        });
+        let lexical = member.as_ref().unwrap_or(&target);
+        let site = site(release, files, lexical, &anchor);
         let file = &mut files
             .iter_mut()
             .rev()
             .find(|(_, file)| file.module.join(".") == id.pkg)
             .unwrap()
             .1;
-        let decl = declaration(file, &id, &target, &op, value, site)?;
+        let decl = declaration(file, &id, lexical, &op, value, site)?;
         if before {
             let at = offsets.entry(id.pkg.clone()).or_default();
             file.decls.insert(*at, decl);

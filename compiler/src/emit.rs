@@ -101,6 +101,11 @@ impl Context<'_> {
 
     /// 字段默认值。写成表达式的，连同它的求值一起放进 `owner` 名下的一个常量。
     fn default(&self, file: usize, value: &Expr, ty: &Ty, owner: Id) -> Result<Initial, String> {
+        if let ExprKind::Name(name) = &value.kind && name == &owner.name
+            && let Some(Target::Sym(id)) = self.res.refs.get(&(file, value.id))
+            && self.id(*id) == owner {
+            return Ok(Initial { value: Value::Null, from: Some(owner) });
+        }
         let (initial, body) = self.initial(file, value)?;
         if let Some(initial) = initial { return Ok(initial); }
         let mut decl = instance_root("", String::new(), body.unwrap());

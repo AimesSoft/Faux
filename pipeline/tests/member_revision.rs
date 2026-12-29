@@ -238,3 +238,117 @@ fn a_default_or_fallback_can_retain_and_edit_its_own_nested_closure() {
         assert_eq!(read(&back), result);
     }
 }
+
+#[test]
+fn a_field_default_exposes_a_single_editable_call_site_in_its_own_scope() {
+    let host = "module quote : sim
+fn rate(n:i32)->i32 {n+1}
+struct Item {cost:i32=rate(1)}
+fn fresh()->i32{Item{}.cost}";
+    let extra = "module extras : sim
+use quote.*
+extend Item {margin:i32=rate(4)}
+fn total()->i32 {fresh()*10+Item{}.margin}";
+    let src = |text: &str| SourceFile {
+        path: format!("absent/{}.fx", text.split_whitespace().nth(1).unwrap()),
+        text: text.to_string(),
+        is_mod: text != host,
+    };
+    let base = restore(Release::compile(&[src(host), src(extra)]).unwrap());
+    let info = base.inspect("quote::rate").unwrap();
+    let uses = info["uses"].as_array().unwrap();
+    assert_eq!(uses.len(), 2, "{uses:?}");
+    for (member, expected) in [("cost", 55), ("margin", 28)] {
+        let owner = format!("quote::Item.{member}");
+        let site = uses.iter().find(|site| site["owner"] == owner).unwrap();
+        let update = json!([{"patch":"bonus::tip","target":site["owner"],"key":site["key"],"op":"add","value":3}]);
+        let revised = restore(base.edit(&update).unwrap());
+        assert_eq!(
+            revised.inspect(&owner).unwrap()["layers"][0]["id"],
+            "bonus::tip"
+        );
+        assert_eq!(value(&revised, "extras::total", &[]), expected);
+        assert_eq!(value(&revised, "quote::rate", &[json!(1)]), 2);
+        let mut changed = json!([{"revise":owner,"body":"{ #shift rate(7) }"}]);
+        let report = revised.preview_with_conflicts(&changed).err().unwrap();
+        let proposal = &report["selectors"][0];
+        assert_eq!(proposal["target"], owner, "{report}");
+        assert_eq!(proposal["candidates"][0]["valid"], true, "{report}");
+        changed[0]["targets"] = proposal["candidates"][0]["targets"].clone();
+        let rebound = restore(revised.edit(&changed).unwrap());
+        assert_eq!(
+            value(&rebound, "extras::total", &[]),
+            if member == "cost" { 115 } else { 31 }
+        );
+        let later = restore(
+            revised
+                .edit(
+                    &json!([{"patch":"later::twice","target":"bonus::tip","op":"scale","value":2}]),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            value(&later, "extras::total", &[]),
+            if member == "cost" { 105 } else { 36 }
+        );
+        assert!(later.remove(&["bonus"]).is_err());
+        assert_eq!(
+            later.remove(&["bonus", "later"]).unwrap().version(),
+            base.version()
+        );
+        let change = format!(
+            "module bonus : sim\npatch tip on quote.Item.{member} at call rate {{around(n){{next(n)+3}}}}"
+        );
+        let inputs = [src(host), src(extra), src(&change)];
+        let mut direct = faux::run::Session::new(faux::build(&inputs).unwrap().code, &[]).unwrap();
+        assert_eq!(
+            direct.call("extras::total", vec![]).unwrap(),
+            faux::code::Value::Int(expected.into())
+        );
+        assert_eq!(
+            value(
+                &restore(Release::compile(&inputs).unwrap()),
+                "extras::total",
+                &[]
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_nested_callback_in_a_default_keeps_its_identity_after_weaving() {
+    let host = "module quote : sim
+fn rate(n:i32)->i32 {n+1}
+fn eval(f:fn(i32)->i32)->i32{ f(1) }
+struct Item {cost:i32=eval(fn(n:i32){#inner rate(n)}),tax:i32=4}
+var seen:i32=0
+fn fresh()->i32{Item{}.cost+Item{}.tax}";
+    let base = restore(
+        Release::compile(&[SourceFile {
+            path: "absent/quote.fx".into(),
+            text: host.into(),
+            is_mod: false,
+        }])
+        .unwrap(),
+    );
+    let usage = &base.inspect("quote::rate").unwrap()["uses"][0];
+    let id = usage["owner"].as_str().unwrap();
+    let before = base.inspect(id).unwrap();
+    let edited = restore(
+        base.edit(&json!([
+            {"patch":"bonus::fee","target":"quote::Item.tax","op":"add","value":2},
+            {"patch":"bonus::tip","target":id,"key":usage["key"],"op":"add","value":3}
+        ]))
+        .unwrap(),
+    );
+    assert_eq!(value(&edited, "quote::fresh", &[]), 11);
+    assert_eq!(edited.inspect(id).unwrap()["origin"], before["origin"]);
+    assert_eq!(edited.remove(&["bonus"]).unwrap().version(), base.version());
+    for body in ["quote.seen+=1; next(x)", "yield; next(x)"] {
+        let invalid = format!(
+            "module bad : sim\npatch bad on quote.Item.cost at call eval {{around(x){{{body}}}}}"
+        );
+        assert!(base.edit(&json!([{"add":invalid}])).is_err());
+    }
+}

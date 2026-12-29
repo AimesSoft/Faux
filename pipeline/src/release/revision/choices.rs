@@ -97,13 +97,18 @@ impl Release {
     }
 
     fn choices(&self, edits: &Value) -> Check<Vec<Value>> {
+        let fields = self.fields();
         let mut positions = BTreeMap::new();
         let mut revisions = Vec::new();
         let mut removed = BTreeSet::new();
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
                 Edit::Revise(edit) => {
-                    let owner = edit.owner(&batch::target(&edit.revise)?);
+                    let owner = fields
+                        .get(&edit.revise)
+                        .and_then(fields::Field::initializer)
+                        .cloned()
+                        .unwrap_or(edit.owner(&batch::target(&edit.revise)?));
                     positions.insert((owner, edit.parameter.clone(), edit.condition), at);
                     revisions.push(edit);
                 }
@@ -146,6 +151,9 @@ impl Release {
                 continue;
             };
             let whole = anchor.key.ends_with("$expr");
+            let field = fields
+                .values()
+                .find(|f| f.initializer() == Some(&anchor.decl));
             let mut candidates = vec![];
             // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
             for (_, dest, _) in positions
@@ -155,6 +163,12 @@ impl Release {
                 let body = match dest {
                     Some(name) => parameters::body(file, &anchor.decl, name)?,
                     None if condition => condition::body(file, &anchor.decl)?,
+                    None if let Some(field) = field => {
+                        let Some(body) = field.editable_body(file)? else {
+                            continue;
+                        };
+                        body
+                    }
                     None => match self.editable_body(file, &anchor.decl)? {
                         Some(body) => body,
                         None => continue,
@@ -200,9 +214,11 @@ impl Release {
                 .patches()
                 .find(|p| &p.id == id)
                 .map(|p| &p.api.captures);
+            let owner = field.map(fields::Field::id);
+            let target = key(owner.as_ref().unwrap_or(&anchor.decl));
             selectors.push(
                 json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
-                "target":key(&anchor.decl),"targetOrigin":self.origins[&key(&anchor.decl)],
+                "target":target,"targetOrigin":self.origins[&target],
                 "key":anchor.key,"node":old,"captures":captures,"candidates":candidates}),
             );
         }

@@ -97,3 +97,79 @@ fn self_revision_changes_construction_and_fallback_without_reinitializing_existi
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_patch_one_default_call_before_republishing_and_undoing_its_child() {
+    let host = format!(
+        r#"{HOST}
+fn level(n:i32)->i32 {{n+1}}
+fn add_at_use(id:Text,delta:i32) {{
+    let site=read_property(inspect_definition(id),"/uses/0")
+    ticket=request_adoption(patch_integer("more::tip",read_property(site,"/owner"),read_property(site,"/key"),"add",delta))
+}}"#
+    );
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "absent/record.fx".into(),
+        text: host,
+        is_mod: false,
+    }]))
+    .unwrap()
+    .edit(&json!([{"add":EXT.replace("margin:i32 = 7","margin:i32 = level(6)")}]))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-field-calls-{}", std::process::id()));
+    let app = dir.join("app");
+    Executable::build_program(
+        base.clone(),
+        Default::default(),
+        &dir.join("base"),
+        Profile::default(),
+    )
+    .unwrap()
+    .export(&app)
+    .unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(call(&mut instance, "extras::read", &[]), 7);
+        call(
+            &mut instance,
+            "inventory::add_at_use",
+            &[json!("inventory::level"), json!(3)],
+        );
+        assert_eq!(call(&mut instance, "inventory::status", &[]), "Adopted");
+        assert_eq!(call(&mut instance, "extras::read", &[]), 10);
+        assert_eq!(call(&mut instance, "extras::saved_margin", &[]), 7);
+        assert_eq!(call(&mut instance, "inventory::level", &[json!(6)]), 7);
+        let destination = dir.join(format!("renew-{profile:?}"));
+        instance
+            .executable()
+            .republish(&destination, &dir.join("republish"))
+            .unwrap();
+        let mut instance = Instance::new(Executable::load(&destination, profile).unwrap()).unwrap();
+        let initial = instance.current_release().clone();
+        assert_eq!(call(&mut instance, "extras::saved_margin", &[]), 10);
+        let child = initial
+            .edit(&json!([{"patch":"later::again","target":"more::tip","op":"scale","value":2}]))
+            .unwrap();
+        let mut full = Instance::new(
+            Executable::build_program(
+                child.clone(),
+                Default::default(),
+                &dir.join("full"),
+                Profile::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(call(&mut full, "extras::read", &[]), 20);
+        let undo = child.remove(&["later"]).unwrap();
+        assert_eq!(undo.version(), initial.version());
+        for (release, expected) in [(child, 20), (undo, 10), (base.clone(), 7)] {
+            let plan = instance.prepare(release, Default::default()).unwrap();
+            instance.adopt(plan).unwrap();
+            assert_eq!(call(&mut instance, "extras::read", &[]), expected);
+            assert_eq!(call(&mut instance, "extras::saved_margin", &[]), 10);
+            assert_eq!(call(&mut instance, "inventory::level", &[json!(6)]), 7);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

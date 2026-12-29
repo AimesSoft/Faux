@@ -401,9 +401,6 @@ impl Release {
             if field.is_none() && !self.origins.contains_key(&edit.revise) {
                 return Err(format!("目标没有可修订的体：{}", edit.revise));
             }
-            if field.is_some() && !edit.targets.is_empty() {
-                return Err("成员修订不能改写其他子句的选择器".into());
-            }
             if edit.condition {
                 if !self.conditions.contains_key(&id)
                     || edit.parameter.is_some()
@@ -421,7 +418,8 @@ impl Release {
             let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
             let index = remember(package)?;
             prepared.push((index, id.clone(), field, edit));
-            let owner = edit.owner(&id);
+            let owner = field.and_then(fields::Field::initializer).cloned()
+                .unwrap_or_else(|| edit.owner(&id));
             for (dependent, anchor) in &edit.targets {
                 let dependent = qualified(dependent)?;
                 let (_, old) = self
@@ -487,7 +485,8 @@ impl Release {
         closures::prune(self, files, &mut introductions);
         for (id, anchor) in &targets {
             let (_, old) = self.selectors().find(|(p, _)| *p == id).unwrap();
-            let site = batch::site(self, files, &old.decl, anchor);
+            let member = fields.values().find(|f| f.initializer() == Some(&old.decl)).map(fields::Field::id);
+            let site = batch::site(self, files, member.as_ref().unwrap_or(&old.decl), anchor);
             let file = &mut files
                 .iter_mut()
                 .find(|(_, f)| f.module.join(".") == id.pkg)

@@ -421,10 +421,13 @@ impl Release {
 
     fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
         // 选择器只是编译手段，必须精确命中预期定义和调用阶段。
+        if anchors.is_empty() { return Ok(()); }
+        let fields = self.fields();
         for (id, target, anchor) in anchors {
+            let destination = fields.get(&key(&target)).and_then(|f| f.initializer()).unwrap_or(&target);
             if !self
                 .patches()
-                .any(|p| p.id == id && p.target.decl == target && p.target.key == anchor)
+                .any(|p| p.id == id && &p.target.decl == destination && p.target.key == anchor)
             {
                 return Err(format!("未命中预期目标：{} @ {anchor}", key(&target)));
             }
