@@ -91,3 +91,64 @@ fn folded_initializer_sites_preserve_forward_and_reverse_bindings_and_can_be_pat
     assert_eq!(earlier.version(), program.version());
     assert_eq!(earlier.encode().unwrap(), program.encode().unwrap());
 }
+
+#[test]
+fn defaults_are_visible_but_only_explicit_members_bind_to_the_provider() {
+    let program = base();
+    let member = "data::Row.cost";
+    let owner = "data::Table.seed";
+    let next = program
+        .edit(&json!([{"revise":member,"body":"{ 5 }"}]))
+        .unwrap();
+    let changes = program.revision_locations(&next).unwrap();
+    let want = vec![owner.to_owned(), member.to_owned()];
+    assert!(
+        changes.paths(owner).contains(&want),
+        "{:?}",
+        changes.paths(owner)
+    );
+    let declaration = program.inspect(member).unwrap();
+    let uses = declaration["defaultUses"].as_array().unwrap();
+    let site = uses.iter().find(|u| u["owner"] == owner).unwrap();
+    assert!(
+        uses.iter()
+            .all(|u| u["owner"] != "config::row" && u["owner"] != "data::Table.initial")
+    );
+    let body = program.inspect(owner).unwrap();
+    let folded = body["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == site["key"])
+        .unwrap();
+    assert_eq!(folded["fieldDefaults"], json!([member]));
+    let traces = changes.traces(owner, member);
+    assert_eq!(traces.len(), 2);
+    for trace in traces {
+        assert_eq!(trace["links"][0]["sites"][0]["key"], site["key"]);
+        assert_eq!(trace["links"][0]["sites"][0]["kind"], "fieldDefault");
+    }
+
+    let fresh = program.inspect("data::fresh").unwrap();
+    let extension = program.inspect("data::Table.initial").unwrap();
+    let uses = extension["defaultUses"].as_array().unwrap();
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0]["owner"], fresh["id"]);
+    let construction = fresh["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == uses[0]["key"])
+        .unwrap();
+    assert_eq!(
+        construction["fieldDefaults"],
+        json!(["data::Table.initial", "data::Table.seed"])
+    );
+    let bare = program.remove(&["feature", "config"]).unwrap();
+    let fresh = bare
+        .instantiate()
+        .unwrap()
+        .invoke("data::fresh", &[])
+        .unwrap();
+    assert_eq!(fresh, json!({"seed":{"n":5}}));
+}

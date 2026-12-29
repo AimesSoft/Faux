@@ -43,6 +43,34 @@ impl<'a> Field<'a> {
     }
 }
 
+// 省略字段时按当前版本补默认值，构造者并未显式引用贡献包。
+// 这类使用参与版本影响分析，不能变成撤回扩展的词法依赖。
+fn uses_default(node: &Node, field: &Field<'_>) -> bool {
+    field.member.initial.is_some()
+        && matches!(&node.ty, Ty::Named { id } if id == field.owner)
+        && matches!(&node.op, Op::Construct { form, names }
+            if form == "record" && !names.contains(&field.member.name))
+}
+
+pub(super) fn field_defaults<'a>(
+    node: &Node,
+    fields: &'a BTreeMap<String, Field<'_>>,
+) -> Vec<&'a str> {
+    let (Op::Construct { form, .. }, Ty::Named { id }) = (&node.op, &node.ty) else {
+        return vec![];
+    };
+    if form != "record" {
+        return vec![];
+    }
+    let prefix = format!("{}.", key(id));
+    fields
+        .range(prefix.clone()..)
+        .take_while(|(name, _)| name.starts_with(&prefix))
+        .filter(|(_, field)| uses_default(node, field))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
 pub(super) fn projected(node: &Node, nodes: &[&Node]) -> Option<String> {
     let Op::Field { name } = &node.op else {
         return None;
@@ -422,16 +450,25 @@ impl Release {
 
     // 默认值可能作为求值常量发射，回退树则附着于变体。
     // 对外同时保留可编辑的成员身份，便于从被调用者反查。
-    pub(super) fn member_uses(&self, name: &str, mut visit: impl FnMut(&Node, &Value)) -> Vec<Value> {
+    pub(super) fn member_uses(
+        &self,
+        name: &str,
+        fields: &BTreeMap<String, Field<'_>>,
+        mut visit: impl FnMut(&Node, &Value),
+    ) -> (Vec<Value>, Vec<Value>) {
         let mut uses = vec![];
-        let fields = self.fields();
-        for (owner, field) in &fields {
+        let mut defaults = vec![];
+        let target = fields.get(name);
+        for (owner, field) in fields {
             let nodes = self.member_nodes(field);
             for node in &nodes {
+                if target.is_some_and(|field| uses_default(node, field)) {
+                    defaults.push(json!({"owner":owner,"key":node.key,"site":node.site}));
+                }
                 if query::site_references(node, &nodes)
                     .0
                     .into_iter()
-                    .chain(self.mentioned(node, &nodes, &fields))
+                    .chain(self.mentioned(node, &nodes, fields))
                     .any(|dep| dep == name)
                 {
                     let usage = json!({"owner":owner,"key":node.key,"site":node.site});
@@ -440,7 +477,7 @@ impl Release {
                 }
             }
         }
-        uses
+        (uses, defaults)
     }
 
     pub(super) fn member_content(&self, field: &Field<'_>) -> Value {
@@ -522,7 +559,7 @@ impl Release {
             .iter()
             .flat_map(|m| &m.decls)
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
-        let mut uses = self.member_uses(name, |_, _| {});
+        let (mut uses, mut defaults) = self.member_uses(name, &fields, |_, _| {});
         for patch in self.patches() {
             if self.case_members(patch, &fields).iter().any(|id| id == name) {
                 uses.push(json!({"owner":key(&patch.id),"key":"$entry","kind":"pattern"}));
@@ -536,7 +573,8 @@ impl Release {
             }
             let nodes = scope.nodes().chain(self.folded_nodes(scope.id)).collect::<Vec<_>>();
             for node in &nodes {
-                if !self.mentioned(node, &nodes, &fields).iter().any(|s| s == name) {
+                let defaulted = uses_default(node, field);
+                if !defaulted && !self.mentioned(node, &nodes, &fields).iter().any(|s| s == name) {
                     continue;
                 }
                 let condition = self.conditions.get(scope.id)
@@ -548,7 +586,11 @@ impl Release {
                 if condition {
                     site["kind"] = json!("condition");
                 }
-                uses.push(site);
+                if defaulted {
+                    defaults.push(site);
+                } else {
+                    uses.push(site);
+                }
             }
         }
         let mut possible = vec![];
@@ -616,6 +658,10 @@ impl Release {
                 }
                 deps.extend(self.mentioned(node, &nodes, &fields));
                 item["references"] = json!(deps);
+                let omitted = field_defaults(node, &fields);
+                if !omitted.is_empty() {
+                    item["fieldDefaults"] = json!(omitted);
+                }
                 query::describe_indexed_callee(self, node, &nodes, &fields, &calls, &mut item);
                 item
             })
@@ -629,7 +675,7 @@ impl Release {
         }).collect::<Vec<_>>();
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
-            "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"sites":sites,"unknown":unresolved,
+            "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"defaultUses":defaults,"sites":sites,"unknown":unresolved,
             "editableBody":field.published_body(file)?,"introducedBody":field.published_body(introduced)?,"anonymous":anonymous,"layers":layers,
             "writers":{"possible":possible,"unknown":unknown,"observed":null},
             "implementations":implementations,"unavailable":why}),

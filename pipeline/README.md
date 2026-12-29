@@ -257,6 +257,10 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 字段的默认值和变体已有的回退表达式也有 `editableBody` 和 `introducedBody`。例如 `{"revise":"inventory::Item.margin","body":"{ 2 }"}` 修订默认值，`{"revise":"inventory::Grade.Beta","body":"{ Grade.Plus(x * 2) }"}` 在原扩展包中使用变体负载 `x`。修订不改变字段类型或变体的负载。换版会保留已构造对象中的现有值，以后的构造使用新默认值。回退的每个出口仍须直接构造较早的变体。
 
+常量、状态显式初值、字段默认值即使已折叠为一个值，查询 `sites` 仍能取得各个子表达式。程序可用该处的 `key` 修改一个字面量。重发后新实例按新的初值初始化，原实例保留旧对象和状态。见[已折叠初值](tests/folded_sites.rs)和[程序内查询与采用](../native/tests/extension_bindings.rs)。
+
+构造记录时省略的默认字段列在该位置的 `fieldDefaults`，字段的 `defaultUses` 可反查这些构造。它们随当前版本的字段集合改变。显式读取、写入、构造和模式匹配则按扩展成员的贡献包记录绑定。撤下一个贡献包并用另一个包提供同名成员时，原有使用方须去掉相关引用或一起重交。仅省略该字段的构造无需重交。见[扩展成员绑定](tests/extension_bindings.rs)。
+
 记录中的必填字段用 `{"required":true}` 表示。可以给它添加类型正确的纯默认值，也可以把这个对象交给 `revise` 或 `revise_definition` 恢复必填。恢复时所有构造都须显式提供该字段，仍在默认值内的子句须同时撤下。扩展增加的字段必须保留默认值。
 
 字段默认值中的调用可独立修改。例如 `patch tip on quote.Item.margin at call rate { around(n) { next(n)+3 } }`。查询 `quote::rate` 的 `uses` 返回字段名和调用键，结构化编辑可以直接使用。修改已有调用的位置时，用该字段修订的 `targets` 确认对应。见[原始字段、扩展字段和回调](tests/member_revision.rs)及[运行中的程序修改默认值](../native/tests/member_revision.rs)。

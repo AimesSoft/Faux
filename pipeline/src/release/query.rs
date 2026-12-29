@@ -325,6 +325,10 @@ impl Release {
                         .or_default()
                         .insert(registry.clone());
                 }
+                for dep in fields::field_defaults(node, &fields) {
+                    at(&name, dep, "fieldDefault", &node.key, Some(&node.site));
+                    users.entry(dep.into()).or_default().insert(name.clone());
+                }
                 for dep in deps.into_iter().chain(self.mentioned(node, &nodes, &fields)) {
                     if output.as_ref() != Some(&dep) {
                         let kind = match &node.op {
@@ -376,6 +380,10 @@ impl Release {
                 let (references, open) = site_references(node, &nodes);
                 if let Some(kind) = open {
                     unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
+                }
+                for dep in fields::field_defaults(node, &fields) {
+                    at(name, dep, "fieldDefault", &node.key, Some(&node.site));
+                    users.entry(dep.into()).or_default().insert(name.clone());
                 }
                 for reference in references
                     .into_iter()
@@ -505,7 +513,7 @@ impl Release {
                 }
             }
         };
-        let mut uses = self.member_uses(name, &mut omitted);
+        let (mut uses, _) = self.member_uses(name, &fields, &mut omitted);
         // when 的图在每条通知中有执行副本。使用位置必须能直接交给变更接口，
         // 只报告一次声明中实际可编辑的节点，不能返回合成的 $when 或副本。
         let guards = self.patches()
@@ -546,6 +554,10 @@ impl Release {
                     }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
+                    let omitted = fields::field_defaults(node, &fields);
+                    if !omitted.is_empty() {
+                        item["fieldDefaults"] = json!(omitted);
+                    }
                     describe_indexed_callee(self, node, &nodes, &fields, &calls, &mut item);
                     if condition {
                         item["condition"] = json!(true);
