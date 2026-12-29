@@ -54,7 +54,9 @@ impl Origins {
                     continue;
                 }
                 let name = key(&decl.id);
-                if matches!(decl.kind, Kind::Resource | Kind::Component) {
+                if decl.kind == Kind::Component
+                    || (decl.kind == Kind::Resource && decl.generics.is_empty())
+                {
                     roots.insert(name.clone());
                 }
                 let children = edges.entry(name).or_default();
@@ -71,6 +73,14 @@ impl Origins {
                     dependencies(&member.ty, edges.entry(field).or_default());
                 }
             }
+        }
+        // 模板本身没有存储。迁移操作按具体根寻址，根的身份同时依赖模板和
+        // 实参声明。即使实参没有出现在值布局中，也决定这一份状态归谁所有。
+        for (name, (template, argument)) in release.root_templates.iter() {
+            roots.insert(name.clone());
+            let children = edges.entry(name.clone()).or_default();
+            children.push(key(template));
+            dependencies(argument, children);
         }
         Self { roots, edges }
     }

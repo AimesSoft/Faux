@@ -1,0 +1,171 @@
+//! 泛型模板没有自己的存储，每个实际根分别核对声明和实参身份。
+use faux::SourceFile;
+use faux_native::delivery::{Executable, Instance, Profile};
+use faux_pipeline::{
+    evolution::{Error, Migration, Revision},
+    release::Release,
+};
+use serde_json::json;
+
+const STORAGE: &str = r#"module bucket : sim
+interface Item {}
+var table<T:Item>: Map<i32,T> = Map()
+var total<T:Item>:i32=1
+"#;
+const ENTRY: &str = r#"module unit : sim
+use bucket.*
+struct Reading { n:i32 }
+impl Item for Reading {}
+fn seed() { table<Reading>[1]=Reading{n:7} }
+fn read()->i32 { if let reading=table<Reading>[1]? { reading.n } else { 0 } }
+fn charge(n:i32)->i32 { total<Reading>+=n; total<Reading> }
+"#;
+const STABLE: &str = r#"module fixed : sim
+use bucket.*
+struct Entry { n:i32 }
+impl Item for Entry {}
+fn add(n:i32)->i32 { total<Entry>+=n; total<Entry> }
+"#;
+const TABLE: &str = "bucket::table<unit.Reading>";
+const TOTAL: &str = "bucket::total<unit.Reading>";
+const OTHER: &str = "bucket::total<fixed.Entry>";
+
+fn source(text: &str) -> SourceFile {
+    SourceFile {
+        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        text: text.into(),
+        is_mod: false,
+    }
+}
+
+fn blocked<T>(result: Result<T, Error>, root: &str, cause: &str) {
+    let error = result.err().expect("unexpectedly accepted");
+    assert!(
+        matches!(&error,Error::Blocked(paths) if paths.iter().any(|p|p.contains(root)&&p.contains(cause))),
+        "{error:?}"
+    );
+}
+
+fn reopen(release: Release) -> Release {
+    Release::decode(&release.encode().unwrap()).unwrap()
+}
+
+#[test]
+fn replacing_an_argument_requires_a_mapping_only_for_its_concrete_roots() {
+    let base = reopen(Release::compile(&[source(STORAGE), source(ENTRY), source(STABLE)]).unwrap());
+    let change = base
+        .change(&json!([
+            {"remove":"unit"},
+            {"add":ENTRY.replace("n:7","n:9")}
+        ]))
+        .unwrap();
+    let next = reopen(base.derive(&change).unwrap());
+    assert_ne!(
+        base.inspect("unit::Reading").unwrap()["origin"],
+        next.inspect("unit::Reading").unwrap()["origin"]
+    );
+    let table_only = Migration::default().initialize(TABLE);
+    let reset = table_only.clone().initialize(TOTAL);
+    let candidate = Revision::from_release(&next).unwrap();
+    let mut reference = base.instantiate().unwrap();
+    reference.invoke("unit::seed", &[]).unwrap();
+    assert_eq!(reference.invoke("unit::charge", &[json!(6)]).unwrap(), 7);
+    assert_eq!(reference.invoke("fixed::add", &[json!(12)]).unwrap(), 13);
+    let first = reference.handle(TABLE, &[]).unwrap();
+    let second = reference.handle(TOTAL, &[]).unwrap();
+    let stable = reference.handle(OTHER, &[]).unwrap();
+    blocked(
+        reference.prepare_change(&base, &change, &candidate, Migration::default()),
+        TABLE,
+        "unit::Reading",
+    );
+    // total 的布局始终是 i32。只对表做出明确处置仍不能把累计和交给同名的新类型。
+    blocked(
+        reference.prepare_change(&base, &change, &candidate, table_only.clone()),
+        TOTAL,
+        "unit::Reading",
+    );
+    assert_eq!(reference.generation(), 0);
+    assert_eq!(reference.invoke("unit::read", &[]).unwrap(), 7);
+    assert_eq!(reference.resolve(&second).unwrap(), 7);
+    let valid = reference
+        .prepare_change(&base, &change, &candidate, reset.clone())
+        .unwrap();
+    reference.adopt(&valid).unwrap();
+    assert_eq!(reference.invoke("unit::read", &[]).unwrap(), 0);
+    assert_eq!(reference.invoke("unit::charge", &[json!(0)]).unwrap(), 1);
+    assert_eq!(reference.resolve(&first), Err(Error::Stale));
+    assert_eq!(reference.resolve(&second), Err(Error::Stale));
+    assert_eq!(reference.resolve(&stable).unwrap(), 13);
+
+    let dir = std::env::temp_dir().join(format!("faux-generic-state-{}", std::process::id()));
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        live.invoke("unit::seed", &[]).unwrap();
+        live.invoke("unit::charge", &[json!(6)]).unwrap();
+        live.invoke("fixed::add", &[json!(12)]).unwrap();
+        let first = live.handle(TABLE, &[]).unwrap();
+        let second = live.handle(TOTAL, &[]).unwrap();
+        let stable = live.handle(OTHER, &[]).unwrap();
+        blocked(
+            live.prepare(next.clone(), Migration::default()),
+            TABLE,
+            "unit::Reading",
+        );
+        blocked(
+            live.prepare_async(next.clone(), table_only.clone()),
+            TOTAL,
+            "unit::Reading",
+        );
+        assert_eq!(live.generation(), 0);
+        assert_eq!(live.invoke("unit::read", &[]).unwrap(), 7);
+        assert_eq!(live.resolve(&second).unwrap(), 7);
+        let plan = live
+            .prepare_async(next.clone(), reset.clone())
+            .unwrap()
+            .finish()
+            .unwrap();
+        live.adopt(plan).unwrap();
+        assert_eq!(live.invoke("unit::read", &[]).unwrap(), 0);
+        assert_eq!(live.invoke("unit::charge", &[json!(0)]).unwrap(), 1);
+        assert_eq!(live.resolve(&first), Err(Error::Stale));
+        assert_eq!(live.resolve(&second), Err(Error::Stale));
+        assert_eq!(live.resolve(&stable).unwrap(), 13);
+        live.invoke("unit::seed", &[]).unwrap();
+        assert_eq!(live.invoke("unit::read", &[]).unwrap(), 9);
+        // 仅修订函数时身份稳定，同一模板的两个具体根和原句柄都保留。
+        let keep = live.handle(TABLE, &[]).unwrap();
+        let revised = next.edit(&json!([{"revise":"unit::read","body":"{ if let reading=table<Reading>[1]? { reading.n+1 } else { 0 } }"}])).unwrap();
+        live.adopt(live.prepare(revised, Migration::default()).unwrap())
+            .unwrap();
+        assert_eq!(live.invoke("unit::read", &[]).unwrap(), 10);
+        assert_eq!(live.resolve(&stable).unwrap(), 13);
+        assert_eq!(live.resolve(&keep).unwrap(), json!({"1":{"n":9}}));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_reintroduced_template_blocks_concrete_roots_but_has_no_state_itself() {
+    let source_a = "module bucket : sim\nvar count<T>:i32=1";
+    let source_b = &source_a.replace("=1", "=3");
+    let user = "module user : sim\nuse bucket.*\nfn read()->i32 { count<i32> }";
+    let migration = Migration::default();
+    let program = |storage: &str| Release::compile(&[source(storage), source(user)]).unwrap();
+    let (before, after) = (program(source_a), program(source_b));
+    blocked(
+        migration.validate_origins(&before, &after),
+        "bucket::count<i32>",
+        "bucket::count",
+    );
+    Migration::default()
+        .initialize("bucket::count<i32>")
+        .validate_origins(&before, &after)
+        .unwrap();
+    let unused = |storage: &str| Release::compile(&[source(storage)]).unwrap();
+    migration
+        .validate_origins(&unused(source_a), &unused(source_b))
+        .unwrap();
+}
