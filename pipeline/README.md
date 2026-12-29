@@ -122,6 +122,12 @@ JSON
 
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
 
+## 修订状态初值
+
+`{"revise":"config::count","body":"{ part(6) }"}` 在状态声明所在的模块重新检查初值。显式初值可移植为结构化块。状态根的 `= default` 在 `editableBody` 和 `introducedBody` 中用 `{"default":true}` 表示。把这个对象交给 `revise` 或 `std.program.revise_definition`，就能恢复按当前类型和字段默认值初始化的规则。
+
+已有实例默认保留状态和位置。只有新实例或迁移中明确指定 `{"initialize":"config::count"}` 的根使用修订后的初值。见[状态初值与子句测试](tests/initial_clauses.rs)。
+
 ## 修订形参默认值
 
 `inspect` 的 `defaultArguments` 按形参名列出表达式的类型图根、`editableBody`、`introducedBody` 和省略该实参的直接调用 `uses`。在定义的 `sites` 中，`defaultParameter` 标明表达式属于哪个默认值。默认值里的调用可以按标签、节点键或 `at call` 选择。被省略的实参按声明顺序求值，能读取已绑定的前序参数。

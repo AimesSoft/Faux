@@ -104,11 +104,15 @@ impl Field<'_> {
 }
 
 pub(super) fn replacement(file: &mut File, edit: &BodyEdit, previous: &Block) -> Check<Expr> {
-    let mut body = edit.body.insert(file, &edit.revise)?;
+    let body = edit.body.insert(file, &edit.revise)?;
     if same_body(previous, &body, &file.state_args)? {
         return Err(format!("重复修订：{}", edit.revise));
     }
     discard_args(previous, &mut file.state_args);
+    expression(file, body)
+}
+
+pub(super) fn expression(file: &mut File, mut body: Block) -> Check<Expr> {
     let expr = if matches!(
         body.stmts.as_slice(),
         [Stmt {
@@ -158,6 +162,11 @@ pub(super) fn erase(file: &mut File) {
                 .filter_map(|p| p.default.as_mut())
                 .for_each(&mut clear),
             DeclKind::Const { value, .. } => clear(value),
+            DeclKind::State { value, .. } => {
+                if let Some(mut expr) = value.take() {
+                    clear(&mut expr);
+                }
+            }
             DeclKind::Patch(patch) => {
                 for advice in &mut patch.advice {
                     if let Advice::Adjust { amount, .. } = advice {

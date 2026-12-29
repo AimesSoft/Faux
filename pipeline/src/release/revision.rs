@@ -180,6 +180,30 @@ fn same_body(
 
 fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     let (name, number) = clause(&id.name);
+    if let Some(index) = syntax::state(file, id) {
+        let previous = syntax::expression(file, id)
+            .map(syntax::expression_block)
+            .transpose()?;
+        let next = match &edit.body {
+            syntax::Input::Implicit { default: true } => {
+                let previous = previous.ok_or_else(|| format!("重复修订：{}", edit.revise))?;
+                discard_args(&previous, &mut file.state_args);
+                None
+            }
+            syntax::Input::Implicit { default: false } => return Err("default 必须为 true".into()),
+            _ => Some(if let Some(previous) = previous {
+                members::replacement(file, edit, &previous)?
+            } else {
+                let block = edit.body.insert(file, &edit.revise)?;
+                members::expression(file, block)?
+            }),
+        };
+        let DeclKind::State { value, .. } = &mut file.decls[index].kind else {
+            unreachable!()
+        };
+        *value = next;
+        return Ok(());
+    }
     if let Some(expr) = syntax::expression(file, id) {
         let previous = syntax::expression_block(expr)?;
         let expr = members::replacement(file, edit, &previous)?;

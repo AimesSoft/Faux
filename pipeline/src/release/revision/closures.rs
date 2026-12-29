@@ -154,20 +154,16 @@ impl Release {
         Ok(result)
     }
 
-    pub(in crate::release) fn introduced_body(
-        &self,
-        file: &File,
-        id: &Id,
-    ) -> Check<Option<syntax::EditableBody>> {
+    pub(in crate::release) fn introduced_body(&self, file: &File, id: &Id) -> Check<Value> {
         if let Some(initial) = self.archive.introductions.get(&id.pkg) {
             if id.derivation().is_none() {
-                return syntax::editable_body(&initial.file, id);
+                return syntax::published_body(&initial.file, id);
             }
             if let Some(source) = initial.closures.iter().find(|s| s.retained.contains(id)) {
-                return Ok(source.introduced_body(id));
+                return Ok(json!(source.introduced_body(id)));
             }
         }
-        syntax::editable_body(file, id)
+        syntax::published_body(file, id)
     }
 
     pub(super) fn remember_closures(

@@ -203,3 +203,102 @@ fn get()->i32 { 7 }",
         }
     }
 }
+
+#[test]
+fn state_bodies_can_switch_between_defaults_and_checked_expressions() {
+    use faux_pipeline::evolution::{Migration, Revision};
+    let root = base(
+        "module config : sim
+var count:i32 = default
+fn part(n:i32)->i32 { n+1 }
+fn increment()->i32 { count+=1; count }
+fn read()->i32 { count }",
+    );
+    let initial = root.inspect("config::count").unwrap();
+    assert_eq!(initial["editableBody"], json!({"default":true}));
+    let edits = json!([{"revise":"config::count","body":"{ #seed part(6) }"},
+        {"add":"module pricing : sim\npatch term on config.count at #seed { around(n) { next(n)*2 } }"}]);
+    let delta = root.change(&edits).unwrap();
+    let revised = edited(&root, edits);
+    let revision = Revision::from_release(&revised).unwrap();
+    assert_eq!(read(&root), 0);
+    assert_eq!(read(&revised), 14);
+    let body = revised.inspect("config::count").unwrap();
+    assert_eq!(body["origin"], initial["origin"]);
+    assert_ne!(body["revision"], initial["revision"]);
+    assert_eq!(body["introducedBody"], initial["editableBody"]);
+    assert!(body["editableBody"]["block"].is_object());
+    assert!(
+        revised
+            .edit(&json!([{"revise":"config::count","body":body["introducedBody"]}]))
+            .is_err()
+    );
+    let restored = edited(
+        &revised,
+        json!([{"remove":"pricing"},{"revise":"config::count","body":body["introducedBody"]}]),
+    );
+    assert_eq!(read(&restored), 0);
+    let again = edited(
+        &restored,
+        json!([{"revise":"config::count","body":body["editableBody"]}]),
+    );
+    assert_eq!(read(&again), 7);
+    for (migration, expected) in [
+        (Migration::default(), 1),
+        (Migration::default().initialize("config::count"), 14),
+    ] {
+        let mut instance = root.instantiate().unwrap();
+        assert_eq!(instance.invoke("config::increment", &[]).unwrap(), 1);
+        let plan = instance
+            .prepare_change(&root, &delta, &revision, migration)
+            .unwrap();
+        instance.adopt(&plan).unwrap();
+        assert_eq!(instance.invoke("config::read", &[]).unwrap(), expected);
+    }
+    for invalid in [
+        json!({"default":true}),
+        json!({"default":false}),
+        json!({"default":true,"other":1}),
+        json!("{ false }"),
+        json!("{ read() }"),
+        json!("{ count=2; 5 }"),
+        json!("{ yield; 4 }"),
+    ] {
+        assert!(
+            root.edit(&json!([{"revise":"config::count","body":invalid}]))
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(
+        root.edit(&json!([{"revise":"config::part","body":initial["editableBody"]}]))
+            .is_err()
+    );
+}
+
+#[test]
+fn initializer_revisions_preserve_generic_roots_and_lexical_dependencies() {
+    let root = base(
+        "module config : sim
+var count<T>:i32 = 3
+fn part(n:i32)->i32 { n+1 }
+fn read()->i32 { count<i32>*10+count<bool> }",
+    );
+    let first = edited(
+        &root,
+        json!([{"revise":"config::count","body":"{ part(6) }"}]),
+    );
+    let second = edited(&first, json!([{"revise":"config::part","body":"{ n-1 }"}]));
+    let state = second.inspect("config::count").unwrap();
+    let back = edited(
+        &second,
+        json!([{"revise":"config::count","body":state["introducedBody"]}]),
+    );
+    for (program, expected) in [(&root, 33), (&first, 77), (&second, 55), (&back, 33)] {
+        assert_eq!(read(program), expected);
+        assert_eq!(
+            program.inspect("config::count").unwrap()["origin"],
+            state["origin"]
+        );
+    }
+}

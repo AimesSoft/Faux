@@ -12,8 +12,9 @@ pub(super) struct EditableBody {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub(super) enum Input {
+    Implicit { default: bool },
     Text(String),
     Structured(EditableBody),
 }
@@ -350,7 +351,12 @@ pub(super) fn expression<'a>(file: &'a File, id: &Id) -> Option<&'a Expr> {
     }
     let (name, number) = revision::clause(&id.name);
     file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Const { name, value, .. } if name == &id.name => Some(value),
+        DeclKind::Const { name, value, .. }
+        | DeclKind::State {
+            name,
+            value: Some(value),
+            ..
+        } if name == &id.name => Some(value),
         DeclKind::Patch(patch) if patch.name == name => match patch.advice.get(number)? {
             Advice::Adjust { amount, .. } => Some(amount),
             _ => None,
@@ -368,9 +374,30 @@ pub(super) fn editable_body(file: &File, id: &Id) -> Check<Option<EditableBody>>
         .transpose()
 }
 
+pub(super) fn state(file: &File, id: &Id) -> Option<usize> {
+    if id.derivation().is_some() {
+        return None;
+    }
+    file.decls
+        .iter()
+        .position(|decl| matches!(&decl.kind, DeclKind::State { name, .. } if name == &id.name))
+}
+
+// default 由声明类型与字段默认值共同决定，不能把它折叠成一次读取到的具体值。
+pub(super) fn published_body(file: &File, id: &Id) -> Check<Value> {
+    if let Some(body) = editable_body(file, id)? {
+        Ok(json!(body))
+    } else if state(file, id).is_some() {
+        Ok(json!({"default":true}))
+    } else {
+        Ok(Value::Null)
+    }
+}
+
 impl Input {
     pub(super) fn insert(&self, file: &mut File, target: &str) -> Check<Block> {
         match self {
+            Input::Implicit { .. } => Err(format!("{target}: 只有状态根可以改为 default")),
             Input::Text(text) => {
                 let tokens = faux::lexer::lex(text)
                     .map_err(|e| format!("{target}:{}:{}: {}", e.pos.line, e.pos.col, e.message))?;

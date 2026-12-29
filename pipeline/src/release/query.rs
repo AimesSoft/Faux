@@ -398,7 +398,7 @@ impl Release {
         let revision = digest(&serde_json::to_vec(revision_input).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
-            "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id)?,
+            "origin":self.origins[name],"members":members,"editableBody":syntax::published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
             "condition":self.conditions.get(id),
