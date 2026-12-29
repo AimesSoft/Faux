@@ -328,7 +328,7 @@ fn collect(root: &Path) -> Result<(Manifest, Vec<SourceFile>), String> {
             let path = entry.path();
             if kind.is_dir() {
                 dirs.push(path);
-            } else if path.as_os_str().as_encoded_bytes().ends_with(b".fx") {
+            } else if path.extension().is_some_and(|ext| ext == "fx") {
                 let name = path
                     .strip_prefix(root)
                     .unwrap()
@@ -439,6 +439,8 @@ mod tests {
             fs::write(root.join(MANIFEST), json!({"files": files}).to_string()).unwrap();
         };
         fs::create_dir(root.join("src")).unwrap();
+        // 单独的点文件没有扩展名，无法作为 .fx 源码在清单中登记。
+        fs::write(root.join(".fx"), "metadata").unwrap();
         let file = source(5);
         fs::write(root.join(&file.path), &file.text).unwrap();
         let host = json!({"path": file.path});
