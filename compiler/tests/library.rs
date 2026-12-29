@@ -134,3 +134,67 @@ fn ordinary_functions_cannot_be_mistaken_for_framework_operations() {
         assert!(errors.join(" ").contains("显式常量实参"), "{errors:?}");
     }
 }
+
+#[test]
+fn schedule_can_be_a_function_or_a_module_without_changing_legacy_timers() {
+    use faux::{code::Value, core::Op};
+    let files = [
+        file(
+            "calendar",
+            "
+            fn schedule(n:i32)->i32 { n+1 }
+            fn local()->i32 { schedule(1) }",
+        ),
+        file("schedule", "fn tomorrow(n:i32)->i32 { n+7 }"),
+        file(
+            "client",
+            "
+            use calendar.schedule
+            fn run()->i32 { schedule(4) }
+            fn indirect()->i32 { let callback = schedule; callback(9) }",
+        ),
+        file(
+            "timer",
+            "
+            var total:i32 = 0
+            action add(n:i32) { total += n }
+            fn later() { schedule(add(schedule.tomorrow(3)), frames: 1) }
+            fn read()->i32 { total }",
+        ),
+    ];
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let mut timers = vec![];
+    for module in &modules {
+        for decl in &module.decls {
+            for node in decl.body.iter().flat_map(|body| &body.nodes) {
+                if matches!(node.op, Op::Schedule { .. }) {
+                    timers.push((module.pkg.as_str(), decl.id.name.as_str()));
+                }
+            }
+        }
+    }
+    assert_eq!(timers, [("timer", "later")]);
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    for (entry, result) in [
+        ("calendar.local", 2),
+        ("client.run", 5),
+        ("client.indirect", 10),
+    ] {
+        assert_eq!(session.call(entry, vec![]).unwrap(), Value::Int(result));
+    }
+    session.call("timer.later", vec![]).unwrap();
+    for amount in [0, 10] {
+        assert!(session.step(vec![]));
+        assert_eq!(
+            session.call("timer.read", vec![]).unwrap(),
+            Value::Int(amount)
+        );
+    }
+    for source in [
+        "fn schedule() {} fn schedule() {}",
+        "fn schedule(n:i32)->i32 { n } action pending() {} fn wrong() { schedule(pending(), frames:1) }",
+        "fn wrong() { schedule(1, frames:1) }",
+    ] {
+        assert!(faux::emit_artifacts(&[file("bad", source)]).is_err());
+    }
+}

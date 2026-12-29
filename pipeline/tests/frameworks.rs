@@ -32,7 +32,8 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
         "mail",
         "var count: i32 = 0
          fn events(x: i32) -> i32 { x }
-         fn system(phase: i32) -> i32 { count += events(phase); count }",
+         fn schedule(x: i32) -> i32 { events(x) }
+         fn system(phase: i32) -> i32 { count += schedule(phase); count }",
     )];
     let compiled = build(&sources).unwrap();
     assert_eq!(compiled.program.files.len(), 1);
@@ -42,6 +43,10 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
     let published = Release::decode(&encoded).unwrap();
     assert_eq!(published.modules().len(), 1);
     assert_eq!(published.modules()[0].pkg, "mail");
+    assert_eq!(
+        published.inspect("mail::schedule").unwrap()["uses"][0]["owner"],
+        "mail::system"
+    );
     let limits = ExecutionLimits {
         budget: 987,
         fuel: 654,
@@ -59,7 +64,7 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
             source("rate", "fn apply(x: i32) -> i32 { x * 3 }"),
             source(
                 "install",
-                "patch triple on mail.events { around(x) { rate.apply(next(x)) } }",
+                "patch triple on mail.system at call schedule { around(x) { rate.apply(next(x)) } }",
             ),
         ])
         .unwrap();
@@ -76,6 +81,7 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
     instance.adopt(&plan).unwrap();
     assert_eq!(instance.generation(), 1);
     assert_eq!(instance.invoke("mail::system", &[json!(2)]).unwrap(), 8);
+    assert_eq!(instance.invoke("mail::schedule", &[json!(2)]).unwrap(), 2);
     assert!(matches!(
         instance.revision().derive_release(&changed),
         Err(Error::Conflict(_))

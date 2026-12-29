@@ -123,7 +123,7 @@ pub const INTRINSIC_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
     "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
 ];
-const INTRINSIC_VALUES: &[&str] = &["schedule", "todo"];
+const INTRINSIC_VALUES: &[&str] = &["todo"];
 
 /// 所有模块自动引入的模块。
 const PRELUDE: &str = "std.core";
@@ -962,6 +962,10 @@ impl<'a> Resolver<'a> {
             ExprKind::Name(name) => match self.lookup(ctx, name) {
                 Some(target) => {
                     self.out.refs.insert(key, target);
+                }
+                // 旧定时器只在表达式找不到同名绑定时可见，不占用模块名或声明名。
+                None if name == "schedule" => {
+                    self.out.refs.insert(key, Target::Intrinsic);
                 }
                 None if ctx.patch.is_some() && (name == "host" || name == "next") => {
                     self.error(ctx.file, expr.pos, format!("`{name}` 不能用在这里"))
