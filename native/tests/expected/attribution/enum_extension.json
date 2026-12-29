@@ -4,6 +4,9 @@
       "cause": "no_candidate",
       "facts": [
         {
+          "Region": "t::f"
+        },
+        {
           "Shape": "t::f"
         },
         {
@@ -53,6 +56,9 @@
     {
       "cause": "no_candidate",
       "facts": [
+        {
+          "Region": "t::make"
+        },
         {
           "Shape": "t::make"
         },
@@ -89,6 +95,12 @@
     {
       "cause": "own",
       "facts": [
+        {
+          "Region": "t::f"
+        },
+        {
+          "Region": "t::make"
+        },
         {
           "Shape": "t::f"
         },

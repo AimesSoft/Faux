@@ -4,6 +4,9 @@
       "cause": "inlined",
       "facts": [
         {
+          "Region": "t::s"
+        },
+        {
           "Shape": "t::s"
         }
       ],

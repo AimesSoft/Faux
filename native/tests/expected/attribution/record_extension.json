@@ -4,6 +4,9 @@
       "cause": "own",
       "facts": [
         {
+          "Region": "t::s"
+        },
+        {
           "Shape": "t::s"
         },
         {

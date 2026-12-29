@@ -330,3 +330,34 @@ fn loader_rejects_mixed_catalog_library_and_execution_configuration() {
     assert_eq!(invoke(&app, "counter::step", 3), 5);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn same_shape_different_literal_does_not_keep_a_baked_result() {
+    let dir = std::env::temp_dir().join(format!("faux-revise-literal-{}", std::process::id()));
+    let build = |value| {
+        Release::compile(&[SourceFile {
+            path: "original.fx".into(),
+            text: format!(
+                "module source : sim
+fn step(x:i32)->i32 {{ x + {value} }}
+fn caller(x:i32)->i32 {{ 2 * step(x) }}"
+            ),
+            is_mod: false,
+        }])
+        .unwrap()
+    };
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let base = Executable::build(
+            build(1),
+            serde_json::from_value(json!({"frames":0})).unwrap(),
+            &dir,
+            mode,
+        )
+        .unwrap();
+        let changed = base.prepare(build(2)).unwrap();
+        assert_eq!(invoke(&changed, "source::step", 1), 3);
+        assert_eq!(invoke(&changed, "source::caller", 1), 6);
+        assert_eq!(invoke(&base, "source::caller", 1), 4);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

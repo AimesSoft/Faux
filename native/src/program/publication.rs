@@ -394,7 +394,23 @@ pub(crate) fn collect_candidates(
             },
         );
     };
-    let full = baseline.version_premises(Flavor::Full)?;
+    let mut full = baseline.version_premises(Flavor::Full)?;
+    // 中端记录的形状会擦去字面量。全速入口和内联副本可能直接嵌入这些值，
+    // 不能仅凭签名与形状复用。读表入口仍按形状复用，装载时重填本版数据。
+    let baked: Names<_> = baseline.program.regions.iter()
+        .filter(|(_, body)| body.steps.iter().any(|step| matches!(step.op,
+            Op::Int(..) | Op::Const(..) | Op::RegistryLookup(..) | Op::OpenFrozen(..))))
+        .map(|(name, body)| (name.clone(), faux_exec::resume::region_schema(body))).collect();
+    for premises in full.values_mut() {
+        let exact = premises.iter().filter_map(|source| {
+            let Fact::Shape(name) = &source.premise.key else { return None; };
+            let mut item = source.clone();
+            item.premise.key = Fact::Region(name.clone());
+            item.premise.expected = baked.get(name)?.clone();
+            Some(item)
+        }).collect::<Vec<_>>();
+        premises.extend(exact);
+    }
     for (name, index) in &image.symbols {
         let key = entry(name);
         let Some(list) = candidates.get_mut(&key) else {

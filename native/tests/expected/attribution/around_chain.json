@@ -4,6 +4,9 @@
       "cause": "no_candidate",
       "facts": [
         {
+          "Region": "t::f"
+        },
+        {
           "Shape": "t::f"
         }
       ],
@@ -33,6 +36,9 @@
     {
       "cause": "inlined",
       "facts": [
+        {
+          "Region": "t::f"
+        },
         {
           "Shape": "t::f"
         },
