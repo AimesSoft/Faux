@@ -156,6 +156,25 @@ int main(int argc, char **argv) {
     free(change.data);
     free(fail.data);
     free(scale.data);
+#else
+    assert(argc == 3);
+    FauxBuffer notebook = read_file(argv[2]);
+    assert(api->open((FauxSpan){notebook.data, notebook.len}, &host, &result) == FAUX_OK);
+    free(notebook.data);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"notebook::fail\",\"args\":[3]}}", FAUX_FAULT, NULL, NULL);
+    expect("{\"invoke\":{\"entry\":\"notebook::status\",\"args\":[]}}", FAUX_OK, "\"Unknown\"", NULL);
+    expect("{\"invoke\":{\"entry\":\"notebook::revise\",\"args\":[3]}}", FAUX_OK, "2", bonus);
+    expect("{\"invoke\":{\"entry\":\"notebook::status\",\"args\":[]}}", FAUX_OK, "\"Adopted\"", NULL);
+    expect("{\"invoke\":{\"entry\":\"notebook::score\",\"args\":[1]}}", FAUX_OK, "5", NULL);
+    FauxBuffer edited;
+    assert(api->call(host, span("\"export\""), NULL, NULL, &edited) == FAUX_OK);
+    api->close(host);
+    assert(api->open((FauxSpan){edited.data, edited.len}, &host, &result) == FAUX_OK);
+    api->release(edited);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"notebook::score\",\"args\":[1]}}", FAUX_OK, "5", NULL);
+    api->close(host);
 #endif
     free(program.data);
     puts("faux_host_api v1 passed");
