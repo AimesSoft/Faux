@@ -3,6 +3,10 @@
 module std.program : sim
 extern fn current_program() -> Text
 extern fn inspect_definition(id: Text) -> Text
+// 对指定字段采样接下来 1 到 256 次成功提交的变化，0 清除。在本次工作提交后开始。
+extern fn observe_field(id: Text, limit: i32) -> Text
+// 当前版本全速中端内联形的调用帧、锚点和子句来源。
+extern fn inspect_frames(region: Text) -> Text
 extern fn build_change(edits: Text) -> Text
 // body 是 inspect_definition 中 editableBody 对象的 JSON。以目标声明为词法环境复查。
 extern fn revise_definition(id: Text, body: Text) -> Text

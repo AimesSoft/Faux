@@ -41,7 +41,7 @@ impl Instance {
             execution_id: self.executable().report().execution_id.clone(),
             generation: self.generation,
             world,
-            mail: mail.clone(),
+            mail: mail.checkpoint(),
         })
     }
 

@@ -24,11 +24,21 @@ pub(super) struct Mail {
     deferred: Vec<Request>,
     forget: Vec<u64>,
     results: BTreeMap<u64, Json>,
+    #[serde(skip)]
+    pub(super) monitor: super::observe::Monitor,
 }
 
 pub(super) type Inbox = Arc<Mutex<Mail>>;
 
 impl Mail {
+    pub(super) fn checkpoint(&self) -> Self {
+        Self {
+            last: self.last,
+            results: self.results.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn check_quiescent(&self) -> Result<(), Error> {
         if !self.pending.is_empty() || !self.deferred.is_empty() || !self.forget.is_empty() {
             return Err(Error::Blocked(vec!["仍有未结算的变更请求".into()]));
@@ -69,7 +79,19 @@ pub(super) fn bind(
         };
         let value = match (op, args) {
             ("current_program", []) => Text(program.version().into()),
-            ("inspect_definition", [Text(id)]) => report(program.inspect(id)),
+            ("inspect_definition", [Text(id)]) => report(
+                program
+                    .inspect(id)
+                    .map(|value| mailbox.lock().unwrap().monitor.annotate(id, value)),
+            ),
+            ("inspect_frames", [Text(region)]) => report(program.inline_map(region)),
+            ("observe_field", [Text(id), Word(limit)]) => report(
+                mailbox
+                    .lock()
+                    .unwrap()
+                    .monitor
+                    .request(&program, id, *limit as usize),
+            ),
             ("read_property", [Text(document), Text(pointer)]) => {
                 let value = decode::<Json>(document).and_then(|j| {
                     j.pointer(pointer)
@@ -173,9 +195,16 @@ impl Instance {
     }
 
     /// 发生故障时不发出任何请求。同一批中后来的请求也必须匹配原代次。
-    pub(super) fn settle(&mut self, committed: bool, suspended: bool, drained: bool) {
+    pub(super) fn settle(
+        &mut self,
+        committed: bool,
+        suspended: bool,
+        drained: bool,
+        root: Option<(&str, &[Json])>,
+    ) {
         let (requests, forget) = {
             let mut mail = self.mail.lock().unwrap();
+            mail.monitor.finish(self, committed, suspended, root);
             let mut pending = std::mem::take(&mut mail.pending);
             let forget = std::mem::take(&mut mail.forget);
             if !committed {
