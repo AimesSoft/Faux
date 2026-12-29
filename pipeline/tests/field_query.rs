@@ -547,3 +547,266 @@ fn from_value()->i32 {#rate fresh().qty}";
         );
     }
 }
+
+fn collection_membership() -> Release {
+    Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "ledger.fx".into(),
+        is_mod: false,
+        text: r#"module ledger : sim
+struct Label { code:i32 }
+enum Class { Other, Tagged(Label) }
+struct Tables { tags:Set<Class>, scores:OrderedMap<Class,i32> }
+var tables:Tables = default
+var pairs:Map<Label,Label> = Map()
+fn put(n:i32) { tables.scores[Class.Tagged(Label{code:3})] = n }
+fn keep() { let _ = tables.tags.insert(Class.Tagged(Label{code:4})) }
+fn discard() { let _ = tables.tags.remove(Class.Tagged(Label{code:4})) }
+fn drop_score() { let _ = tables.scores.remove(Class.Tagged(Label{code:3})) }
+fn reset() { tables=Tables { tags:Set(), scores:OrderedMap() } }
+fn distract() { tables.scores[Class.Other]=5; let _=tables.tags.insert(Class.Other) }
+fn run() {
+    put(1); put(2); keep(); keep(); distract()
+    discard(); discard(); drop_score(); drop_score()
+    put(3); keep(); reset()
+}
+fn pair(n:i32) { pairs[Label{code:7}] = Label{code:n} }
+fn fail(n:i32)->i32 { put(n); 1/(n-n) }
+"#
+        .into(),
+    }]))
+    .unwrap()
+}
+
+#[test]
+fn composite_keys_report_membership_separately_from_value_writes() {
+    let release = collection_membership();
+    let log = release.observe("ledger::run", &[]).unwrap();
+    let mut encoded = serde_json::to_value(log).unwrap();
+    let record = serde_json::from_value(encoded.clone()).unwrap();
+    for field in ["ledger::Label.code", "ledger::Class.Tagged"] {
+        let info = release.inspect_observed(field, &record).unwrap();
+        let possible = info["writers"]["possible"].as_array().unwrap();
+        for name in ["put", "keep", "discard", "drop_score", "reset"] {
+            assert!(
+                possible
+                    .iter()
+                    .any(|s| s["owner"] == format!("ledger::{name}") && s["kind"] == "membership"),
+                "{possible:?}"
+            );
+        }
+        let writes = &info["writers"]["observed"]["writes"];
+        assert_eq!(
+            owners(writes),
+            [
+                "ledger::put",
+                "ledger::keep",
+                "ledger::discard",
+                "ledger::drop_score",
+                "ledger::put",
+                "ledger::keep",
+                "ledger::reset"
+            ]
+        );
+        for (row, action) in writes.as_array().unwrap().iter().zip([
+            "insert", "insert", "remove", "remove", "insert", "insert", "remove",
+        ]) {
+            assert_eq!(row["kind"], "membership");
+            assert_eq!(row["membership"], json!([action]));
+            assert!(
+                possible
+                    .iter()
+                    .any(|s| s["owner"] == row["owner"] && s["key"] == row["key"]),
+                "{possible:?}: {row}"
+            );
+        }
+    }
+    let info = release
+        .inspect_observed("ledger::Class.Other", &record)
+        .unwrap();
+    assert_eq!(
+        owners(&info["writers"]["observed"]["writes"]),
+        ["ledger::distract", "ledger::distract", "ledger::reset"]
+    );
+    encoded.as_object_mut().unwrap().remove("keyMembership");
+    for write in encoded["writes"].as_array_mut().unwrap() {
+        let item = write["write"].as_object_mut().unwrap();
+        item.remove("removedKeys");
+        item.remove("insertedKeys");
+    }
+    let old = serde_json::from_value(encoded).unwrap();
+    let info = release
+        .inspect_observed("ledger::Label.code", &old)
+        .unwrap();
+    assert_eq!(info["writers"]["observed"]["writes"], json!([]));
+    assert!(
+        info["writers"]["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "unobservedMembership")
+    );
+    let pair = release.observe("ledger::pair", &[json!(5)]).unwrap();
+    let report = release
+        .inspect_observed("ledger::Label.code", &pair)
+        .unwrap();
+    assert_eq!(
+        report["writers"]["observed"]["writes"][0]["kind"],
+        "valueAndMembership"
+    );
+}
+
+#[test]
+fn live_keys_and_values_use_distinct_paths_on_reference_aot_and_edits() {
+    use faux_native::delivery::{Executable, Instance, Profile};
+    let base = collection_membership();
+    let next = base.edit(&json!([
+        {"revise":"ledger::put","body":"{ tables.scores[Class.Tagged(Label{code:8})] = n }"},
+        {"revise":"ledger::keep","body":"{ let _ = tables.tags.insert(Class.Tagged(Label{code:9})) }"}
+    ])).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-membership-{}", std::process::id()));
+    let field = "ledger::Label.code";
+    let calls = [
+        ("put", vec![json!(1)]),
+        ("put", vec![json!(2)]),
+        ("keep", vec![]),
+        ("keep", vec![]),
+        ("distract", vec![]),
+        ("reset", vec![]),
+        ("pair", vec![json!(4)]),
+        ("pair", vec![json!(5)]),
+    ];
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        for (version, score, tag, backend) in [
+            (&base, 3, 4, "aot"),
+            (
+                &next,
+                8,
+                9,
+                if profile == Profile::Jit {
+                    "jit"
+                } else {
+                    "interpreter"
+                },
+            ),
+        ] {
+            if version.version() != base.version() {
+                let plan = live.prepare(version.clone(), Default::default()).unwrap();
+                live.adopt(plan).unwrap();
+            }
+            let mut reference = version.instantiate().unwrap();
+            if version.version() != base.version() {
+                reference.invoke("ledger::pair", &[json!(5)]).unwrap();
+            }
+            reference.observe_field(field, calls.len()).unwrap();
+            live.observe_field(field, calls.len()).unwrap();
+            assert!(live.invoke("ledger::fail", &[json!(4)]).is_err());
+            assert!(reference.invoke("ledger::fail", &[json!(4)]).is_err());
+            for (entry, args) in &calls {
+                let name = format!("ledger::{entry}");
+                assert_eq!(
+                    live.invoke(&name, args).unwrap(),
+                    reference.invoke(&name, args).unwrap()
+                );
+            }
+            let actual = live.inspect(field).unwrap();
+            let expected = reference.inspect(field).unwrap();
+            let rows = &actual["writers"]["observed"]["segments"];
+            for (index, row) in rows.as_array().unwrap().iter().enumerate() {
+                assert_eq!(
+                    row["writes"],
+                    expected["writers"]["observed"]["segments"][index]["writes"]
+                );
+            }
+            assert_eq!(rows[0]["entryBackend"], backend);
+            assert_eq!(rows[2]["entryBackend"], backend);
+            for (i, code, table) in [(0, score, "scores"), (2, tag, "tags")] {
+                let key = json!({"Tagged":{"code":code}}).to_string();
+                assert_eq!(
+                    rows[i]["writes"],
+                    json!([{"path":["resources","ledger::tables",table,{"key":key},"Tagged","code"],"kind":"membership","after":code}])
+                );
+            }
+            for i in [1, 3, 4] {
+                assert_eq!(rows[i]["writes"], json!([]));
+            }
+            assert_eq!(rows[5]["writes"].as_array().unwrap().len(), 2);
+            assert!(
+                rows[5]["writes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|w| w["kind"] == "membership"
+                        && w.get("before").is_some()
+                        && w.get("after").is_none())
+            );
+            assert_eq!(
+                rows[6]["writes"].as_array().unwrap().len(),
+                if score == 3 { 2 } else { 1 }
+            );
+            assert_eq!(
+                rows[7]["writes"],
+                json!([{"path":["resources","ledger::pairs",json!({"code":7}).to_string(),"code"],"before":4,"after":5}])
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn map_values_inside_a_set_key_share_its_membership() {
+    let release = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "ledger.fx".into(),
+        is_mod: false,
+        text: r#"module ledger : sim
+struct Label { code:i32 }
+struct Group { byId:Map<i32,Label> }
+var seen:Set<Group> = Set()
+fn stash(n:i32) {
+    var m:Map<i32,Label> = Map()
+    m[1] = Label {code:n}
+    let _ = seen.insert(Group{byId:m.clone()})
+}
+fn drain() { seen=Set() }
+fn run() { stash(3); stash(3); drain() }
+"#
+        .into(),
+    }]))
+    .unwrap();
+    let field = "ledger::Label.code";
+    let log = release.observe("ledger::run", &[]).unwrap();
+    let info = release.inspect_observed(field, &log).unwrap();
+    let writes = &info["writers"]["observed"]["writes"];
+    assert_eq!(owners(writes), ["ledger::stash", "ledger::drain"]);
+    for (index, action) in ["insert", "remove"].into_iter().enumerate() {
+        let write = &writes[index];
+        assert_eq!(write["kind"], "membership");
+        assert_eq!(write["membership"], json!([action]));
+        assert!(
+            info["writers"]["possible"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|site| site["owner"] == write["owner"]
+                    && site["key"] == write["key"]
+                    && site["kind"] == "membership")
+        );
+    }
+    let mut reference = release.instantiate().unwrap();
+    reference.observe_field(field, 1).unwrap();
+    reference.invoke("ledger::run", &[]).unwrap();
+    let report = reference.inspect(field).unwrap();
+    assert_eq!(
+        report["writers"]["observed"]["segments"][0]["writes"],
+        json!([])
+    );
+    assert!(
+        report["writers"]["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "commitBoundary")
+    );
+}

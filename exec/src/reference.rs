@@ -135,6 +135,14 @@ pub struct ObservedWrite {
     /// 这一步实际替换、加入或移除的记录字段和变体。只在显式观察时计算。
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub members: std::collections::BTreeSet<(Id, Id)>,
+    /// 作为表键或集合元素加入和撤下的成员。键中的字段没有可写位置。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty", rename = "insertedKeys")]
+    pub inserted_keys: std::collections::BTreeSet<(Id, Id)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty", rename = "removedKeys")]
+    pub removed_keys: std::collections::BTreeSet<(Id, Id)>,
+    /// 无法还原完整键时保留已确认的观察，不把未解码当作没有成员。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "unknownKeys")]
+    pub unknown_keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1149,9 +1157,9 @@ impl Driver<'_, '_> {
                         writes.push(changed);
                     }
                 };
-                let components = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, entity, kind: Option<&Id>| {
+                let components = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, entity, kind: Option<&Id>, installed| {
                     if let Some(writes) = log {
-                        observe::components(writes, &frame.region, &step.site, world, cfg, entity, kind);
+                        observe::components(writes, &frame.region, &step.site, world, cfg, entity, kind, installed);
                     }
                 };
                 // 整段故障时观察与写入一起丢弃。空表删除和空数组 pop 只在下方实际取出值时记。
@@ -1511,18 +1519,18 @@ impl Driver<'_, '_> {
                     }
                     Destroy(entity) => {
                         let born = val(entity).as_u64().unwrap();
-                        components(&mut self.observed, &mut state.world, born, None);
+                        components(&mut self.observed, &mut state.world, born, None, false);
                         state.world.destroy(born);
                     }
                     Attach(entity, key, src) => {
                         let born = val(entity).as_u64().unwrap();
-                        components(&mut self.observed, &mut state.world, born, Some(key));
+                        components(&mut self.observed, &mut state.world, born, Some(key), false);
                         state.world.attach(born, key, &val(src), cfg)?;
-                        components(&mut self.observed, &mut state.world, born, Some(key));
+                        components(&mut self.observed, &mut state.world, born, Some(key), true);
                     }
                     DetachEntity(entity, key) => {
                         let born = val(entity).as_u64().unwrap();
-                        components(&mut self.observed, &mut state.world, born, Some(key));
+                        components(&mut self.observed, &mut state.world, born, Some(key), false);
                         state.world.detach_entity(born, key)?;
                     }
                     EntityComponent(dst, entity, key, _) => {
@@ -1963,10 +1971,10 @@ impl Driver<'_, '_> {
                         .reorder(&place(dst), matches!(step.op, Clear(..)))?,
                     Install(born, key, src) => {
                         state.world.install(*born, key, &val(src), cfg)?;
-                        components(&mut self.observed, &mut state.world, *born, Some(key));
+                        components(&mut self.observed, &mut state.world, *born, Some(key), true);
                     }
                     Detach(born, key) => {
-                        components(&mut self.observed, &mut state.world, *born, Some(key));
+                        components(&mut self.observed, &mut state.world, *born, Some(key), false);
                         state.world.detach(*born, key)?;
                     }
                     Open(dst, key) => {

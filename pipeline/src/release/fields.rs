@@ -294,82 +294,111 @@ impl Release {
     }
 }
 
-// 表键、登记号和函数签名不是可写内容。记录和变体只展开一层，
-// 反查包含关系时靠已访问集合截断递归类型。
-fn named_values<'a>(ty: &'a Ty, visit: &mut impl FnMut(&'a Id)) {
+// 表键和集合元素只能随容器加入、撤下。外层已经是键时，内部表值也属于键。
+// 记录和变体只展开一层，反查包含关系时按声明和是否在键中截断递归。
+fn named_values<'a>(ty: &'a Ty, in_key: bool, visit: &mut impl FnMut(&'a Id, bool)) {
     match ty {
-        Ty::Named { id } => visit(id),
+        Ty::Named { id } => visit(id, in_key),
         Ty::App { head, arg } => match &**head {
-            Ty::Prim { name } if matches!(name.as_str(), "Id" | "set") => (),
-            Ty::App { head, .. } if matches!(&**head,Ty::Prim{name} if matches!(name.as_str(),"map"|"orderedMap")) => {
-                named_values(arg, visit)
+            Ty::Prim { name } if name == "Id" => (),
+            Ty::Prim { name } if name == "set" => named_values(arg, true, visit),
+            Ty::App { head, arg: key } if matches!(&**head,Ty::Prim{name} if matches!(name.as_str(),"map"|"orderedMap")) => {
+                named_values(key, true, visit);
+                named_values(arg, in_key, visit);
             }
             _ => {
-                named_values(arg, visit);
-                named_values(head, visit);
+                named_values(arg, in_key, visit);
+                named_values(head, in_key, visit);
             }
         },
         _ => (),
     }
 }
 
-fn enclosing<'a>(field: &Field<'a>, fields: &BTreeMap<String, Field<'a>>) -> BTreeSet<&'a Id> {
+#[derive(Default, Clone, Copy)]
+struct Roles {
+    value: bool,
+    membership: bool,
+}
+
+impl Roles {
+    fn any(self) -> bool {
+        self.value || self.membership
+    }
+
+    fn merge(&mut self, other: Self, in_key: bool) {
+        self.value |= other.value && !in_key;
+        self.membership |= other.membership || (other.value && in_key);
+    }
+
+    fn annotate(self, site: &mut Value) {
+        if self.membership {
+            site["kind"] = json!(if self.value { "valueAndMembership" } else { "membership" });
+        }
+    }
+}
+
+type Owners<'a> = BTreeMap<&'a Id, Roles>;
+
+fn enclosing<'a>(field: &Field<'a>, fields: &BTreeMap<String, Field<'a>>) -> Owners<'a> {
     let mut parents = BTreeMap::<_, Vec<_>>::new();
     for member in fields.values() {
-        named_values(&member.member.ty, &mut |id| {
-            parents.entry(id).or_default().push(member.owner)
+        named_values(&member.member.ty, false, &mut |id, in_key| {
+            parents.entry(id).or_default().push((member.owner, in_key))
         });
     }
-    let mut owners = BTreeSet::new();
-    let mut pending = vec![field.owner];
-    while let Some(id) = pending.pop() {
-        if owners.insert(id) {
-            pending.extend(parents.remove(id).unwrap_or_default());
+    let mut owners = Owners::new();
+    let mut pending = vec![(field.owner, false)];
+    while let Some((id, in_key)) = pending.pop() {
+        let roles = owners.entry(id).or_default();
+        let seen = if in_key { &mut roles.membership } else { &mut roles.value };
+        if !*seen {
+            *seen = true;
+            if let Some(next) = parents.get(id) {
+                pending.extend(next.iter().map(|&(parent, key)| (parent, in_key || key)));
+            }
         }
     }
     owners
 }
 
-fn contains(ty: &Ty, owners: &BTreeSet<&Id>) -> bool {
-    let mut found = false;
-    named_values(ty, &mut |id| found |= owners.contains(id));
+fn roles(ty: &Ty, owners: &Owners<'_>) -> Roles {
+    let mut found = Roles::default();
+    named_values(ty, false, &mut |id, in_key| {
+        if let Some(&child) = owners.get(id) {
+            found.merge(child, in_key);
+        }
+    });
     found
 }
 
 /// 反向走位置形成路径。复合赋值会先把左边保存到别名槽。
-fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &BTreeSet<&Id>) -> bool {
-    if !matches!(write.op, Op::Store | Op::Insert | Op::InsertKey) {
-        return false;
-    }
+fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &Owners<'_>) -> Roles {
+    let mut found = Roles::default();
     let mut node = write;
     let mut seen = BTreeSet::new();
     while seen.insert(node.key.as_str()) {
-        let Some(edge) = node.edges.first() else {
-            return false;
-        };
-        let Some(dst) = nodes.iter().find(|n| n.key == edge.child) else {
-            return false;
-        };
-        if (node.key == write.key && contains(&dst.ty, owners))
-            || projected(dst, nodes).as_deref() == Some(field)
-        {
-            return true;
+        let Some(edge) = node.edges.first() else { break };
+        let Some(dst) = nodes.iter().find(|n| n.key == edge.child) else { break };
+        if node.key == write.key {
+            found = roles(&dst.ty, owners);
+        }
+        if projected(dst, nodes).as_deref() == Some(field) {
+            found.value = true;
         }
         node = match &dst.op {
             Op::LocalPos { slot } => {
                 let Some(binding) = nodes
                     .iter()
                     .find(|n| matches!(&n.op,Op::Alias{slot:item} if &item.key == slot))
-                else {
-                    return false;
-                };
+                else { break };
                 binding
             }
             Op::Field { .. } | Op::Inside | Op::Index => dst,
-            _ => return false,
+            _ => break,
         }
     }
-    false
+    found
 }
 
 fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
@@ -504,10 +533,12 @@ impl Release {
             .root_observed(entry, args, 0, false, meter)?
             .map_err(|fault| format!("{:?} @ {}", fault.kind, fault.site))?;
         let mut observations = vec![];
+        let mut key_membership = true;
         for write in writes {
             let Some(fields) = resources(config, &write) else {
                 continue;
             };
+            key_membership &= !write.unknown_keys;
             let (owner, key, path): (String, String, Value) =
                 serde_json::from_str(&write.site.node)
                     .map_err(|e| format!("写入位点没有来源：{e}"))?;
@@ -521,6 +552,7 @@ impl Release {
             suspended: result.is_none(),
             result,
             writes: observations,
+            key_membership,
         })
     }
 
@@ -529,15 +561,32 @@ impl Release {
             return Err("观察与程序版本不符".into());
         }
         let mut report = self.inspect_field(name)?;
-        let writes = observed
-            .writes
-            .iter()
-            .filter(|w| {
-                w["fields"]
-                    .as_array()
-                    .is_some_and(|fields| fields.iter().any(|id| id == name))
-            })
-            .collect::<Vec<_>>();
+        if !observed.key_membership
+            && let Some(unknown) = report["writers"]["unknown"].as_array_mut()
+        {
+            unknown.push(json!({"kind":"unobservedMembership","source":"reference"}));
+        }
+        let (owner, member) = name.rsplit_once('.').unwrap();
+        let key_member = json!([owner, member]);
+        let writes = observed.writes.iter().filter_map(|w| {
+            let value = w["fields"].as_array()?.iter().any(|id| id == name);
+            let mut actions = vec![];
+            for (field, action) in [("removedKeys", "remove"), ("insertedKeys", "insert")] {
+                if w["write"][field].as_array().is_some_and(|items| items.contains(&key_member)) {
+                    actions.push(action);
+                }
+            }
+            let roles = Roles { value, membership: !actions.is_empty() };
+            if !roles.any() {
+                return None;
+            }
+            let mut write = w.clone();
+            if roles.membership {
+                roles.annotate(&mut write);
+                write["membership"] = json!(actions);
+            }
+            Some(write)
+        }).collect::<Vec<_>>();
         report["writers"]["observed"] = json!({"source":"reference","entry":observed.entry,
             "args":observed.args,"suspended":observed.suspended,"writes":writes});
         Ok(report)
@@ -554,11 +603,23 @@ impl Release {
         };
         let layout = key(field.owner);
         let owners = enclosing(field, &fields);
-        let in_components = self
-            .modules()
-            .iter()
-            .flat_map(|m| &m.decls)
-            .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
+        let mut in_components = Roles::default();
+        let mut mutators = BTreeSet::new();
+        for decl in self.modules().iter().flat_map(|m| &m.decls) {
+            if decl.kind == faux::core::Kind::Component {
+                if let Some(&roles) = owners.get(&decl.id) {
+                    in_components.merge(roles, false);
+                }
+            } else if decl.id.pkg == "std.core"
+                && matches!(decl.id.name.as_str(),
+                    "Map.remove" | "OrderedMap.remove" | "Set.insert" | "Set.remove"
+                    | "Array.push" | "Array.pop" | "Array.clear")
+                && decl.body.is_none()
+                && faux::standard::provides(decl, |_| None)
+            {
+                mutators.insert(&decl.id);
+            }
+        }
         let (mut uses, mut defaults) = self.member_uses(name, &fields, |_, _| {});
         for patch in self.patches() {
             if self.case_members(patch, &fields).iter().any(|id| id == name) {
@@ -599,7 +660,7 @@ impl Release {
             // 保存闭包只写入函数值。环境中的副本不是可沿持久位置投影的记录。
             for decl in &module.decls {
                 for slot in &decl.api.captures {
-                    if contains(&slot.ty, &owners) {
+                    if roles(&slot.ty, &owners).any() {
                         unknown.push(json!({"kind":"closureEnvironment","owner":key(&decl.id),"slot":slot.key}));
                     }
                 }
@@ -609,12 +670,23 @@ impl Release {
                 for node in &nodes {
                     let site = || json!({"owner":key(scope.id),"key":node.key,"site":node.site});
                     let changes = match &node.op {
-                        Op::Install { id } | Op::Remove { id } => owners.contains(id),
+                        Op::Install { id } | Op::Remove { id } => owners.get(id).copied().unwrap_or_default(),
                         Op::Destroy => in_components,
-                        _ => assigns(&nodes, node, name, &owners),
+                        Op::Store | Op::Insert | Op::InsertKey => assigns(&nodes, node, name, &owners),
+                        // 这些标准操作直接写接收者。按执行图中的调用点报告，保留借用未知项。
+                        Op::Apply { plan } if plan.receiver
+                            && matches!(&plan.target, faux::core::PlanTarget::Decl(id) if mutators.contains(id)) => {
+                            node.edges.first()
+                                .and_then(|arg| nodes.iter().find(|n| n.key == arg.child))
+                                .map(|args| assigns(&nodes, args, name, &owners))
+                                .unwrap_or_default()
+                        }
+                        _ => Roles::default(),
                     };
-                    if changes {
-                        possible.push(site());
+                    if changes.any() {
+                        let mut item = site();
+                        changes.annotate(&mut item);
+                        possible.push(item);
                     }
                     if matches!(&node.op, Op::Arguments { .. })
                         && matches!(&node.ty, Ty::Args{slots} if slots.iter().any(|slot|slot.mode == faux::core::Mode::Inout))
@@ -719,4 +791,6 @@ pub struct Observation {
     suspended: bool,
     result: Option<Value>,
     writes: Vec<Value>,
+    #[serde(default, rename = "keyMembership")]
+    key_membership: bool,
 }

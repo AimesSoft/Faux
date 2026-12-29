@@ -8,7 +8,30 @@ use std::collections::BTreeMap;
 
 const MAX_SEGMENTS: usize = 256;
 const MAX_LOCATIONS: usize = 1024;
-type Path = Vec<String>;
+// 普通表值保留原路径。键使用对象片段，避免和文本键或同型表值碰撞。
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(untagged)]
+enum Step {
+    Value(String),
+    Key { key: String },
+}
+
+type Path = Vec<Step>;
+
+fn change(path: &Path, before: Option<&Value>, after: Option<&Value>) -> Value {
+    let mut record = json!({"path":path});
+    if let Some(value) = before {
+        record["before"] = value.clone();
+    }
+    if let Some(value) = after {
+        record["after"] = value.clone();
+    }
+    if path.iter().any(|part| matches!(part, Step::Key { .. })) {
+        record["kind"] = json!("membership");
+    }
+    record
+}
+
 type Values = BTreeMap<Path, Value>;
 
 #[derive(Default, Clone)]
@@ -29,6 +52,7 @@ struct Window {
     start: u64,
     previous: Values,
     truncated: bool,
+    unknown_keys: bool,
     report: Value,
     samples: Vec<Value>,
 }
@@ -66,6 +90,9 @@ impl Monitor {
             report["writers"]["observed"] = observed;
             if let Some(unknown) = report["writers"]["unknown"].as_array_mut() {
                 unknown.push(json!({"kind":"commitBoundary","omits":["intermediateWrites","sameValueWrites","innerWriter"]}));
+                if window.unknown_keys {
+                    unknown.push(json!({"kind":"unobservedMembership","source":"live"}));
+                }
                 if window.truncated {
                     unknown.push(json!({"kind":"locationLimit","max":MAX_LOCATIONS}));
                 }
@@ -76,7 +103,7 @@ impl Monitor {
 
     fn activate(&mut self, instance: &impl LiveProgram, watch: Watch) {
         self.window = (watch.limit > 0).then(|| {
-            let (previous, truncated) = capture(instance, &watch.field);
+            let (previous, truncated, unknown_keys) = capture(instance, &watch.field);
             let (execution_id, profile) = instance.execution();
             let report = json!({"source":"live","scope":"committedChanges","field":watch.field,
                 "version":instance.program().map(Release::version),"generation":instance.generation(),
@@ -87,6 +114,7 @@ impl Monitor {
                 start: instance.state_revision(),
                 previous,
                 truncated,
+                unknown_keys,
                 report,
                 samples: vec![],
             }
@@ -107,21 +135,23 @@ impl Monitor {
         if let Some(window) = &mut self.window
             && window.samples.len() < window.watch.limit
         {
-            let (next, truncated) = capture(instance, &window.watch.field);
+            let (next, truncated, unknown_keys) = capture(instance, &window.watch.field);
             let mut writes = vec![];
             for (path, before) in &window.previous {
                 match next.get(path) {
                     Some(after) if after != before => {
-                        writes.push(json!({"path":path,"before":before,"after":after}))
+                        writes.push(change(path, Some(before), Some(after)))
                     }
-                    None if !truncated => writes.push(json!({"path":path,"before":before})),
+                    None if !truncated && !unknown_keys => {
+                        writes.push(change(path, Some(before), None))
+                    }
                     _ => {}
                 }
             }
-            if !window.truncated {
+            if !window.truncated && !window.unknown_keys {
                 for (path, after) in &next {
                     if !window.previous.contains_key(path) {
-                        writes.push(json!({"path":path,"after":after}));
+                        writes.push(change(path, None, Some(after)));
                     }
                 }
             }
@@ -137,6 +167,7 @@ impl Monitor {
             }
             window.samples.push(sample);
             window.truncated |= truncated;
+            window.unknown_keys |= unknown_keys;
             window.previous = if window.samples.len() == window.watch.limit {
                 Values::new()
             } else {
@@ -173,12 +204,13 @@ pub fn inspect(instance: &impl LiveProgram, id: &str) -> Result<Value, String> {
 
 // 路径以资源名或实体出生号和组件名开始，再按布局进入记录、容器和变体负载。
 // 超出上限时只对两边均能确认存在的位置报告更新，避免把截断误当删除。
-fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
+fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool, bool) {
     struct Scan<'a> {
         cfg: &'a Config,
         field: &'a str,
         values: Values,
         truncated: bool,
+        unknown_keys: bool,
     }
     impl Scan<'_> {
         fn member(&mut self, path: &Path, owner: &str, name: &str, value: &Value) {
@@ -206,7 +238,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
                     if let Some(tags) = fields.variants() {
                         if let Some(tag) = value["$tag"].as_u64().and_then(|i| tags.get(i as usize))
                         {
-                            path.push(tag.clone());
+                            path.push(Step::Value(tag.clone()));
                             self.member(path, ty, tag, &json!({}));
                             path.pop();
                         }
@@ -214,7 +246,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
                     }
                     for (name, item) in fields.iter() {
                         if let Some(child) = value.get(name) {
-                            path.push(name.clone());
+                            path.push(Step::Value(name.clone()));
                             self.member(path, ty, name, child);
                             self.visit(path, item, child);
                             path.pop();
@@ -227,19 +259,26 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
                             if self.truncated {
                                 break;
                             }
-                            path.push(index.to_string());
+                            path.push(Step::Value(index.to_string()));
                             self.visit(path, item, child);
                             path.pop();
                         }
                     }
                 }
-                Some(Layout::Map(_, item)) => {
+                Some(Layout::Map(index, item)) => {
                     if let Some(items) = value.as_object() {
                         for (key, child) in items {
                             if self.truncated {
                                 break;
                             }
-                            path.push(key.clone());
+                            if let Some(decoded) = self.cfg.keys().parse(index, key) {
+                                path.push(Step::Key { key: key.clone() });
+                                self.visit(path, index, &decoded);
+                                path.pop();
+                            } else {
+                                self.unknown_keys = true;
+                            }
+                            path.push(Step::Value(key.clone()));
                             self.visit(path, item, child);
                             path.pop();
                         }
@@ -249,7 +288,7 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
                     if let Some(items) = value.as_object() {
                         for (key, child) in items {
                             if let Some(item) = arms.get(key) {
-                                path.push(key.clone());
+                                path.push(Step::Value(key.clone()));
                                 self.member(path, ty, key, child);
                                 self.visit(path, item, child);
                                 path.pop();
@@ -267,23 +306,32 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
         field,
         values: Values::new(),
         truncated: false,
+        unknown_keys: false,
     };
     let (resources, entities) = instance.roots();
     for (id, value) in resources {
         if let Some((ty, _)) = cfg.resources.get(&id) {
-            scan.visit(&mut vec!["resources".into(), id], ty, &value);
+            scan.visit(
+                &mut vec![Step::Value("resources".into()), Step::Value(id)],
+                ty,
+                &value,
+            );
         }
     }
     for (born, components) in entities {
         for (id, value) in components {
             if let Some(ty) = cfg.components.get(&id) {
                 scan.visit(
-                    &mut vec!["entities".into(), born.to_string(), id],
+                    &mut vec![
+                        Step::Value("entities".into()),
+                        Step::Value(born.to_string()),
+                        Step::Value(id),
+                    ],
                     ty,
                     &value,
                 );
             }
         }
     }
-    (scan.values, scan.truncated)
+    (scan.values, scan.truncated, scan.unknown_keys)
 }

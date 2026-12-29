@@ -289,6 +289,10 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 观察会记录持久位置赋值，按实际分支和元素追踪替换、加入和移除。重装组件时旧安装和新安装各有一条，位置见证不同。枚举用声明中的变体名寻址，现场观察只给出提交前后的差异，变体存在时附负载，无负载用 `{}`。具体见[字段测试](tests/field_query.rs)和[现场对照](../native/tests/live_observe.rs)。
 
+表键和集合元素中的字段只能随整个键加入或撤下。静态候选和离线观察用 `kind: "membership"` 标记这些变化。同一次操作还写了同名的表值字段时标为 `valueAndMembership`。离线记录的 `membership` 数组列出该位置的 `remove`、`insert`。整值替换会撤下旧内容并加入新内容。只改已有键的表值、重复插入集合元素或移除不存在的键，都不会记作键变化。旧观察缺少 `keyMembership`，或有键无法还原时，`writers.unknown` 标明 `unobservedMembership`。
+
+现场路径用 `{"key":"规范键名"}` 进入键本身，用原有字符串进入对应的表值。例如查询 `Map<Label,Label>` 中的 `Label.code`，新增条目时两条路径分别记录键的加入和表值写入。现场仅比较提交前后的位置，同一段内加入又移除的键只出现在离线记录里。见[键与表值对照](tests/field_query.rs)。
+
 ## 编辑器查询与预检
 
 在 LSP 客户端配置 `faux-pipeline release lsp 发布物路径`，例如 `"$tool" release lsp "$out/pab"`。该进程通过标准输入输出接收 LSP 消息。每条消息使用以字节计数的 `Content-Length` 和 UTF-8 JSON。初始化响应的 `executeCommandProvider` 列出可用命令。
