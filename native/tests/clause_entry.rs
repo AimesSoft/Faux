@@ -106,6 +106,38 @@ patch raise on quote.adjust { map(x) { if x==10 { return 33 }; x+1 } }"}]))
             assert_eq!(reference.invoke("quote::read", &args).unwrap(), expected);
             assert_eq!(full.invoke("quote::read", &args).unwrap(), expected);
         }
+        // 在另一条子句上继续织入，匿名函数捕获本层的结果值。
+        let current = current
+            .edit(&json!([{"revise":"third::raise","body":"{ let f=fn(x:i32){arg0*2+x}; f(2) }"}]))
+            .unwrap();
+        let owner = current.inspect("third::raise").unwrap();
+        let callback = owner["anonymous"][0].as_str().unwrap();
+        let plan = service
+            .prepare(current.clone(), Default::default())
+            .unwrap();
+        service.adopt(plan).unwrap();
+        let report = service.executable().report();
+        assert!(report.aot.contains("quote::unrelated"));
+        match profile {
+            Profile::Jit => {
+                assert!(report.compiled.contains(callback) && report.bytecode.is_empty())
+            }
+            Profile::Interpreter => {
+                assert!(report.bytecode.contains_key(callback) && report.compiled.is_empty())
+            }
+        }
+        assert_eq!(service.invoke("quote::read", &[json!(1)]).unwrap(), 18);
+        let published = dir.join(format!("nested-{profile:?}"));
+        service.executable().republish(&published, &code).unwrap();
+        let rebuilt = Executable::load(&published, profile).unwrap();
+        assert!(rebuilt.report().compiled.is_empty() && rebuilt.report().bytecode.is_empty());
+        assert_eq!(
+            Instance::new(rebuilt)
+                .unwrap()
+                .invoke("quote::read", &[json!(1)])
+                .unwrap(),
+            18
+        );
         let next = current.remove(&["third"]).unwrap();
         let plan = service.prepare(next, Default::default()).unwrap();
         service.adopt(plan).unwrap();
