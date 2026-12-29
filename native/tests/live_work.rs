@@ -218,3 +218,48 @@ fn timeout_reopens_admission_and_a_trial_rechecks_pending_operations() {
         assert!(op.cancel(op.id()).is_none());
     })
 }
+
+#[test]
+fn registering_a_synchronous_continuation_reports_the_active_suspension_chain() {
+    profiles("sync-path", |instance, after| {
+        let delayed = after
+            .edit(&json!([{"add":"module latency : sim
+fn pause() { yield }
+patch inject on delta.double at #waiting { before { pause() } }"},
+                {"revise":"delta::double","body":"{ #waiting maths.scale(next()) }"},
+                {"add":"module maths : sim\nfn scale(x:i32)->i32 { x*2 }"}
+            ]))
+            .unwrap();
+        let plan = instance.prepare(delayed, Migration::default()).unwrap();
+        let work = instance.begin("old").unwrap();
+        drop(work.continuation("service::add").unwrap());
+        drop(work);
+        instance.adopt(plan).unwrap();
+        let work = instance.begin("new").unwrap();
+        for why in [
+            work.submit("service::add").err().unwrap().to_string(),
+            instance
+                .resume(&work, "service::add", &[json!(1)])
+                .unwrap_err()
+                .to_string(),
+        ] {
+            let mut path = why.as_str();
+            for name in [
+                "service::add",
+                "service::stride",
+                "latency::inject",
+                "latency::pause",
+                "yield",
+            ] {
+                path = path
+                    .split_once(name)
+                    .unwrap_or_else(|| panic!("missing {name}: {why}"))
+                    .1;
+            }
+        }
+        drop(work.continuation("service::enqueue").unwrap());
+        drop(work);
+        assert!(instance.blockers().is_empty());
+        assert_eq!(instance.snapshot().resources["service::total"], 0);
+    })
+}

@@ -31,6 +31,22 @@ impl AsRef<Loaded> for Revision {
     }
 }
 
+impl Loaded {
+    /// 从当前执行图检查同步入口，包含织入层和 next，异步排队不算同步调用。
+    pub fn check_synchronous(&self, entry: &str) -> Result<(), String> {
+        let path = faux_exec::live::suspension_path(&self.program, entry);
+        if path.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} 可能挂起，请使用异步入口：{} → yield",
+                entry,
+                path.join(" → ")
+            ))
+        }
+    }
+}
+
 impl<V: Clone + AsRef<Loaded>> Work<V> {
     /// 两种执行器均以实例私有的 owner 与发布代次标识工作，跨线程只传递不可变执行形。
     pub fn bind(
@@ -135,6 +151,7 @@ impl<V: Clone + AsRef<Loaded>> Work<V> {
         {
             return Err(Error::Failed(format!("回调 {callback} 需要按值传参")));
         }
+        loaded.check_synchronous(callback).map_err(Error::Failed)?;
         Ok(Continuation {
             work: self.extend(Hold::Callback, callback)?,
             callback: callback.to_owned(),

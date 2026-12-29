@@ -10,7 +10,9 @@ impl WorkHost<Arc<Loaded>> for Instance {
     fn resume_work(&mut self, work: Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
         work.check(&self.owner, self.generation)?;
         if self.bound.suspending.contains(entry) {
-            return Err(Error::Failed(format!("{entry} 可能挂起，请使用异步入口")));
+            self.loaded()
+                .check_synchronous(entry)
+                .map_err(Error::Failed)?;
         }
         self.execute(entry, args, Some(work))?
             .ok_or_else(|| Error::Failed("同步工作挂起".into()))
