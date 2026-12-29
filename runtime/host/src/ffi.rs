@@ -24,7 +24,8 @@ pub struct Buffer {
 
 type Writer = unsafe extern "C" fn(*mut c_void, Span) -> u32;
 type Callback = unsafe extern "C" fn(*mut c_void, Span, Writer, *mut c_void) -> u32;
-type Handle = Mutex<Host>;
+type Handle = Mutex<super::worker::Worker>;
+type Resolver = unsafe extern "C" fn(Span) -> *mut c_void;
 
 #[repr(C)]
 pub struct Api {
@@ -40,6 +41,10 @@ pub struct Api {
     ) -> u32,
     pub close: unsafe extern "C" fn(*mut Handle),
     pub release: unsafe extern "C" fn(Buffer),
+    pub open_package: Option<unsafe extern "C" fn(Span, u32, *mut *mut Handle, *mut Buffer) -> u32>,
+    pub open_linked: Option<
+        unsafe extern "C" fn(Span, Span, Option<Resolver>, *mut *mut Handle, *mut Buffer) -> u32,
+    >,
 }
 
 static API: Api = Api {
@@ -49,6 +54,14 @@ static API: Api = Api {
     call,
     close,
     release,
+    #[cfg(feature = "native")]
+    open_package: Some(open_package),
+    #[cfg(not(feature = "native"))]
+    open_package: None,
+    #[cfg(feature = "native")]
+    open_linked: Some(open_linked),
+    #[cfg(not(feature = "native"))]
+    open_linked: None,
 };
 
 #[unsafe(no_mangle)]
@@ -109,10 +122,101 @@ unsafe extern "C" fn open(release: Span, target: *mut *mut Handle, out: *mut Buf
             target.write(ptr::null_mut());
             let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
             let release = Release::decode(text).map_err(Error::Conflict)?;
-            let host = Host::open(release)?;
-            let info = host.status();
-            target.write(Box::into_raw(Box::new(Mutex::new(host))));
-            Ok(info)
+            start(target, move || Host::open(release))
+        })
+    }
+}
+
+unsafe fn start(
+    target: *mut *mut Handle,
+    init: impl FnOnce() -> Result<Host, Error> + Send + 'static,
+) -> Result<Value, Error> {
+    let (worker, info) = super::worker::Worker::spawn(init)?;
+    unsafe {
+        target.write(Box::into_raw(Box::new(Mutex::new(worker))));
+    }
+    Ok(info)
+}
+
+#[cfg(feature = "native")]
+unsafe extern "C" fn open_package(
+    path: Span,
+    profile: u32,
+    target: *mut *mut Handle,
+    out: *mut Buffer,
+) -> u32 {
+    use faux_native::delivery::{Executable, Profile};
+    unsafe {
+        respond(out, || {
+            if target.is_null() {
+                return Err(Error::Invalid);
+            }
+            target.write(ptr::null_mut());
+            let profile = match profile {
+                0 => Profile::default(),
+                1 => Profile::Jit,
+                2 => Profile::Interpreter,
+                _ => return Err(Error::Invalid),
+            };
+            let path = str::from_utf8(input(path)?)
+                .map_err(|_| Error::Invalid)?
+                .to_owned();
+            start(target, move || {
+                let executable = Executable::load(std::path::Path::new(&path), profile)
+                    .map_err(Error::Unavailable)?;
+                Host::native(executable)
+            })
+        })
+    }
+}
+
+#[cfg(feature = "native")]
+unsafe extern "C" fn open_linked(
+    release: Span,
+    catalog: Span,
+    resolve: Option<Resolver>,
+    target: *mut *mut Handle,
+    out: *mut Buffer,
+) -> u32 {
+    use faux_native::{bundle::StaticBundle, delivery::Executable, program::run::Library};
+    unsafe {
+        respond(out, || {
+            if target.is_null() {
+                return Err(Error::Invalid);
+            }
+            target.write(ptr::null_mut());
+            let resolver = resolve.ok_or(Error::Invalid)?;
+            let text = str::from_utf8(input(release)?).map_err(|_| Error::Invalid)?;
+            let release = Release::decode(text).map_err(Error::Conflict)?;
+            let bytes = input(catalog)?.to_vec();
+            let catalog: StaticBundle =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+            let mut symbols = Vec::new();
+            for name in catalog.symbols() {
+                let addr = resolver(Span {
+                    data: name.as_ptr(),
+                    len: name.len(),
+                });
+                if addr.is_null() {
+                    return Err(Error::Unavailable(format!("缺少静态入口 {name}")));
+                }
+                symbols.push((name, addr as usize));
+            }
+            start(target, move || {
+                // StaticBundle 包含本地 Rc 缓存，在实例所有者线程上解码。
+                let catalog = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+                let library = Library::linked_table(
+                    symbols
+                        .into_iter()
+                        .map(|(k, v)| (k, v as *mut c_void))
+                        .collect(),
+                );
+                let script =
+                    serde_json::from_value(json!({"frames":0})).map_err(|_| Error::Invalid)?;
+                let executable = Executable::linked(release, script, catalog, library)
+                    .map_err(Error::Unavailable)?;
+                Host::native(executable)
+            })
         })
     }
 }

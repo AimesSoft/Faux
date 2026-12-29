@@ -22,6 +22,10 @@ enum FauxStatus {
 typedef uint32_t (*FauxWrite)(void *destination, FauxSpan value);
 typedef uint32_t (*FauxCallback)(void *context, FauxSpan request, FauxWrite write, void *destination);
 
+typedef void *(*FauxResolve)(FauxSpan symbol);
+
+enum FauxProfile { FAUX_PLATFORM = 0, FAUX_JIT = 1, FAUX_INTERPRETER = 2 };
+
 typedef struct {
     uint32_t version;
     size_t size;
@@ -35,6 +39,13 @@ typedef struct {
     /* Call once after all callers have returned. Pending external effects may persist. */
     void (*close)(FauxHost *instance);
     void (*release)(FauxBuffer out);
+    /* Native feature only. When absent the two functions below are NULL.
+       Directory is a UTF-8 path to a trusted application package. */
+    uint32_t (*open_package)(FauxSpan directory, uint32_t profile, FauxHost **instance, FauxBuffer *out);
+    /* Supply release, catalog and symbols from one trusted build. The resolver is
+       borrowed during open. Its function addresses must remain valid for the process. */
+    uint32_t (*open_linked)(FauxSpan release, FauxSpan catalog, FauxResolve resolver,
+                            FauxHost **instance, FauxBuffer *out);
 } FauxHostApi;
 
 /* The table lives for the duration of the process. Unsupported versions return NULL. */

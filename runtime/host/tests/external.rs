@@ -131,3 +131,128 @@ fn mismatched_io_callback_is_rejected_before_launch() {
     assert_eq!(status["operations"], json!([]));
     assert_eq!(status["blockers"], json!([]));
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn native_callbacks_convert_record_layouts_and_return_invalid_values_as_faults() {
+    use faux_native::delivery::{Executable, Profile};
+    use std::sync::Arc;
+    let source = SourceFile {
+        path: "types.fx".into(),
+        text: r#"
+            module typed : sim
+            struct Packet { tag: i32, bytes: [i32] }
+            extern fn transform(p: Packet) -> Packet
+            extern fn accept(p: Packet)
+            fn run() -> i32 {
+                let packet = transform(Packet { tag: -2, bytes: [8,9] })
+                packet.tag + packet.bytes[0]
+            }
+            fn send() { accept(Packet { tag: -1, bytes: [3,4] }) }
+        "#
+        .into(),
+        is_mod: false,
+    };
+    let r = Release::compile(&faux::library::complete(vec![source])).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-host-typed-{}", std::process::id()));
+    let executable = Executable::build(
+        r,
+        serde_json::from_value(json!({"frames":0})).unwrap(),
+        &cache,
+        Profile::Interpreter,
+    )
+    .unwrap();
+    let mut host = Host::native(executable).unwrap();
+    let call = || Command::Invoke {
+        entry: "typed::run".into(),
+        args: vec![],
+    };
+    let bad = host.dispatch(call(), Some(Arc::new(|_, _| Some(Ok(json!(1))))));
+    assert!(matches!(bad, Err(Error::Fault(_))));
+    let value = host
+        .dispatch(
+            call(),
+            Some(Arc::new(|entry, args| {
+                assert_eq!(entry, "typed::transform");
+                assert_eq!(args, &[json!({"tag":-2,"bytes":[8,9]})]);
+                Some(Ok(json!({"tag":-1,"bytes":[5,9]})))
+            })),
+        )
+        .unwrap();
+    assert_eq!(value, 4);
+    host.dispatch(
+        Command::Invoke {
+            entry: "typed::send".into(),
+            args: vec![],
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        host.dispatch(Command::Requests, None).unwrap(),
+        json!([{"call":"typed::accept","args":[{"tag":-1,"bytes":[3,4]}]}])
+    );
+    assert_eq!(host.dispatch(Command::Requests, None).unwrap(), json!([]));
+    drop(host);
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn self_programming_refreshes_the_host_entry_table_and_exported_version() {
+    use faux_native::delivery::{Executable, Profile};
+    let text = include_str!("../../../examples/evolving/self_edit.fx");
+    let r = Release::compile(&faux::library::complete(vec![SourceFile {
+        text: text.into(),
+        path: "notebook.fx".into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let edits = json!([{"add":"module attachment : sim\nfn next_value(n: i32) -> i32 { n + 3 }"}]);
+    let expected = r.edit(&edits).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-host-self-{}", std::process::id()));
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let executable = Executable::build(
+            r.clone(),
+            serde_json::from_value(json!({"frames":0})).unwrap(),
+            &cache,
+            profile,
+        )
+        .unwrap();
+        let mut host = Host::native(executable).unwrap();
+        let begin = Command::Begin {
+            entry: "notebook::compose".into(),
+        };
+        let id = host.dispatch(begin, None).unwrap().as_u64().unwrap();
+        let response = host
+            .dispatch(
+                Command::Complete {
+                    id,
+                    args: vec![Value::String(edits.to_string())],
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(response, 2);
+        let status = host.dispatch(Command::Status, None).unwrap();
+        assert_eq!(status["generation"], 1);
+        assert_eq!(status["version"], expected.version());
+        assert_eq!(
+            host.dispatch(
+                Command::Invoke {
+                    entry: "attachment::next_value".into(),
+                    args: vec![json!(6)]
+                },
+                None
+            )
+            .unwrap(),
+            9
+        );
+        let published = host.dispatch(Command::Export, None).unwrap().to_string();
+        assert_eq!(
+            Release::decode(&published).unwrap().version(),
+            expected.version()
+        );
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

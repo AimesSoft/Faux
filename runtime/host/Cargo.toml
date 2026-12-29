@@ -7,12 +7,20 @@ publish = false
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[features]
+default = ["native"]
+native = ["dep:faux-native", "dep:faux-vm"]
+
 [dependencies]
+faux-native = { path = "../../native", optional = true }
+faux-vm = { path = "../../vm", optional = true }
 faux-runtime = { path = ".." }
 faux-exec = { path = "../../exec" }
 faux-pipeline = { path = "../../pipeline" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
 faux = { path = "../../compiler" }
+
+[[example]]
+name = "link"
+required-features = ["native"]

@@ -1,0 +1,184 @@
+//! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
+use super::{Change, Error, ExternHandler, Instance, Release, Revision, Value, json};
+use faux::core::Kind;
+use faux_exec::{abi::Ty, reference::HostRequest};
+use faux_pipeline::{
+    Loaded,
+    evolution::{Hold, Lease},
+    link::key,
+};
+#[cfg(feature = "native")]
+use {
+    faux_native::delivery::{Executable, Instance as Native},
+    faux_vm::extern_json::JsonExtern,
+    std::sync::Arc,
+};
+
+pub(super) struct Callback {
+    entry: String,
+    generation: u64,
+    _lease: Lease,
+}
+
+impl Callback {
+    pub fn resume(self, backend: &mut Backend, values: &[Value]) -> Result<Value, Error> {
+        if self.generation != backend.generation() {
+            return Err(Error::Stale);
+        }
+        // 外部操作已结算。串行执行区保护这次重入，最后一个工作结束时可处理自更新。
+        drop(self._lease);
+        backend.invoke(&self.entry, values)
+    }
+}
+
+pub(super) enum Backend {
+    Reference(Box<Instance<'static>>),
+    #[cfg(feature = "native")]
+    Native(Box<Native>, Arc<JsonExtern>),
+}
+
+impl Backend {
+    pub fn bind(&self, entry: &str) -> Callback {
+        let origin = format!("{entry}@{}", self.generation());
+        let lease = match self {
+            Self::Reference(i) => i.hold(Hold::Callback, origin),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.hold(Hold::Callback, origin),
+        };
+        Callback {
+            entry: entry.to_owned(),
+            generation: self.generation(),
+            _lease: lease,
+        }
+    }
+
+    pub fn entries(&self, release: &Release) -> std::collections::BTreeSet<String> {
+        let program = &self.loaded().program;
+        let suspending = faux_exec::live::suspending(program);
+        release
+            .modules()
+            .iter()
+            .flat_map(|m| &m.decls)
+            .filter(|d| d.kind == Kind::Function && d.api.captures.is_empty())
+            .map(|d| key(&d.id))
+            .filter(|name| {
+                !suspending.contains(name)
+                    && program.regions.get(name).is_some_and(|r| {
+                        r.header
+                            .signature
+                            .params
+                            .iter()
+                            .all(|(_, ty)| matches!(ty, Ty::Value(_)))
+                    })
+            })
+            .collect()
+    }
+
+    pub fn synchronize(&mut self, release: &mut Release) {
+        #[cfg(feature = "native")]
+        if let Self::Native(i, codec) = self {
+            *release = i.current_release().clone();
+            *codec = Arc::new(JsonExtern::new(&i.loaded().program, i.runtime_ids()));
+        }
+        #[cfg(not(feature = "native"))]
+        let _ = release;
+    }
+
+    pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
+        match self {
+            Self::Reference(i) => i.invoke(entry, args),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i
+                .work(entry, args)?
+                .ok_or_else(|| Error::Failed("同步根入口挂起".into())),
+        }
+    }
+
+    pub fn loaded(&self) -> &Loaded {
+        match self {
+            Self::Reference(i) => i.revision().loaded(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.loaded(),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        match self {
+            Self::Reference(i) => i.generation(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.generation(),
+        }
+    }
+
+    pub fn report(&self) -> Value {
+        match self {
+            Self::Reference(_) => json!({"profile":"Reference"}),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => json!(i.executable().report()),
+        }
+    }
+
+    pub fn blockers(&self) -> Vec<String> {
+        match self {
+            Self::Reference(i) => i.blockers(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.blockers(),
+        }
+    }
+
+    pub fn drain_once(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Reference(i) => i.drain_once(),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.drain_once().map(drop).map_err(Error::Failed),
+        }
+    }
+
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        match self {
+            Self::Reference(i) => i.set_extern_handler(handler),
+            #[cfg(feature = "native")]
+            Self::Native(i, codec) => i.set_extern_handler(handler.map(|h| codec.handler(h))),
+        }
+    }
+
+    pub fn take_requests(&mut self) -> Result<Vec<HostRequest>, Error> {
+        match self {
+            Self::Reference(i) => Ok(i.take_host_requests()),
+            #[cfg(feature = "native")]
+            Self::Native(i, codec) => i
+                .take_host_requests()
+                .iter()
+                .map(|r| codec.request(r).map_err(Error::Failed))
+                .collect(),
+        }
+    }
+
+    pub fn adopt(&mut self, old: &Release, change: &Change, next: &Release) -> Result<(), Error> {
+        match self {
+            Self::Reference(i) => {
+                let revision = Revision::from_release(next)?;
+                let plan = i.prepare_change(old, change, &revision, Default::default())?;
+                i.adopt(&plan)
+            }
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => {
+                let plan = i.prepare(next.clone(), Default::default())?;
+                i.adopt(plan)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native")]
+impl super::Host {
+    pub fn native(executable: Executable) -> Result<Self, Error> {
+        let release = executable.release().clone();
+        let instance = Native::new(executable)?;
+        let codec = JsonExtern::new(&instance.loaded().program, instance.runtime_ids());
+        Ok(Self::new(
+            release,
+            Backend::Native(Box::new(instance), Arc::new(codec)),
+        ))
+    }
+}

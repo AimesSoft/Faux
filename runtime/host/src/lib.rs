@@ -1,11 +1,11 @@
-//! 参考执行的版本化宿主边界。所有请求都使用已发布程序的执行布局。
+//! 版本化宿主边界。所有请求都使用已发布程序的执行布局。
 use faux_exec::{
     abi::{Layout, Ty},
     operation::Operation,
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Continuation, Error, Instance, Revision},
+    evolution::{Error, Instance, Revision},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -16,13 +16,18 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+mod backend;
+use backend::{Backend, Callback};
 mod ffi;
+mod worker;
 pub use ffi::{Api, Buffer, Span, faux_host_api};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status,
+    Report,
+    Requests,
     Inspect { name: String },
     Invoke { entry: String, args: Vec<Value> },
     Begin { entry: String },
@@ -36,13 +41,15 @@ pub enum Command {
 }
 
 struct Pending {
-    op: Operation<Continuation>,
-    io: Option<Receiver<(Continuation, Reply)>>,
+    op: Operation<Callback>,
+    io: Option<Receiver<(Callback, Reply)>>,
 }
 
 pub struct Host {
     release: Release,
-    instance: Instance<'static>,
+    instance: Backend,
+    entries: std::collections::BTreeSet<String>,
+    requests: Vec<faux_exec::reference::HostRequest>,
     operations: BTreeMap<u64, Pending>,
 }
 
@@ -50,19 +57,35 @@ impl Host {
     pub fn open(release: Release) -> Result<Self, Error> {
         let revision = Revision::from_release(&release)?;
         let instance = Instance::new(&revision)?;
-        Ok(Self {
+        Ok(Self::new(release, Backend::Reference(Box::new(instance))))
+    }
+
+    fn new(release: Release, instance: Backend) -> Self {
+        let entries = instance.entries(&release);
+        Self {
             release,
             instance,
+            entries,
+            requests: Vec::new(),
             operations: BTreeMap::new(),
-        })
+        }
+    }
+
+    fn check_entry(&self, name: &str) -> Result<(), Error> {
+        if self.entries.contains(name) {
+            Ok(())
+        } else {
+            Err(Error::Failed(format!("无效的同步值入口 {name}")))
+        }
     }
 
     fn submit(&mut self, entry: String, request: Option<Request>) -> Result<Value, Error> {
-        let work = self.instance.begin(&entry)?;
-        let op = work.submit(&entry)?;
+        self.check_entry(&entry)?;
+        let callback = self.instance.bind(&entry);
+        let op = Operation::new(callback).map_err(Error::Failed)?;
         let id = op.id();
         let io = if let Some(request) = request {
-            let program = &work.revision().loaded().program;
+            let program = &self.instance.loaded().program;
             let callback = &program.regions[&entry].header.signature;
             let layouts = &program.config.layouts;
             if !matches!(&callback.params[..], [(_,Ty::Value(bytes)),(_,Ty::Value(error))]
@@ -98,17 +121,40 @@ impl Host {
         command: Command,
         callback: Option<ExternHandler>,
     ) -> Result<Value, Error> {
-        self.instance.set_extern_handler(callback);
+        let generation = self.instance.generation();
+        let installed = callback.is_some();
+        if installed {
+            self.instance.set_extern_handler(callback);
+        }
+        let returns_status = matches!(command, Command::Drain | Command::Adopt(_));
         let result = self.execute(command);
-        self.instance.set_extern_handler(None);
-        result
+        if installed {
+            self.instance.set_extern_handler(None);
+        }
+        // 工作发出的请求仍按原版布局解码。工作内部也可以申请并采用变更。
+        let requests = self.instance.take_requests();
+        if generation != self.instance.generation() {
+            self.instance.synchronize(&mut self.release);
+            self.entries = self.instance.entries(&self.release);
+        }
+        self.requests.extend(requests?);
+        if returns_status {
+            result.map(|_| self.status())
+        } else {
+            result
+        }
     }
 
     fn execute(&mut self, command: Command) -> Result<Value, Error> {
         match command {
             Command::Status => Ok(self.status()),
+            Command::Report => Ok(self.instance.report()),
+            Command::Requests => Ok(json!(std::mem::take(&mut self.requests))),
             Command::Inspect { name } => self.release.inspect(&name).map_err(Error::Failed),
-            Command::Invoke { entry, args } => self.instance.invoke(&entry, &args),
+            Command::Invoke { entry, args } => {
+                self.check_entry(&entry)?;
+                self.instance.invoke(&entry, &args)
+            }
             Command::Begin { entry } => self.submit(entry, None),
             Command::Complete { id, args } => {
                 let item = self.operations.get(&id).ok_or(Error::Stale)?;
@@ -142,20 +188,13 @@ impl Host {
             }
             Command::Drain => {
                 self.instance.drain_once()?;
-                Ok(self.status())
+                Ok(Value::Null)
             }
             Command::Adopt(change) => {
                 let next = self.release.derive(&change).map_err(Error::Conflict)?;
-                let revision = Revision::from_release(&next)?;
-                let plan = self.instance.prepare_change(
-                    &self.release,
-                    &change,
-                    &revision,
-                    Default::default(),
-                )?;
-                self.instance.adopt(&plan)?;
+                self.instance.adopt(&self.release, &change, &next)?;
                 self.release = next;
-                Ok(self.status())
+                Ok(Value::Null)
             }
             Command::Export => {
                 let blockers = self.instance.blockers();

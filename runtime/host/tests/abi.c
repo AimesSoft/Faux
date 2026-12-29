@@ -41,11 +41,8 @@ static uint64_t begin(void) {
     return strtoull(text, NULL, 10);
 }
 
-int main(int argc, char **argv) {
-    assert(argc == 2 && faux_host_api(2) == NULL);
-    api = faux_host_api(1);
-    assert(api && api->version == 1 && api->size >= sizeof(*api));
-    FILE *file = fopen(argv[1], "rb");
+static FauxBuffer read_file(const char *path) {
+    FILE *file = fopen(path, "rb");
     assert(file && fseek(file, 0, SEEK_END) == 0);
     long size = ftell(file);
     assert(size > 0);
@@ -53,11 +50,10 @@ int main(int argc, char **argv) {
     uint8_t *bytes = malloc((size_t)size);
     assert(bytes && fread(bytes, 1, (size_t)size, file) == (size_t)size);
     fclose(file);
-    FauxBuffer result;
-    assert(api->open((FauxSpan){bytes, (size_t)size}, &host, &result) == 0);
-    free(bytes);
-    api->release(result);
+    return (FauxBuffer){bytes, (size_t)size};
+}
 
+static void exercise(void) {
     expect("{}", FAUX_INVALID, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_FAULT, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_OK, "6", bonus);
@@ -71,6 +67,64 @@ int main(int argc, char **argv) {
     snprintf(query, sizeof(query), "{\"cancel\":{\"id\":%" PRIu64 "}}", second);
     expect(query, FAUX_OK, NULL, NULL);
     expect(query, FAUX_STALE, NULL, NULL);
+}
+
+#ifdef FAUX_NATIVE
+extern void *resolve(FauxSpan name);
+static FauxSpan view(FauxBuffer data) { return (FauxSpan){data.data,data.len}; }
+static void update(FauxBuffer change, const char *profile) {
+    FauxBuffer report, result;
+    uint64_t id = begin();
+    assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_BLOCKED);
+    api->release(result);
+    char query[128];
+    snprintf(query,sizeof(query),"{\"cancel\":{\"id\":%" PRIu64 "}}", id);
+    expect(query, FAUX_OK, NULL, NULL);
+    assert(api->call(host, view(change), NULL, NULL, &result) == FAUX_OK);
+    api->release(result);
+    expect("{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}", FAUX_OK, "22", NULL);
+    assert(api->call(host,span("\"report\""),NULL,NULL,&report) == FAUX_OK);
+    char *text = calloc(report.len + 1, 1);
+    assert(text);
+    memcpy(text,report.data,report.len);
+    assert(strstr(text,profile));
+    if (!strcmp(profile, "Jit")) {
+        assert(strstr(text,"\"bytecode\":{}") && !strstr(text,"\"compiled\":[]"));
+    } else {
+        assert(!strstr(text,"\"bytecode\":{}") && strstr(text,"\"compiled\":[]"));
+    }
+    free(text);
+    api->release(report);
     api->close(host);
+}
+#endif
+
+int main(int argc, char **argv) {
+    assert(argc >= 2 && faux_host_api(2) == NULL);
+    api = faux_host_api(1);
+    assert(api && api->version == 1 && api->size >= sizeof(*api));
+    FauxBuffer program = read_file(argv[1]);
+    FauxBuffer result;
+    assert(api->open((FauxSpan){program.data, program.len}, &host, &result) == 0);
+    api->release(result);
+    exercise();
+    api->close(host);
+#ifdef FAUX_NATIVE
+    assert(argc == 5 && api->open_linked && api->open_package);
+    FauxBuffer catalog = read_file(argv[2]), change = read_file(argv[4]);
+    assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
+    api->release(result);
+    exercise();
+    update(change,"Interpreter");
+    free(catalog.data);
+    for (uint32_t profile = FAUX_JIT; profile <= FAUX_INTERPRETER; ++profile) {
+        assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
+        api->release(result);
+        exercise();
+        update(change,profile==FAUX_JIT ? "Jit":"Interpreter");
+    }
+    free(change.data);
+#endif
+    free(program.data);
     puts("faux_host_api v1 passed");
 }
