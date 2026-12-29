@@ -315,6 +315,10 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 工程索引按文件列出 `definitions` 和词法绑定 `lexical`。局部使用可按 `binderRange` 找到绑定。定义查询的 `lexicalUses` 包含签名里的类型引用等位置。省略的类型（如方法形参 `self` 的隐含类型）占空区间。给调用添加子句时，使用 `uses` 的 `owner` 和 `key`。没有独立原文的合成声明或执行节点列在 `unmapped`，外调声明的 `external` 只描述接口与效果。见[原文区间、使用位置与重绑预检](tests/project_query.rs)。
 
+补丁的 `order` 按原文列出先后约束。每项的 `projectSource` 从 `before` 或 `after` 开始。缺失的可选目标仍保留区间，`bound` 为 `false`。检查字段写入者时，`writers.possible` 和参考执行的 `writers.observed.writes` 也给出能定位的原文。
+
+处理运行故障时，给 `Error::diagnostic_at` 传入执行该工作的发布物。附带工程时，返回的 `fault` 带有 `version` 和 `projectRevision`。有原文的节点还给出 `origin`、`projectSource` 以及区间开头的 `line` 和 `column`，行和 Unicode 字符列均从 1 开始。试验分支的故障要查分支自己的工程。`Loaded::resolve_fault_info` 与导出的 `FaultMap` 使用同一份工程定位，`dump_fault` 同时保留用于跨后端比较的 `semanticSite`。见[故障表重开](tests/project_fault.rs)和[试验分支与现场对照](../native/tests/project_cli.rs)。
+
 ## 编辑器查询与预检
 
 在 LSP 客户端配置 `faux-pipeline release lsp 发布物路径`，例如 `"$tool" release lsp "$out/pab"`。该进程通过标准输入输出接收 LSP 消息。每条消息使用以字节计数的 `Content-Length` 和 UTF-8 JSON。初始化响应的 `executeCommandProvider` 列出可用命令。
