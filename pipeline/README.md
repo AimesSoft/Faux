@@ -215,7 +215,11 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 注册表的 `registrations` 列出每条登记的 `owner` 和 `valueOwner`。前者执行登记，后者计算值。对 `define Items.book = Item { price: 3 }` 这样的具名登记，后者是编译器生成的无参函数。对 `define Items["book"] = Item { price: 3 }` 这样的文本键登记，二者是同一声明。
 
-用 `valueOwner` 返回的完整身份读取 `editableBody` 或发起 `revise`。修改值会保留原注册表、键和身份。具名登记还可在表达式内部使用子句。声明形式展开出的登记没有独立的源码表达式，直接修订原声明形式的函数体。见[登记值、匿名函数和同名注册表](tests/form_revision.rs)。
+用 `valueOwner` 返回的完整身份读取 `editableBody` 或发起 `revise`。修改值会保留原注册表、键和身份。具名登记还可在表达式内部使用子句。声明形式展开出的登记没有独立的源码表达式。带块的声明可以按回调身份修订块和形参默认值。见[登记值、匿名函数和同名注册表](tests/form_revision.rs)。
+
+对声明形式产生的具名登记，检查 `valueOwner` 的 `formArguments`。实参按源码顺序从 0 编号，缺席的可选项仍占一位。每项列出位置 `index`、子句名 `clause`、可选标记 `optional`、源节点号 `argument`、原表达式 `introducedBody` 和当前表达式 `editableBody`。例如 `{"revise":"tax::$Invoices.regular","formArgument":2,"body":"{ one(12) }"}` 只改第三个实参。实际执行位置的 `sites` 也标记 `formArgument`。把同一标签挪到另一个实参时，原位置上的子句须通过 `targets` 确认对应。
+
+实参里的匿名函数可沿 `anonymous` 查询和修订。函数的 `origin.formArgument` 指向它所在的实参。同时修改一个实参和其中的匿名函数会报告重叠。可以在同一批修改其他实参和这个匿名函数，见[运行中重用登记表达式，改写回调后再次发布](../native/tests/form_revision.rs)。
 
 查询 `模块::*` 时，`forms` 列出本模块定义的声明形式、注册表、记录、子句到字段的对应和全部应用位置 `uses`。`formApplications` 列出本模块使用的形式和登记。展开为普通函数和登记后，模块的 `bindings` 仍包含声明形式的来源。撤下并同名重建一个形式所在的模块时，仍使用它的模块必须一起重交。运行中的程序也可这样更新，见[改动登记写入的字段](../native/tests/form_revision.rs)。
 
