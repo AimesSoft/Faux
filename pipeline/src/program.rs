@@ -442,17 +442,20 @@ fn respond(instance: &mut impl LiveProgram, requests: Vec<Request>) {
         if discard {
             continue;
         }
-        let status = match &result {
-            Ok(()) => "Adopted",
-            Err(Error::Stale) => "Stale",
-            Err(Error::Conflict(_)) => "Conflict",
-            Err(Error::Invalid) => "Invalid",
-            Err(Error::Blocked(_)) => "Blocked",
-            Err(Error::Unavailable(_)) => "Unavailable",
-            Err(_) => "Failed",
+        let mut value = match result {
+            Ok(()) => json!({"status":"Adopted","error":null}),
+            Err(error) => {
+                let mut value = error.diagnostic();
+                // 采用协议把执行故障和取消都归入 Failed，保留具体故障位置。
+                if matches!(error, Error::Fault(_) | Error::Cancelled) {
+                    value["status"] = json!("Failed");
+                }
+                value
+            }
         };
-        let value = json!({"id":id,"status":status,"generation":instance.generation(),
-                "version":instance.program().map(Release::version),"error":result.err().map(|e|e.to_string())});
+        value["id"] = json!(id);
+        value["generation"] = json!(instance.generation());
+        value["version"] = json!(instance.program().map(Release::version));
         instance.inbox().mail().results.insert(id, value);
     }
 }

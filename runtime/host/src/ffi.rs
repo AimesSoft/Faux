@@ -103,8 +103,8 @@ unsafe fn respond(out: *mut Buffer, f: impl FnOnce() -> Result<Value, Error>) ->
     }
     let (code, result) = match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => (0, v),
-        Ok(Err(e)) => (status(&e), json!({"error":e.to_string()})),
-        Err(_) => (9, json!({"error":"host panicked"})),
+        Ok(Err(e)) => (status(&e), e.diagnostic()),
+        Err(_) => (9, json!({"status":"Panic","error":"host panicked"})),
     };
     let bytes = result.to_string().into_bytes().into_boxed_slice();
     let len = bytes.len();

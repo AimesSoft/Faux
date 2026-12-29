@@ -25,7 +25,7 @@ use faux_exec::{
     model::{Place, Projection, Root, World},
     reference::{Event, EventWindow, ExecutionFault, FrameMeter, Session},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{borrow::Cow, sync::Arc};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +54,34 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+impl Error {
+    /// 程序内票据、命令行和宿主共用的诊断。调用者无需解析显示文本。
+    pub fn diagnostic(&self) -> Value {
+        let status = match self {
+            Self::Conflict(_) => "Conflict",
+            Self::Invalid => "Invalid",
+            Self::Stale => "Stale",
+            Self::Blocked(_) => "Blocked",
+            Self::Fault(_) => "Fault",
+            Self::Failed(_) => "Failed",
+            Self::Unavailable(_) => "Unavailable",
+            Self::Cancelled => "Cancelled",
+        };
+        let mut reply = json!({"status":status,"error":self.to_string()});
+        match self {
+            Self::Blocked(reasons) => reply["blockers"] = json!(reasons),
+            Self::Fault(fault) => {
+                reply["fault"] = json!({
+                    "kind":fault.kind, "site":fault.site,
+                    "segment":fault.segment, "frame":fault.frame
+                });
+            }
+            _ => {}
+        }
+        reply
+    }
+}
 
 // 暂用完整有序制品表示版本身份。包含来源位置，允许保守拒绝。
 // 不依赖执行形摘要、符号名或指针判定两个程序是否相同。

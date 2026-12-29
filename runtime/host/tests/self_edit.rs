@@ -66,7 +66,18 @@ fn a_completed_callback_releases_its_version_before_adoption_and_export() {
         let id = run(host, begin).as_u64().unwrap();
         assert_eq!(call(host, "notebook::revise", &[json!(4)]), 2);
         assert_eq!(call(host, "notebook::status", &[]), "Blocked");
-        assert_eq!(run(host, Command::Status)["generation"], 0);
+        let blocked = run(host, Command::Status);
+        assert_eq!(blocked["generation"], 0);
+        let outcome = |host: &mut Host| {
+            let receipt = call(host, "notebook::outcome", &[]);
+            serde_json::from_str::<Value>(receipt.as_str().unwrap()).unwrap()
+        };
+        let receipt = outcome(host);
+        assert_eq!(receipt["version"], base.version());
+        assert_eq!(receipt["generation"], 0);
+        assert!(receipt["error"].is_string());
+        assert!(!blocked["blockers"].as_array().unwrap().is_empty());
+        assert_eq!(receipt["blockers"], blocked["blockers"]);
         let complete = Command::Complete {
             id,
             args: vec![json!(-3)],
@@ -81,6 +92,12 @@ fn a_completed_callback_releases_its_version_before_adoption_and_export() {
         let status = run(host, Command::Status);
         assert_eq!(status["generation"], 1);
         assert_eq!(status["version"], next.version());
+        let accepted = outcome(host);
+        assert_eq!(accepted["version"], next.version());
+        assert_eq!(accepted["generation"], 1);
+        assert!(accepted["id"].as_u64().unwrap() > receipt["id"].as_u64().unwrap());
+        assert_eq!(accepted.get("error"), Some(&Value::Null));
+        assert!(!accepted.as_object().unwrap().contains_key("blockers"));
         assert_eq!(call(host, "notebook::version", &[]), next.version());
         let change = json!([{"add":"module extra2 : sim\nfn answer()->i32 { 42 }"}]);
         assert_eq!(

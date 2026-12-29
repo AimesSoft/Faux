@@ -104,7 +104,10 @@ static void closures(void) {
     position("cancel", operation, FAUX_OK, NULL);
     snprintf(query, sizeof(query), "{\"invoke\":{\"entry\":\"service::apply\",\"args\":[%s,3]}}", token);
     expect(query, FAUX_OK, "7", NULL);
-    expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
+    char *blocked = response("\"export\"", FAUX_BLOCKED);
+    assert(strstr(blocked, "\"status\":\"Blocked\"") && strstr(blocked, "\"error\":\""));
+    assert(strstr(blocked, "\"blockers\":[\"") && strstr(blocked, "service::make"));
+    free(blocked);
     position("release", id, FAUX_OK, "null");
     expect(query, FAUX_STALE, NULL, NULL);
     expect("{\"invoke\":{\"entry\":\"service::roundtrip\",\"args\":[]}}", FAUX_OK, "10", reflect);
@@ -134,7 +137,12 @@ static void exercise(void) {
     expect("\"export\"", FAUX_BLOCKED, NULL, NULL);
     expect("\"drain\"", FAUX_OK, NULL, NULL);
     expect(current, FAUX_OK, "{\"status\":\"Completed\",\"value\":6}", NULL);
-    expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_FAULT, NULL, NULL);
+    char *fault = response("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_FAULT);
+    assert(strstr(fault, "\"status\":\"Fault\"") && strstr(fault, "\"error\":\""));
+    assert(strstr(fault, "\"fault\":{") && strstr(fault, "\"kind\":\"HostError\""));
+    assert(strstr(fault, "\"site\":{") && strstr(fault, "\"node\":\"") && strstr(fault, "\"ordinal\":"));
+    assert(strstr(fault, "\"segment\":") && strstr(fault, "\"frame\":"));
+    free(fault);
     expect("{\"invoke\":{\"entry\":\"service::external\",\"args\":[]}}", FAUX_OK, "6", bonus);
     uint64_t handle = track_total();
     position("read", handle, FAUX_OK, "6");

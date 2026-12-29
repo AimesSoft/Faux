@@ -25,13 +25,19 @@ static void expect(const char *query, uint32_t code, const char *expected, FauxC
     api->release(result);
 }
 
-static void contains(const char *query, const char *part, int expected) {
+/* Transfer the output into a NUL-terminated copy owned by the test. */
+static char *response(const char *query, uint32_t code) {
     FauxBuffer result;
-    assert(api->call(host, span(query), NULL, NULL, &result) == FAUX_OK);
+    assert(api->call(host, span(query), NULL, NULL, &result) == code);
     char *text = calloc(result.len + 1, 1);
     assert(text);
     memcpy(text, result.data, result.len);
     api->release(result);
+    return text;
+}
+
+static void contains(const char *query, const char *part, int expected) {
+    char *text = response(query, FAUX_OK);
     assert((strstr(text, part) != NULL) == expected);
     free(text);
 }
@@ -73,11 +79,7 @@ static void same_output(const char *query, FauxBuffer expected) {
 
 /* The interpreter never compiles a batch. Only the preparation duration varies. */
 static char *selection(void) {
-    FauxBuffer report = command(span("\"report\""));
-    char *text = calloc(report.len + 1, 1);
-    assert(text);
-    memcpy(text, report.data, report.len);
-    api->release(report);
+    char *text = response("\"report\"", FAUX_OK);
     const char *key = "\"prepare_ns\":";
     char *start = strstr(text, key);
     assert(start);

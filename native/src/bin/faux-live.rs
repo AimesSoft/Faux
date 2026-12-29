@@ -179,19 +179,6 @@ struct Live {
     cache: PathBuf,
 }
 
-fn describe(error: &Error) -> &'static str {
-    match error {
-        Error::Conflict(_) => "Conflict",
-        Error::Invalid => "Invalid",
-        Error::Stale => "Stale",
-        Error::Blocked(_) => "Blocked",
-        Error::Fault(_) => "Fault",
-        Error::Failed(_) => "Failed",
-        Error::Unavailable(_) => "Unavailable",
-        Error::Cancelled => "Cancelled",
-    }
-}
-
 impl Live {
     fn execute(&mut self, action: Action) -> Result<(&'static str, Value), Error> {
         let result = self.apply(action);
@@ -427,15 +414,7 @@ impl Live {
                 Ok((status, value)) => json!({"status":status,"result":value}),
                 Err(error) => {
                     failures += 1;
-                    let mut reply = json!({"status":describe(&error),"error":error.to_string()});
-                    match error {
-                        Error::Blocked(blockers) => reply["blockers"] = json!(blockers),
-                        Error::Fault(fault) => {
-                            reply["fault"] = json!({"kind":fault.kind,"site":fault.site,"segment":fault.segment,"frame":fault.frame})
-                        }
-                        _ => (),
-                    }
-                    reply
+                    error.diagnostic()
                 }
             };
             if let Some(data) = sample {
