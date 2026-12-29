@@ -20,7 +20,7 @@
 
 ### 从另一台机器的发布目录取回定义
 
-`faux-live inspect`、`archive` 和 `republish` 直接读取 `release.json`，重新检查当前定义图、绑定和类型。它们无需启动原程序、装入原平台的库或生成原版的 JIT 增量。执行前仍用 `report` 或 `run` 校验目标平台、镜像和实现前提。构建新的原生镜像需要本机编译工具。
+`faux-live inspect`、`project`、`archive` 和 `republish` 直接读取 `release.json`，重新检查当前定义图、绑定和类型。它们无需启动原程序、装入原平台的库或生成原版的 JIT 增量。执行前仍用 `report` 或 `run` 校验目标平台、镜像和实现前提。构建新的原生镜像需要本机编译工具。
 
 ```sh
 faux-live inspect app
@@ -30,7 +30,7 @@ faux-live import updated next.json
 faux-live report updated
 ```
 
-归档只含定义和来源，`import` 使用默认运行配置。直接用 `faux-live republish app rebuilt` 会保留原目录里的预算、燃料和深度配置，在本机为当前版生成全套 AOT。两条路径都不包含运行数据。见[脱离原目标平台的测试](tests/offline.rs)。
+归档保留定义、来源和可选的源码工程。若附有工程，`faux-live project app draft` 可以签出可编辑副本。`import` 使用默认运行配置。直接用 `faux-live republish app rebuilt` 会保留原目录里的预算、燃料和深度配置，在本机为当前版生成全套 AOT。两条路径都不包含运行数据。见[脱离原目标平台的测试](tests/offline.rs)。
 
 ### 同步递归与旧制品
 
