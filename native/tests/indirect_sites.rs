@@ -41,14 +41,33 @@ fn source(text: &str, is_mod: bool) -> SourceFile {
 
 #[test]
 fn a_running_program_checks_the_local_source_of_its_indirect_call_before_rebinding() {
+    check_rebinding(
+        "local",
+        "{let handle=f; let cb=handle; #spot cb(n)}",
+        "{let handle=g; let cb=handle; #spot cb(n+1)}",
+        "/callee/source/op/local/slot",
+        "f",
+        "g",
+    );
+}
+
+#[test]
+fn a_running_program_checks_the_tuple_component_of_a_callback_before_rebinding() {
+    check_rebinding(
+        "tuple",
+        "{match (f,g) { (cb,_) => #spot cb(n) }}",
+        "{match (f,g) { (_,cb) => #spot cb(n+1) }}",
+        "/callee/pattern/path/0/0",
+        "0",
+        "1",
+    );
+}
+
+fn check_rebinding(name: &str, original: &str, revised: &str, path: &str, from: &str, to: &str) {
     let host = r#"module calls : sim
 use std.program.*
 var ticket:i64=0
-fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 {
-    let handle=f
-    let cb=handle
-    #spot cb(n)
-}
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 BODY
 fn value()->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},3)}
 fn preview(edits:Text)->Text {preview_edits(edits,"calls::run")}
 fn update(edits:Text)->i32 {
@@ -60,19 +79,20 @@ fn choose(edits:Text,version:Text,index:i32,from:Text,to:Text)->i32 {
     if read_property(report,"/version")!=version {return -1}
     let path="/selectors/0/candidates/"+format(index)
     if read_property(report,path+"/valid")!="true" {return -2}
-    let source="/callee/source/op/local/slot"
+    let source="SOURCE"
     if read_property(report,"/selectors/0"+source)!=from {return -3}
     if read_property(report,path+source)!=to {return -4}
     let targets=read_property(report,path+"/targets")
     update(replace_property(edits,"/0/targets",targets))
 }
-fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
+fn status()->Text {read_property(adoption_result(ticket),"/status")}"#
+        .replace("BODY", original)
+        .replace("SOURCE", path);
     let patch = "module fee : sim\npatch adjust on calls.run at #spot { map(v){v+1} }";
-    let base = Release::compile(&[source(host, false), source(patch, true)]).unwrap();
-    let root = std::env::temp_dir().join(format!("faux-rebind-local-{}", std::process::id()));
-    let unchanged =
-        json!([{"revise":"calls::run","body":"{ let handle=f; let cb=handle; #spot cb(n+1) }"}]);
-    let modified = json!([{"revise":"calls::run","body":"{ let handle=g; let cb=handle; #spot cb(n+1) }","targets":{}}]);
+    let base = Release::compile(&[source(&host, false), source(patch, true)]).unwrap();
+    let root = std::env::temp_dir().join(format!("faux-rebind-{name}-{}", std::process::id()));
+    let unchanged = json!([{"revise":"calls::run","body":original.replace("cb(n)","cb(n+1)")}]);
+    let modified = json!([{"revise":"calls::run","body":revised,"targets":{}}]);
     let mut expected = base.instantiate().unwrap();
     let check = |call: &mut dyn FnMut(&str, &[serde_json::Value]) -> serde_json::Value| {
         assert_eq!(call("calls::update", &[json!(unchanged.to_string())]), 7);
@@ -90,12 +110,12 @@ fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
             json!(modified.to_string()),
             report["version"].clone(),
             json!(selected),
-            json!("f"),
-            json!("f"),
+            json!(from),
+            json!(from),
         ];
         assert_eq!(call("calls::choose", &args), -4);
         assert_eq!(call("calls::value", &[]), 9);
-        args[4] = json!("g");
+        args[4] = json!(to);
         assert_eq!(call("calls::choose", &args), 9);
         assert_eq!(call("calls::status", &[]), "Adopted");
         assert_eq!(call("calls::value", &[]), 15);

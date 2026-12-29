@@ -26,6 +26,10 @@ pub(super) fn patterns(node: &Node) -> impl Iterator<Item = (usize, &Pattern)> {
 }
 
 pub(super) fn pattern_keys(node: &Node) -> Vec<(Vec<(usize, Option<String>)>, &str)> {
+    pattern_paths(patterns(node))
+}
+
+pub(super) fn pattern_paths<'a>(inputs: impl Iterator<Item = (usize, &'a Pattern)>) -> Vec<(Vec<(usize, Option<String>)>, &'a str)> {
     fn walk<'a>(pattern: &'a Pattern, path: &mut Vec<(usize, Option<String>)>, out: &mut Vec<(Vec<(usize, Option<String>)>, &'a str)>) {
         match pattern {
             Pattern::Bind { slot } => out.push((path.clone(), slot)),
@@ -40,7 +44,7 @@ pub(super) fn pattern_keys(node: &Node) -> Vec<(Vec<(usize, Option<String>)>, &s
         }
     }
     let mut out = vec![];
-    for (index, pattern) in patterns(node) { walk(pattern, &mut vec![(index, None)], &mut out); }
+    for (index, pattern) in inputs { walk(pattern, &mut vec![(index, None)], &mut out); }
     out
 }
 

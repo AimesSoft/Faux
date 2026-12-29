@@ -1,25 +1,46 @@
 //! 间接调用的第一条边给出被调者。若这条边读局部，还要比对绑定的初值。
 //! 只核对 Local 的槽号会在重新编号时误拒，忽略槽号又会放过同名改绑。
-use super::name_of_slot;
-use crate::core::{Access, Mode, Node, Op, Slot};
+use super::{bindings, name_of_slot};
+use crate::core::{Access, Edge, Mode, Node, Op, Slot};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Calls<'a> {
+/// 一次声明体中的间接调用共用同一份局部来源。
+pub struct Calls<'a> {
     nodes: BTreeMap<&'a str, &'a Node>,
     bindings: BTreeMap<&'a str, (&'a Node, &'a Slot)>,
+    patterns: BTreeMap<&'a str, PatternInput<'a>>,
     shadowed: BTreeSet<&'a str>,
     writable_uses: BTreeSet<&'a str>,
 }
 
+#[derive(Serialize)]
+pub struct PatternInput<'a> {
+    key: &'a str,
+    kind: &'static str,
+    // match 的分支号或条件列表中的下标。遍历只用一个模式。
+    index: usize,
+    // 依次进入元组分量或指定变体的负载。
+    path: Vec<(usize, Option<String>)>,
+    input: &'a Edge,
+}
+
 impl<'a> Calls<'a> {
-    pub(super) fn new(nodes: impl IntoIterator<Item = &'a Node>) -> Self {
+    pub fn new(nodes: impl IntoIterator<Item = &'a Node>) -> Self {
         let mut result = Self {
             nodes: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            patterns: BTreeMap::new(),
             shadowed: BTreeSet::new(),
             writable_uses: BTreeSet::new(),
         };
         let mut names = BTreeSet::new();
+        let mut register = |slot: &'a str| {
+            let name = name_of_slot(slot);
+            if !names.insert(name) {
+                result.shadowed.insert(name);
+            }
+        };
         for node in nodes {
             result.nodes.insert(node.key.as_str(), node);
             if let Op::LocalPos { slot } = &node.op
@@ -28,11 +49,56 @@ impl<'a> Calls<'a> {
                 result.writable_uses.insert(slot);
             }
             if let Op::Bind { slot } | Op::Alias { slot } = &node.op {
-                let name = name_of_slot(&slot.key);
-                if !names.insert(name) {
-                    result.shadowed.insert(name);
-                }
+                register(&slot.key);
                 result.bindings.insert(&slot.key, (node, slot));
+                continue;
+            }
+            let (kind, paths) = match &node.op {
+                Op::MatchOn { .. } => ("match", bindings::pattern_keys(node)),
+                Op::Conditions { .. } => {
+                    for (index, slot) in bindings::slots(node) {
+                        if let Some(input) = node.edges.get(index) {
+                            register(&slot.key);
+                            result.patterns.insert(
+                                &slot.key,
+                                PatternInput {
+                                    key: &node.key,
+                                    kind: "probe",
+                                    index,
+                                    path: vec![],
+                                    input,
+                                },
+                            );
+                        }
+                    }
+                    ("present", bindings::pattern_keys(node))
+                }
+                Op::AdvanceRow { pattern, .. } => (
+                    "row",
+                    bindings::pattern_paths(std::iter::once((0, pattern))),
+                ),
+                _ => continue,
+            };
+            for (mut path, slot) in paths {
+                let index = path.remove(0).0;
+                let edge = if matches!(node.op, Op::Conditions { .. }) {
+                    index
+                } else {
+                    0
+                };
+                if let Some(input) = node.edges.get(edge) {
+                    register(slot);
+                    result.patterns.insert(
+                        slot,
+                        PatternInput {
+                            key: &node.key,
+                            kind,
+                            index,
+                            path,
+                            input,
+                        },
+                    );
+                }
             }
         }
         result
@@ -77,20 +143,22 @@ impl<'a> Calls<'a> {
                 _ if aligned(a, b) => continue,
                 _ => return false,
             };
+            let name = name_of_slot(l);
+            if name != name_of_slot(r)
+                || (l != r && (self.shadowed.contains(name) || after.shadowed.contains(name)))
+            {
+                return false;
+            }
             match (
                 self.bindings.get(l.as_str()),
                 after.bindings.get(r.as_str()),
             ) {
                 (Some((old, x)), Some((new, y))) => {
-                    let name = name_of_slot(l);
-                    if name != name_of_slot(r)
-                        || x.ty != y.ty
+                    if x.ty != y.ty
                         || x.mode != y.mode
                         || std::mem::discriminant(&old.op) != std::mem::discriminant(&new.op)
                         || old.edges.len() != 2
                         || new.edges.len() != 2
-                        || (l != r
-                            && (self.shadowed.contains(name) || after.shadowed.contains(name)))
                     {
                         return false;
                     }
@@ -103,11 +171,77 @@ impl<'a> Calls<'a> {
                         pending.push((&old.edges[1], &new.edges[1]));
                     }
                 }
-                (None, None) if aligned(a, b) => (),
+                (None, None) => match (
+                    self.patterns.get(l.as_str()),
+                    after.patterns.get(r.as_str()),
+                ) {
+                    (Some(x), Some(y))
+                        if x.kind == y.kind && x.index == y.index && x.path == y.path =>
+                    {
+                        pending.push((x.input, y.input));
+                    }
+                    (None, None) if aligned(a, b) => (),
+                    _ => return false,
+                },
                 _ => return false,
             }
         }
         true
+    }
+
+    pub fn pattern(&self, local: &Node) -> Option<(&PatternInput<'a>, &'a Node)> {
+        let (Op::Local { slot } | Op::LocalPos { slot }) = &local.op else {
+            return None;
+        };
+        let pattern = self.patterns.get(slot.as_str())?;
+        Some((pattern, *self.nodes.get(pattern.input.child.as_str())?))
+    }
+
+    /// 模式直接解构刚构造的值时，可进一步指出该分量的计算。
+    /// 对可写位置、游标和动态返回的值，只报告模式及其输入。
+    pub fn selected(&self, input: &PatternInput<'a>) -> Option<&'a Node> {
+        let mut edge = input.input;
+        let mut seen = BTreeSet::new();
+        let mut value = |mut edge: &'a Edge| loop {
+            let node = *self.nodes.get(edge.child.as_str())?;
+            let Op::Local { slot } = &node.op else {
+                return Some(node);
+            };
+            let Some((binding, slot)) = self.bindings.get(slot.as_str()) else {
+                return Some(node);
+            };
+            if slot.mode != Mode::Val
+                || !matches!(binding.op, Op::Bind { .. })
+                || !seen.insert(&binding.key)
+            {
+                return None;
+            }
+            edge = binding.edges.first()?;
+        };
+        match input.kind {
+            "match" => (),
+            "present" => {
+                let lifted = value(edge)?;
+                if lifted.op != Op::Lift {
+                    return None;
+                }
+                edge = lifted.edges.first()?;
+            }
+            _ => return None,
+        }
+        for (index, tag) in &input.path {
+            let node = value(edge)?;
+            let Op::Construct { form, names } = &node.op else {
+                return None;
+            };
+            match tag {
+                Some(name) if form == "variant" && names.first() == Some(name) => (),
+                None if form == "tuple" => (),
+                _ => return None,
+            }
+            edge = node.edges.get(*index)?;
+        }
+        value(edge)
     }
 }
 
@@ -130,22 +264,30 @@ pub fn callee_source<'a>(
     if call.op != Op::CallFn {
         return None;
     }
-    let index = Calls::new(nodes);
-    let mut node = *index.nodes.get(call.edges.first()?.child.as_str())?;
-    let mut path = vec![];
-    let mut seen = BTreeSet::new();
-    while let Op::Local { slot } | Op::LocalPos { slot } = &node.op {
-        let Some(&(binding, slot)) = index.bindings.get(slot.as_str()) else {
-            break;
-        };
-        if !seen.insert(&binding.key) {
+    Calls::new(nodes).source(call)
+}
+
+impl<'a> Calls<'a> {
+    pub fn source(&self, call: &Node) -> Option<(&'a Node, Vec<&'a Node>)> {
+        if call.op != Op::CallFn {
             return None;
         }
-        path.push(binding);
-        if !matches!(binding.op, Op::Bind { .. }) || slot.mode != Mode::Val {
-            break;
+        let mut node = *self.nodes.get(call.edges.first()?.child.as_str())?;
+        let mut path = vec![];
+        let mut seen = BTreeSet::new();
+        while let Op::Local { slot } | Op::LocalPos { slot } = &node.op {
+            let Some(&(binding, slot)) = self.bindings.get(slot.as_str()) else {
+                break;
+            };
+            if !seen.insert(&binding.key) {
+                return None;
+            }
+            path.push(binding);
+            if !matches!(binding.op, Op::Bind { .. }) || slot.mode != Mode::Val {
+                break;
+            }
+            node = *self.nodes.get(binding.edges.first()?.child.as_str())?;
         }
-        node = *index.nodes.get(binding.edges.first()?.child.as_str())?;
+        Some((node, path))
     }
-    Some((node, path))
 }

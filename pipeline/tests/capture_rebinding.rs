@@ -210,6 +210,100 @@ patch tip on quote.Status.Extra at #cost {around(x){next(x)+host.n+host.fee}}";
 }
 
 #[test]
+fn pattern_bound_callbacks_keep_their_input_and_payload_position() {
+    let source = "module calls : sim
+fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 BODY
+fn value(n:i32)->i32 {run(fn(x:i32){x*2},fn(x:i32){x+10},n)}";
+    for (current, kind) in [
+        ("{ match (f,g) { (cb,_) => #spot cb(n) } }", "match"),
+        (
+            "{ let pair:(escaping fn(i32)->i32,escaping fn(i32)->i32)?=(f,g); if let (cb,_)=pair {#spot cb(n)} else {0} }",
+            "present",
+        ),
+        ("{ for (cb,_) in [(f,g)] {return #spot cb(n)}; 0 }", "row"),
+    ] {
+        for (at, key) in [("#spot", "spot"), ("expr #spot", "spot$expr")] {
+            let patch =
+                format!("module sale : sim\npatch apply on calls.run at {at} {{ map(x){{x+1}} }}");
+            let inputs = files(&[&source.replace("BODY", current), &patch]);
+            let release = Release::compile(&inputs).unwrap();
+            let mut graph = faux::emit_artifacts(&inputs).unwrap();
+            let layer = graph.pop().unwrap();
+            let prev = published(graph, &[]);
+            let info = release.inspect("calls::run").unwrap();
+            let site = info["sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["key"] == key)
+                .unwrap();
+            let binding = &site["callee"]["pattern"];
+            assert_eq!(binding["kind"], kind, "{site}");
+            assert_eq!(binding["path"], json!([[0, null]]));
+            assert_eq!(binding["input"]["child"], site["callee"]["subject"]["key"]);
+            if kind == "row" {
+                assert!(site["callee"].get("selected").is_none());
+            } else {
+                assert_eq!(
+                    site["callee"]["selected"]["op"]["local"]["slot"], "f",
+                    "{site}"
+                );
+            }
+            for (body, same, expected) in [
+                (current.replace("cb(n)", "cb(n+1)"), true, 9),
+                (current.replace("(f,g)", "(g,f)"), false, 14),
+                (current.replace("(cb,_)", "(_,cb)"), false, 14),
+            ] {
+                let next = published(
+                    faux::emit_artifacts(&files(&[&source.replace("BODY", &body)])).unwrap(),
+                    &prev,
+                );
+                assert_eq!(
+                    Ledgers(&next).translate(layer.clone(), "2").is_ok(),
+                    same,
+                    "{body} {at}"
+                );
+                let mut edits = json!([{"revise":"calls::run","body":body}]);
+                assert_eq!(release.edit(&edits).is_ok(), same, "{body} {at}");
+                if !same {
+                    let report = release.preview_report(&edits, "").unwrap_err();
+                    let lost = &report["selectors"][0];
+                    assert_eq!(&lost["callee"]["pattern"], binding);
+                    let candidate = lost["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["key"] == key && c["valid"] == true)
+                        .unwrap();
+                    let index = usize::from(body.contains("(_,cb)"));
+                    if kind != "row" {
+                        assert_eq!(
+                            candidate["callee"]["selected"]["op"]["local"]["slot"], "g",
+                            "{candidate}"
+                        );
+                    }
+                    assert_eq!(
+                        candidate["callee"]["pattern"]["path"],
+                        json!([[index, null]])
+                    );
+                    edits[0]["targets"] = candidate["targets"].clone();
+                }
+                let revised = release.edit(&edits).unwrap();
+                let opened = Release::decode(&revised.encode().unwrap()).unwrap();
+                assert_eq!(
+                    opened
+                        .instantiate()
+                        .unwrap()
+                        .invoke("calls::value", &[json!(3)])
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn indirect_calls_compare_the_bound_function_through_local_forwarding() {
     let base = "module calls : sim
 fn run(f:escaping fn(i32)->i32,g:escaping fn(i32)->i32,n:i32)->i32 BODY

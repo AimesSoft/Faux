@@ -110,6 +110,13 @@ pub(super) fn site_references(node: &Node, nodes: &[&Node]) -> (Vec<String>, Opt
 // 函数值沿着不可写的局部追到最初的计算，真正调用的实现仍属 indirect。
 // 这里列的是计算函数值所需的引用，不把它们添加到调用本身的直接依赖。
 pub(super) fn describe_callee(node: &Node, nodes: &[&Node], item: &mut Value) {
+    describe_indexed_callee(node, nodes, &Default::default(), item)
+}
+
+pub(super) fn describe_indexed_callee<'a>(
+    node: &Node, nodes: &[&'a Node],
+    index: &std::cell::OnceCell<faux::lineage::CallBindings<'a>>, item: &mut Value,
+) {
     let node = if node.op == Op::Block && node.key.ends_with("$expr") {
         let Some(edge) = node.edges.first() else { return };
         let Some(child) = nodes.iter().find(|n| n.key == edge.child) else { return };
@@ -117,7 +124,9 @@ pub(super) fn describe_callee(node: &Node, nodes: &[&Node], item: &mut Value) {
     } else {
         node
     };
-    let Some((source, path)) = faux::lineage::callee_source(nodes.iter().copied(), node) else { return };
+    if node.op != Op::CallFn { return; }
+    let index = index.get_or_init(|| faux::lineage::CallBindings::new(nodes.iter().copied()));
+    let Some((source, path)) = index.source(node) else { return };
     let mut source_info = json!(source);
     let mut refs = site_references(source, nodes).0;
     refs.extend(fields::mentioned(source, nodes));
@@ -132,6 +141,13 @@ pub(super) fn describe_callee(node: &Node, nodes: &[&Node], item: &mut Value) {
             "alias":alias,"initial":binding.edges.first()?.child}))
     }).collect::<Vec<_>>();
     item["callee"] = json!({"kind":"indirect","source":source_info,"bindings":bindings});
+    if let Some((binding, subject)) = index.pattern(source) {
+        item["callee"]["pattern"] = json!(binding);
+        item["callee"]["subject"] = json!(subject);
+        if let Some(selected) = index.selected(binding) {
+            item["callee"]["selected"] = json!(selected);
+        }
+    }
 }
 
 impl Release {
@@ -489,6 +505,7 @@ impl Release {
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
             let guard = guards.get(target);
+            let calls = std::cell::OnceCell::new();
             let (name_of_patch, ordinal) = revision::clause(&target.name);
             for node in &nodes {
                 let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));
@@ -509,7 +526,7 @@ impl Release {
                     }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
-                    describe_callee(node, &nodes, &mut item);
+                    describe_indexed_callee(node, &nodes, &calls, &mut item);
                     if condition {
                         item["condition"] = json!(true);
                         item["owner"] = json!(format!("{}::{name_of_patch}", target.pkg));

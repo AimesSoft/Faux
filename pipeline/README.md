@@ -85,6 +85,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 对 `let handle=f; let cb=handle; #spot cb(n)`，只改实参可以保留已有子句。把 `handle` 的初值换成 `g` 需要明确对应。查询位置和预检新旧候选时，`callee.bindings` 从 `cb` 依次列到 `handle`，`callee.source` 指出计算函数值的节点。可以比较 `/selectors/0/callee/source/op/local/slot` 与 `/selectors/0/candidates/0/callee/source/op/local/slot` 得到 `f` 与 `g`。遇到借用或可写位置就停止追溯。实际执行的函数仍属于 `indirect` 未知范围。对取过可写位置的局部，后续代码变化可能需要人工确认。见[独立装载与原地修订](tests/capture_rebinding.rs)和[程序核对候选](../native/tests/indirect_sites.rs)。
 
+对 `match (f,g) { (cb,_) => #spot cb(n) }`，`callee.pattern` 给出模式所属节点、分支号和取值路径，编号从 0 开始。`path` 中的每一步是分量序号和变体名，元组的变体名为 `null`。`callee.subject` 是被匹配的输入节点。此处 `path` 为 `[[0,null]]`，`callee.selected.op.local.slot` 为 `f`。改用 `(_,cb)` 或改为匹配 `(g,f)` 都须明确对应，预检可见候选改取 `g`。只改成 `cb(n+1)` 可保留已有对应。自动对应保守核对整份模式输入。遍历时无法静态确定本次取出的函数，不提供 `selected`。
+
 `b17` 选取源程序中的块，`s17$stmt` 选取整句，编号来自被编辑版本。`s17` 这样的内部操作不能替代整句。作者给出的标签优先。跳过 `return` 时会复查正常退出路径能否给出所需结果。整句绑定只能用前后通知或恰好执行一次 `next()` 的包围通知。见[结构化位置和重绑](tests/structured_sites.rs)。
 
 `start #spot submit(n)` 和 `schedule(#spot send(n), frames: delay())` 在实参、默认值和延迟求好后进入 `spot`。这里的 `next` 每执行一次就排一份工作。排队交出 `unit`，后续工作按自己的入口执行。替换 `spot$expr` 也会略过延迟的求值。`next` 自身、内建运算和变体构造器只有整式位置。见[排队与延迟](tests/queued_sites.rs)。

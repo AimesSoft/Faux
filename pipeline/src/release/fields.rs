@@ -467,6 +467,7 @@ impl Release {
             })
             .collect::<Vec<_>>();
         let mut unresolved = vec![];
+        let calls = std::cell::OnceCell::new();
         let sites = nodes
             .iter()
             .map(|node| {
@@ -477,7 +478,7 @@ impl Release {
                 }
                 deps.extend(mentioned(node, &nodes));
                 item["references"] = json!(deps);
-                query::describe_callee(node, &nodes, &mut item);
+                query::describe_indexed_callee(node, &nodes, &calls, &mut item);
                 item
             })
             .collect::<Vec<_>>();
