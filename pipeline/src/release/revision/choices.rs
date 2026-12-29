@@ -103,10 +103,8 @@ impl Release {
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
             match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
                 Edit::Revise(edit) => {
-                    if !edit.condition {
-                        positions
-                            .insert((batch::target(&edit.revise)?, edit.parameter.clone()), at);
-                    }
+                    let owner = edit.owner(&batch::target(&edit.revise)?);
+                    positions.insert((owner, edit.parameter.clone(), edit.condition), at);
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
@@ -128,7 +126,9 @@ impl Release {
         let mut selectors = vec![];
         for (id, anchor) in self.selectors() {
             let parameter = self.parameter(anchor);
-            let Some(&at) = positions.get(&(anchor.decl.clone(), parameter.map(str::to_owned)))
+            let condition = self.in_condition(anchor);
+            let Some(&at) =
+                positions.get(&(anchor.decl.clone(), parameter.map(str::to_owned), condition))
             else {
                 continue;
             };
@@ -148,9 +148,13 @@ impl Release {
             let whole = anchor.key.ends_with("$expr");
             let mut candidates = vec![];
             // 旧位置若从形参 b 移到 c，也列出 c 中相符的候选。
-            for (_, dest) in positions.keys().filter(|(owner, _)| owner == &anchor.decl) {
+            for (_, dest, _) in positions
+                .keys()
+                .filter(|(owner, _, test)| owner == &anchor.decl && *test == condition)
+            {
                 let body = match dest {
                     Some(name) => parameters::body(file, &anchor.decl, name)?,
+                    None if condition => condition::body(file, &anchor.decl)?,
                     None => match self.editable_body(file, &anchor.decl)? {
                         Some(body) => body,
                         None => continue,
@@ -190,7 +194,7 @@ impl Release {
                 }
             }
             selectors.push(
-                json!({"edit":at,"parameter":parameter,"clause":key(id),"origin":self.origins[&key(id)],
+                json!({"edit":at,"parameter":parameter,"condition":condition,"clause":key(id),"origin":self.origins[&key(id)],
                 "target":key(&anchor.decl),"targetOrigin":self.origins[&key(&anchor.decl)],
                 "key":anchor.key,"node":old,"candidates":candidates}),
             );

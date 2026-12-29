@@ -1,6 +1,57 @@
 //! 先排补丁声明，再展开各自的通知。旧模组没有声明表，沿用平铺通知的 after。
 use super::*;
 
+/// 格式 1 在每条通知体内保存同一个 when 的执行副本。按已检查的声明分组
+/// 共享条件上的修改，不能按名字后缀猜测无分组旧模块里的两个声明有关。
+pub(super) fn guard_owners(artifacts: &[Artifact], patches: &[Patch]) -> Check<BTreeMap<Id, Id>> {
+    let mut owners = BTreeMap::new();
+    for module in artifacts {
+        let mut pending = module.patches.as_slice();
+        for group in &module.patch_groups {
+            let (members, rest) = pending.split_at(group.count);
+            pending = rest;
+            let [first, peers @ ..] = members else {
+                continue;
+            };
+            if peers.is_empty() || first.when.is_none() {
+                continue;
+            }
+            let guard = guard_nodes(first)?;
+            let targets = patches
+                .iter()
+                .filter(|p| p.target.decl == first.id && guard.contains(p.target.key.as_str()))
+                .collect::<Vec<_>>();
+            for peer in peers {
+                let local = guard_nodes(peer)?;
+                if patches
+                    .iter()
+                    .any(|p| p.target.decl == peer.id && local.contains(p.target.key.as_str()))
+                {
+                    return Err(format!("共享条件的修改应指向 {}", key(&first.id)));
+                }
+                if targets.is_empty() {
+                    continue;
+                }
+                let canonical = first.body.as_ref().ok_or("共享条件缺类型图")?;
+                let copy = peer.body.as_ref().ok_or("共享条件缺副本")?;
+                for p in &targets {
+                    let selected = &p.target.key;
+                    if !local.contains(selected.as_str()) {
+                        return Err("共享条件缺少目标位置".into());
+                    }
+                    let a = crate::stage::node(&canonical.nodes, selected)?;
+                    let b = crate::stage::node(&copy.nodes, selected)?;
+                    if a.op != b.op || a.ty != b.ty || a.access != b.access || a.tick != b.tick {
+                        return Err("共享条件的目标位置不一致".into());
+                    }
+                }
+                owners.insert(peer.id.clone(), first.id.clone());
+            }
+        }
+    }
+    Ok(owners)
+}
+
 pub(super) fn ordered(artifacts: &[Artifact], mut patches: Names<Patch>) -> Check<Vec<Patch>> {
     let installed = artifacts.iter().map(|a| &a.pkg).collect::<BTreeSet<_>>();
     let mut declarations = vec![];

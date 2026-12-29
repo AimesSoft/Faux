@@ -159,6 +159,9 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
                     for body in patch.advice.iter().filter_map(Advice::body) {
                         faux::walk::block(body, &mut check_stmt, &mut check);
                     }
+                    if let Some(when) = &patch.when {
+                        faux::walk::expr(when, &mut check_stmt, &mut check);
+                    }
                 }
                 DeclKind::Generate { name, body, .. } if name == &target.name => {
                     faux::walk::block(body, &mut check_stmt, &mut check);

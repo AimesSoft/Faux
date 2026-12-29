@@ -23,6 +23,10 @@ pub(super) struct BodyEdit {
 }
 
 impl BodyEdit {
+    fn owner(&self, id: &Id) -> Id {
+        if self.condition { condition::owner(id) } else { id.clone() }
+    }
+
     // 编制后的变更只带结构。接收端重查绑定及类型，无需再次解析文本。
     pub(super) fn pinned(self, mut edit: Value) -> Check<Value> {
         if let syntax::Input::Text(text) = self.body {
@@ -403,7 +407,6 @@ impl Release {
             if edit.condition {
                 if !self.conditions.contains_key(&id)
                     || edit.parameter.is_some()
-                    || !edit.targets.is_empty()
                     || !changed_conditions.insert(condition::owner(&id))
                 {
                     return Err(format!("条件修订无效或重复：{}", edit.revise));
@@ -418,13 +421,16 @@ impl Release {
             let package = field.map_or(&id.pkg, |field| &self.modules()[field.package].pkg);
             let index = remember(package)?;
             prepared.push((index, id.clone(), field, edit));
+            let owner = edit.owner(&id);
             for (dependent, anchor) in &edit.targets {
                 let dependent = qualified(dependent)?;
                 let (_, old) = self
                     .selectors()
-                    .find(|(p, target)| **p == dependent && target.decl == id)
+                    .find(|(p, target)| **p == dependent && target.decl == owner)
                     .ok_or_else(|| format!("{} 没有作用于 {}", key(&dependent), edit.revise))?;
-                if self.parameter(old) != edit.parameter.as_deref() {
+                if self.parameter(old) != edit.parameter.as_deref()
+                    || self.in_condition(old) != edit.condition
+                {
                     return Err(format!("{} 的目标不在被修订的体中", key(&dependent)));
                 }
                 if old.key == "$entry" || anchor.is_empty() || anchor == "$entry" {
@@ -541,6 +547,7 @@ impl Release {
             };
             if now.decl != old.decl
                 || now.key != *expected
+                || self.in_condition(old) != next.in_condition(now)
                 || old.key != "$entry" && !targets.contains_key(id) && !same_operation()
             {
                 return Err(format!(

@@ -722,7 +722,7 @@ impl Parser {
             "if" | "then" | "else" | "cond" | "loop" | "body" | "return" | "fn" | "block"
             | "array" | "tuple" | "record" | "update" | "index" | "unary" | "try" | "force"
             | "assign" | "alias" | "guard" | "with" | "break" | "continue" | "yield" | "defer"
-            | "emit" | "start" | "define" | "default" => String::new(),
+            | "emit" | "start" | "define" | "default" | "when" => String::new(),
             _ => return self.fail(format!("不认识的选择器步骤 `{kind}`")),
         };
         let name = if detail.is_empty() { kind } else { format!("{kind} {detail}") };

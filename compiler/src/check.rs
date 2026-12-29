@@ -2685,8 +2685,13 @@ impl<'a> Checker<'a> {
                     crate::walk::block(body, &mut on_stmt, &mut on_expr);
                 }
             }
-            DeclKind::Patch(patch) => for body in patch.advice.iter().filter_map(Advice::body) {
-                crate::walk::block(body, &mut on_stmt, &mut on_expr);
+            DeclKind::Patch(patch) => {
+                for body in patch.advice.iter().filter_map(Advice::body) {
+                    crate::walk::block(body, &mut on_stmt, &mut on_expr);
+                }
+                if let Some(when) = &patch.when {
+                    crate::walk::expr(when, &mut on_stmt, &mut on_expr);
+                }
             },
             DeclKind::Generate { body, .. } => crate::walk::block(body, &mut on_stmt, &mut on_expr),
             DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
@@ -2788,7 +2793,7 @@ impl<'a> Checker<'a> {
                 self.error(pos, format!("路径 `{path}` 没有可织入的值"));
                 return None;
             }
-            (expr, expr.id, node.name.starts_with("init "))
+            (expr, expr.id, node.name == "when" || node.name.starts_with("init "))
         } else {
             match nth {
                 Some(n) if n >= 1 && n as usize <= found => hits.swap_remove(n as usize - 1),

@@ -97,6 +97,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 `{"revise":"sale::adjust","condition":true,"body":"{ allow() }"}` 只修订现有的 `when`，按原声明位置检查布尔类型、效果与引用。同一补丁的多条通知共用 `condition.owner`，一批中仅能改一次条件，可与通知体分别修订。`condition.editableBody` 和 `condition.introducedBody` 分别是当前与引入时的结构化条件。条件中的匿名函数也可以独立查询和修订。
 
+`at when` 选中整个条件，`at when > call sale.allow` 选中条件中求完参数后的那次调用。每条通知在自己的入口执行修改后的条件。结构化变更用 `condition.owner` 和 `condition.sites` 中的键寻址。条件中的调用改名或分叉时，可在同一项条件修订的 `targets` 中显式指定新位置。预检候选只来自该条件，不能把条件上的子句移入通知体。见[条件修改与反例](tests/guard_sites.rs)。
+
 查询返回的 `active` 表示该定义在本版执行图中保留。恒假条件下的子句、其内部的子句和匿名函数有类型化的 `sites` 和 `uses`，仍可编辑、显式重绑并在重发后启用。关闭期间它们没有执行入口。运行时条件是否满足取决于本次调用，不能从 `active` 推断。
 
 较早的格式 1 发布物曾把顺序通知的动态条件写成体内分支，把函数值调用记成单个位置，或把后续工作的返回类型记在排队节点上。`release` 用保留的语法重建完整旧图。只有旧图完全一致且当前类型检查通过时才转换。新版本中 `map` 和 `after` 都在进入下游前判定条件。发生转换时版本标识会变化，绑定旧版本的变更需按新版本重新检查，原生目录需重新构建和签名。见[兼容与反例](tests/release_guards.rs)。

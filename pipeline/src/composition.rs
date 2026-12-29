@@ -323,7 +323,8 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         }
         if matches!(patch.advice, Advice::Computed { .. }) {
             let body = patch.body.as_ref().ok_or("调整通知缺少常量表达式")?;
-            if linked.patches.iter().any(|other| other.target.decl == patch.id) {
+            let guard = crate::link::guard_nodes(patch)?;
+            if linked.patches.iter().any(|other| other.target.decl == patch.id && !guard.contains(other.target.key.as_str())) {
                 return Err("调整量只能修订为常量表达式，不能织入运行时通知".into());
             }
             let mut seen = BTreeSet::new();
@@ -344,7 +345,6 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 }
                 pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
             }
-            let guard = crate::link::guard_nodes(patch)?;
             if !seen.is_disjoint(&guard) || seen.len() + guard.len() != body.nodes.len() {
                 return Err("调整量与条件重叠或有多余节点".into());
             }

@@ -29,6 +29,16 @@ pub(super) fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
 }
 
 impl Release {
+    /// 以图上的条件子树区分声明共用的 when 和各通知自己的体。
+    pub(super) fn in_condition(&self, anchor: &Anchor) -> bool {
+        self.patches()
+            .find(|p| p.id == anchor.decl)
+            .is_some_and(|patch| {
+                crate::link::guard_nodes(patch)
+                    .is_ok_and(|sites| sites.contains(anchor.key.as_str()))
+            })
+    }
+
     pub(in crate::release) fn inspect_condition(&self, file: &File, id: &Id) -> Check<Value> {
         let Some(binding) = self.conditions.get(id) else {
             return Ok(Value::Null);
@@ -39,7 +49,11 @@ impl Release {
             .get(&id.pkg)
             .map_or(file, |intro| &intro.file);
         let mut condition = json!(binding);
-        condition["owner"] = json!(key(&owner(id)));
+        let owner = owner(id);
+        condition["owner"] = json!(key(&owner));
+        if let Some(patch) = self.patches().find(|p| p.id == owner) {
+            condition["sites"] = json!(crate::link::guard_nodes(patch)?);
+        }
         condition["editableBody"] = json!(body(file, id)?);
         condition["introducedBody"] = json!(body(initial, id)?);
         Ok(condition)

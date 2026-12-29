@@ -1780,9 +1780,11 @@ impl Builder<'_> {
         }
         let layer = self.linked.patches.iter().filter(|item| item.target == patch.target)
             .position(|item| item.id == patch.id).ok_or("节点子句不在有效链中")?;
-        let original = std::mem::replace(&mut self.source, key(&patch.id));
+        let condition = patch.when.as_deref() == Some(root);
+        let owner = if condition { self.linked.guard_owner(patch) } else { &patch.id };
+        let original = std::mem::replace(&mut self.source, key(owner));
         self.path.push(json!({"patch":patch.id,"layer":layer}));
-        let produced = if patch.when.as_deref() == Some(root) {
+        let produced = if condition {
             self.expr(&body.nodes, root, &scope)
         } else {
             self.clause_entry(patch, &body, &scope, true)
@@ -4199,7 +4201,12 @@ pub fn lower(
             let value = if let Some(p) = patch {
                 let mut b = p.body.clone().ok_or("未支持精确整数调整层")?;
                 instantiate_nodes(linked, &mut b.nodes, &types)?;
-                let test = p.when.as_ref().map(|root| builder.expr(&b.nodes, root, &env)).transpose()?;
+                let test = p.when.as_ref().map(|root| {
+                    let original = std::mem::replace(&mut builder.source, key(linked.guard_owner(p)));
+                    let produced = builder.expr(&b.nodes, root, &env);
+                    builder.source = original;
+                    produced
+                }).transpose()?;
                 let enter = |builder: &mut Builder<'_>| {
                     let dst = builder.temp(Ty::Value(signature.result.clone()));
                     builder.emit("$entry", Op::Next(dst.clone(), Names::new()));

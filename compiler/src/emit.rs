@@ -2372,7 +2372,8 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 && patch.advice.iter().any(|a| matches!(a, ast::Advice::Around { .. } | ast::Advice::Replace { .. })) {
                 return Err("旧函数值调用位点不能绑定实参".into());
             }
-        } else if matches!(patch.site, ast::Site::Node { whole: true, .. }) {
+        } else if matches!(patch.site, ast::Site::Node { whole: true, .. })
+            || binding.whole && res.condition_sites.get(&(host, node)) == Some(&node) {
             whole_calls.insert((host, node));
         }
     }
@@ -2525,7 +2526,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         let (path, module) = &program.files[file];
         let source = &module.decls[index];
         let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
-        let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, file, when));
+        let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, checked, file, when));
         // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
         // 时省略它们，后续编辑仍能选取其节点及局部绑定。
         let inactive = enabled == Some(false) || disabled.contains(&binding.target);
@@ -2550,7 +2551,12 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 .ok_or("选中的节点没有发射身份")?,
             None => ("$entry".into(), None),
         };
-        let target = lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
+        let target = if binding.node.is_some_and(|node| res.condition_sites.contains_key(&(host.file, node))) {
+            // 条件随每条通知执行，但子句只绑定到声明中第一次出现的那份。
+            ctx.id(binding.target)
+        } else {
+            lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone())
+        };
         let key = if host.kind == crate::resolve::SymKind::Patch
             && matches!(patch.site, ast::Site::Boundary | ast::Site::Clause(_)) {
             "$entry".to_owned()

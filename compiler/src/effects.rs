@@ -118,7 +118,12 @@ struct Analysis<'src> {
 
 /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
 // 条件内逐个记下常量的值。表内已有条目但尚无结果时，引用回到了正在求值的初值。
-fn condition(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Result<Option<bool>, SymId> {
+fn condition(program: &Program, res: &Resolution, checked: &Checked, file: usize, expr: &Expr) -> Result<Option<bool>, SymId> {
+    // 命中条件内任何位置后，需要实际执行组合，不能在织入前折叠条件。
+    if checked.bindings.iter().any(|b| res.symbols[b.target.0].file == file
+        && b.node.is_some_and(|node| res.condition_sites.get(&(file, node)) == Some(&expr.id))) {
+        return Ok(None);
+    }
     // 常量也有开放的边界和内部节点。只有唯一、无条件、未再织入的
     // 单表达式替换可以直接代入。其他组合必须读取装载后求出的值。
     fn initializer<'a>(program: &'a Program, res: &Resolution, file: usize, id: SymId) -> Option<(usize, &'a Expr)> {
@@ -163,8 +168,8 @@ fn condition(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> R
     eval(program, res, file, expr, &mut HashMap::new())
 }
 
-pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Option<bool> {
-    condition(program, res, file, expr).ok().flatten()
+pub(crate) fn known(program: &Program, res: &Resolution, checked: &Checked, file: usize, expr: &Expr) -> Option<bool> {
+    condition(program, res, checked, file, expr).ok().flatten()
 }
 
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
@@ -252,6 +257,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         Key::Call(host, node)
                     } else if let Some(lambda) = binding.node.and_then(|node| res.lambda_sites.get(&(host, node))) {
                         Key::Expr(host, *lambda)
+                    } else if let Some(condition) = binding.node.and_then(|node| res.condition_sites.get(&(host, node))) {
+                        Key::Expr(host, *condition)
                     } else if let Some(default) = binding.node.and_then(|node| analysis.default_owner(binding.target, node)) {
                         default
                     } else {
@@ -260,7 +267,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     // 以补丁声明为词法宿主的节点变更也必须向外传播。
                     graph.entry(key).or_default();
                     let enabled = patch.when.as_ref().and_then(|expr| {
-                        condition(program, res, file, expr).unwrap_or_else(|id| {
+                        condition(program, res, checked, file, expr).unwrap_or_else(|id| {
                             guard_diagnostics.push(Diagnostic { file, pos: expr.pos,
                                 message: format!("补丁的 `when` 使用循环依赖的常量 `{}`", res.symbols[id.0].name) });
                             None

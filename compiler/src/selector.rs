@@ -40,7 +40,8 @@ pub(crate) fn tree<'a>(decl: &'a Decl, matched: &impl Fn(&Expr) -> String) -> Ve
         DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => vec![expr(value, matched)],
         DeclKind::Generate { body, .. } => vec![block_node("body", body, matched)],
         DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body)
-            .map(|body| block_node("body", body, matched)).collect(),
+            .map(|body| block_node("body", body, matched))
+            .chain(patch.when.iter().map(|test| edge("when", crate::check::peel(test), matched))).collect(),
         _ => vec![],
     }
 }

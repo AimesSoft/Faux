@@ -43,6 +43,8 @@ pub struct Linked {
     pub(crate) closures: Names<(Id, Vec<Ty>)>,
     pub order: Vec<String>,
     pub patches: Vec<Patch>,
+    /// 分组内每次执行条件使用同一组节点通知，条件在首条通知上寻址。
+    guard_owners: BTreeMap<Id, Id>,
     pub changes: Vec<Change>,
     pub dispatch: Vec<Dispatch>,
     pub mods: Vec<String>,
@@ -58,6 +60,10 @@ pub(crate) fn has_variables(ty: &Ty) -> bool {
     }
 }
 impl Linked {
+    pub(crate) fn guard_owner<'a>(&'a self, patch: &'a Patch) -> &'a Id {
+        self.guard_owners.get(&patch.id).unwrap_or(&patch.id)
+    }
+
     pub(crate) fn project(&self, ty: &mut Ty) -> Check<()> {
         self.project_with(ty, &mut |_, _, _| {})
     }
@@ -507,7 +513,9 @@ pub fn link_modules(
         }
     }
     let instances = faux::program_instances(&artifacts)?;
+    let guard_owners = patch_order::guard_owners(&artifacts, &patches)?;
     let mut linked = Linked {
+        guard_owners,
         decls,
         pending_literals: Names::new(),
         root_templates: Names::new(),
@@ -564,8 +572,8 @@ fn default_key(owner: &str, root: &str) -> String {
     format!("$default({owner}@{root})")
 }
 
-fn guard_key(patch: &Patch) -> String {
-    format!("$when({})", key(&patch.id))
+fn guard_key(id: &Id) -> String {
+    format!("$when({})", key(id))
 }
 
 pub(crate) fn guard_nodes(patch: &Patch) -> Check<BTreeSet<&str>> {
@@ -704,10 +712,10 @@ impl Linked {
             for node in &nodes {
                 positions.insert((id.clone(), node.key.clone()), parts.len());
             }
-            parts.push(EffectPart { id: guard_key(patch), params: &[], nodes, layers: vec![] });
+            parts.push(EffectPart { id: guard_key(&patch.id), params: &[], nodes, layers: vec![] });
             let parent = positions[&(id, "$entry".into())];
             parts[parent].nodes.retain(|node| !guard.contains(node.key.as_str()));
-            parts[parent].layers.push(guard_key(patch));
+            parts[parent].layers.push(guard_key(&patch.id));
         }
         for patch in &self.patches {
             let owner = key(&patch.target.decl);
@@ -873,6 +881,10 @@ impl Linked {
             world_writes.insert(id.clone(), touches_world);
             effects.insert(id, fx);
         }
+        // 条件副本共享修改的效果，不改动捕获位置的词法归属。
+        for (peer, owner) in &self.guard_owners {
+            graph.entry(guard_key(peer)).or_default().push(guard_key(owner));
+        }
         // 传播之前先留一份"只看自己函数体"的效果，效果变化的来源靠它判。
         let local = effects.clone();
         loop {
@@ -899,7 +911,7 @@ impl Linked {
             }
         }
         for patch in self.patches.iter().filter(|p| p.when.is_some()) {
-            let id = guard_key(patch);
+            let id = guard_key(&patch.id);
             if world_writes[&id] || effects[&id].suspend {
                 return Err(format!("{} 的 `when` 不能改世界或让出", key(&patch.id)));
             }

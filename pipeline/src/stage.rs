@@ -197,7 +197,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
         for patch in layers {
             if let Some(root) = &patch.when {
                 let body = clause_body(scope, patch)?;
-                let condition = Scope { owner: &patch.id, body, next: None, ..scope };
+                let condition = Scope { owner: scope.linked.guard_owner(patch), body, next: None, ..scope };
                 if evaluate(condition, root, locals)? != Value::Bool(true) { continue; }
             }
             if matches!(patch.advice, Advice::Computed { .. }) {
@@ -216,7 +216,7 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: 
     let body = clause_body(scope, patch)?;
     let (host, call) = (locals.slots.clone(), locals.call);
     if let Some(root) = &patch.when {
-        let guard = Scope { owner: &patch.id, body, next: None, ..scope };
+        let guard = Scope { owner: scope.linked.guard_owner(patch), body, next: None, ..scope };
         if evaluate(guard, root, locals)? != Value::Bool(true) {
             return layered(scope, &tail, locals, arguments, original);
         }
@@ -585,7 +585,8 @@ fn selection(scope: Scope<'_>, n: &Node, patterns: &[Pattern], locals: &mut Loca
             let result = locals.within(host, |locals| {
                 if !bind(pattern, value.clone(), locals)? { return Ok(None); }
                 let arm = Scope { owner: &patch.id, body, next: None, ..scope };
-                if let Some(test) = &patch.when && evaluate(arm, test, locals)? != Value::Bool(true) {
+                let guard = Scope { owner: scope.linked.guard_owner(patch), ..arm };
+                if let Some(test) = &patch.when && evaluate(guard, test, locals)? != Value::Bool(true) {
                     return Ok(None);
                 }
                 let slots = std::mem::take(&mut locals.slots);

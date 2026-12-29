@@ -120,6 +120,8 @@ pub struct Resolution {
     pub lambda_ids: HashMap<(usize, NodeId), crate::core::Id>,
     pub lambda_owners: HashMap<(usize, NodeId), SymId>,
     pub lambda_sites: HashMap<(usize, NodeId), NodeId>,
+    /// 同一声明的多条通知共用一份条件和一组语义位置。
+    pub(crate) condition_sites: HashMap<(usize, NodeId), NodeId>,
     /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
     /// 每个声明写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
@@ -247,6 +249,7 @@ struct Ctx {
     has_self: bool,
     /// 在补丁里：`Some(这里能不能用 next)`。
     patch: Option<bool>,
+    condition: Option<NodeId>,
     anchors: HashSet<Name>,
     in_lambda: bool,
     owner: Option<crate::core::Id>,
@@ -256,7 +259,7 @@ struct Ctx {
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new(), in_lambda: false, owner: None, owner_sym: None, lambda: None }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, condition: None, anchors: HashSet::new(), in_lambda: false, owner: None, owner_sym: None, lambda: None }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -947,8 +950,16 @@ impl<'a> Resolver<'a> {
         self.expr(ctx, &define.value);
     }
 
+    fn record_scope(&mut self, ctx: &Ctx, node: NodeId) {
+        if let Some(lambda) = ctx.lambda {
+            self.out.lambda_sites.insert((ctx.file, node), lambda);
+        } else if let Some(root) = ctx.condition {
+            self.out.condition_sites.insert((ctx.file, node), root);
+        }
+    }
+
     fn block(&mut self, ctx: &mut Ctx, block: &Block) {
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, block.id), lambda); }
+        self.record_scope(ctx, block.id);
         if self.structural_sites || ctx.patch.is_some() {
             self.out.visible.insert((ctx.file, block.id), ctx.visible());
         }
@@ -956,7 +967,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn stmt(&mut self, ctx: &mut Ctx, stmt: &Stmt) {
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, stmt.id), lambda); }
+        self.record_scope(ctx, stmt.id);
         if let Some(label) = &stmt.label {
             if !ctx.anchors.insert(label.clone()) {
                 self.error(ctx.file, stmt.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
@@ -1057,7 +1068,7 @@ impl<'a> Resolver<'a> {
                 self.error(ctx.file, expr.pos, "类型实参需要泛型状态根");
             }
         }
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert(key, lambda); }
+        self.record_scope(ctx, expr.id);
         if self.structural_sites {
             self.out.visible.insert(key, ctx.visible());
         }
@@ -1362,7 +1373,9 @@ impl<'a> Resolver<'a> {
                 found
             }));
         if let Some(when) = &patch.when {
+            ctx.condition = Some(when.id);
             self.expr(ctx, when);
+            ctx.condition = None;
         }
         for advice in &patch.advice {
             ctx.patch = Some(matches!(advice, Advice::Around { .. }) || statement && matches!(advice, Advice::Replace { .. }));

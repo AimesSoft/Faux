@@ -319,7 +319,7 @@ impl<'a> Lower<'a> {
             for advice in &patch.advice {
                 // 整个调用表达式和实参求好后的调用是两个独立位置。
                 if matches!(advice, Advice::Replace { .. })
-                    && patch.when.as_ref().and_then(|expr| crate::effects::known(self.program, res, file, expr)) != Some(false)
+                    && patch.when.as_ref().and_then(|expr| crate::effects::known(self.program, res, self.checked, file, expr)) != Some(false)
                     && !replacements.insert((binding.target, binding.node, binding.whole, matches!(patch.site, Site::Boundary | Site::Clause(_)))) {
                     self.diagnostics.push(Diagnostic { file, pos: decl.pos,
                         message: format!("互斥替换：{} @ {:?}", self.qualified(binding.target), patch.site) });
