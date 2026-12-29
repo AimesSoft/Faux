@@ -43,6 +43,10 @@ enum Action {
     Frames {
         region: String,
     },
+    Closures,
+    ReleaseClosure {
+        id: u64,
+    },
     Report,
     Prepare {
         change: Value,
@@ -111,6 +115,11 @@ impl Live {
                 "Frames",
                 release.inline_map(&region).map_err(Error::Failed)?,
             ),
+            Action::Closures => ("Closures", json!(instance.closures().ids())),
+            Action::ReleaseClosure { id } => {
+                instance.closures().release(id)?;
+                ("Released", Value::Null)
+            }
             Action::Report => ("Report", json!(instance.executable().report())),
             Action::Prepare {
                 change,

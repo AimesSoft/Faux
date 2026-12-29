@@ -365,3 +365,59 @@ task wait() { record(4); yield; record(5) }",
         assert_eq!(rows[4]["requests"], json!([]));
     }
 }
+
+#[test]
+fn the_host_can_use_and_release_returned_closures_before_adoption() {
+    use std::io::{BufRead, BufReader};
+    let app = App::from_source(
+        "closures",
+        r#"module transforms : sim
+struct Rule { run:escaping fn(i32)->i32 }
+fn calc(x:i32,n:i32)->i32 { x+n }
+fn make(n:i32)->Rule { Rule { run:fn(x:i32) { calc(x,n) } } }
+fn apply(rule:Rule,x:i32)->i32 { rule.run(x) }"#,
+    );
+    for profile in ["interpreter", "jit"] {
+        let mut child = app
+            .tool()
+            .args(["--profile", profile, "run", "base"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut send = |action: Value, status: &str| {
+            writeln!(input, "{action}").unwrap();
+            let line: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+            assert_eq!(line["status"], status, "{line}");
+            line["result"].clone()
+        };
+        let make = json!({"op":"call","entry":"transforms::make","args":[4]});
+        let apply = |rule: &Value| json!({"op":"call","entry":"transforms::apply","args":[rule,3]});
+        let list = json!({"op":"closures"});
+        let old = send(make.clone(), "Returned");
+        let id = old["run"]["$closure"].as_u64().unwrap();
+        assert_eq!(send(list.clone(), "Closures"), json!([id]));
+        assert_eq!(send(apply(&old), "Returned"), 7);
+        send(
+            json!({"op":"prepare","change":[{"revise":"transforms::calc","body":"{ x*n }"}]}),
+            "Prepared",
+        );
+        send(json!({"op":"adopt"}), "Blocked");
+        send(json!({"op":"checkpoint","path":"live.json"}), "Blocked");
+        assert_eq!(send(apply(&old), "Returned"), 7);
+        let release = json!({"op":"releaseClosure","id":id});
+        send(release.clone(), "Released");
+        send(release, "Stale");
+        assert_eq!(send(list, "Closures"), json!([]));
+        send(json!({"op":"adopt"}), "Adopted");
+        let new = send(make.clone(), "Returned");
+        assert_ne!(old, new);
+        send(apply(&old), "Stale");
+        assert_eq!(send(apply(&new), "Returned"), 12);
+        drop(input);
+        assert!(!child.wait().unwrap().success());
+    }
+}
