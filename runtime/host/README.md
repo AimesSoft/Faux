@@ -130,7 +130,7 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 `status.borrows` 列出借用号，`borrow_details` 中每个 `id` 可查取得借用时的代次 `generation`、原句柄号 `handle` 和完整来源路径 `origin`。即使同一来源登记多份借用，或原句柄已释放，仍可逐项定位。
 
-`migration` 接受与 [程序内请求和发布工具](../../examples/evolving/self_edit.md) 一致的操作数组。代次或版本不符返回 `FAUX_STALE`，还有回调在途时返回 `FAUX_BLOCKED`。转换函数在隔离会话中执行，故障时返回 `FAUX_FAILED`，旧实例的版本、代次和业务数据不变。
+`migration` 接受与 [程序内请求和发布工具](../../examples/evolving/self_edit.md) 一致的操作数组。代次或版本不符返回 `FAUX_STALE`，还有回调在途时返回 `FAUX_BLOCKED`。转换函数在隔离会话中执行，故障时返回 `FAUX_FAILED`，旧实例的版本、代次和业务数据不变。若候选附有工程，故障说明给出候选程序的版本、工程修订和能定位到的文件行列。
 
 `adopt` 收到的是可以跨实例使用的定义变更，在本次调用时以当前代次建立计划。若要拒绝期间发生过换版又回退的请求，用 `migrate` 并传入预期代次。只改代码时可传 `"migration":[]`。
 

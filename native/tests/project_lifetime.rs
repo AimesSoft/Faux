@@ -64,6 +64,21 @@ fn bad() -> Migration {
     Migration::default().convert("counter::total", "counter::total", "counter::fail")
 }
 
+fn failed_conversion(error: Error, active: &Release, candidate: &Release) {
+    let Error::Failed(message) = error else {
+        panic!("迁移故障应归入 Failed");
+    };
+    assert!(message.contains("DivideZero"), "{message}");
+    assert!(message.contains(candidate.version()), "{message}");
+    assert!(
+        message.contains(candidate.project_revision().unwrap()),
+        "{message}"
+    );
+    assert!(!message.contains(active.project_revision().unwrap()));
+    // 计入候选才插入的注释行，从表达式开头计列。
+    assert!(message.contains("counter.fx:10:23"), "{message}");
+}
+
 fn request(base: &Release) -> Value {
     let change = base
         .change(&json!([{"revise":"counter::amount","body":"{ 8 }"}]))
@@ -115,6 +130,11 @@ fn reference_pairs_the_actual_files_with_the_plan_and_the_trial() {
     live.observe_field(FIELD, 1).unwrap();
     assert_eq!(live.invoke("counter::step", &[]).unwrap(), 2);
     observed(live.inspect(FIELD).unwrap(), &base);
+    let broken = live.prepare_project(&base, &text, bad()).unwrap();
+    failed_conversion(live.adopt(&broken).unwrap_err(), &base, &text);
+    same(live.current_release().unwrap(), &base);
+    assert_eq!(live.generation(), 0);
+    assert_eq!(live.value("counter::total"), Some(json!(2)));
     let pending = live
         .prepare_project(&base, &competing, Migration::default())
         .unwrap();
@@ -161,7 +181,7 @@ fn reference_pairs_the_actual_files_with_the_plan_and_the_trial() {
     ));
 
     let broken = live.prepare_project(&text, &updated, bad()).unwrap();
-    assert!(matches!(live.adopt(&broken), Err(Error::Failed(_))));
+    failed_conversion(live.adopt(&broken).unwrap_err(), &text, &updated);
     same(live.current_release().unwrap(), &text);
     assert_eq!(live.value("counter::total"), Some(json!(2)));
     let mut next = live
@@ -215,6 +235,10 @@ fn same_program_different_source_keeps_independent_checkpoints_and_exports() {
         assert_eq!(live.invoke("counter::step", &[]).unwrap(), 2);
         observed(live.inspect(FIELD).unwrap(), &base);
         let initial = live.checkpoint().unwrap().encode().unwrap();
+        let broken = live.prepare_project(&base, &text, bad()).unwrap();
+        failed_conversion(live.adopt(broken).unwrap_err(), &base, &text);
+        same(live.current_release(), &base);
+        assert_eq!(live.checkpoint().unwrap().encode().unwrap(), initial);
         let pending = live
             .prepare_project_async(&base, &competing, Migration::default())
             .unwrap();
@@ -285,7 +309,7 @@ fn same_program_different_source_keeps_independent_checkpoints_and_exports() {
         assert_eq!(legacy_live.invoke("counter::step", &[]).unwrap(), 4);
 
         let broken = live.prepare_project(&text, &updated, bad()).unwrap();
-        assert!(matches!(live.adopt(broken), Err(Error::Failed(_))));
+        failed_conversion(live.adopt(broken).unwrap_err(), &text, &updated);
         let plan = live
             .prepare_project_async(&text, &updated, Migration::default())
             .unwrap()

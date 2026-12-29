@@ -4,8 +4,8 @@ use faux::core::Kind;
 use faux_exec::{
     abi::{Layout, Names, Ty},
     check::fits,
-    ir::{Builtin, Config, Op},
-    model::{MigratedState, Projection},
+    ir::{Builtin, Config, Op, Site},
+    model::{Fault, MigratedState, Projection},
     reference::{FrameMeter, Session},
 };
 use serde::Deserialize;
@@ -1196,6 +1196,24 @@ fn validate_converter<'a>(
     Ok(input)
 }
 
+impl Loaded {
+    /// 转换在候选的隔离会话中执行。采用失败时线上程序和工程可能都与故障位置不同。
+    pub fn migration_fault(&self, entry: &str, site: &Site, kind: Fault) -> Error {
+        let mut message = format!("迁移 {entry} 在 {site} 故障：{kind:?}");
+        if let Some(project) = &self.diagnostic_sources {
+            message.push_str(&format!(
+                "，候选程序 {}，工程修订 {}",
+                project.version(),
+                project.revision()
+            ));
+            if let Some((loc, _, _)) = project.fault_site(&site.node) {
+                message.push_str(&format!("，{}:{}:{}", loc.file, loc.line, loc.col));
+            }
+        }
+        Error::Failed(message)
+    }
+}
+
 /// 首次实际转换时才检查并装载程序。纯函数在批内复用隔离会话，每次独立计量。
 fn reference_runner(next: &Loaded) -> impl FnMut(&str, &Value) -> Result<Value, Error> + '_ {
     let program = &next.program;
@@ -1212,12 +1230,7 @@ fn reference_runner(next: &Loaded) -> impl FnMut(&str, &Value) -> Result<Value, 
         session
             .root_values(entry, std::slice::from_ref(value), 0, false, meter)
             .map_err(Error::Failed)?
-            .map_err(|fault| {
-                Error::Failed(format!(
-                    "迁移 {entry} 在 {} 故障：{:?}",
-                    fault.site, fault.kind
-                ))
-            })?
+            .map_err(|fault| next.migration_fault(entry, &fault.site, fault.kind))?
             .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
     }
 }

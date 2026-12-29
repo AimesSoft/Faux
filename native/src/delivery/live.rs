@@ -449,12 +449,7 @@ impl Instance {
                 session
                     .invoke(entry, std::slice::from_ref(value), self.meter())
                     .map_err(Error::Failed)?
-                    .map_err(|fault| {
-                        Error::Failed(format!(
-                            "迁移 {entry} 在 {} 故障：{:?}",
-                            fault.site, fault.kind
-                        ))
-                    })?
+                    .map_err(|fault| next.migration_fault(entry, &fault.site, fault.kind))?
                     .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
             },
         )?;

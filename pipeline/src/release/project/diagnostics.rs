@@ -18,6 +18,10 @@ impl Release {
 }
 
 impl DiagnosticSources {
+    pub(crate) fn version(&self) -> &str {
+        &self.snapshot.version
+    }
+
     pub(crate) fn revision(&self) -> &str {
         &self.snapshot.revision
     }
@@ -64,12 +68,15 @@ impl DiagnosticSources {
         self.locate(owner, key).map(|(loc, _, _)| loc)
     }
 
+    pub(crate) fn fault_site(&self, node: &str) -> Option<(SourceLoc, &Value, &Value)> {
+        let (owner, key, _) = serde_json::from_str::<(String, String, Vec<Value>)>(node).ok()?;
+        self.locate(&owner, crate::source_key(&key))
+    }
+
     pub(crate) fn annotate(&self, detail: &mut Value, node: &str) {
-        detail["version"] = json!(self.snapshot.version);
+        detail["version"] = json!(self.version());
         detail["projectRevision"] = json!(self.revision());
-        if let Ok((owner, key, _)) = serde_json::from_str::<(String, String, Vec<Value>)>(node)
-            && let Some((loc, range, origin)) = self.locate(&owner, crate::source_key(&key))
-        {
+        if let Some((loc, range, origin)) = self.fault_site(node) {
             detail["origin"] = origin.clone();
             detail["projectSource"] = json!({"path":loc.file, "range":range});
             detail["line"] = json!(loc.line);
