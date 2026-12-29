@@ -281,11 +281,55 @@ impl Release {
         (users, unknown)
     }
 
+    // 复制一包时拿到当前语法。目标程序须重新解析绑定并执行完整检查。
+    // 来源和原始版本另列，不能作为新模块的身份导入。
+    fn inspect_package(&self, pkg: &str) -> Check<Value> {
+        let index = self
+            .modules()
+            .iter()
+            .position(|m| m.pkg == pkg)
+            .ok_or_else(|| format!("没有模块：{pkg}"))?;
+        let module = &self.modules()[index];
+        let (path, file) = &self.syntax()[index];
+        let sources = self.source_identities()?;
+        let dependencies = revision::dependencies(self, module);
+        let bindings = self
+            .modules()
+            .iter()
+            .zip(&sources)
+            .filter(|(m, _)| dependencies.contains(&m.pkg))
+            .map(|(m, source)| (&m.pkg, source))
+            .collect::<BTreeMap<_, _>>();
+        let definitions = revision::definition_order(module, file)
+            .map(|id| key(&id))
+            .collect::<Vec<_>>();
+        let members = self
+            .fields()
+            .into_iter()
+            .filter_map(|(name, field)| (field.package == index).then_some(name))
+            .collect::<Vec<_>>();
+        let initial = self
+            .archive
+            .introductions
+            .get(pkg)
+            .map(|source| json!([{"module":source.file,"path":path}]));
+        Ok(
+            json!({"id":format!("{pkg}::*"),"version":self.version(),"module":pkg,
+            "index":index,"host":index<self.hosts(),"origin":sources[index],"bindings":bindings,
+            "definitions":definitions,"members":members,"moduleEdits":[{"module":file,"path":path}],
+            "introducedEdits":initial}),
+        )
+    }
+
     pub fn inspect(&self, name: &str) -> Check<Value> {
+        if let Some(pkg) = name.strip_suffix("::*") {
+            return self.inspect_package(pkg);
+        }
         let definitions = self.definitions();
         if name.is_empty() {
             return Ok(
                 json!({"version":self.version(),"definitions":definitions.keys().collect::<Vec<_>>(),
+                    "packages":self.modules().iter().map(|m|format!("{}::*",m.pkg)).collect::<Vec<_>>(),
                     "members":self.fields().keys().collect::<Vec<_>>() }),
             );
         }

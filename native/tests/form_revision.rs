@@ -76,3 +76,88 @@ fn optional_rule_invalidation_and_retraction_match_the_rebuilt_native_program() 
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn faux_retains_an_extension_as_data_while_the_republished_program_has_no_such_module() {
+    let sources = [
+        RULES,
+        ACTIONS,
+        include_str!("../../examples/evolving/rules/controller.fx"),
+        MORE,
+    ];
+    let files = faux::library::complete(
+        sources
+            .iter()
+            .enumerate()
+            .map(|(i, text)| SourceFile {
+                text: (*text).into(),
+                path: format!("absent/{i}.fx"),
+                is_mod: i == 3,
+            })
+            .collect(),
+    );
+    let base = Release::compile(&files).unwrap();
+    let installed = base
+        .edit(&json!([{"revise":"more::bonus","body":"{ n * 3 }"}]))
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-copy-module-{}", std::process::id()));
+    let app = root.join("installed");
+    let code = root.join("code");
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    Executable::build(installed, script, &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(&code).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe = Executable::load(&app, profile).unwrap();
+        let mut instance = Instance::new(exe).unwrap();
+        assert_eq!(
+            instance.invoke("controller::disable", &[json!(3)]).unwrap(),
+            9
+        );
+        assert_eq!(
+            instance.invoke("controller::status", &[]).unwrap(),
+            "Adopted"
+        );
+        assert_eq!(
+            instance.invoke("actions::dispatch", &[json!(3)]).unwrap(),
+            6
+        );
+        let saved = serde_json::to_string(&instance.checkpoint().unwrap()).unwrap();
+        let published = root.join(format!("without-{profile:?}"));
+        instance.executable().republish(&published, &code).unwrap();
+        drop(instance);
+        fs::remove_dir_all(&code).unwrap();
+        let executable = Executable::load(&published, profile).unwrap();
+        assert!(executable.release().inspect("more::*").is_err());
+        assert!(executable.report().compiled.is_empty() && executable.report().bytecode.is_empty());
+        let mut restarted = Instance::restore(
+            std::rc::Rc::new(executable),
+            serde_json::from_str(&saved).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            restarted.invoke("controller::enable", &[json!(3)]).unwrap(),
+            6
+        );
+        assert_eq!(
+            restarted.invoke("controller::status", &[]).unwrap(),
+            "Adopted"
+        );
+        for n in [-2, 0, 3, 7] {
+            assert_eq!(
+                restarted.invoke("actions::dispatch", &[json!(n)]).unwrap(),
+                3 * n
+            );
+        }
+        assert_eq!(restarted.generation(), 2);
+        let report = restarted.executable().report();
+        assert!(!report.aot.contains("more::bonus"));
+        match profile {
+            Profile::Interpreter => assert!(report.bytecode.contains_key("more::bonus")),
+            Profile::Jit => assert!(report.compiled.contains("more::bonus")),
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

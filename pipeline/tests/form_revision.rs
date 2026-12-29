@@ -145,3 +145,47 @@ fn registry_producers_and_consumers_are_queryable_without_guessing_an_indirect_c
     );
     assert_eq!(run(&after, "actions::dispatch", &[json!(3)]), 9);
 }
+
+#[test]
+fn a_module_query_exports_reusable_syntax_and_explains_current_bindings_and_origin() {
+    let first = base();
+    let added = first.edit(&json!([{"add":MORE}])).unwrap();
+    let revised = restore(
+        added
+            .edit(&json!([{"revise":"more::bonus","body":"{ n * 3 }"}]))
+            .unwrap(),
+    );
+    let catalog = revised.inspect("").unwrap();
+    assert_eq!(
+        catalog["packages"],
+        json!(["rules::*", "actions::*", "more::*"])
+    );
+    let exported = revised.inspect("more::*").unwrap();
+    assert_eq!(exported["host"], false);
+    assert_eq!(exported["index"], 2);
+    assert_eq!(
+        exported["bindings"]["rules"],
+        first.inspect("rules::*").unwrap()["origin"]
+    );
+    assert_eq!(
+        exported["origin"],
+        revised.inspect("more::bonus").unwrap()["origin"]["change"]
+    );
+    assert!(
+        exported["definitions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("more::bonus"))
+    );
+    let installed = restore(first.edit(&exported["moduleEdits"]).unwrap());
+    assert_eq!(run(&installed, "actions::dispatch", &[json!(3)]), 9);
+    assert_ne!(
+        exported["origin"],
+        installed.inspect("more::*").unwrap()["origin"]
+    );
+    let original = restore(first.edit(&exported["introducedEdits"]).unwrap());
+    assert_eq!(original.version(), added.version());
+    assert_eq!(run(&original, "actions::dispatch", &[json!(3)]), 13);
+    assert!(installed.edit(&exported["moduleEdits"]).is_err());
+    assert!(first.inspect("more::*").is_err());
+}
