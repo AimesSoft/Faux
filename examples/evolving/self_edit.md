@@ -30,6 +30,24 @@ JSON
 
 前三项 `result` 依次为 `2`、`"Adopted"`、`5`。每行的 `start` 是开始时的版本和发布代次，行末的 `version` 和 `generation` 是工作结算后的值。请求提出时 `observed` 中的状态是 `Pending`。旧工作结束后才采用，所以第一个返回值仍为 `2`。`notebook::report` 返回程序自己查询的影响报告，`report` 操作则列出各入口的实际执行方式和失效原因。
 
+## 接单期间准备新版本
+
+`prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版，按需执行 JIT。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程准备解释指令、核对链接，返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。
+
+```sh
+faux_live --profile jit run initial <<'JSON'
+{"op":"prepare","background":true,"change":[{"add":"module alt : sim\npatch change on notebook.score { replace(n) { n+5 } }"}]}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"ready"}
+{"op":"finish"}
+{"op":"call","entry":"notebook::score","args":[1]}
+{"op":"adopt"}
+{"op":"call","entry":"notebook::score","args":[1]}
+JSON
+```
+
+三次得分依次为 2、2、6。即使后台工作已经完成，发布前接纳的请求仍然使用原来的定义。
+
 ## 保存状态并恢复
 
 要在另一个进程恢复同一程序的数据，在同一会话导出应用目录并写下检查点。先用 `drain` 让挂起的旧工作继续执行。未排空的工作、活动借用、尚未交付的输出或事件都会让 `checkpoint` 返回 `Blocked`。

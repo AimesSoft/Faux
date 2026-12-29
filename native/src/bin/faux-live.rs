@@ -1,6 +1,6 @@
 //! 从公开的发布接口构建应用。在同一进程中逐项执行 JSON 工作、检查和换版。
 use faux::SourceFile;
-use faux_native::delivery::{Executable, Instance, Plan, Profile};
+use faux_native::delivery::{Executable, Instance, Plan, Preparation, Profile};
 use faux_pipeline::{
     evolution::{Error, Migration},
     release::{Change, Release},
@@ -41,7 +41,11 @@ enum Action {
         change: Value,
         #[serde(default)]
         migration: Migration,
+        #[serde(default)]
+        background: bool,
     },
+    Ready,
+    Finish,
     Preview,
     Adopt,
     Drain,
@@ -63,6 +67,7 @@ enum Action {
 struct Live {
     instance: Instance,
     plan: Option<Plan>,
+    pending: Option<(Preparation, Value)>,
     cache: PathBuf,
 }
 
@@ -90,7 +95,12 @@ impl Live {
             },
             Action::Inspect { id } => ("Inspected", release.inspect(&id).map_err(Error::Failed)?),
             Action::Report => ("Report", json!(instance.executable().report())),
-            Action::Prepare { change, migration } => {
+            Action::Prepare {
+                change,
+                migration,
+                background,
+            } => {
+                self.pending = None;
                 self.plan = None;
                 let next = if change.is_array() {
                     release.edit(&change)
@@ -101,7 +111,23 @@ impl Live {
                 }
                 .map_err(Error::Conflict)?;
                 let impact = release.impact(&next);
+                if background {
+                    self.pending = Some((instance.prepare_async(next, migration)?, impact.clone()));
+                    return Ok(("Preparing", impact));
+                }
                 let plan = instance.prepare(next, migration)?;
+                let result =
+                    json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
+                self.plan = Some(plan);
+                ("Prepared", result)
+            }
+            Action::Ready => {
+                let (worker, _) = self.pending.as_ref().ok_or(Error::Invalid)?;
+                ("Ready", json!(worker.is_finished()))
+            }
+            Action::Finish => {
+                let (worker, impact) = self.pending.take().ok_or(Error::Invalid)?;
+                let plan = worker.finish()?;
                 let result =
                     json!({"impact":impact,"report":plan.report(),"blockers":plan.blockers()});
                 self.plan = Some(plan);
@@ -283,6 +309,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut live = Live {
                 instance: instance.map_err(|e| e.to_string())?,
                 plan: None,
+                pending: None,
                 cache,
             };
             match rest.first() {

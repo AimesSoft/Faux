@@ -253,3 +253,35 @@ fn checkpoint_requires_drain_and_restarts_only_the_bound_version() {
     assert_eq!(results[0]["result"], "Adopted");
     assert_eq!(results[1]["result"], 11);
 }
+
+#[test]
+fn background_selection_keeps_old_requests_live_until_explicit_adoption() {
+    let app = App::from_source(
+        "async",
+        "module stats : sim
+var total:i32 = 0
+fn step()->i32 { 1 }
+fn advance()->i32 { total += step(); total }",
+    );
+    let step = json!({"op":"call","entry":"stats::advance"});
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(profile, "base", &[
+            json!({"op":"prepare","background":true,"change":[{"add":"module fast : sim\npatch raise on stats.step { replace() { 5 } }"}]}),
+            step.clone(),
+            json!({"op":"ready"}),
+            step.clone(),
+            json!({"op":"finish"}),
+            step.clone(),
+            json!({"op":"adopt"}),
+            step.clone(),
+        ], true);
+        assert_eq!(rows[0]["status"], "Preparing");
+        assert!(rows[2]["result"].is_boolean());
+        assert_eq!(rows[4]["status"], "Prepared");
+        assert_eq!(rows[0]["result"], rows[4]["result"]["impact"]);
+        for (i, n) in [(1, 1), (3, 2), (5, 3), (7, 8)] {
+            assert_eq!(rows[i]["result"], n);
+            assert_eq!(rows[i]["generation"], u64::from(i == 7));
+        }
+    }
+}
