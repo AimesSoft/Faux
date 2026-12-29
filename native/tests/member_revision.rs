@@ -330,3 +330,94 @@ fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_program_can_add_a_default_to_a_required_field_and_restore_it_after_republication() {
+    let text = format!(
+        "{}\n{}",
+        HOST.replace("cost:i32 = 2", "cost:i32 = 7"),
+        r#"
+fn check()->i32 {saved.key*100+fresh().key}
+fn omit()->i32 {
+    ticket=request_adoption(build_change("[{\"revise\":\"inventory::fresh\",\"body\":\"{ Item{} }\"}]"))
+    check()
+}
+fn undo(id:Text)->i32 {
+    let original=read_property(inspect_definition(id),"/introducedBody")
+    ticket=request_adoption(revise_definition(id,original))
+    check()
+}"#
+    );
+    let base = Release::compile(&[SourceFile {
+        path: "absent/inventory.fx".into(),
+        text,
+        is_mod: false,
+    }])
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-required-{}", std::process::id()));
+    let app = root.join("app");
+    let cache = root.join("cache");
+    Executable::build_program(base.clone(), Default::default(), &cache, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    std::fs::remove_dir_all(&cache).unwrap();
+    let key = json!("inventory::Item.key");
+    let first = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+        call(
+            "inventory::transfer",
+            &[json!("inventory::Item.cost"), key.clone()],
+        );
+        assert_eq!(call("inventory::status", &[]), "Adopted");
+        assert_eq!(call("inventory::omit", &[]), 102);
+        assert_eq!(call("inventory::status", &[]), "Adopted");
+        assert_eq!(call("inventory::check", &[]), 107);
+    };
+    let last = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+        assert_eq!(call("inventory::undo", std::slice::from_ref(&key)), 107);
+        assert_eq!(call("inventory::status", &[]), "Conflict");
+        assert_eq!(call("inventory::undo", &[json!("inventory::fresh")]), 107);
+        assert_eq!(call("inventory::status", &[]), "Adopted");
+        assert_eq!(call("inventory::undo", std::slice::from_ref(&key)), 102);
+        assert_eq!(call("inventory::status", &[]), "Adopted");
+        assert_eq!(call("inventory::check", &[]), 102);
+    };
+    let mut reference = base.instantiate().unwrap();
+    first(&mut |entry, args| reference.invoke(entry, args).unwrap());
+    let revised = reference.current_release().unwrap().version().to_owned();
+    last(&mut |entry, args| reference.invoke(entry, args).unwrap());
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        first(&mut |entry, args| instance.invoke(entry, args).unwrap());
+        assert_eq!(instance.generation(), 2);
+        assert_eq!(instance.current_release().version(), revised);
+        let report = instance.executable().report();
+        assert!(report.aot.contains("inventory::sample"));
+        match profile {
+            Profile::Interpreter => {
+                assert!(report.compiled.is_empty() && !report.bytecode.is_empty())
+            }
+            Profile::Jit => assert!(!report.compiled.is_empty() && report.bytecode.is_empty()),
+        }
+        let dest = root.join(format!("full-{profile:?}"));
+        instance.executable().republish(&dest, &cache).unwrap();
+        let mut full = Instance::new(Executable::load(&dest, profile).unwrap()).unwrap();
+        assert_eq!(full.current_release().version(), revised);
+        let report = full.executable().report();
+        assert!(report.compiled.is_empty() && report.bytecode.is_empty());
+        assert_eq!(call(&mut full, "inventory::check", &[]), 107);
+        last(&mut |entry, args| full.invoke(entry, args).unwrap());
+        assert_eq!(full.generation(), 2);
+        assert_eq!(
+            full.current_release().version(),
+            reference.current_release().unwrap().version()
+        );
+        assert_eq!(
+            full.current_release()
+                .inspect("inventory::Item.key")
+                .unwrap()["editableBody"],
+            json!({"required":true})
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

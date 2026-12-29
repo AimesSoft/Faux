@@ -499,7 +499,7 @@ impl Release {
         Ok(
             json!({"id":name,"version":self.version(),"owner":layout,"definition":field.member,
             "origin":origin,"extension":field.extension,"revision":revision,"uses":uses,"sites":sites,"unknown":unresolved,
-            "editableBody":field.editable_body(file)?,"introducedBody":field.editable_body(introduced)?,"anonymous":anonymous,"layers":layers,
+            "editableBody":field.published_body(file)?,"introducedBody":field.published_body(introduced)?,"anonymous":anonymous,"layers":layers,
             "writers":{"possible":possible,"unknown":unknown,"observed":null},
             "implementations":implementations,"unavailable":why}),
         )

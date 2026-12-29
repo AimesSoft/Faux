@@ -113,7 +113,7 @@ fn declared_and_extension_defaults_have_revisable_bodies_without_reintroducing_t
     for (name, body) in [
         ("inventory::Item.margin", "{ true }"),
         ("inventory::Item.cost", "{ saved.cost }"),
-        ("inventory::Item.key", "{ 1 }"),
+        ("inventory::Item.key", "{ true }"),
         ("inventory::Item.cost", "{ yield; 12 }"),
     ] {
         assert!(
@@ -584,4 +584,144 @@ fn omitted_arguments_and_inline_frames_refer_to_the_editable_member() {
     );
     assert_eq!(value(&next, "inventory::sample", &[json!(5)]), 18);
     assert_eq!(value(&next, "extras::read", &[]), 19);
+}
+
+#[test]
+fn adding_and_removing_a_default_preserves_declared_fields_and_requires_valid_constructors() {
+    let base = initial();
+    let id = "inventory::Item.key";
+    let old = base.inspect(id).unwrap();
+    let set = json!({"revise":id,"body":"{ rate()+3 }"});
+    let filled = restore(base.edit(&json!([set])).unwrap());
+    let required = json!({"required":true});
+    assert_eq!(old["editableBody"], required);
+    assert_eq!(old["introducedBody"], required);
+    assert_eq!(filled.inspect(id).unwrap()["introducedBody"], required);
+    assert_eq!(value(&filled, "inventory::fresh", &[])["key"], 2);
+    let construct = json!({"revise":"inventory::fresh","body":"{ Item{} }"});
+    let next = restore(base.edit(&json!([construct, set])).unwrap());
+    assert_eq!(value(&next, "inventory::fresh", &[])["key"], 7);
+    assert_eq!(next.impact(&base)["reintroduced"], json!([]));
+    Migration::default().validate_origins(&base, &next).unwrap();
+    for name in [
+        "inventory::Item",
+        "inventory::Item.cost",
+        id,
+        "inventory::saved",
+        "inventory::fresh",
+        "extras::supply",
+    ] {
+        assert_eq!(
+            next.inspect(name).unwrap()["origin"],
+            base.inspect(name).unwrap()["origin"],
+            "{name}"
+        );
+    }
+    let info = next.inspect("inventory::rate").unwrap();
+    let sites = info["uses"].as_array().unwrap();
+    assert_eq!(sites.len(), 1);
+    let site = &sites[0];
+    assert_eq!(site["owner"], id);
+    let edited=restore(next.edit(&json!([{"patch":"tip::raise","target":site["owner"],"key":site["key"],"op":"add","value":3}])).unwrap());
+    assert_eq!(value(&edited, "inventory::fresh", &[])["key"], 10);
+    let undo = json!({"revise":id,"body":edited.inspect(id).unwrap()["introducedBody"]});
+    let restore_fresh = json!({"revise":"inventory::fresh","body":edited.inspect("inventory::fresh").unwrap()["introducedBody"]});
+    assert!(edited.edit(&json!([undo, restore_fresh])).is_err());
+    assert!(edited.edit(&json!([undo,{"remove":"tip"}])).is_err());
+    let restored = restore(
+        edited
+            .edit(&json!([undo,restore_fresh,{"remove":"tip"}]))
+            .unwrap(),
+    );
+    assert_eq!(restored.inspect(id).unwrap()["editableBody"], required);
+    assert_eq!(value(&restored, "inventory::fresh", &[])["key"], 2);
+    assert_eq!(
+        base.inspect(id).unwrap()["revision"],
+        restored.inspect(id).unwrap()["revision"]
+    );
+    for body in [
+        required.clone(),
+        json!({"required":false}),
+        json!({"default":true}),
+        json!("{ saved.key }"),
+        json!("{ yield; 1 }"),
+        json!("{ true }"),
+    ] {
+        assert!(
+            base.edit(&json!([{"revise":id,"body":body}])).is_err(),
+            "{body}"
+        );
+    }
+    for target in [
+        "inventory::Item.margin",
+        "inventory::Grade.Beta",
+        "inventory::Grade.Plus",
+        "inventory::fresh",
+        "inventory::saved",
+    ] {
+        assert!(
+            base.edit(&json!([{"revise":target,"body":required}]))
+                .is_err(),
+            "{target}"
+        );
+    }
+    assert!(
+        base.edit(&json!([{"revise":"inventory::Grade.Plus","body":"{ Grade.Base }"}]))
+            .is_err()
+    );
+}
+
+#[test]
+fn adding_a_callback_default_does_not_shift_later_origins_and_unsetting_it_retires_the_callback() {
+    let base = restore(
+        Release::compile(&[SourceFile {
+            path: "absent/callback.fx".into(),
+            text: "module row : sim
+struct Row {n:i32,fee:i32=cost(3)}
+fn cost(n:i32)->i32{n+1}
+fn eval(f:fn(i32)->i32)->i32{f(4)}
+fn fresh()->Row{Row{n:1}}
+fn extra()->i32{eval(fn(n:i32){n+6})}"
+                .into(),
+            is_mod: false,
+        }])
+        .unwrap(),
+    );
+    let extra = base.inspect("row::extra").unwrap()["anonymous"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let member = "row::Row.n";
+    let target = restore(
+        base.edit(&json!([
+            {"revise":member,"body":"{ eval(fn(n:i32){ n+1 }) }"},
+            {"revise":"row::fresh","body":"{ Row{} }"}
+        ]))
+        .unwrap(),
+    );
+    assert_eq!(value(&target, "row::fresh", &[]), json!({"n":5,"fee":4}));
+    for name in [extra.as_str(), "row::Row.fee", "row::cost"] {
+        assert_eq!(
+            base.inspect(name).unwrap()["origin"],
+            target.inspect(name).unwrap()["origin"]
+        );
+    }
+    let id = target.inspect(member).unwrap()["anonymous"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edited = restore(
+        target
+            .edit(&json!([{"revise":id,"body":"{ n*2 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(value(&edited, "row::fresh", &[]), json!({"n":8,"fee":4}));
+    let restored=restore(edited.edit(&json!([
+        {"revise":"row::fresh","body":edited.inspect("row::fresh").unwrap()["introducedBody"]},
+        {"revise":member,"body":edited.inspect(member).unwrap()["introducedBody"]}
+    ])).unwrap());
+    assert!(restored.inspect(&id).is_err());
+    assert_eq!(value(&restored, "row::extra", &[]), 10);
+    let raw: Value = serde_json::from_str(&restored.encode().unwrap()).unwrap();
+    assert!(raw["introductions"]["row"].get("closures").is_none());
 }

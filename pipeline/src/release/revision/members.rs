@@ -81,23 +81,53 @@ impl Field<'_> {
         Ok(self.block(file)?.map(|body| syntax::extract(file, &body)))
     }
 
+    pub(in crate::release) fn published_body(&self, file: &File) -> Check<Value> {
+        if let Some(body) = self.editable_body(file)? {
+            Ok(json!(body))
+        } else if matches!(self.slot(file), Some(Slot::Field(..))) {
+            Ok(json!({"required":true}))
+        } else {
+            Ok(Value::Null)
+        }
+    }
+
     pub(super) fn replace(&self, file: &mut File, edit: &BodyEdit) -> Check<()> {
         let missing = || format!("成员没有可修订的默认值或回退：{}", edit.revise);
-        let previous = self.block(file)?.ok_or_else(missing)?;
-        let expr = replacement(file, edit, &previous)?;
+        let previous = self.block(file)?;
         match self.slot(file).ok_or_else(missing)? {
-            Slot::Field(index, at) => match &mut file.decls[index].kind {
-                DeclKind::Extend { fields, .. } | DeclKind::Record { fields, .. } => {
-                    fields[at].default = Some(expr)
+            Slot::Field(index, at) => {
+                let next = match &edit.body {
+                    syntax::Input::Required { required: true } => {
+                        let body = previous.ok_or_else(|| format!("重复修订：{}", edit.revise))?;
+                        discard_args(&body, &mut file.state_args);
+                        None
+                    }
+                    syntax::Input::Required { required: false } => {
+                        return Err("required 必须为 true".into());
+                    }
+                    _ => Some(if let Some(body) = previous {
+                        replacement(file, edit, &body)?
+                    } else {
+                        let block = edit.body.insert(file, &edit.revise)?;
+                        expression(file, block)?
+                    }),
+                };
+                match &mut file.decls[index].kind {
+                    DeclKind::Extend { fields, .. } | DeclKind::Record { fields, .. } => {
+                        fields[at].default = next
+                    }
+                    _ => return Err(missing()),
                 }
-                _ => return Err(missing()),
-            },
-            Slot::Variant(index, at) => match &mut file.decls[index].kind {
-                DeclKind::Extend { variants, .. } | DeclKind::Enum { variants, .. } => {
-                    variants[at].fallback = Some(expr)
+            }
+            Slot::Variant(index, at) => {
+                let expr = replacement(file, edit, &previous.ok_or_else(missing)?)?;
+                match &mut file.decls[index].kind {
+                    DeclKind::Extend { variants, .. } | DeclKind::Enum { variants, .. } => {
+                        variants[at].fallback = Some(expr)
+                    }
+                    _ => return Err(missing()),
                 }
-                _ => return Err(missing()),
-            },
+            }
         }
         Ok(())
     }
@@ -181,10 +211,11 @@ pub(super) fn erase(file: &mut File) {
             _ => {}
         }
         if let DeclKind::Record { fields, .. } | DeclKind::Extend { fields, .. } = &mut decl.kind {
-            fields
-                .iter_mut()
-                .filter_map(|f| f.default.as_mut())
-                .for_each(&mut clear);
+            for field in fields {
+                if let Some(mut expr) = field.default.take() {
+                    clear(&mut expr);
+                }
+            }
         }
         if let DeclKind::Enum { variants, .. } | DeclKind::Extend { variants, .. } = &mut decl.kind
         {

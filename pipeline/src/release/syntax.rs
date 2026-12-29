@@ -32,6 +32,7 @@ pub(super) struct EditableBody {
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum Input {
     Implicit { default: bool },
+    Required { required: bool },
     Text(String),
     Structured(EditableBody),
 }
@@ -488,6 +489,7 @@ impl Input {
     pub(super) fn insert(&self, file: &mut File, target: &str) -> Check<Block> {
         match self {
             Input::Implicit { .. } => Err(format!("{target}: 只有状态根可以改为 default")),
+            Input::Required { .. } => Err(format!("{target}: 只有记录字段可以改为必填")),
             // 兼容旧版已保存的文本变更。新变更编制时已固定为结构化块。
             Input::Text(text) => {
                 faux::parse_replacement(text, file).map_err(|e| format!("{target}:{e}"))
