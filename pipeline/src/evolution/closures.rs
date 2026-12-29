@@ -11,11 +11,55 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    ops::ControlFlow,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+/// 只沿实际值的分支寻找函数。路径留在调用栈上，找到闭包时才格式化。
+/// 重放只关心是否存在，迁移预检则报告同一个根中的所有旧环境。
+pub(super) fn visit(
+    layouts: &Names<Layout>,
+    ty: &str,
+    value: &Value,
+    path: &dyn Display,
+    found: &mut impl FnMut(&dyn Display, &Value) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    if ty.starts_with("$fn:") {
+        return found(path, value);
+    }
+    match (&layouts[ty], value) {
+        (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                visit(layouts, t, item, &format_args!("{path}.{i}"), found)?;
+            }
+        }
+        (Layout::Map(_, t), Value::Object(items)) => {
+            for (key, item) in items {
+                visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+            }
+        }
+        (Layout::Record(fields), Value::Object(items)) => {
+            for (key, t) in fields {
+                if let Some(item) = items.get(key) {
+                    visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+                }
+            }
+        }
+        (Layout::Sum(tags), Value::Object(items)) => {
+            for (key, item) in items {
+                if let Some(t) = tags.get(key) {
+                    visit(layouts, t, item, &format_args!("{path}.{key}"), found)?;
+                }
+            }
+        }
+        _ => (),
+    }
+    ControlFlow::Continue(())
+}
 
 /// 各类宿主引用共享同一编号空间，避免异类引用或其他实例误用。
 pub fn reference_id() -> Result<u64, Error> {
@@ -86,6 +130,18 @@ impl Closures {
 
     pub fn ids(&self) -> Vec<u64> {
         self.values.lock().unwrap().keys().copied().collect()
+    }
+
+    /// 准备行为更新时，若只有参数、临时值或事件能携带函数，就不需要复制持久根。
+    pub fn storage_can_hold_closures(&self, loaded: &Loaded) -> bool {
+        let config = &loaded.program.config;
+        !self.paths.is_empty()
+            && config
+                .resources
+                .values()
+                .map(|(t, _)| t)
+                .chain(config.components.values())
+                .any(|t| self.paths.contains_key(t))
     }
 
     pub fn release(&self, id: u64) -> Result<(), Error> {

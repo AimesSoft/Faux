@@ -215,16 +215,13 @@ fn install(bias:i32) {
             let discard = Migration::default().discard_field("storage::Point", "confidence");
             let plan = i.prepare(base.clone(), discard.clone()).unwrap();
             i.invoke("edit::install", &[json!(7)]).unwrap();
+            i.invoke("edit::install", &[json!(9)]).unwrap();
             let blockers = i.prepare(base.clone(), discard).unwrap();
-            assert!(
-                blockers
-                    .blockers()
-                    .iter()
-                    .any(|p| p.contains("storage::hooks.items.0"))
-            );
-            assert!(
-                matches!(i.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains("storage::hooks.items.0"))
-            );
+            let paths = blockers.blockers();
+            assert_eq!(paths.len(), 2, "{paths:?}");
+            assert!(paths[0].contains("storage::hooks.items.0"));
+            assert!(paths[1].contains("storage::hooks.items.1"));
+            assert_eq!(i.adopt(&plan), Err(Error::Blocked(paths.to_owned())));
             assert_eq!(i.invoke("storage::invoke", &[json!(3)]).unwrap(), 19);
             let mut restored =
                 Instance::restore(i.executable().clone(), i.checkpoint().unwrap()).unwrap();

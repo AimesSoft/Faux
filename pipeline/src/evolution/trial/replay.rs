@@ -81,23 +81,8 @@ fn contains_function(
     ty: &str,
     value: &Value,
 ) -> bool {
-    use faux_exec::abi::Layout;
-    if ty.starts_with("$fn:") {
-        return true;
-    }
-    match (&layouts[ty], value) {
-        (Layout::Array(t) | Layout::FixedArray(t, _), Value::Array(values)) => {
-            values.iter().any(|v| contains_function(layouts, t, v))
-        }
-        (Layout::Map(_, t), Value::Object(values)) => {
-            values.values().any(|v| contains_function(layouts, t, v))
-        }
-        (Layout::Record(fields), Value::Object(values)) => fields
-            .iter()
-            .any(|(k, t)| contains_function(layouts, t, &values[k])),
-        (Layout::Sum(tags), Value::Object(values)) => values
-            .iter()
-            .any(|(k, v)| contains_function(layouts, &tags[k], v)),
-        _ => false,
-    }
+    crate::evolution::closures::visit(layouts, ty, value, &"", &mut |_, _| {
+        std::ops::ControlFlow::Break(())
+    })
+    .is_break()
 }

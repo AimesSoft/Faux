@@ -261,6 +261,12 @@ impl Instance {
         migration: &Migration,
     ) -> (Vec<String>, Vec<faux_exec::reference::Event>) {
         let mut blockers = self.blockers();
+        if !self.closures.storage_can_hold_closures(self.loaded()) {
+            return (
+                blockers,
+                self.bound.session.scheduler.session().committed_events(),
+            );
+        }
         let state = self.snapshot();
         blockers.extend(migration.stored_blockers(
             self.loaded(),
@@ -321,13 +327,15 @@ impl Instance {
         let next = plan.candidate.loaded();
         let migration = &plan.migration;
         let state = self.snapshot();
-        let mut blockers = migration.stored_blockers(old, &state.resources, &state.entities);
-        blockers.extend(migration.event_blockers(
+        let mut blockers = migration.event_blockers(
             old,
             next,
             Some((self.current_release(), plan.candidate.release())),
             &state.events,
-        ));
+        );
+        if self.closures.storage_can_hold_closures(old) {
+            blockers.extend(migration.stored_blockers(old, &state.resources, &state.entities));
+        }
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
         }

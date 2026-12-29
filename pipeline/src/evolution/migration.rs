@@ -56,6 +56,14 @@ fn blocked(why: String) -> Error {
     Error::Blocked(vec![why])
 }
 
+fn closure_reason(path: &dyn std::fmt::Display, value: &Value) -> String {
+    let name = value
+        .as_object()
+        .and_then(|map| map.keys().next())
+        .map_or("?", String::as_str);
+    format!("{path} → 旧闭包 {name}，需先解除或重建")
+}
+
 impl Migration {
     /// 确认丢弃一个即将卸载的持久根。
     pub fn discard(mut self, root: impl Into<String>) -> Self {
@@ -441,14 +449,27 @@ impl Migration {
         blockers
     }
 
-    fn ensure_no_closure(
+    pub(super) fn ensure_no_closure(
         &self,
         old: &Loaded,
         ty: &str,
         value: &Value,
         path: &str,
     ) -> Result<(), Error> {
-        self.transfer(old, old, ty, ty, value, path).map(drop)
+        let layouts = &old.program.config.layouts;
+        if !layouts.contains_key(ty) || !fits(value, ty, layouts) {
+            return Err(Error::Failed(format!("旧位置 {path} 的值不合布局 {ty}")));
+        }
+        let mut blockers = vec![];
+        let _ = super::closures::visit(layouts, ty, value, &path, &mut |site, closure| {
+            blockers.push(closure_reason(site, closure));
+            std::ops::ControlFlow::Continue(())
+        });
+        if blockers.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Blocked(blockers))
+        }
     }
 
     /// 迁移已匹配身份的一个对象，输入与输出均核对执行布局。
@@ -487,13 +508,7 @@ impl Migration {
         path: &str,
     ) -> Result<Value, Error> {
         if from.starts_with("$fn:") {
-            return Err(blocked(format!(
-                "{path} → 旧闭包 {}，需先解除或重建",
-                value
-                    .as_object()
-                    .and_then(|map| map.keys().next())
-                    .map_or("?", String::as_str)
-            )));
+            return Err(blocked(closure_reason(&path, value)));
         }
         if from != to
             && !(old.program.config.components.contains_key(from)

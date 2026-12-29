@@ -191,10 +191,13 @@ fn persistent_captured_functions_block_at_the_exact_location_until_unbound() {
     let plan = i.prepare(&q).unwrap();
     assert!(plan.blockers().is_empty());
     i.invoke("storage::install", &[json!(7)]).unwrap();
-    assert!(
-        matches!(i.adopt(&plan),Err(Error::Blocked(paths)) if paths[0].contains("storage::hooks.items.0"))
-    );
-    assert!(!i.prepare(&q).unwrap().blockers().is_empty());
+    i.invoke("storage::install", &[json!(8)]).unwrap();
+    let blocked = i.prepare(&q).unwrap();
+    let paths = blocked.blockers();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths[0].contains("storage::hooks.items.0"));
+    assert!(paths[1].contains("storage::hooks.items.1"));
+    assert_eq!(i.adopt(&plan), Err(Error::Blocked(paths.to_owned())));
     assert_eq!(i.invoke("storage::invoke", &[json!(3)]).unwrap(), 10);
     i.call("storage::remove").unwrap();
     i.adopt(&plan).unwrap();

@@ -142,9 +142,22 @@ impl Migration {
         }
         // 已经发布的事件即使没有旧闭包，也可能使用了即将撤下的扩展字段。
         // 先按候选布局检查，确保排空能推进，且根或组件转换故障不会掩盖阻塞者。
+        let functions = old
+            .program
+            .config
+            .layouts
+            .keys()
+            .any(|ty| ty.starts_with("$fn:"));
         for (i, event) in events.iter().enumerate() {
             let ty = &event.layout;
             let path = format!("已提交事件[{i}] {ty}");
+            if functions
+                && let Err(Error::Blocked(paths)) =
+                    self.ensure_no_closure(old, ty, &event.value, &path)
+            {
+                blockers.extend(paths);
+                continue;
+            }
             if let Err(Error::Blocked(paths)) =
                 self.transfer(old, next, ty, ty, &event.value, &path)
             {

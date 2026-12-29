@@ -200,6 +200,10 @@ fn constant()->escaping fn()->i32 { fn() { 42 } }
 struct Row { items:[escaping fn(i32)->i32] }
 enum Reply { Some(Row), Empty }
 fn batch()->Reply { Reply.Some(Row { items:[make(7),make(8)] }) }
+extern fn fetch()->Reply
+extern fn consume(row:Reply)->i32
+fn received()->Reply { fetch() }
+fn outgoing()->i32 { consume(Reply.Some(Row { items:[make(4)] })) }
 fn run(r:Reply)->i32 {
     match r {
         Reply.Some(row) => apply(row.items[0],2) + apply(row.items[1],3),
@@ -236,6 +240,42 @@ fn run(r:Reply)->i32 {
         .unwrap()
         .unwrap();
     profiles(&base, |host| {
+        // 与当前布局相符的原始函数仍携带创建版本，不能用重放记录传过分支边界。
+        let row = json!({"Some":{"items":[forged]}});
+        let empty = json!({"Some":{"items":[]}});
+        for (entry, service, args, result) in [
+            ("received", "fetch", json!([]), row.clone()),
+            ("outgoing", "consume", json!([row]), json!(9)),
+            ("received", "fetch", json!([]), empty.clone()),
+        ] {
+            let replay = json!([{"entry":format!("closures::{service}"),"args":args,"result":{"Ok":result}}]);
+            let id = call(
+                host,
+                json!({"trial":{"change":change,"generation":0,"replay":replay}}),
+            )
+            .unwrap();
+            let response = call(
+                host,
+                json!({"trial_work":{"id":id,"entry":format!("closures::{entry}"),"args":[]}}),
+            );
+            let status = call(host, json!({"trial_status":{"id":id}})).unwrap();
+            if result == empty {
+                assert_eq!(response.unwrap()["value"], empty);
+                assert_eq!(status["remaining"], 0);
+            } else {
+                assert!(
+                    matches!(&response,Err(Error::Unavailable(why)) if why.contains("可复制")),
+                    "{response:?}"
+                );
+                assert_eq!(status["remaining"], 1);
+                assert!(matches!(
+                    call(host, json!({"promote":{"id":id}})),
+                    Err(Error::Unavailable(_))
+                ));
+            }
+            assert_eq!(status["closures"], json!([]));
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
         let make = invoke("make", json!([4]));
         let old = call(host, make.clone()).unwrap();
         let id = old["$closure"].as_u64().unwrap();
