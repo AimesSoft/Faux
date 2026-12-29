@@ -79,7 +79,7 @@ impl Host {
     pub fn open(release: Release) -> Result<Self, Error> {
         let revision = Revision::from_release(&release)?;
         let instance = Instance::new(&revision)?;
-        Ok(Self::new(release, Backend::Reference(Box::new(instance))))
+        Ok(Self::new(release, Backend::reference(instance)))
     }
 
     fn new(release: Release, instance: Backend) -> Self {

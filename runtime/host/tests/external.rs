@@ -310,3 +310,47 @@ fn checked_migration_guards_the_generation_and_keeps_old_data_after_failure() {
     );
     assert_eq!(host.dispatch(invoke(2), None).unwrap(), 1012);
 }
+
+#[test]
+fn faux_can_issue_and_consume_its_own_host_operations() {
+    let release = Release::compile(&faux::library::complete(vec![SourceFile {
+        text: include_str!("../../../examples/evolving/io.fx").into(),
+        path: "client.fx".into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let change = release
+        .change(&json!([{"add":"module other : sim\nfn value()->i32 { 23 }"}]))
+        .unwrap();
+    let mut host = Host::open(release).unwrap();
+    let call = |name: &str, args: Vec<Value>| Command::Invoke {
+        entry: format!("client::{name}"),
+        args,
+    };
+    let ticket = host
+        .dispatch(call("time", vec![]), Some(std::sync::Arc::new(|_, _| None)))
+        .unwrap();
+    assert_eq!(ticket, json!({"Ok":1}));
+    assert!(
+        matches!(host.dispatch(Command::Adopt(change.clone()),None),Err(Error::Blocked(reasons)) if reasons[0].contains("std.io::unix_millis #1"))
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = host.dispatch(call("result", vec![json!(1)]), None).unwrap();
+        if result != json!({"Pending":1}) {
+            assert!(result["Ok"].as_array().unwrap().len() > 10);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    host.dispatch(Command::Adopt(change), None).unwrap();
+    assert_eq!(
+        host.dispatch(call("result", vec![json!(1)]), None).unwrap(),
+        json!({"Unknown":1})
+    );
+    assert_eq!(
+        host.dispatch(call("pending", vec![]), None).unwrap(),
+        json!([])
+    );
+}

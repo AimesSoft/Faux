@@ -276,6 +276,12 @@ impl<'p> Instance<'p> {
         self.activity.hold(kind, origin)
     }
 
+    /// 宿主可在外部函数内登记资源，不必跨线程借用活实例。
+    pub fn resource_holder(&self) -> impl Fn(String) -> Lease + Send + Sync + use<> {
+        let activity = self.activity.clone();
+        move |origin| activity.hold(Hold::Resource, origin)
+    }
+
     pub fn blockers(&self) -> Vec<String> {
         let mut blockers = self.session.migration_blockers();
         blockers.extend(self.activity.blockers());

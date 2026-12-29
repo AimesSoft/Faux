@@ -7,8 +7,11 @@ use faux_pipeline::{Loaded, evolution::Continuation, link::key};
 use {
     faux_native::delivery::{Executable, Instance as Native},
     faux_vm::extern_json::JsonExtern,
-    std::sync::Arc,
 };
+
+use faux_pipeline::evolution::Lease;
+use faux_runtime::host::io_service::Service;
+use std::sync::Arc;
 
 pub(super) enum Callback {
     Reference(Continuation),
@@ -19,7 +22,7 @@ pub(super) enum Callback {
 impl Callback {
     pub fn resume(self, backend: &mut Backend, values: &[Value]) -> Result<Value, Error> {
         match (self, backend) {
-            (Self::Reference(callback), Backend::Reference(i)) => {
+            (Self::Reference(callback), Backend::Reference(i, _)) => {
                 callback.resume(i.as_mut(), values)
             }
             #[cfg(feature = "native")]
@@ -31,15 +34,22 @@ impl Callback {
 }
 
 pub(super) enum Backend {
-    Reference(Box<Instance<'static>>),
+    Reference(Box<Instance<'static>>, Arc<Service<Lease>>),
     #[cfg(feature = "native")]
     Native(Box<Native>, Arc<JsonExtern>),
 }
 
 impl Backend {
+    pub fn reference(instance: Instance<'static>) -> Self {
+        let io = Arc::new(Service::new(0, instance.resource_holder()));
+        let mut backend = Self::Reference(Box::new(instance), io);
+        backend.set_extern_handler(None);
+        backend
+    }
+
     pub fn bind(&self, entry: &str) -> Result<Callback, Error> {
         match self {
-            Self::Reference(i) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
+            Self::Reference(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Native),
         }
@@ -79,7 +89,7 @@ impl Backend {
 
     pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
         match self {
-            Self::Reference(i) => i.invoke(entry, args),
+            Self::Reference(i, _) => i.invoke(entry, args),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i
                 .work(entry, args)?
@@ -89,7 +99,7 @@ impl Backend {
 
     pub fn loaded(&self) -> &Loaded {
         match self {
-            Self::Reference(i) => i.revision().loaded(),
+            Self::Reference(i, _) => i.revision().loaded(),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.loaded(),
         }
@@ -97,7 +107,7 @@ impl Backend {
 
     pub fn generation(&self) -> u64 {
         match self {
-            Self::Reference(i) => i.generation(),
+            Self::Reference(i, _) => i.generation(),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.generation(),
         }
@@ -105,7 +115,7 @@ impl Backend {
 
     pub fn report(&self) -> Value {
         match self {
-            Self::Reference(_) => json!({"profile":"Reference"}),
+            Self::Reference(..) => json!({"profile":"Reference"}),
             #[cfg(feature = "native")]
             Self::Native(i, _) => json!(i.executable().report()),
         }
@@ -113,7 +123,7 @@ impl Backend {
 
     pub fn blockers(&self) -> Vec<String> {
         match self {
-            Self::Reference(i) => i.blockers(),
+            Self::Reference(i, _) => i.blockers(),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.blockers(),
         }
@@ -121,7 +131,7 @@ impl Backend {
 
     pub fn drain_once(&mut self) -> Result<(), Error> {
         match self {
-            Self::Reference(i) => i.drain_once(),
+            Self::Reference(i, _) => i.drain_once(),
             #[cfg(feature = "native")]
             Self::Native(i, _) => i.drain_once().map(drop).map_err(Error::Failed),
         }
@@ -129,7 +139,13 @@ impl Backend {
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         match self {
-            Self::Reference(i) => i.set_extern_handler(handler),
+            Self::Reference(i, io) => {
+                let io = io.clone();
+                i.set_extern_handler(Some(Arc::new(move |entry, args| {
+                    io.invoke(entry, args)
+                        .or_else(|| handler.as_ref().and_then(|host| host(entry, args)))
+                })));
+            }
             #[cfg(feature = "native")]
             Self::Native(i, codec) => i.set_extern_handler(handler.map(|h| codec.handler(h))),
         }
@@ -137,7 +153,7 @@ impl Backend {
 
     pub fn take_requests(&mut self) -> Result<Vec<HostRequest>, Error> {
         match self {
-            Self::Reference(i) => Ok(i.take_host_requests()),
+            Self::Reference(i, _) => Ok(i.take_host_requests()),
             #[cfg(feature = "native")]
             Self::Native(i, codec) => i
                 .take_host_requests()
@@ -155,7 +171,7 @@ impl Backend {
         migration: Migration,
     ) -> Result<(), Error> {
         match self {
-            Self::Reference(i) => {
+            Self::Reference(i, _) => {
                 let revision = Revision::from_release(next)?;
                 let plan = i.prepare_change(old, change, &revision, migration)?;
                 i.adopt(&plan)
