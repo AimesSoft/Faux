@@ -263,7 +263,7 @@ fn nested_input_variants_use_declared_tags_and_validate_the_payload() {
 }
 
 #[test]
-fn empty_records_and_legacy_opaque_save_handles_have_different_layouts() {
+fn empty_records_with_shell_names_keep_their_own_layouts() {
     use faux_exec::abi::Layout;
     let files = [SourceFile {
         path: "ordinary.fx".into(),
@@ -295,7 +295,12 @@ fn empty_records_and_legacy_opaque_save_handles_have_different_layouts() {
             Layout::Record(_)
         ));
     }
-    let shell = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../std/shell.fx")).unwrap();
+}
+
+#[test]
+fn legacy_opaque_save_handles_keep_their_adapter_layouts() {
+    use faux_exec::abi::Layout;
+    let shell = support::fixture("std/shell.fx");
     let mut modules = faux::emit_artifacts(&[SourceFile {
         path: "shell.fx".into(),
         text: shell,
@@ -317,7 +322,7 @@ fn a_snapshot_remains_a_world_read_after_relinking() {
     use faux_exec::abi::Fact;
     let files = faux::library::complete(vec![SourceFile {
         path: "std/shell.fx".into(),
-        text: include_str!("../../std/shell.fx").into(),
+        text: support::fixture("std/shell.fx"),
         is_mod: false,
     }, SourceFile {
         path: "report.fx".into(),
