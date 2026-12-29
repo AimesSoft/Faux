@@ -364,7 +364,7 @@ impl Selection {
         }
         (
             Self {
-                catalog: base.catalog.clone(),
+                catalog: base.catalog.clone().declared_domains(base.release.modules()),
                 original: base.release.clone(),
                 limits: base.limits,
                 depth: base.depth,

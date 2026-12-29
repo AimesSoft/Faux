@@ -176,9 +176,11 @@ impl<'code> MixedScheduler<'code> {
         let resume = child.and_then(|id| self.children.get(&id));
         let pending = self.task_count() + self.children.len() - usize::from(resume.is_some());
         self.session.set_save_context(active, pending);
-        let mut frame = self
-            .session
-            .begin_segment(self.frame, 0, vec![], meter, Some(vec![]))?;
+        let mut frame = if entry.view_only() {
+            self.session.begin_view(self.frame, 0, vec![], meter, vec![])?
+        } else {
+            self.session.begin_segment(self.frame, 0, vec![], meter, Some(vec![]))?
+        };
         let outcome = match (resume, args) {
             (Some(cont), _) => frame.resume(cont),
             (None, Some(values)) => frame.enter_values(entry, values, None),
@@ -192,6 +194,13 @@ impl<'code> MixedScheduler<'code> {
             Ok(outcome) => outcome,
             Err(failure) => return Ok(Err(failure)),
         };
+        if entry.view_only() {
+            let MixedOutcome::Returned(value) = result else {
+                return Err("表现根不能挂起".into());
+            };
+            let (effects, _) = frame.finish_view()?;
+            return Ok(Ok((Some(value), effects)));
+        }
         let launches = frame.take_launches();
         let pending =
             pending + launches.len() + usize::from(matches!(result, MixedOutcome::Suspended(_)));

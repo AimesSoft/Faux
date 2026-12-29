@@ -33,6 +33,37 @@ pub struct StaticBundle {
 }
 
 impl StaticBundle {
+    /// 早期目录按系统推断域，把没有系统的表现模块和无世界模块登记成模拟域。
+    /// 只用原始发布物的声明修正选版副本。原目录仍用于镜像校验和原样导出。
+    pub(crate) fn declared_domains(mut self, modules: &[faux::core::Artifact]) -> Self {
+        let domains = modules.iter().filter_map(|module| {
+            let domain = match module.domain {
+                faux::core::Domain::View => Domain::View,
+                faux::core::Domain::Gpu => Domain::Gpu,
+                _ => return None,
+            };
+            Some((module.pkg.as_str(), domain))
+        }).collect::<BTreeMap<_, _>>();
+        if domains.is_empty() { return self; }
+        let correct = |entry: &mut EntryKey| {
+            if entry.domain == Domain::Sim
+                && let Some((module, _)) = entry.region.split_once("::")
+                && let Some(domain) = domains.get(module)
+            {
+                entry.domain = domain.clone();
+            }
+        };
+        for (entry, _) in &mut self.entries { correct(entry); }
+        for version in self.versions.values_mut() {
+            correct(&mut version.entry);
+            for (edge, _) in &mut version.direct_edges { correct(edge); }
+            for premise in &mut version.requires {
+                if let Fact::Direct(entry) = &mut premise.key { correct(entry); }
+            }
+        }
+        self
+    }
+
     /// 只在构建机执行。第二个返回值用于编译目标文件，不放进清单。
     pub fn build(
         base: &Loaded,

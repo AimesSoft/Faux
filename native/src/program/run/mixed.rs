@@ -401,8 +401,7 @@ impl MixedTable<'_> {
             .map(|(name, index)| (format!("region{index}"), (name, *index)))
             .collect();
         for (key, binding) in &plan.entries {
-            if matches!(key.domain, Domain::Sim | Domain::View)
-                && matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction)
+            if matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction)
                 && let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding
                 && !names
                     .get(symbol)

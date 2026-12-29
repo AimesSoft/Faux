@@ -277,25 +277,9 @@ fn collect_reachable(program: &Program, roots: &[String]) -> BTreeSet<String> {
     visited
 }
 
-/// 根据 `Loaded` 的系统与表现入口自动推断各模块的域（供 `compile_with_mods` 使用）。
+/// 使用声明的域。普通函数不需要注册任何系统才能获得正确的入口键。
 pub fn infer_domains(loaded: &Loaded) -> Names<Domain> {
-    let mut domains = Names::new();
-    for id in loaded.systems() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.insert(pkg.to_owned(), Domain::Sim);
-        }
-    }
-    for id in loaded.views() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.insert(pkg.to_owned(), Domain::View);
-        }
-    }
-    for id in loaded.program.regions.keys() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.entry(pkg.to_owned()).or_insert(Domain::Sim);
-        }
-    }
-    domains
+    loaded.execution_domains()
 }
 
 /// 已编译、已加载并准备就绪的共享世界 AOT 模块；可反复创建独立的 [`AotSession`]。
@@ -696,7 +680,7 @@ impl<'a> AotSession<'a> {
         let frame = self.scheduler.frame();
         match self.scheduler.kickoff(linked, &mut meter)? {
             Ok(effects) => {
-                self.commit_effects(effects, frame, false);
+                self.commit_effects(effects, frame, linked.view_only());
                 Ok(Ok(()))
             }
             Err(failure) => Ok(Err(failure)),
@@ -716,11 +700,12 @@ impl<'a> AotSession<'a> {
     {
         self.ensure_entry(entry)?;
         let linked = &self.entries[entry];
+        let view = linked.view_only();
         let frame = self.scheduler.frame();
         let result = self.scheduler.work(linked, args, &mut meter, child, cancelled)?;
         Ok(result.map(|(value, effects)| {
             // 同步根不建立新帧，尚未交给宿主的请求依序累积。
-            self.commit_effects(effects, frame, false);
+            self.commit_effects(effects, frame, view);
             value
         }))
     }

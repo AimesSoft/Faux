@@ -29,6 +29,7 @@ pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
 pub struct MixedEntry {
     session: Rc<()>,
     target: usize,
+    view_only: bool,
     signature: Signature,
     places: Vec<Option<Rc<faux_runtime::AbiShape>>>,
 }
@@ -36,6 +37,8 @@ pub struct MixedEntry {
 impl MixedEntry {
     /// 参数窗口顺序和返回值布局与执行形签名相同。
     pub fn signature(&self) -> &Signature { &self.signature }
+    /// 独立宿主调用也必须进入只读表现段。双域和未分域的入口仍按调用方选域。
+    pub fn view_only(&self) -> bool { self.view_only }
 }
 
 /// 按签名传递值或位置。位置保留整条路径的见证，不传格地址。
@@ -705,6 +708,7 @@ pub struct MixedSession<'a> {
     roots: Vec<Option<Route>>,
     view_roots: Vec<Option<Route>>,
     view_calls: Option<Routes>,
+    view_only: Vec<bool>,
     tasks: Vec<Option<Route>>,
     kickoff_events: Vec<Event>,
 }
@@ -733,7 +737,7 @@ impl Code {
         driver.publish_events = true;
         let identity = Rc::new(());
         driver.mixed_identity = Some(identity.clone());
-        MixedSession { driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(), view_calls: None, tasks: Vec::new(), kickoff_events: Vec::new() }
+        MixedSession { driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(), view_calls: None, view_only: Vec::new(), tasks: Vec::new(), kickoff_events: Vec::new() }
     }
 
     /// 冻结模拟域的 `Call` 入口。缺席的区域执行 VM；显式原生绑定必须解析成功。
@@ -767,7 +771,7 @@ impl Code {
         session.tasks = self.funcs.iter().map(|_| None).collect();
         let mut native = false;
         for (key, binding) in &plan.entries {
-            if !matches!(key.domain, Domain::Sim | Domain::View) || !matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction) { continue; }
+            if !matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction) { continue; }
             if !key.instance.is_empty() { return Err("模拟调用的区域名必须已实例化".into()); }
             let target = session.target(&key.region)?;
             let resolved = match binding {
@@ -789,7 +793,7 @@ impl Code {
             let route = match key.kind {
                 EntryKind::Call if key.domain == Domain::View => &mut view_routes[target][usize::from(key.meter == Meter::Inherited)],
                 EntryKind::Root if key.domain == Domain::View && key.meter == Meter::Base => &mut session.view_roots[target],
-                EntryKind::QueuedAction if key.domain == Domain::View => return Err("表现域不能启动任务".into()),
+                EntryKind::QueuedAction if key.domain != Domain::Sim => return Err("只有模拟域能启动任务".into()),
                 EntryKind::Call => &mut routes[target][usize::from(key.meter == Meter::Inherited)],
                 EntryKind::Root if key.meter == Meter::Base => &mut session.roots[target],
                 EntryKind::QueuedAction if key.meter == Meter::Base => &mut session.tasks[target],
@@ -802,6 +806,12 @@ impl Code {
                 return Err(format!("原生入口缺少冻结绑定：{}", func.name));
             }
         }
+        // 在给表现调用补上跨域纯函数之前，保留每个入口实际发布的域。
+        // 无世界的 GPU 函数在 CPU 上执行已发布的普通入口，不会成为表现系统。
+        session.view_only = (0..self.funcs.len()).map(|i| {
+            routes[i][0].is_none() && session.roots[i].is_none()
+                && (view_routes[i][0].is_some() || session.view_roots[i].is_some())
+        }).collect();
         // 发布时每个区域只登记所属模块那个域的入口；中立模块和模拟域的纯函数也会被表现代码调用，沿用同一份。
         for (view, sim) in view_routes.iter_mut().zip(&routes) {
             if view.iter().all(Option::is_none) { *view = sim.clone(); }
@@ -1066,7 +1076,8 @@ impl<'code> MixedSession<'code> {
             params: function.names.iter().cloned().zip(function.types.iter().cloned()).take(function.params).collect(),
             result: function.result.clone(),
         };
-        Ok(MixedEntry { session: self.identity.clone(), target, signature, places })
+        let view_only = self.view_only.get(target).copied().unwrap_or(false);
+        Ok(MixedEntry { session: self.identity.clone(), target, view_only, signature, places })
     }
 
     fn target(&self, region: &str) -> Result<usize, String> {
@@ -1114,7 +1125,7 @@ impl<'code> MixedSession<'code> {
 impl MixedFrame<'_, '_> {
     /// 根使用冻结根键；只有普通调用键时复用其基础版本，不扣调用费。
     pub fn enter_root(&mut self, entry: &MixedEntry) -> Result<Result<MixedOutcome, Failure>, String> {
-        self.check(&entry.session)?;
+        self.check_entry(entry)?;
         if !entry.signature.params.is_empty() { return Err("根入口不能带参数".into()); }
         let route = self.session.roots.get(entry.target).and_then(Option::as_ref);
         let (target, native) = route.map_or_else(
@@ -1193,7 +1204,7 @@ impl MixedFrame<'_, '_> {
         -> Result<Result<MixedOutcome, Failure>, String>
     {
         let owner = self.owner(meter_owner)?;
-        self.check(&entry.session)?;
+        self.check_entry(entry)?;
         let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
         Ok(self.execute(stack))
     }
@@ -1204,7 +1215,7 @@ impl MixedFrame<'_, '_> {
         -> Result<Result<MixedOutcome, Failure>, String>
     {
         let owner = self.owner(meter_owner)?;
-        self.check(&entry.session)?;
+        self.check_entry(entry)?;
         let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
         Ok(self.execute(stack))
     }
@@ -1331,6 +1342,12 @@ impl MixedFrame<'_, '_> {
 
     pub fn rollback(self) { drop(self); }
 
+    fn check_entry(&self, entry: &MixedEntry) -> Result<(), String> {
+        self.check(&entry.session)?;
+        if entry.view_only && !self.view { return Err("表现入口需要只读表现段".into()); }
+        Ok(())
+    }
+
     fn check(&self, session: &Rc<()>) -> Result<(), String> {
         if self.faulted { return Err("混合帧已经故障".into()); }
         if !Rc::ptr_eq(session, &self.session.identity) { return Err("混合入口或续体不属于此会话".into()); }
@@ -1349,7 +1366,7 @@ impl MixedFrame<'_, '_> {
     fn arguments(&mut self, entry: &MixedEntry, args: Vec<MixedArgument>, owner: Option<usize>, disjoint: Option<&Site>)
         -> Result<Result<Launch, Failure>, String>
     {
-        self.check(&entry.session)?;
+        self.check_entry(entry)?;
         match arguments(&self.session.driver, entry, args, disjoint.is_some())? {
             Ok(args) => Ok(Ok(Launch { target: entry.target, owner, args })),
             Err(()) => match disjoint {
