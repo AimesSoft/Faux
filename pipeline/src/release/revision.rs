@@ -68,11 +68,44 @@ pub(super) fn unconfirmed_dependencies(
     module: &Artifact,
     moved: &BTreeSet<Id>,
 ) -> BTreeSet<String> {
+    dependencies_except_new_names(release, module, moved, None)
+}
+
+// 文件中同时改了定义和使用位置时，包名仍然相同。只有两端的普通
+// 导入都在另一版中彻底不存在，才证明已无旧引用。保留任何同名目标、
+// 选择器、偏序、条件、扩展或表单的依赖都仍须重交或明确转移。
+pub(super) fn renamed_imports(
+    base: &Release,
+    old: &Artifact,
+    result: &Release,
+    now: &Artifact,
+    moved: &BTreeSet<Id>,
+    package: &str,
+) -> bool {
+    !dependencies_except_new_names(base, old, &BTreeSet::new(), Some(result)).contains(package)
+        && !dependencies_except_new_names(result, now, moved, Some(base)).contains(package)
+}
+
+fn dependencies_except_new_names(
+    release: &Release,
+    module: &Artifact,
+    moved: &BTreeSet<Id>,
+    other: Option<&Release>,
+) -> BTreeSet<String> {
     let module = release.complete(module);
     module
         .imports
         .iter()
         .filter(|i| moved.is_empty() || i.anchor.is_none())
+        .filter(|i| {
+            i.anchor.is_some()
+                || !matches!(i.kind, faux::core::Kind::Function | faux::core::Kind::Constant)
+                || i.target.derivation().is_some()
+                || other.is_none_or(|r| {
+                    let name = key(&i.target);
+                    !release.origins.contains_key(&name) || r.origins.contains_key(&name)
+                })
+        })
         .map(|i| &i.target)
         .chain(module.extensions.iter().map(|e| &e.target))
         .chain(release.forms.declarations.iter()
