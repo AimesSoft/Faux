@@ -2,11 +2,7 @@
 use super::{Change, Error, ExternHandler, Instance, Release, Revision, Value, json};
 use faux::core::Kind;
 use faux_exec::{abi::Ty, reference::HostRequest};
-use faux_pipeline::{
-    Loaded,
-    evolution::{Hold, Lease},
-    link::key,
-};
+use faux_pipeline::{Loaded, evolution::Continuation, link::key};
 #[cfg(feature = "native")]
 use {
     faux_native::delivery::{Executable, Instance as Native},
@@ -14,20 +10,23 @@ use {
     std::sync::Arc,
 };
 
-pub(super) struct Callback {
-    entry: String,
-    generation: u64,
-    _lease: Lease,
+pub(super) enum Callback {
+    Reference(Continuation),
+    #[cfg(feature = "native")]
+    Native(faux_native::delivery::Continuation),
 }
 
 impl Callback {
     pub fn resume(self, backend: &mut Backend, values: &[Value]) -> Result<Value, Error> {
-        if self.generation != backend.generation() {
-            return Err(Error::Stale);
+        match (self, backend) {
+            (Self::Reference(callback), Backend::Reference(i)) => {
+                callback.resume(i.as_mut(), values)
+            }
+            #[cfg(feature = "native")]
+            (Self::Native(callback), Backend::Native(i, _)) => callback.resume(i.as_mut(), values),
+            #[cfg(feature = "native")]
+            _ => Err(Error::Invalid),
         }
-        // 外部操作已结算。串行执行区保护这次重入，最后一个工作结束时可处理自更新。
-        drop(self._lease);
-        backend.invoke(&self.entry, values)
     }
 }
 
@@ -38,17 +37,11 @@ pub(super) enum Backend {
 }
 
 impl Backend {
-    pub fn bind(&self, entry: &str) -> Callback {
-        let origin = format!("{entry}@{}", self.generation());
-        let lease = match self {
-            Self::Reference(i) => i.hold(Hold::Callback, origin),
+    pub fn bind(&self, entry: &str) -> Result<Callback, Error> {
+        match self {
+            Self::Reference(i) => i.begin(entry)?.continuation(entry).map(Callback::Reference),
             #[cfg(feature = "native")]
-            Self::Native(i, _) => i.hold(Hold::Callback, origin),
-        };
-        Callback {
-            entry: entry.to_owned(),
-            generation: self.generation(),
-            _lease: lease,
+            Self::Native(i, _) => i.begin(entry)?.continuation(entry).map(Callback::Native),
         }
     }
 

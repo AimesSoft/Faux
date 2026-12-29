@@ -81,7 +81,7 @@ impl Host {
 
     fn submit(&mut self, entry: String, request: Option<Request>) -> Result<Value, Error> {
         self.check_entry(&entry)?;
-        let callback = self.instance.bind(&entry);
+        let callback = self.instance.bind(&entry)?;
         let op = Operation::new(callback).map_err(Error::Failed)?;
         let id = op.id();
         let io = if let Some(request) = request {
