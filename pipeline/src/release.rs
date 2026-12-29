@@ -66,6 +66,9 @@ struct Archive {
     hosts: usize,
     files: Vec<Syntax>,
     modules: Vec<Artifact>,
+    // 由节点中的状态实参唯一确定，不能从文件指定哪些引入可省略。
+    #[serde(skip)]
+    state_type_imports: Vec<(usize, usize)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     introductions: Introductions,
 }
@@ -81,6 +84,9 @@ fn derived_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bo
 
 impl Archive {
     fn version(&mut self) -> Check<String> {
+        let state_types = self.state_type_imports.iter().map(|&(index, len)| {
+            (index, self.modules[index].imports.split_off(len))
+        }).collect::<Vec<_>>();
         let saved = derived_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
         // 声明顺序表和 linear 位由语法和名称绑定唯一确定。旧格式只有平铺通知。
         let groups = self.modules.iter_mut().map(|m| std::mem::take(&mut m.patch_groups)).collect::<Vec<_>>();
@@ -93,6 +99,9 @@ impl Archive {
         for (module, order) in self.modules.iter_mut().zip(groups) { module.patch_groups = order; }
         for (bit, value) in derived_bits(&mut self.modules).zip(saved) {
             *bit = value;
+        }
+        for (index, imports) in state_types {
+            self.modules[index].imports.extend(imports);
         }
         let bytes = bytes.map_err(|e| e.to_string())?;
         document::depth(&bytes)?;
@@ -215,6 +224,7 @@ impl Release {
             hosts,
             files,
             modules,
+            state_type_imports: bindings.state_type_imports,
             introductions,
         };
         let version = archive.version()?;

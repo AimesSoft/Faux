@@ -2053,7 +2053,7 @@ fn restricted_imports(artifact: &Artifact) -> BTreeMap<Id, bool> {
     targets
 }
 
-fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<Vec<Import>, String> {
+fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<(Vec<Import>, usize), String> {
     fn copied_types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
         match ty {
             Ty::Named { id } => refs.push((id.clone(), Some(Usage::Copy), vec![])),
@@ -2085,6 +2085,9 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         }
     }
     let mut refs = vec![];
+    // 类型实参决定泛型状态根的身份，即使状态的值类型并不含该实参。
+    // 单列这些引用，保持原来引入表的次序和前缀，以便重开格式 1。
+    let mut state_types = vec![];
     let mut function_values = BTreeMap::<Id, Effects>::new();
     for decl in &artifact.decls {
         for id in decl.after.iter().chain(&decl.stage) {
@@ -2194,8 +2197,11 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                         refs.push((id.clone(), Some(Usage::Fields), vec![name.clone()]));
                     }
                 }
-                Op::Resource { id, .. }
-                | Op::Component { id }
+                Op::Resource { id, argument } => {
+                    refs.push((id.clone(), None, vec![]));
+                    if let Some(ty) = argument { types(ty, &mut state_types); }
+                }
+                Op::Component { id }
                 | Op::Install { id }
                 | Op::Remove { id }
                 | Op::Constant { id }
@@ -2213,7 +2219,9 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
     }
     let restrictions = restricted_imports(artifact);
     let mut imports: Vec<Import> = vec![];
-    for (id, usage, names) in refs {
+    let original = refs.len();
+    let mut added = 0;
+    for (at, (id, usage, names)) in refs.into_iter().chain(state_types).enumerate() {
         if id.pkg == artifact.pkg {
             continue;
         }
@@ -2223,6 +2231,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         let index = if let Some(index) = imports.iter().position(|import| import.target == id) {
             index
         } else {
+            if at >= original { added += 1; }
             let restriction = restrictions.get(&id);
             let world = restriction != Some(&true);
             imports.push(Import {
@@ -2265,7 +2274,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             }
         }
     }
-    Ok(imports)
+    Ok((imports, added))
 }
 
 pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
@@ -2412,6 +2421,8 @@ pub struct FormRegistration {
 
 #[derive(Default)]
 pub struct ReleaseBindings {
+    /// 只因泛型状态实参而新增引入的模块下标及其旧表长度。由类型图重新计算。
+    pub state_type_imports: Vec<(usize, usize)>,
     /// 常量、状态及字段默认值折叠前的类型图。执行和归档仍只需要字面量。
     pub folded_initializers: BTreeMap<Id, Body>,
     /// 使用方模块 → 扩展成员 → 声明该成员的模块。与拥有类型的模块分开。
@@ -3005,7 +3016,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             artifacts.iter().flat_map(|a| &a.patches).filter(|p| !dormant.contains(&p.id)))?;
     }
     if instance_check { return Ok(artifacts); }
-    if (!dormant.is_empty() || !folded.is_empty()) && let Some(bindings) = bindings {
+    if (!dormant.is_empty() || !folded.is_empty()) && let Some(bindings) = bindings.as_deref_mut() {
         // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入
         // 当前图的执行入口或引入契约。语法图是重开时的唯一来源。
         let shapes = artifacts.iter().flat_map(|a| &a.decls)
@@ -3013,7 +3024,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         for artifact in &artifacts {
             if !artifact.patches.iter().any(|patch| dormant.contains(&patch.id) || folded.contains_key(&patch.id)) { continue; }
             let mut complete = artifact.clone();
-            complete.imports.extend(imports(artifact, &shapes)?);
+            complete.imports.extend(imports(artifact, &shapes)?.0);
             bindings.unpruned.insert(artifact.pkg.clone(), complete);
         }
         for artifact in &mut artifacts {
@@ -3042,8 +3053,16 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         .iter()
         .map(|artifact| imports(artifact, &shapes))
         .collect::<Result<Vec<_>, _>>()?;
-    for (artifact, imports) in artifacts.iter_mut().zip(imported) {
+    for (index, (artifact, (imports, added))) in artifacts.iter_mut().zip(imported).enumerate() {
         artifact.imports.extend(imports);
+        if added != 0 {
+            let previous = artifact.imports.len() - added;
+            if calls != CallEncoding::Current {
+                artifact.imports.truncate(previous);
+            } else if let Some(bindings) = bindings.as_deref_mut() {
+                bindings.state_type_imports.push((index, previous));
+            }
+        }
     }
     Ok(artifacts)
 }

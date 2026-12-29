@@ -7,6 +7,17 @@ pub(super) fn matches(release: &Release, stored: &[Artifact]) -> bool {
     if matches_guard_graph(release, release.modules(), stored) {
         return true;
     }
+    // 旧图有完整的状态实参，但引入表曾漏掉仅出现在这些实参中的类型。
+    // 必须整图退回同一旧编码，不能分别容许各模块少几条引入。
+    if !release.archive.state_type_imports.is_empty() {
+        let mut prior = release.modules().to_vec();
+        for &(index, len) in &release.archive.state_type_imports {
+            prior[index].imports.truncate(len);
+        }
+        if prior == stored || matches_guard_graph(release, &prior, stored) {
+            return true;
+        }
+    }
     let mut indirect = false;
     let mut queued = false;
     for m in release.modules() {

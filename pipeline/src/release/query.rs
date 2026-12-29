@@ -29,6 +29,7 @@ fn named(ty: &Ty, output: &mut BTreeSet<String>) {
             output.insert(key(iface));
             named(of, output);
         }
+        Ty::Const { ty, .. } => named(ty, output),
         _ => (),
     }
 }
@@ -52,18 +53,29 @@ pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     let mut unknown = None;
     named(&node.ty, &mut output);
     match &node.op {
-        Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } => match &plan.target {
-            PlanTarget::Decl(id) => {
-                output.insert(key(id));
+        Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } => {
+            for ty in &plan.types {
+                named(ty, &mut output);
             }
-            PlanTarget::Method { method } => {
-                output.insert(key(&method.iface));
-                unknown = Some("interface");
+            match &plan.target {
+                PlanTarget::Decl(id) => {
+                    output.insert(key(id));
+                }
+                PlanTarget::Method { method } => {
+                    output.insert(key(&method.iface));
+                    named(&method.self_type, &mut output);
+                    unknown = Some("interface");
+                }
             }
-        },
+        }
+        Op::Resource { id, argument } => {
+            output.insert(key(id));
+            if let Some(ty) = argument {
+                named(ty, &mut output);
+            }
+        }
         Op::MakeFn { target }
         | Op::Constant { id: target }
-        | Op::Resource { id: target, .. }
         | Op::Component { id: target }
         | Op::RegistryGet { id: target }
         | Op::Register {
