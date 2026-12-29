@@ -31,12 +31,14 @@ prepare() {
     sed 's/^{//' "$tmp/$2.id"
     printf '}'
 }
-prepare 0 base notes > "$tmp/comment"
-prepare 1 base edited > "$tmp/stale"
-prepare 1 notes edited > "$tmp/change"
 field() {
     sed -n 's/.*"'"$1"'":"\([^"]*\)".*/\1/p' "$tmp/$2.id"
 }
+prepare 0 base notes > "$tmp/comment"
+printf '{"version":"%s"}\n' "$(field version notes)" > "$tmp/bare.id"
+prepare 0 bare notes > "$tmp/attach"
+prepare 1 base edited > "$tmp/stale"
+prepare 1 notes edited > "$tmp/change"
 test -n "$(field version base)"
 test "$(field version base)" = "$(field version notes)"
 test "$(field version base)" != "$(field version edited)"
@@ -51,4 +53,4 @@ test "$(field projectRevision base)" != "$(field projectRevision notes)"
 mkdir "$tmp/away"
 mv "$tmp/store" "$tmp/draft" "$tmp/later" "$tmp/away/"
 PATH=/missing "$tmp/app" "$tmp/base" "$tmp/catalog.json" "$tmp/detached" "$tmp/comment" "$tmp/stale" "$tmp/change" \
-    "$(field projectRevision base)" "$(field projectRevision notes)" "$(field projectRevision edited)"
+    "$(field projectRevision base)" "$(field projectRevision notes)" "$(field projectRevision edited)" "$tmp/attach"

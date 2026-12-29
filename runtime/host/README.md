@@ -93,6 +93,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 
 对这样的版本调用 `check_edits` 时须同时给出 `version` 和 `projectRevision`，再将报告中的整个 `change` 传给 `prepare` 或 `trial`。无文本前端的接收端可用 `prepare_project` 接收由工具端生成的候选。`generation`、`version` 和 `projectRevision` 填实例当前状态的三个值，`current` 填候选的完整发布物 JSON 字符串。基础已变时返回 `FAUX_STALE`。计划可照常预演、排空和采用，采用前 `project` 仍返回旧工程。见 [C11 用例](tests/project.c)。
 
+只有结构化定义的实例可在首次 `prepare_project` 时省略 `projectRevision`，显式附加一份完整工程。已有工程后必须给出当前修订，候选须为该工程的直接后继或原版本。
+
 `check_edits` 只读，版本不符返回 `FAUX_STALE`。返回 `FAUX_OK` 时仍要检查报告。只有 `change` 存在时才可把它交给 `prepare`，报告还包含影响 `impact` 和候选查询 `candidate`。有冲突时返回 `error`，需要重绑的选择器和各候选的差异列在 `selectors`。查询不分配计划号，不影响已有计划。普通 `preview` 则会试算指定计划的数据迁移。
 
 `work` 在挂起时提交本段写入。恢复时仍运行原来版本，排空前阻止采用和导出。恢复失败会丢弃本次推进的写入，修正条件后可再次 `drain`。宿主通过 `output` 主动领取已提交各段的文本。故障段不交付，之前的输出保留到领取为止，换版和领取 `requests` 都不会清空它。试验输出只随分支命令返回。`invoke` 和回调入口在执行前检查传递挂起。

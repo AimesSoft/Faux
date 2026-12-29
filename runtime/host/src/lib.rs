@@ -196,7 +196,7 @@ pub enum Command {
         generation: u64,
         version: String,
         #[serde(rename = "projectRevision")]
-        project_revision: String,
+        project_revision: Option<String>,
         current: String,
         #[serde(default)]
         migration: Migration,
@@ -712,7 +712,7 @@ impl Host {
             }
             Command::PrepareProject { current, migration, .. } => {
                 let next = Release::decode(&current).map_err(Error::Conflict)?;
-                let plan = plans::Plan::prepare_project(&self.instance, &self.release, &next, migration)?;
+                let plan = plans::Plan::prepare_project(&self.instance, &self.release, next, migration)?;
                 self.plans.hold(plan)
             }
             Command::Plan { id } => self.plans.report(id),

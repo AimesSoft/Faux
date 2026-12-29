@@ -13,7 +13,8 @@ static void revision(const char *id) {
 static void adopt(FauxBuffer query, const char *base, const char *next) {
     FauxBuffer plan = command(view(query));
     assert(plan.len && plan.len <= 20);
-    revision(base);
+    if (base) { revision(base); }
+    else { expect("\"project\"", FAUX_UNAVAILABLE, NULL, NULL); }
     char request[128];
     int size = snprintf(request, sizeof(request), "{\"adopt_plan\":{\"id\":%.*s}}",
                         (int)plan.len, (const char *)plan.data);
@@ -58,10 +59,11 @@ static void try_project(FauxBuffer query, const char *base, const char *next) {
 
 int main(int argc, char **argv) {
     api = faux_host_api(1);
-    assert(argc == 10 && api && api->open_linked && !api->open_package);
+    assert(argc == 11 && api && api->open_linked && !api->open_package);
     FauxBuffer base = read_file(argv[1]), catalog = read_file(argv[2]), bare = read_file(argv[3]), result;
     FauxBuffer comment = read_file(argv[4]), stale = read_file(argv[5]), change = read_file(argv[6]);
     const char *first = argv[7], *notes = argv[8], *edited = argv[9];
+    FauxBuffer attach = read_file(argv[10]);
 
     assert(api->open(view(base), &host, &result) == FAUX_OK);
     api->release(result);
@@ -102,6 +104,10 @@ int main(int argc, char **argv) {
     expect("\"project\"", FAUX_UNAVAILABLE, NULL, NULL);
     contains("\"status\"", "\"projectRevision\"", 0);
     expect(receive, FAUX_OK, "5", NULL);
+    adopt(attach, NULL, notes);
+    initial_report();
+    same_output("\"export\"", annotated);
+    expect(receive, FAUX_OK, "10", NULL);
     api->close(host);
     open_revision(view(bare), view(annotated), view(catalog), FAUX_OK);
     revision(notes);
@@ -144,6 +150,7 @@ int main(int argc, char **argv) {
     free(comment.data);
     free(stale.data);
     free(change.data);
+    free(attach.data);
     api->release(annotated);
     api->release(reference);
     puts("source project: reference and linked 5 10 17");

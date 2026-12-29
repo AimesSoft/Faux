@@ -1855,4 +1855,20 @@ fn step(n:i32)->i32 { n*2 }
         );
         assert_eq!(rev(&reopened), rev(&third));
     });
+
+    let plain = first.without_project();
+    profiles(&plain, |host| {
+        let attach = |next: &Release, generation: u64| {
+            json!({"prepare_project":{
+                "version":plain.version(),"generation":generation,"current":next.encode().unwrap()
+            }})
+        };
+        assert!(matches!(call(host, attach(&plain, 0)), Err(Error::Conflict(_))));
+        let id = call(host, attach(&note, 0)).unwrap();
+        assert!(matches!(call(host, json!("project")), Err(Error::Unavailable(_))));
+        let status = call(host, json!({"adopt_plan":{"id":id}})).unwrap();
+        assert_eq!(status["generation"], 1);
+        assert_eq!(status["projectRevision"], rev(&note));
+        assert_eq!(call(host, attach(&third, 1)), Err(Error::Stale));
+    });
 }

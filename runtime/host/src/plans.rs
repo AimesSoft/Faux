@@ -37,16 +37,27 @@ impl Plan {
     pub fn prepare_project(
         instance: &Backend,
         base: &Release,
-        next: &Release,
+        next: Release,
         migration: Migration,
     ) -> Result<Self, Error> {
-        let plan = match instance {
-            Backend::Reference(i, _) => {
-                Plan::Reference(Box::new(i.prepare_project(base, next, migration)?))
+        // 已附带源码时必须由当前工程派生。首次明确附加工程时没有基础 S。
+        if next.project_revision().is_none() {
+            return Err(Error::Conflict("候选没有附带源码工程".into()));
+        }
+        let plan = match (instance, base.project_revision()) {
+            (Backend::Reference(i, _), Some(_)) => {
+                Plan::Reference(Box::new(i.prepare_project(base, &next, migration)?))
+            }
+            (Backend::Reference(i, _), None) => {
+                Plan::Reference(Box::new(i.prepare_release(&next, migration)?))
             }
             #[cfg(feature = "native")]
-            Backend::Native(i, _) => {
-                Plan::Native(Box::new(i.prepare_project(base, next, migration)?))
+            (Backend::Native(i, _), Some(_)) => {
+                Plan::Native(Box::new(i.prepare_project(base, &next, migration)?))
+            }
+            #[cfg(feature = "native")]
+            (Backend::Native(i, _), None) => {
+                Plan::Native(Box::new(i.prepare_release(next, migration)?))
             }
         };
         Ok(plan)
@@ -111,7 +122,7 @@ impl super::Host {
                 ..
             } if *generation != self.instance.generation()
                 || version != self.release.version()
-                || Some(project_revision.as_str()) != self.release.project_revision() =>
+                || project_revision.as_deref() != self.release.project_revision() =>
             {
                 return Err(Error::Stale);
             }
