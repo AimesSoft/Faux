@@ -55,6 +55,27 @@ fn base() -> Release {
 }
 
 #[test]
+fn independently_published_changes_share_one_base_and_explicit_order() {
+    let base = restored(base());
+    let wrap = base.change(&json!([{"add":A}])).unwrap();
+    let add = base.change(&json!([{
+        "add":"module tip : sim; patch bump on counter.step { around(n) { next(n) + 3 } }"
+    }])).unwrap();
+    let first = restored(base.derive_batch(&[wrap.clone(), add.clone()]).unwrap());
+    let second = restored(base.derive_batch(&[add.clone(), wrap.clone()]).unwrap());
+    assert_eq!(run(&first, "counter::step", 1), 10);
+    assert_eq!(run(&second, "counter::step", 1), 7);
+    assert_eq!(first.remove(&["tip", "growth"]).unwrap().version(), base.version());
+    assert!(base.derive_batch(&[]).is_err());
+    assert!(base.derive_batch(&[wrap.clone(), wrap.clone()]).is_err());
+    let later = first.change(&json!([{"remove":"tip"}])).unwrap();
+    assert!(base.derive_batch(&[wrap, later]).is_err());
+    let empty = serde_json::from_value(json!({"base":base.version(),"edits":[]})).unwrap();
+    assert!(base.derive_batch(&[add, empty]).is_err());
+    assert_eq!(run(&base, "counter::step", 1), 2);
+}
+
+#[test]
 fn republish_then_address_an_expression_introduced_by_the_second_author() {
     let p0 = restored(base());
     assert_eq!(run(&p0, "counter::step", 1), 2);
