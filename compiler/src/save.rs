@@ -22,6 +22,13 @@ pub const SAVE_FORMAT_VERSION: u32 = 1;
 /// 存档文件统一后缀。
 pub const SAVE_FILE_EXTENSION: &str = ".fauxsave.json";
 
+pub(crate) fn require_drained(tasks: usize) -> Result<(), String> {
+    if tasks != 0 {
+        return Err(format!("存档不含任务栈，请先排空 {tasks} 个排队或挂起的任务"));
+    }
+    Ok(())
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 版本化磁盘存档数据。
@@ -1164,6 +1171,7 @@ pub(crate) fn write_slot_to_dir(
 ) -> Result<PathBuf, String> {
     // 先验证槽名语法，避免非法槽名触发创建目录。
     let segments = parse_slot_segments(slot)?;
+    require_drained(save.dropped_tasks)?;
 
     if !save_dir.exists() {
         std::fs::create_dir_all(save_dir)

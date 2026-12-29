@@ -157,6 +157,7 @@ impl Session {
     }
 
     pub fn export_save(&self) -> Result<SaveData, String> {
+        crate::save::require_drained(self.machine.state.tasks.len())?;
         crate::save::capture_snapshot(&self.machine.code, &self.machine.registries, &self.machine.state)
     }
 

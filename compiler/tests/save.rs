@@ -84,6 +84,24 @@ fn strip_log(snapshot_json: &str) -> serde_json::Value {
 }
 
 #[test]
+fn exporting_world_requires_draining_queued_and_suspended_tasks() {
+    let mut session = compile_session(
+        "module t : sim\ntask later() { yield }\nfn begin() { start later() }",
+        &[],
+    );
+    let dir = TempDir::new("drain");
+    session.set_save_dir(Some(dir.path().to_path_buf()));
+    session.call("t.begin", vec![]).unwrap();
+    assert!(session.export_save().unwrap_err().contains("排空"));
+    assert!(session.step(vec![]));
+    assert!(session.save_slot_to_disk("latest").unwrap_err().contains("排空"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(session.step(vec![]));
+    let path = session.save_slot_to_disk("latest").unwrap();
+    assert_eq!(read_save_file(&path).unwrap().dropped_tasks, 0);
+}
+
+#[test]
 fn lossless_value_encoding_roundtrip_and_transient_rejection() {
     let host = r#"
 module t : sim; use std.game.*
