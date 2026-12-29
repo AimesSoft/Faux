@@ -183,11 +183,20 @@ pub struct RecordInfo {
     pub name: String,
     pub fields: Vec<String>,
     pub component: bool,
+    pub opaque: bool,
+}
+
+/// 只有源码中有独立声明、可按值传参的例程才能供外壳直接调用。
+pub(crate) struct Entry {
+    pub func: usize,
+    pub params: Vec<crate::types::Ty>,
+    pub synchronous_function: bool,
 }
 
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
+    pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,

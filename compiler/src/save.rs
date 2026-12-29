@@ -684,7 +684,7 @@ fn decode_value_inner(
     })
 }
 
-fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) -> Result<(), String> {
+pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) -> Result<(), String> {
     match ty {
         Ty::Int { bits, signed } => match value {
             Value::Int(v) => {
@@ -730,17 +730,25 @@ fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) ->
             Value::Id(actual, _) if actual == reg => {}
             _ => return Err(format!("`{context}` 期望匹配的注册表编号")),
         },
-        Ty::Record(id) => {
-            // 空字段外部结构（如 Color、SaveSlot）允许承载外壳不透明值。
-            if code.field_types.get(id).is_some_and(|fields| !fields.is_empty()) {
-                match value {
-                    Value::Record(actual, _) if actual == id => {}
-                    _ => return Err(format!("`{context}` 期望记录 `{}`", code.records[id].name)),
+        Ty::Record(id) => match value {
+            Value::Record(actual, fields) if actual == id && fields.len() == code.field_types[id].len() => {
+                for (field, ty) in fields.iter().zip(&code.field_types[id]) {
+                    validate_value_type(code, field, ty, context)?;
                 }
             }
-        }
+            // 空字段外部结构（如 Color、SaveSlot）允许承载外壳不透明值。
+            _ if code.records[id].opaque => {}
+            _ => return Err(format!("`{context}` 期望记录 `{}`", code.records[id].name)),
+        },
         Ty::Enum(id) => match value {
-            Value::Variant(actual, _, _) if actual == id => {}
+            Value::Variant(actual, tag, args) if actual == id => {
+                let types = code.payload_types[id].get(*tag as usize)
+                    .filter(|types| types.len() == args.len())
+                    .ok_or_else(|| format!("`{context}` 的枚举分支或参数数量错误"))?;
+                for (arg, ty) in args.iter().zip(types) {
+                    validate_value_type(code, arg, ty, context)?;
+                }
+            }
             _ => return Err(format!("`{context}` 期望枚举 `{}`", code.enums[id].0)),
         },
         Ty::Array(inner) => match value {

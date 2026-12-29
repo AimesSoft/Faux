@@ -38,7 +38,8 @@ pub fn resolve_input<'a, T>(
 }
 
 /// 一次故障的记录。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Record {
     pub kind: &'static str,
     pub segment: usize,
@@ -52,6 +53,12 @@ pub struct Record {
     pub function: String,
     pub frame: u64,
     pub is_mod: bool,
+}
+
+impl Record {
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("故障记录只包含 JSON 数据")
+    }
 }
 
 enum Status {
@@ -303,28 +310,66 @@ impl Session {
         })
     }
 
-    /// 在帧与帧之间调用一个函数，例如开局布置。它算作单独提交的一段。
+    fn entry_error(&self, name: &str, kind: &'static str, message: String) -> Box<Record> {
+        Box::new(Record {
+            kind, segment: 0, semantic_site: serde_json::Value::Null, message,
+            module: String::new(), file: String::new(), line: 0, col: 0,
+            function: name.into(), frame: self.frame(), is_mod: false,
+        })
+    }
+
+    fn entry(&self, name: &str, argc: usize) -> Result<&crate::code::Entry, Box<Record>> {
+        let entries = &self.code().entries;
+        let lookup = |module: &str, function: &str| entries.get(module)?.get(function);
+        let entry = if let Some((module, function)) = name.split_once("::") {
+            lookup(module, function)
+        } else {
+            let mut candidates = name.match_indices('.').filter_map(|(at, _)| lookup(&name[..at], &name[at + 1..]));
+            let first = candidates.next();
+            if candidates.next().is_some() {
+                return Err(self.entry_error(name, "InvalidEntry", format!("入口 `{name}` 不唯一，请使用 模块::函数")));
+            }
+            first
+        }.ok_or_else(|| self.entry_error(name, "UnknownFunction", format!("没有按值调用的入口 `{name}`")))?;
+        if entry.params.len() != argc {
+            return Err(self.entry_error(name, "InvalidArguments",
+                format!("`{name}` 需要 {} 个参数，实际 {argc} 个", entry.params.len())));
+        }
+        Ok(entry)
+    }
+
+    /// 解码完成后才进入普通函数。可能让出的函数须由支持挂起和恢复的宿主启动。
+    pub fn call_json(&mut self, name: &str, args: &[Json]) -> Result<Value, Box<Record>> {
+        let entry = self.entry(name, args.len())?;
+        if !entry.synchronous_function {
+            return Err(self.entry_error(name, "InvalidEntry", format!("`{name}` 不是同步函数")));
+        }
+        let values = entry.params.iter().zip(args).enumerate().map(|(index, (ty, value))| {
+            self.decode(ty, value).map_err(|error| {
+                self.entry_error(name, "InvalidArguments", format!("第 {} 个参数：{error}", index + 1))
+            })
+        }).collect::<Result<_, _>>()?;
+        self.invoke(entry.func, values)
+    }
+
+    /// 直接调用具名例程。兼容运行器还可以启动任务，把未完成的部分排进队列。
     pub fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, Box<Record>> {
+        let entry = self.entry(name, args.len())?;
+        for (value, ty) in args.iter().zip(&entry.params) {
+            crate::save::validate_value_type(self.code(), value, ty, name)
+                .map_err(|error| self.entry_error(name, "InvalidArguments", error))?;
+        }
+        self.invoke(entry.func, args)
+    }
+
+    fn invoke(&mut self, func: usize, args: Vec<Value>) -> Result<Value, Box<Record>> {
         self.segment_index = 0;
-        let code = self.machine.code.clone();
-        let Some(func) = code.funcs.iter().position(|func| func.name == name) else {
-            return Err(Box::new(Record {
-                kind: "UnknownFunction", segment: 0, semantic_site: serde_json::Value::Null,
-                message: format!("没有函数 `{name}`"),
-                module: String::new(),
-                file: String::new(),
-                line: 0,
-                col: 0,
-                function: name.into(),
-                frame: self.frame(),
-                is_mod: false,
-            }));
-        };
         let checkpoint = self.machine.state.clone();
         self.machine.fuel = self.limits.1;
         self.machine.budget = self.limits.0;
         let (mut events, mut queue, mut later) = (vec![], vec![], vec![]);
         let task = self.machine.task(func, args);
+        self.machine.inputs.clear();
         self.machine.visible_events.clear();
         match self.segment(task, &mut events, &mut queue, &mut later) {
             Ok(value) => {
@@ -497,7 +542,7 @@ impl Session {
         let _ = write!(out, "{{\"frame\":{}", state.frame);
         out.push_str(",\"fault\":");
         match self.fault() {
-            Some(record) => self.write_record(&mut out, record),
+            Some(record) => out.push_str(&record.json()),
             None => out.push_str("null"),
         }
         out.push_str(",\"resources\":{");
@@ -550,7 +595,7 @@ impl Session {
             if index > 0 {
                 out.push(',');
             }
-            self.write_record(&mut out, record);
+            out.push_str(&record.json());
         }
         out.push_str("],\"output\":[");
         for (index, line) in self.output.iter().enumerate() {
@@ -566,22 +611,6 @@ impl Session {
         }
         out.push_str("]}");
         out
-    }
-
-    fn write_record(&self, out: &mut String, record: &Record) {
-        let _ = write!(
-            out,
-            "{{\"kind\":{},\"segment\":{},\"semanticSite\":{},\"message\":{},\"module\":{},\"file\":{},\"line\":{},\"col\":{},\"function\":{},\"frame\":{},\"isMod\":{}}}",
-            quote(record.kind), record.segment, record.semantic_site,
-            quote(&record.message),
-            quote(&record.module),
-            quote(&record.file),
-            record.line,
-            record.col,
-            quote(&record.function),
-            record.frame,
-            record.is_mod
-        );
     }
 
     pub fn value_json(&self, value: &Value) -> String {
@@ -705,6 +734,7 @@ impl Session {
             (Ty::F64, Json::Number(text)) => Value::Float(Float(text.parse().map_err(|_| wrong())?)),
             (Ty::Bool, Json::Bool(value)) => Value::Bool(*value),
             (Ty::Text, Json::Text(text)) => Value::Text(text.clone()),
+            (Ty::Unit, Json::Null) => Value::Unit,
             (Ty::Entity, Json::Number(text)) => Value::Entity(integer(text, 64, false).ok_or_else(wrong)? as u64),
             (Ty::Id(registry), Json::Text(name)) => {
                 let entries = self.machine.registries.get(registry);
@@ -722,10 +752,34 @@ impl Session {
             (Ty::Tuple(types), Json::List(items)) if types.len() == items.len() => {
                 Value::Tuple(types.iter().zip(items).map(|(ty, item)| self.decode(ty, item)).collect::<Result<_, _>>()?)
             }
+            (Ty::Map(key, item) | Ty::OrderedMap(key, item), Json::List(rows)) => {
+                let mut values = BTreeMap::new();
+                for row in rows {
+                    let Json::List(fields) = row else { return Err(wrong()) };
+                    let [k, v] = fields.as_slice() else { return Err(wrong()) };
+                    let v = (Tag::default(), self.decode(item, v)?);
+                    if values.insert(self.decode(key, k)?, v).is_some() {
+                        return Err("映射输入中有重复键".into());
+                    }
+                }
+                Value::Map(Tag::default(), values)
+            }
+            (Ty::Set(item), Json::List(items)) => {
+                let mut set = std::collections::BTreeSet::new();
+                for value in items {
+                    if !set.insert(self.decode(item, value)?) {
+                        return Err("集合输入中有重复项".into());
+                    }
+                }
+                Value::Set(set)
+            }
             // 外壳自己定义的不透明类型（没有字段的外部结构）：原样收下文本。
-            (Ty::Record(id), Json::Text(text)) if code.field_types[id].is_empty() => Value::Text(text.clone()),
+            (Ty::Record(id), Json::Text(text)) if code.records[id].opaque => Value::Text(text.clone()),
             (Ty::Record(id), Json::Object(fields)) => {
                 let info = &code.records[id];
+                if fields.len() > info.fields.len() || info.opaque {
+                    return Err(wrong());
+                }
                 let mut values = vec![];
                 for (name, ty) in info.fields.iter().zip(&code.field_types[id]) {
                     let field = fields.get(name).ok_or(format!("缺少字段 `{name}`"))?;
@@ -844,26 +898,21 @@ impl Json {
             Some('t') => word(at, "true", Json::Bool(true)),
             Some('f') => word(at, "false", Json::Bool(false)),
             Some('"') => {
+                let start = *at;
                 *at += 1;
-                let mut text = String::new();
                 loop {
                     match chars.get(*at) {
                         Some('"') => break,
-                        Some('\\') => {
-                            *at += 1;
-                            text.push(match chars.get(*at) {
-                                Some('n') => '\n',
-                                Some(c) => *c,
-                                None => return Err("JSON 的文本没有结束".into()),
-                            });
-                        }
-                        Some(c) => text.push(*c),
+                        Some('\\') => *at += 1,
+                        Some(_) => {}
                         None => return Err("JSON 的文本没有结束".into()),
                     }
                     *at += 1;
                 }
                 *at += 1;
-                Ok(Json::Text(text))
+                let literal = chars[start..*at].iter().collect::<String>();
+                serde_json::from_str(&literal).map(Json::Text)
+                    .map_err(|e| format!("JSON 文本格式错误：{e}"))
             }
             Some('[') => {
                 *at += 1;

@@ -8,7 +8,8 @@ const USAGE: &str = "用法：
     fauxc compat 旧版.json 新版.json [扩展.json…]
     fauxc run [选项] <源文件>…               检查并运行
         --mod <文件>      指定扩展文件（可重复）
-        --call <函数>     启动时调用的无参函数，如 hello.main
+        --call <函数>     启动时调用的函数，如 hello.main
+        --args <JSON>     同步函数的完整实参数组，按形参顺序传入
         --frames <帧数>   指定推进帧数（有调度工作或输入时默认 60，其他程序直接返回）
         --input <帧>:<类型>:<JSON>   在某一帧送入一条输入
         --save-dir <目录> 磁盘存档沙盒目录
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
     }
 
     let (mut paths, mut call, mut frames, mut inputs, mut dump) = (vec![], None, None, vec![], false);
+    let mut call_args = None;
     let (mut save_dir, mut load_save): (Option<std::path::PathBuf>, Option<String>) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -69,6 +71,13 @@ fn main() -> ExitCode {
             }
             "--mod" => paths.extend(args.next().map(|path| (path, true))),
             "--call" => call = args.next(),
+            "--args" if running => {
+                let Some(faux::run::Json::List(values)) = args.next().and_then(|text| faux::run::Json::parse(&text).ok()) else {
+                    eprintln!("--args 需要 JSON 数组");
+                    return ExitCode::FAILURE;
+                };
+                call_args = Some(values);
+            }
             "--frames" => {
                 let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
                     eprintln!("--frames 需要非负整数");
@@ -90,6 +99,10 @@ fn main() -> ExitCode {
         }
     }
 
+    if call_args.is_some() && call.is_none() {
+        eprintln!("--args 需要同时指定 --call");
+        return ExitCode::FAILURE;
+    }
     let mut sources = vec![];
     for (path, is_mod) in paths {
         match std::fs::read_to_string(&path) {
@@ -143,7 +156,11 @@ fn main() -> ExitCode {
     };
     print_output(&session, &mut printed);
     if let Some(name) = call {
-        match session.call(&name, vec![]) {
+        let result = match call_args {
+            Some(args) => session.call_json(&name, &args),
+            None => session.call(&name, vec![]),
+        };
+        match result {
             Ok(value) => {
                 print_output(&session, &mut printed);
                 println!("{}", session.value_json(&value));

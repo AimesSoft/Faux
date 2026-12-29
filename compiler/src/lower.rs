@@ -269,7 +269,8 @@ impl<'a> Lower<'a> {
                 DeclKind::Record { flavor, .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
                     let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
-                    let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component };
+                    let opaque = program.files[symbol.file].1.decls[symbol.decl].external && self.sigs.fields[&id].is_empty();
+                    let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component, opaque };
                     self.out.records.insert(id, info);
                     self.out.field_types.insert(id, self.sigs.fields[&id].iter().map(|f| f.ty.clone()).collect());
                 }
@@ -600,7 +601,18 @@ impl<'a> Lower<'a> {
 
     fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
         let func = self.out.by_sym[&sym];
-        let result_ty = self.sigs.routines[&sym].result.clone();
+        let signature = &self.sigs.routines[&sym];
+        if routine.implementation.is_none() && signature.generics.is_empty()
+            && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
+        {
+            let symbol = &self.res.symbols[sym.0];
+            self.out.entries.entry(symbol.module.clone()).or_default().insert(symbol.name.clone(), crate::code::Entry {
+                func,
+                params: signature.params.iter().map(|p| p.ty.clone()).collect(),
+                synchronous_function: routine.flavor == RoutineKind::Fn && !self.checked.effects[&sym].suspends,
+            });
+        }
+        let result_ty = signature.result.clone();
         let count = routine.params.len() as u32;
         let outer = self.begin(file, count, result_ty.clone());
         let incoming: Vec<Slot> = (0..count).collect();
