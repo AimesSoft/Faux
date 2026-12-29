@@ -1,0 +1,223 @@
+//! 在没有原始项目的目录里通过真实 stdio 请求、预检，再把同一份变更交给装载器。
+use faux::SourceFile;
+use faux_pipeline::release::{Change, Release};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+
+struct Client {
+    child: Child,
+    output: BufReader<ChildStdout>,
+    path: PathBuf,
+}
+
+impl Client {
+    fn connect(release: &Release, name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("faux-lsp-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("当前.release");
+        fs::write(&path, release.encode().unwrap()).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+            .current_dir(&dir)
+            .args(["release", "lsp", "当前.release"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut client = Self {
+            child,
+            output,
+            path,
+        };
+        let init = client.request("initialize", json!({"capabilities":{}}));
+        let commands = init["result"]["capabilities"]["executeCommandProvider"]["commands"]
+            .as_array()
+            .unwrap();
+        for cmd in [
+            "faux.program",
+            "faux.inspect",
+            "faux.frames",
+            "faux.preview",
+        ] {
+            assert!(commands.contains(&json!(cmd)));
+        }
+        client.notify("initialized");
+        client
+    }
+
+    fn send(&mut self, body: &str) {
+        let input = self.child.stdin.as_mut().unwrap();
+        write!(input, "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
+    }
+
+    fn notify(&mut self, method: &str) {
+        self.send(&json!({"jsonrpc":"2.0","method":method,"params":{}}).to_string());
+    }
+
+    fn receive(&mut self) -> Value {
+        let mut header = String::new();
+        self.output.read_line(&mut header).unwrap();
+        let len = header
+            .strip_prefix("Content-Length: ")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        header.clear();
+        self.output.read_line(&mut header).unwrap();
+        assert_eq!(header, "\r\n");
+        let mut bytes = vec![0; len];
+        self.output.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.send(
+            &json!({"jsonrpc":"2.0","id":"请求","method":method,"params":params}).to_string(),
+        );
+        let answer = self.receive();
+        assert_eq!(answer["jsonrpc"], "2.0");
+        assert_eq!(answer["id"], "请求");
+        answer
+    }
+
+    fn command(&mut self, command: &str, args: Value) -> Value {
+        self.request(
+            "workspace/executeCommand",
+            json!({"command":command,"arguments":args}),
+        )
+    }
+
+    fn finish(mut self) {
+        let shutdown = self.request("shutdown", Value::Null);
+        assert_eq!(shutdown.get("result"), Some(&Value::Null));
+        self.notify("exit");
+        assert!(self.child.wait().unwrap().success());
+        fs::remove_dir_all(self.path.parent().unwrap()).unwrap();
+    }
+}
+
+fn release(text: &str) -> Release {
+    Release::compile(&[SourceFile {
+        path: "不存在/例子.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }])
+    .unwrap()
+}
+
+fn step(base: &Release) -> Value {
+    base.instantiate()
+        .unwrap()
+        .invoke("counter::step", &[json!(1)])
+        .unwrap()
+}
+
+#[test]
+fn inspect_and_preview_against_the_version_in_the_editor() {
+    let base = release("module counter : sim\nfn step(n:i32) -> i32 { n + 1 }");
+    assert_eq!(step(&base), 2);
+    let mut client = Client::connect(&base, "preview");
+    let catalog = client.command("faux.program", json!([]));
+    assert_eq!(catalog["result"], base.inspect("").unwrap());
+    let edits = json!([{"add":"module growth : sim
+fn scale(x:i32) -> i32 { x * 2 }
+patch wrap on counter.step { around(n) { scale(next(n)) } }"}]);
+    let a = client.command(
+        "faux.preview",
+        json!([{"version":base.version(),"edits":edits}]),
+    );
+    let change: Change = serde_json::from_value(a["result"]["change"].clone()).unwrap();
+    let first = base.derive(&change).unwrap();
+    assert_eq!(step(&first), 4);
+    assert_eq!(a["result"]["candidate"], first.inspect("").unwrap());
+    assert_eq!(a["result"]["impact"], base.impact(&first));
+    assert_eq!(
+        fs::read_to_string(&client.path).unwrap(),
+        base.encode().unwrap()
+    );
+
+    fs::write(&client.path, first.encode().unwrap()).unwrap();
+    let stale = client.command(
+        "faux.preview",
+        json!([{"version":base.version(),"edits":edits}]),
+    );
+    assert_eq!(stale["error"]["code"], -32801);
+    assert_eq!(stale["error"]["data"]["version"], first.version());
+    let version = first.version();
+    let uses = client.command(
+        "faux.inspect",
+        json!([{"version":version,"name":"growth::scale"}]),
+    );
+    assert_eq!(uses["result"], first.inspect("growth::scale").unwrap());
+    let key = &uses["result"]["uses"][0]["key"];
+    let edits =
+        json!([{"patch":"bonus::tip","target":"growth::wrap","key":key,"op":"add","value":3}]);
+    let b = client.command(
+        "faux.preview",
+        json!([{"version":version,"edits":edits,"name":"bonus::tip"}]),
+    );
+    let change: Change = serde_json::from_value(b["result"]["change"].clone()).unwrap();
+    let second = first.derive(&change).unwrap();
+    assert_eq!(step(&second), 7);
+    assert_eq!(
+        b["result"]["candidate"],
+        second.inspect("bonus::tip").unwrap()
+    );
+    let bad = json!([{"patch":"wrong::tip","target":"growth::scale","op":"replace","value":false}]);
+    let answer = client.command("faux.preview", json!([{"version":version,"edits":bad}]));
+    assert_eq!(answer["error"]["code"], -32803);
+    assert_eq!(answer["error"]["data"]["version"], version);
+    assert_eq!(
+        fs::read_to_string(&client.path).unwrap(),
+        first.encode().unwrap()
+    );
+    fs::write(&client.path, second.encode().unwrap()).unwrap();
+    let frames = client.command(
+        "faux.frames",
+        json!([{"version":second.version(),"region":"counter::step"}]),
+    );
+    assert_eq!(
+        frames["result"],
+        second.inline_map("counter::step").unwrap()
+    );
+    assert_eq!(
+        fs::read_dir(client.path.parent().unwrap()).unwrap().count(),
+        1
+    );
+    client.finish();
+}
+
+#[test]
+fn observed_writers_and_errors_keep_the_same_protocol_session() {
+    let base = release(
+        "module tally : sim
+struct Row { n:i32 }
+var row:Row = default
+fn tick() { row.n += 1 }",
+    );
+    let mut client = Client::connect(&base, "observed");
+    client.send("invalid");
+    assert_eq!(client.receive()["error"]["code"], -32700);
+    let bad = client.request("faux/unknown", Value::Null);
+    assert_eq!(bad["error"]["code"], -32601);
+    let name = "tally::Row.n";
+    let missing = client.command("faux.inspect", json!([{"name":name}]));
+    assert_eq!(missing["error"]["code"], -32602);
+    let observation = base.observe("tally::tick", &[]).unwrap();
+    let actual = client.command(
+        "faux.inspect",
+        json!([{"version":base.version(),"name":name,"observation":observation}]),
+    );
+    assert_eq!(
+        actual["result"],
+        base.inspect_observed(name, &observation).unwrap()
+    );
+    client.finish();
+}

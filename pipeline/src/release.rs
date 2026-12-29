@@ -228,11 +228,17 @@ impl Release {
     }
 
     pub fn change(&self, edits: &Value) -> Check<Change> {
-        self.edit(edits)?;
-        Ok(Change {
+        self.preview(edits).map(|(change, _)| change)
+    }
+
+    /// 同一次派生返回可保存的变更和只读候选，便于工具继续查询。
+    pub fn preview(&self, edits: &Value) -> Check<(Change, Self)> {
+        let next = self.edit(edits)?;
+        let change = Change {
             base: self.version.clone(),
             edits: edits.clone(),
-        })
+        };
+        Ok((change, next))
     }
 
     pub fn derive(&self, change: &Change) -> Check<Self> {

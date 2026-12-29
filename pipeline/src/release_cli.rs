@@ -1,12 +1,11 @@
 //! “release” 处理单个完整版本，旧的模块目录接口保留。
 use super::read;
 use faux::SourceFile;
-use faux_pipeline::{
-    evolution::{Instance, Revision},
-    release::{Change, Release},
-};
+use faux_pipeline::release::{Change, Release};
 use serde_json::Value;
 use std::{fs, path::Path};
+
+mod lsp;
 
 fn sources(args: &[String], mut is_mod: bool) -> Result<Vec<SourceFile>, String> {
     let mut files = Vec::new();
@@ -41,6 +40,7 @@ fn json(path: &str) -> Result<Value, String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, base] if cmd == "lsp" => lsp::run(base),
         [cmd, out, paths @ ..] if cmd == "pack" && !paths.is_empty() => {
             let files = faux::library::complete(sources(paths, false)?);
             write(out, Release::compile(&files)?.encode()?)
@@ -97,10 +97,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         [cmd, base, name, values] if cmd == "reference" => {
             let release = open(base)?;
-            let revision = Revision::from_modules(release.modules().to_vec(), release.hosts())
-                .map_err(|e| e.to_string())?;
             let args: Vec<Value> = serde_json::from_str(values).map_err(|e| e.to_string())?;
-            let result = Instance::new(&revision)
+            let result = release
+                .instantiate()
                 .and_then(|mut instance| instance.invoke(name, &args))
                 .map_err(|e| e.to_string())?;
             println!("{result}");
@@ -119,4 +118,5 @@ const USAGE: &str = "用法：faux-pipeline release pack 输出 源文件… [--
   observe 版本 模块::函数 参数数组
   inspect 版本 模块::记录.字段 观察.json
   impact 版本 候选
+  lsp 版本
   reference 版本 模块::函数 参数数组";
