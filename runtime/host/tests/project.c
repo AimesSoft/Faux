@@ -138,7 +138,7 @@ static void try_project(FauxBuffer query, Publication base, Publication next) {
 }
 
 /* Archive selection pins the target and the online state independently. */
-static void select_release(FauxBuffer query, uint32_t code, Publication expected, unsigned generation) {
+static char *select_release(FauxBuffer query, uint32_t code, Publication expected, unsigned generation) {
     FauxBuffer plan = command(view(query));
     assert(plan.len > 0 && plan.len <= 20);
     char request[96];
@@ -147,12 +147,11 @@ static void select_release(FauxBuffer query, uint32_t code, Publication expected
     assert(size > 0 && (size_t)size < sizeof(request));
     api->release(plan);
     char *result = response(request, code);
-    if (code == FAUX_FAILED) { assert(strstr(result, "DivideZero")); }
-    free(result);
     char *status = response("\"status\"", FAUX_OK);
     identity(status, expected);
     check_number(field(status, "\"generation\":"), generation);
     free(status);
+    return result;
 }
 
 static void history(char **paths, Publication base, Publication edited, FauxBuffer latest) {
@@ -163,12 +162,20 @@ static void history(char **paths, Publication base, Publication edited, FauxBuff
     /* Ordinary prepare_project still requires a direct parent. */
     assert(api->call(host, view(skipped), NULL, NULL, &result) == FAUX_CONFLICT);
     api->release(result);
-    select_release(failed, FAUX_FAILED, base, 0);
+    /* The converter runs against the selected archive, while status and export stay on base. */
+    char *error = select_release(failed, FAUX_FAILED, base, 0);
+    assert(strstr(error, "DivideZero") && strstr(error, "service::reject"));
+    assert(strstr(error, edited.version) && strstr(error, edited.source));
+    char location[64];
+    /* reject follows broken on the next line of the generated service fixture. */
+    int size = snprintf(location, sizeof(location), "service.fx:%lu:", strtoul(edited.location, NULL, 10) + 1);
+    assert(size > 0 && (size_t)size < sizeof(location) && strstr(error, location));
+    free(error);
     same_output("\"export\"", original);
-    select_release(jump, FAUX_OK, edited, 1);
+    free(select_release(jump, FAUX_OK, edited, 1));
     same_output("\"export\"", latest);
     expect(receive, FAUX_OK, "12", NULL);
-    select_release(back, FAUX_OK, base, 2);
+    free(select_release(back, FAUX_OK, base, 2));
     same_output("\"export\"", original);
     reject(jump);
     expect(receive, FAUX_OK, "17", NULL);
