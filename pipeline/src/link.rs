@@ -91,11 +91,13 @@ impl Linked {
         }
         Ok(())
     }
-    pub(crate) fn method_api(&self, method: &MethodTarget) -> Check<Interface> {
-        let signature = self.decls.get(&key(&method.iface)).filter(|decl| decl.kind == Kind::Interface)
+    pub(crate) fn method_signature(&self, method: &MethodTarget) -> Check<&Interface> {
+        self.decls.get(&key(&method.iface)).filter(|decl| decl.kind == Kind::Interface)
             .and_then(|decl| decl.members.iter().find(|member| member.name == method.name))
-            .and_then(|member| member.api.as_ref()).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?;
-        let mut api = signature.clone();
+            .and_then(|member| member.api.as_ref()).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))
+    }
+    pub(crate) fn method_api(&self, method: &MethodTarget) -> Check<Interface> {
+        let mut api = self.method_signature(method)?.clone();
         let types = Names::from([("Self".into(), method.self_type.clone())]);
         crate::lower::instantiate(&mut api.result, &types);
         for slot in &mut api.params { crate::lower::instantiate(&mut slot.ty, &types); }

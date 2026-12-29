@@ -20,12 +20,18 @@ fn error(node: &Node, why: &str) -> String {
     )
 }
 
-fn forwarding(parent: &Node, input: usize) -> bool {
-    let (Op::Arguments { plan }, Ty::Args { slots }) = (&parent.op, &parent.ty) else {
-        return false;
-    };
+// T 或 Self 特化后也可能是 fn，但实现可以把 T 存起来。只有签名中原本就
+// 是不逃逸函数的参数才有同步借用的承诺。
+fn declaration<'a>(linked: &'a Linked, plan: &Plan) -> Check<&'a Interface> {
+    match &plan.target {
+        PlanTarget::Decl(_) => Ok(&linked.call_target(plan)?.0.api),
+        PlanTarget::Method { method } => linked.method_signature(method),
+    }
+}
+
+fn forwarding(plan: &Plan, input: usize, declaration: &Interface) -> bool {
     let mut forwarded = false;
-    for ((_, origin), slot) in plan.slots.iter().zip(slots) {
+    for ((_, origin), slot) in plan.slots.iter().zip(&declaration.params) {
         let matches = match origin {
             Origin::Receiver => input == 0,
             Origin::Arg { index } => input
@@ -43,7 +49,12 @@ fn forwarding(parent: &Node, input: usize) -> bool {
     forwarded
 }
 
-pub(super) fn check(nodes: &[Node], api: Option<&Interface>, root: Option<&str>) -> Check<()> {
+pub(super) fn check(
+    linked: &Linked,
+    nodes: &[Node],
+    api: Option<&Interface>,
+    root: Option<&str>,
+) -> Check<()> {
     let mut reads = std::collections::BTreeMap::new();
     for node in nodes {
         let Some(name) = local(node) else { continue };
@@ -86,7 +97,7 @@ pub(super) fn check(nodes: &[Node], api: Option<&Interface>, root: Option<&str>)
         return Ok(());
     }
 
-    let mut packs = BTreeSet::new();
+    let mut packs = std::collections::BTreeMap::new();
     for node in nodes {
         for (input, edge) in node.edges.iter().enumerate() {
             let Some(read) = reads.get(&edge.child) else {
@@ -102,8 +113,11 @@ pub(super) fn check(nodes: &[Node], api: Option<&Interface>, root: Option<&str>)
                 {
                     ()
                 }
-                Op::Arguments { .. } if forwarding(node, input) => {
-                    packs.insert(&node.key);
+                Op::Arguments { plan } if forwarding(plan, input, declaration(linked, plan)?) => {
+                    packs
+                        .entry(&node.key)
+                        .or_insert_with(Vec::new)
+                        .push((plan, input));
                 }
                 Op::Next { replace }
                     if replace.get(input).is_some_and(|name| {
@@ -122,31 +136,51 @@ pub(super) fn check(nodes: &[Node], api: Option<&Interface>, root: Option<&str>)
     }
     if !packs.is_empty() {
         for node in nodes {
-            if node.edges.iter().any(|edge| packs.contains(&edge.child))
-                && !matches!(node.op, Op::Apply { .. })
-            {
-                return Err(error(node, "不能交给排队工作或保留实参包"));
+            for arguments in node.edges.iter().filter_map(|edge| packs.get(&edge.child)) {
+                let Op::Apply { plan } = &node.op else {
+                    return Err(error(node, "不能交给排队工作或保留实参包"));
+                };
+                // 制包和施用的目标各有自己的声明，实参包类型相同也须逐项检查。
+                let callee = declaration(linked, plan)?;
+                if !arguments
+                    .iter()
+                    .all(|(pack, input)| forwarding(pack, *input, callee))
+                {
+                    return Err(error(node, "只能传给声明为不逃逸的形参"));
+                }
             }
         }
     }
     Ok(())
 }
 
-// 此处的 next 继续入队，只有已在同一次入队中核验过的参数能照原样转发。
-// 包住任务本身的入口则在工作开始后运行，不会再次入队。
-fn queued_next(patch: &Patch) -> Check<()> {
+// 入队调用上的 next 继续入队，只能转交本次已检查的参数。同步调用的
+// 泛型值参数也可保留，仅能从同样允许保留的已检查参数转交。
+fn next(patch: &Patch, declaration: &Interface, queued: bool) -> Check<()> {
     let Some(body) = &patch.body else {
         return Ok(());
     };
     for node in &body.nodes {
-        if let Op::Next { .. } = node.op {
-            for edge in &node.edges {
+        if let Op::Next { replace } = &node.op {
+            for (destination, edge) in replace.iter().zip(&node.edges) {
                 let read = crate::stage::node(&body.nodes, &edge.child)?;
-                if let Some(name) = local(read)
-                    && borrowed(&read.ty)
-                    && !patch.api.params.iter().any(|slot| slot.key == name)
+                let Some(name) = local(read).filter(|_| borrowed(&read.ty)) else {
+                    continue;
+                };
+                if queued {
+                    if !patch.api.params.iter().any(|slot| slot.key == name) {
+                        return Err(error(read, "不能通过 next 交给排队工作"));
+                    }
+                } else if !declaration
+                    .params
+                    .iter()
+                    .any(|slot| &slot.key == destination && borrowed(&slot.ty))
+                    && !declaration
+                        .params
+                        .iter()
+                        .any(|slot| slot.key == name && !borrowed(&slot.ty))
                 {
-                    return Err(error(read, "不能通过 next 交给排队工作"));
+                    return Err(error(read, "不能通过 next 交给可保留的形参"));
                 }
             }
         }
@@ -189,16 +223,13 @@ pub(super) fn captures(patch: &Patch, owner: faux::lineage::Scope<'_>) -> Check<
     Ok(())
 }
 
-pub(super) fn call(patch: &Patch, nodes: &[Node], anchor: &Node) -> Check<()> {
-    if matches!(anchor.op, Op::Start { .. } | Op::Schedule { .. }) {
-        queued_next(patch)?;
-    }
-    if !matches!(
-        anchor.op,
-        Op::Apply { .. } | Op::Start { .. } | Op::Schedule { .. }
-    ) {
-        return Ok(());
-    }
+pub(super) fn call(linked: &Linked, patch: &Patch, nodes: &[Node], anchor: &Node) -> Check<()> {
+    let (plan, queued) = match &anchor.op {
+        Op::Apply { plan } => (plan, false),
+        Op::Start { plan } | Op::Schedule { plan } => (plan, true),
+        _ => return Ok(()),
+    };
+    next(patch, declaration(linked, plan)?, queued)?;
     let Some(edge) = anchor.edges.last() else {
         return Err("调用缺少实参".into());
     };

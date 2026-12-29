@@ -200,7 +200,7 @@ fn tree(linked: &Linked, nodes: &[Node], api: Option<&Interface>, root: Option<&
             _ => (),
         }
     }
-    callbacks::check(nodes, api, root)
+    callbacks::check(linked, nodes, api, root)
 }
 
 pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
@@ -323,7 +323,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                 return Err("语句锚点没有参数或结果".into());
             }
         } else if patch.api.result != anchor.ty { return Err("补丁结果与锚点类型不同".into()); }
-        callbacks::call(patch, nodes, anchor)?;
+        callbacks::call(linked, patch, nodes, anchor)?;
         if anchor.op == Op::CallFn && patch.api.params != signature(nodes, anchor)?.call_slots() {
             return Err("补丁参数与函数值调用签名不同".into());
         }

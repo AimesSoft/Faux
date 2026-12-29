@@ -74,6 +74,72 @@ fn loaded_module_checks_the_use_of_local_and_captured_callbacks() {
 }
 
 #[test]
+fn a_specialization_does_not_give_value_parameters_a_borrowing_contract() {
+    let service = "module service : sim
+        var retained:[escaping fn()->i32]=[]
+        fn capture<T>(context:[T],x:T)->[T] { [x] }
+        fn receive(f:escaping fn()->i32) { retained=capture(retained,f) }";
+    let files = [source(service, false)];
+    Revision::from_modules(emit_artifacts(&files).unwrap(), 1).unwrap();
+    rejected(borrowed(&files), "只能调用");
+
+    for declaration in [
+        "fn forward<T>(x:T,cb:fn(T)->T)->T { cb(x) }",
+        "interface Visit { fn run(self,cb:fn(Self)->Self)->Self }
+         impl Visit for i32 { fn run(self,cb:fn(i32)->i32)->i32 { cb(self) } }
+         fn forward<T:Visit>(x:T,cb:fn(T)->T)->T { x.run(cb) }",
+    ] {
+        let explicit = format!(
+            "module service : sim
+             {declaration}
+             fn receive(f:fn(i32)->i32)->i32 {{ forward(15,f) }}
+             fn entry()->i32 {{ let x=12; receive(fn(n:i32){{x+n}}) }}"
+        );
+        let mut app = Release::compile(&[source(&explicit, false)])
+            .unwrap()
+            .instantiate()
+            .unwrap();
+        assert_eq!(app.invoke("service::entry", &[]).unwrap(), 27);
+    }
+}
+
+#[test]
+fn generic_next_preserves_ready_values_but_cannot_store_a_borrow() {
+    let service = "module service : sim
+        var retained:[escaping fn()->i32]=[]
+        fn capture<T>(g:escaping fn()->i32,context:[T],x:T,y:T)->[T] { [x] }
+        fn seven()->i32 {7}
+        fn nine()->i32 {9}
+        fn receive(f:escaping fn()->i32) { retained=#here capture(f,retained,seven,nine) }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    for (replacement, result) in [
+        ("host.f", None),
+        ("g", None),
+        ("left", Some(7)),
+        ("right", Some(9)),
+    ] {
+        let rule = format!(
+            "module rule : sim
+            patch log on service.receive at #here {{
+                around(g,empty,left,right) {{ next(g,empty,{replacement},left) }}
+            }}"
+        );
+        let modules = borrowed(&[source(service, false), source(&rule, true)]);
+        if let Some(expected) = result {
+            Revision::from_modules(modules, 1).unwrap();
+            let inputs = [
+                source(&service.replace("escaping ", ""), false),
+                source(&rule, true),
+            ];
+            let mut app = Release::compile(&inputs).unwrap().instantiate().unwrap();
+            assert_eq!(app.invoke("service::entry", &[]).unwrap(), expected);
+        } else {
+            rejected(modules, "next");
+        }
+    }
+}
+
+#[test]
 fn changes_and_revisions_preserve_synchronous_forwarding_only() {
     let base = Release::compile(&[source(SERVICE, false)]).unwrap();
     let rule = RULE.replace("BODY", "history=host.cb()+pass(1,host.cb)");
