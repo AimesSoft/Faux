@@ -36,12 +36,18 @@ def verify(work):
                        cwd=work, env=env, check=True)
 
     test("compiler", "--test", "library", "--test", "host_calls")
+    # 与兼容测试共用一个测试目标时，编译整个目标，只执行无适配器的用例。
+    test("compiler", "--test", "round5", "--", "--skip", "adapter::")
     test("compiler", "-p", "faux-web")
     test("tools/fauxdoc", "--", "component_role", "replacing_the_protocol", "links_and_column_labels")
     test("mid", "--test", "build", "--test", "checks", "--test", "eval")
     test("vm", "--lib", "--test", "differential")
     test("pipeline", "--test", "frameworks", "--test", "release_dependencies")
+    test("pipeline", "--test", "extern_host", "--test", "runner", "--test", "release_generics",
+         "--", "ordinary_", "empty_records_with_shell_names", "methods_only_share")
     test("native", "--features", "faux-vm/count", "--test", "frameworks", "--test", "live_cli")
+    test("native", "--features", "faux-vm/count", "--test", "bundle_and_save", "--test", "extern_aot",
+         "--", "ordinary_", "concurrent_builders", "source_and_aot_exchange")
     test("runtime/host")
     for command in (["test-c.sh"], ["test-native.sh"], ["test-native.sh", "static"]):
         subprocess.run(["sh", *command], cwd=work / "runtime/host", env=env, check=True)
