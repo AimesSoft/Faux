@@ -12,7 +12,7 @@ use std::{
 
 fn bench_program(name: &str) -> (faux_exec::ir::Program, Vec<String>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let sources = ["bench/faux/common.fx", name]
+    let sources = ["std/game.fx", "bench/faux/common.fx", name]
         .iter()
         .map(|path| SourceFile {
             path: (*path).into(),
@@ -22,7 +22,8 @@ fn bench_program(name: &str) -> (faux_exec::ir::Program, Vec<String>) {
         .collect::<Vec<_>>();
     let artifacts = faux::emit_artifacts(&sources).unwrap();
     let script: Script = serde_json::from_value(json!({"frames": 1, "inputs": [[]]})).unwrap();
-    let loaded = load_modules(artifacts, 2, &script).unwrap();
+    let hosts = artifacts.len();
+    let loaded = load_modules(artifacts, hosts, &script).unwrap();
     let roots = vec!["kernel::tick".to_owned()];
     (loaded.program, roots)
 }
