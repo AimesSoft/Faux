@@ -1,7 +1,7 @@
 //! 同一份原生基础镜像可以有多个持久化的派生版本。清单最后发布，已经分发的
 //! 镜像只读，重新启动时重新校验候选、生成必要的增量实现。
 use super::*;
-use crate::bundle::{BUNDLE_ABI_VERSION, atomic_write};
+use crate::bundle::{accepts_abi, atomic_write};
 use faux_pipeline::resume::{LOWERING_VERSION, digest};
 use serde::Deserialize;
 use std::{fs, path::PathBuf};
@@ -22,7 +22,7 @@ pub(super) fn binding(
 ) -> Result<String, String> {
     let record = (
         FORMAT,
-        BUNDLE_ABI_VERSION,
+        catalog.abi(),
         LOWERING_VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -73,7 +73,7 @@ impl Executable {
         src.export(&library_path(dir, &src.hash))?;
         let package = Package {
             format: FORMAT,
-            abi: BUNDLE_ABI_VERSION.into(),
+            abi: self.base.catalog.abi().into(),
             lowering: LOWERING_VERSION.into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
@@ -117,7 +117,8 @@ impl Executable {
         let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
         let pkg: Package = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if pkg.format != FORMAT
-            || pkg.abi != BUNDLE_ABI_VERSION
+            || !accepts_abi(&pkg.abi)
+            || pkg.abi != pkg.catalog.abi()
             || pkg.lowering != LOWERING_VERSION
             || pkg.os != std::env::consts::OS
             || pkg.arch != std::env::consts::ARCH

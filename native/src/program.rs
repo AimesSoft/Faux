@@ -89,6 +89,8 @@ const RESUME: i128 = -5;
 const TABLE_CALL: i128 = -6;
 const TABLE_READ_PAIR: i128 = -7;
 const HOSTED_CALL: i128 = -8;
+/// 交出本层的同步调用，让当前工作循环继续执行子帧，不占用宿主递归栈。
+const FRAME_CALL: i128 = -9;
 const TABLE_DISTANCE_DONE: i32 = 16;
 const STACK_INDEX_BOUNDS: u32 = 17;
 /// 容器位置有效，映射里没有这个键。
@@ -349,6 +351,9 @@ pub struct Image {
     /// 只在生成 JIT 代码时记录。候选只需要标量调用窗口，实际目标须在会话链接时核实。
     #[serde(skip)]
     pub(crate) scalar_entries: BTreeMap<usize, bool>,
+    /// 这些普通入口在调用处保存活槽，子调用在同一执行循环中压帧。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) heap_calls: BTreeSet<String>,
     pub symbols: BTreeMap<String, usize>,
     pub sites: Vec<Site>,
     direct_ids: Option<faux_runtime::RuntimeIds>,
@@ -517,6 +522,7 @@ impl Image {
         for name in &candidates {
             let pick = || -> Result<usize, String> {
                 if sleeping.contains(name) { return Err("可让出".into()); }
+                if self.heap_calls.contains(name) { return Err("调用环需要保有逻辑帧的原生入口".into()); }
                 let own = version(&name).ok_or("未绑定本体原生版")?;
                 let versions = shared.versions.get(name)
                     .ok_or_else(|| shared.unlowered.get(name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
@@ -1210,6 +1216,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
+    let heap_calls = if scope == Scope::Standalone { BTreeSet::new() } else { faux_exec::live::recursive(program) };
     let symbols: BTreeMap<_, _> = program
         .regions
         .keys()
@@ -1296,7 +1303,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 predecessors[next].push(pc);
             }
         }
-        let stack = if sealed && !has_layers && !sleepers.contains(&name) {
+        let recursive = heap_calls.contains(&name);
+        let framed = recursive || sleepers.contains(&name);
+        let stack = if sealed && !has_layers && !framed {
             // 从不露出位置的局部直接存值：从它们读出来的不是位置，不能当作栈布局的来源。
             let (mut kept, fields) = private_slots(region);
             kept.extend(fields);
@@ -1350,7 +1359,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         };
         let mut pairs = BTreeMap::new();
         let mut distances = BTreeMap::new();
-        if (table.is_some() || sealed) && !sleepers.contains(&name) {
+        if (table.is_some() || sealed) && !framed {
             let uses = slot_uses(region);
             let (private, private_fields) = private_slots(region);
             let mut next = 0;
@@ -1395,7 +1404,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             let val = body.fun.read(&cell);
             body.put(id, &val);
         }
-        if sleepers.contains(&name) {
+        if framed {
             let params = region.header.signature.params.len();
             let input = body.fun.arg(5);
             let point = body.fun.offset(&input, &word(params));
@@ -1414,6 +1423,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             for (pc, step) in region.steps.iter().enumerate() {
                 if match &step.op {
                     Op::Yield => true,
+                    Op::Call(..) | Op::Next(..) if recursive => true,
                     Op::Call(_, target, _) => sleepers.contains(target),
                     Op::Next(..) => sleepers.contains(region.header.lower.as_ref().unwrap()),
                     _ => false,
@@ -1428,17 +1438,17 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         } else {
             body.fun.jump(blocks[&0]);
         }
-        let (private, private_fields) = if sleepers.contains(&name) {
+        let (private, private_fields) = if framed {
             Default::default()
         } else {
             private_slots(region)
         };
-        let folded = if sleepers.contains(&name) {
+        let folded = if framed {
             BTreeSet::new()
         } else {
             immediate_words(program, region, &predecessors)
         };
-        let observed = (scope == Scope::Delta && !sleepers.contains(&name))
+        let observed = (scope == Scope::Delta && !framed)
             .then(|| faux_exec::live::observed_slots(region));
         let mut reads = BTreeMap::new();
         let mut field_reads = BTreeMap::<(String, String), Val>::new();
@@ -1983,7 +1993,12 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                         &metered,
                     ];
                     // 可挂起调用要分别保有每层的逻辑续体，避免依赖机器栈。
-                    let status = if table.is_some() || (scope == Scope::Shared && async_call) {
+                    // 同步调用环的激活由驱动循环持有。环外直接进入环也必须新建调用上下文，
+                    // 否则保存的窗口会归到错误的调用者。普通无环调用仍用直接调用或读表。
+                    // 包装层还决定后续调用的燃料归属和 next 的直接下层，不能借用外层的上下文。
+                    let own_context = scope == Scope::Shared && (async_call || heap_calls.contains(target)
+                        || callee.header.owner.is_some() || callee.header.lower.is_some());
+                    let status = if recursive || table.is_some() || own_context {
                         let packet = body.fun.words(4);
                         for (index, pointer) in [args[1], args[2], &window, &activation]
                             .into_iter()
@@ -1994,13 +2009,14 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             body.fun.store(&cell, &address);
                         }
                         let out = body.slots[dst].clone();
-                        body.bridge_status(TABLE_CALL, &word(pc), &metered, Some(&out), &packet)
+                        let op = if recursive { FRAME_CALL } else { TABLE_CALL };
+                        body.bridge_status(op, &word(pc), &metered, Some(&out), &packet)
                     } else {
                         let stub = if hosted_calls.contains_key(target) { "_hosted" } else { "" };
                         body.fun
                             .call(&format!("{prefix}{}{stub}", symbols[target]), &abi(), &args)
                     };
-                    if async_call {
+                    if async_call || recursive {
                         let asleep = body.fun.cmp("eq", &status, &int(32, 10));
                         let save = body.fun.block();
                         let done = body.fun.block();
@@ -2221,7 +2237,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             }
             body.fun.jump(blocks[&next[0]]);
         }
-        if scope == Scope::Delta && !body.needs_host && !sleepers.contains(&name)
+        if scope == Scope::Delta && !body.needs_host && !framed
             && region.header.signature.params.iter().all(|(_, ty)|
                 matches!(ty, Ty::Value(layout) if scalar(&program.config.layouts[layout])))
             && scalar(&program.config.layouts[&region.header.signature.result])
@@ -2262,6 +2278,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
     Ok(Image {
         ll: module.finish(),
         scalar_entries,
+        heap_calls,
         symbols: symbols
             .into_iter()
             .filter(|(name, _)| emitted.contains(name))

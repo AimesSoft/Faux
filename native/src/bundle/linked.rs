@@ -33,6 +33,10 @@ pub struct StaticBundle {
 }
 
 impl StaticBundle {
+    pub(crate) fn abi(&self) -> &str {
+        &self.abi_version
+    }
+
     /// 早期目录按系统推断域，把没有系统的表现模块和无世界模块登记成模拟域。
     /// 只用原始发布物的声明修正选版副本。原目录仍用于镜像校验和原样导出。
     pub(crate) fn declared_domains(mut self, modules: &[faux::core::Artifact]) -> Self {
@@ -138,10 +142,19 @@ impl StaticBundle {
         mut self,
         current: &mut Loaded,
         domains: &Names<Domain>,
-        generated: &Names<(usize, Version)>,
+        generated: &Names<crate::jit::Generated>,
     ) -> Result<(Image, Vec<crate::selection::Rejection>), String> {
         if self.format_version != BUNDLE_FORMAT_VERSION || !super::accepts_abi(&self.abi_version) {
             return Err("静态制品格式或 ABI 版本不匹配".into());
+        }
+        // 旧目录没有描述同步调用帧。只在已验明来源的选版副本上补足前提，
+        // 让新出现的环走正常失效流程。新生成的入口携带自己的调用约定。
+        if self.abi_version != BUNDLE_ABI_VERSION {
+            for version in self.versions.values_mut() {
+                version.requires.push(faux_exec::abi::Premise::new(
+                    Fact::Recursive(version.entry.region.clone()), "false".into(),
+                ));
+            }
         }
         let mut catalog: BTreeMap<_, _> = self.entries.into_iter().collect();
         let entries = current
@@ -151,7 +164,8 @@ impl StaticBundle {
             .map(|name| {
                 let entry = call_entry(name, domains);
                 let mut candidates = catalog.remove(&entry).unwrap_or_default();
-                if let Some((_, version)) = generated.get(name) {
+                if let Some(generated) = generated.get(name) {
+                    let version = &generated.version;
                     candidates.push(version.symbol.clone());
                     self.versions.insert(version.symbol.clone(), version.clone());
                 }
@@ -166,7 +180,15 @@ impl StaticBundle {
             &self.facts.into_iter().collect(),
         )?;
         let plan = current.backend_plan().ok_or("未发布入口表")?;
-        let delta = generated.iter().map(|(name, (index, _))| (name.clone(), *index)).collect();
+        let mut delta = BTreeMap::new();
+        for (name, entry) in generated {
+            delta.insert(name.clone(), entry.index);
+            if entry.heap_calls {
+                self.image.heap_calls.insert(name.clone());
+            } else {
+                self.image.heap_calls.remove(name);
+            }
+        }
         self.image.bind_with_delta(&current.program, plan, &self.table, &delta)?;
         Ok((self.image, rejections))
     }

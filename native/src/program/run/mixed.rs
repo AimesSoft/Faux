@@ -527,7 +527,7 @@ impl MixedTable<'_> {
         layouts: Rc<Shapes>,
         sleeping: &BTreeSet<String>,
     ) -> Result<Linked, String> {
-        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping)?;
+        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping, self.image.heap_calls.contains(name))?;
         let sites = self.library.jit_sites(index);
         let machine_edges = plan.steps.iter().enumerate().map(|(pc, step)| {
             use faux_vm::count::{Bridge, Direction};
@@ -573,9 +573,10 @@ pub(crate) fn bridge_failures<'a>(
     let ids = runtime_ids(program);
     let layouts = Shapes::new(program);
     let sleeping = sleepers(program);
+    let recursive = faux_exec::live::recursive(program);
     let mut failures = Names::new();
     for name in names {
-        if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping) {
+        if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping, recursive.contains(name)) {
             failures.insert(name.clone(), reason);
         }
     }
@@ -596,9 +597,19 @@ impl BridgePlan {
         ids: &rt::RuntimeIds,
         layouts: &Shapes,
         sleeping: &BTreeSet<String>,
+        recursive: bool,
     ) -> Result<Self, String> {
         let region = &program.regions[name];
-        let saved = sleeping.contains(name).then(|| ResumeLayout::new(program, region));
+        let saved = if recursive {
+            let targets = region.steps.iter().filter_map(|step| match &step.op {
+                Op::Call(_, target, _) => Some(target.clone()),
+                Op::Next(..) => region.header.lower.clone(),
+                _ => None,
+            }).collect();
+            Some(ResumeLayout::new(program, region, &targets))
+        } else {
+            sleeping.contains(name).then(|| ResumeLayout::new(program, region, sleeping))
+        };
         let private_fields = if saved.is_some() { BTreeSet::new() } else { private_slots(region).1 };
         let codec = layouts.codec(ids);
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
@@ -883,6 +894,7 @@ struct Call<'call, 'frame, 'code> {
     failure: Option<Failure>,
     parked: Option<Vec<Parked>>,
     child: Option<faux_vm::MixedVmContinuation>,
+    deferred: Option<(usize, Vec<MixedArgument>)>,
     meter: *mut [u64; 2],
 }
 
@@ -893,8 +905,8 @@ struct ResumeLayout {
 }
 
 impl ResumeLayout {
-    fn new(program: &Program, region: &Region) -> Self {
-        let live = faux_exec::live::analyze(program, region);
+    fn new(program: &Program, region: &Region, targets: &BTreeSet<String>) -> Self {
+        let live = faux_exec::live::analyze_with_calls(program, region, targets);
         let slots = saved_slots(region);
         let points = region.steps.iter().enumerate().filter(|(pc, _)| live.suspends(*pc))
             .map(|(pc, step)| {
@@ -928,7 +940,11 @@ type DispatchTable = Rc<OnceCell<BTreeMap<usize, Rc<Linked>>>>;
 
 enum Window<'a> {
     Fresh(Vec<MixedArgument>),
-    Resume(&'a [Parked], Option<(usize, Value)>),
+    Restore {
+        saved: &'a [Parked],
+        returned: Option<(usize, Value)>,
+        suspended: bool,
+    },
 }
 
 impl Linked {
@@ -953,11 +969,13 @@ impl Linked {
             failure: None,
             parked: None,
             child: None,
+            deferred: None,
             meter: &raw mut meter,
         };
-        let resumed = matches!(window, Window::Resume(..));
         let args: Vec<_> = match window {
-            Window::Resume(saved, returned) => {
+            Window::Restore { saved, returned, suspended } => {
+                // 同步子调用交回结果仍属原来的激活。仅恢复跨段工作才增加恢复次数。
+                if suspended { self.jit.visit(true); }
                 let mut args: Vec<u64> = saved.iter().map(|slot| match slot {
                     Parked::Word(word) => *word,
                     Parked::Value(value) => call.value(value.clone()),
@@ -979,6 +997,7 @@ impl Linked {
                 args
             }
             Window::Fresh(args) => {
+                self.jit.visit(false);
                 let mut window: Vec<_> = self.params.iter().zip(args).map(|(ty, arg)| match (ty, arg) {
                     (ty, MixedArgument::Value(value)) => call.encode(ty, &value),
                     (Operand::Place, MixedArgument::Place(place)) => call.place(place),
@@ -995,7 +1014,7 @@ impl Linked {
         let activation = call.context.activation();
         let mut site = 0;
         let mut result = 0;
-        self.jit.visit(resumed);
+
         let status = unsafe {
             (self.entry)(
                 ptr::from_mut(&mut call).cast(),
@@ -1030,6 +1049,17 @@ impl Linked {
             super::super::MISSING_KEY => Fault::MissingKey,
             10 => {
                 let saved = call.parked.unwrap();
+                if let Some((pc, args)) = call.deferred {
+                    let linked = self.clone();
+                    let dispatch = dispatch.clone();
+                    let StepPlan::Call { next, .. } = self.steps[pc] else { unreachable!() };
+                    let entry = self.callees.get().unwrap()[pc].as_ref().unwrap();
+                    let resume = Rc::new(move |context: &mut MixedNativeContext<'_, '_>, value| {
+                        linked.invoke(context, Window::Restore { saved: &saved, returned: Some((pc, value)), suspended: false }, &dispatch)
+                    });
+                    return call.context.defer_call(entry, args, next, resume)
+                        .map_err(|_| call.context.failure(Fault::HostError, self.step_sites[pc].clone()));
+                }
                 return Ok(self.suspended(saved.into(), call.child, dispatch.clone()));
             }
             11 => return Err(call.failure.unwrap()),
@@ -1058,7 +1088,7 @@ impl Linked {
                     }
                 }
             } else { None };
-            linked.invoke(context, Window::Resume(&saved, returned), &dispatch)
+            linked.invoke(context, Window::Restore { saved: &saved, returned, suspended: true }, &dispatch)
         }))
     }
 }
@@ -1638,7 +1668,7 @@ unsafe extern "C" fn bridge(
                 }
             };
         }
-        TABLE_CALL => {
+        FRAME_CALL | TABLE_CALL => {
             let StepPlan::Call {
                 name: _,
                 args,
@@ -1661,10 +1691,21 @@ unsafe extern "C" fn bridge(
             let entry = linked.callees.get().unwrap()[left as usize]
                 .as_ref()
                 .unwrap();
-            let _span = linked.machine_edges[left as usize].as_ref().map(|(destination, profile)| {
+            let defer = pc as i64 as i128 == FRAME_CALL;
+            let _span = linked.machine_edges[left as usize].as_ref().and_then(|(destination, profile)| {
                 if let Some(to_jit) = destination { faux_vm::count::machine_edge(*to_jit); }
-                profile.enter()
+                if defer {
+                    call.context.measure_child(profile);
+                    None
+                } else {
+                    Some(profile.enter())
+                }
             });
+            if defer {
+                call.deferred = Some((left as usize, args));
+                // 复用保存逻辑槽的出口。驱动收到 Call 而非 Suspended，工作仍在本段。
+                return 10;
+            }
             let outcome = if *next {
                 call.context.enter_next(entry, args)
             } else {

@@ -350,6 +350,7 @@ pub unsafe fn play_linked(
     }
     let image = Image {
         scalar_entries: Default::default(),
+        heap_calls: Default::default(),
         ll: String::new(),
         symbols: spec.symbols,
         sites: spec.sites,

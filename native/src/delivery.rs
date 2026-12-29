@@ -8,7 +8,7 @@ mod revisions;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
     bundle::{SourceImage, StaticBundle},
-    jit::Machine,
+    jit::{Generated, Machine},
     program::{
         Image, lower_delta,
         publication::call_entry,
@@ -321,7 +321,7 @@ impl Executable {
             b.activate(report.version.clone(), emitted)
         });
         let mut generated = Names::new();
-        for (name, (index, version)) in entries {
+        for (name, Generated { index, version, .. }) in entries {
             let machine = if report.reused_jit.contains(&name) {
                 let machine = retained.get(&index).ok_or("缺少复用的 JIT 批次")?;
                 report.reused_from.insert(name, machine.version.clone());
@@ -404,7 +404,7 @@ struct Selected<C> {
     loaded: Loaded,
     image: Image,
     batch: Option<crate::jit::Batch>,
-    generated: Names<(usize, Version)>,
+    generated: Names<Generated>,
     retained: Retained,
     report: Report,
     code: C,
@@ -513,7 +513,16 @@ impl Selection {
                 .collect();
             let gaps = todo
                 .iter()
-                .map(|name| (name.clone(), "无有效候选".into()))
+                .map(|name| {
+                    let reason = if report.rejected.iter().any(|r| {
+                        matches!(&r.fact, Fact::Recursive(id) if id == name)
+                    }) {
+                        "递归入口缺少逻辑调用帧，请重新构建基础发布物"
+                    } else {
+                        "无有效候选"
+                    };
+                    (name.clone(), reason.into())
+                })
                 .collect();
             let details =
                 crate::program::publication::coverage_error(&loaded.program, &roots, &gaps);
@@ -528,6 +537,7 @@ impl Selection {
                 return Err(format!("JIT 调用边界不匹配：{failures:?}"));
             }
             let premises = loaded.version_premises(Flavor::Open)?;
+            let recursive = faux_exec::live::recursive(&loaded.program);
             let mut prior = BTreeMap::<&str, Vec<_>>::new();
             for machine in &self.prior {
                 for (name, entry) in &machine.entries {
@@ -546,24 +556,32 @@ impl Selection {
                     Fact::Region(name.clone()),
                     faux_exec::resume::region_schema(&loaded.program.regions[name]),
                 ));
+                // 已编译的原生入口若没有可恢复的调用帧，就不能在新出现的环中复用。
+                // 环已消失时，具备恢复点的旧实现仍然可以使用。
                 if let Some(&(machine, old)) =
                     prior
                         .get(name.as_str())
                         .into_iter()
                         .flatten()
-                        .find(|(_, (_, version))| {
-                            version.entry == entry
+                        .find(|(_, old)| {
+                            let version = &old.version;
+                            (old.heap_calls || !recursive.contains(name))
+                                && version.entry == entry
                                 && version
                                     .requires
                                     .iter()
+                                    .filter(|p| !matches!(p.key, Fact::Recursive(_)))
                                     .map(|p| (&p.key, &p.expected))
                                     .eq(requires.iter().map(|p| (&p.key, &p.expected)))
                         })
                 {
                     report.reused_jit.insert(name.clone());
-                    retained.insert(old.0, machine.clone());
+                    retained.insert(old.index, machine.clone());
                     generated.insert(name.clone(), old.clone());
                 } else {
+                    if !recursive.contains(name) {
+                        requires.push(Premise::new(Fact::Recursive(name.clone()), "false".into()));
+                    }
                     required.push((name.clone(), entry, requires));
                 }
             }
@@ -575,6 +593,7 @@ impl Selection {
                 let begin = Instant::now();
                 let delta = lower_delta(&loaded.program, &roots, offset)?;
                 let symbols = delta.symbols.clone();
+                let heap_calls = delta.heap_calls.clone();
                 batch = Some(Machine::compile(delta)?);
                 report.compile_ns = begin.elapsed().as_nanos();
                 for (name, entry, requires) in required {
@@ -586,7 +605,8 @@ impl Selection {
                         direct_edges: vec![],
                     };
                     report.compiled.insert(name.clone());
-                    generated.insert(name, (index, version));
+                    let framed = heap_calls.contains(&name);
+                    generated.insert(name, Generated { index, version, heap_calls: framed });
                 }
             }
             let (selected, failures) =
@@ -594,8 +614,8 @@ impl Selection {
                     .publish_with(&mut loaded, &domains, &generated)?;
             image = selected;
             for name in &todo {
-                if image.symbols.get(name) != Some(&generated[name].0) {
-                    let symbol = &generated[name].1.symbol;
+                if image.symbols.get(name) != Some(&generated[name].index) {
+                    let symbol = &generated[name].version.symbol;
                     let facts = failures
                         .iter()
                         .filter(|r| &r.symbol == symbol)

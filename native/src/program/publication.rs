@@ -416,19 +416,18 @@ pub(crate) fn collect_candidates(
                     .or_insert_with(|| sourced.premise.expected.clone());
             }
         }
-        sources.insert(
-            symbol.clone(),
-            premises.iter().map(|sourced| sourced.through.clone()).collect(),
-        );
-        versions.insert(
-            symbol.clone(),
-            Version {
-                symbol,
-                entry: key,
-                requires: premises.iter().map(|sourced| sourced.premise.clone()).collect(),
-                direct_edges,
-            },
-        );
+        let mut through: Vec<_> = premises.iter().map(|item| item.through.clone()).collect();
+        let mut requires: Vec<_> = premises.iter().map(|item| item.premise.clone()).collect();
+        // 一个原本无环的函数也可能因被调者的修订而进入调用环。
+        // 只有没有逻辑调用帧的实现依赖此负前提；环消失时原有续体仍然有效。
+        if image.shared.is_some() && !image.heap_calls.contains(&key.region)
+            && !calls(&baseline.program.regions[&key.region]).is_empty()
+        {
+            requires.push(faux_exec::abi::Premise::new(Fact::Recursive(key.region.clone()), "false".into()));
+            through.push(None);
+        }
+        sources.insert(symbol.clone(), through);
+        versions.insert(symbol.clone(), Version { symbol, entry: key, requires, direct_edges });
     };
     let mut full = baseline.version_premises(Flavor::Full)?;
     // 中端记录的形状会擦去字面量。全速入口和内联副本可能直接嵌入这些值，

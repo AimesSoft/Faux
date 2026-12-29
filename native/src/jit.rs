@@ -148,10 +148,18 @@ impl Api {
     }
 }
 
+/// 同一个函数在不同批次可能具有不同调用窗口，链接时必须以实际入选的实现为准。
+#[derive(Clone)]
+pub(crate) struct Generated {
+    pub index: usize,
+    pub version: Version,
+    pub heap_calls: bool,
+}
+
 pub(crate) struct Machine {
     // 批次可由别的计划继续使用。记录最初生成代码的版本号，不持有旧版定义图。
     pub(crate) version: String,
-    pub(crate) entries: Names<(usize, Version)>,
+    pub(crate) entries: Names<Generated>,
     // LLJIT 一经物化只用于最后一次释放。Mutex 封存只能整体移交的对象，
     // 各会话直接读取不可变地址表，不并发访问 LLVM 句柄。
     _owner: Mutex<Batch>,
@@ -182,7 +190,7 @@ impl Batch {
     pub(crate) fn activate(
         mut self,
         version: String,
-        entries: Names<(usize, Version)>,
+        entries: Names<Generated>,
     ) -> Arc<Machine> {
         Arc::new(Machine {
             version,

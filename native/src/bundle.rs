@@ -32,10 +32,11 @@ pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
 /// v4 的记录按声明顺序平铺；v5 的区域内调用经会话入口槽，调用数据带调用深度；
 /// v6 的数组值占一字，调用数据带帧内数组堆。
 /// v9 增加宿主表操作与位置计划。新宿主仍能执行 v8 的入口，旧宿主不能识别新增操作号。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v9";
+/// v10 增加同步调用的逻辑帧。旧版无环代码可继续执行。
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v10";
 
-fn accepts_abi(version: &str) -> bool {
-    matches!(version, BUNDLE_ABI_VERSION | "faux.aot.bundle.abi.v8")
+pub(crate) fn accepts_abi(version: &str) -> bool {
+    matches!(version, BUNDLE_ABI_VERSION | "faux.aot.bundle.abi.v9" | "faux.aot.bundle.abi.v8")
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -273,6 +274,14 @@ impl AotModule {
             ));
         }
 
+        // 固定计划没有派生时的重新选版过程，不能让旧版无恢复点的机器码在调用环中运行。
+        if manifest.abi_version != BUNDLE_ABI_VERSION
+            && let Some(name) = faux_exec::live::recursive(&manifest.program)
+                .into_iter()
+                .find(|name| manifest.image.symbols.contains_key(name))
+        {
+            return Err(format!("旧制品包的递归入口 {name} 缺少逻辑调用帧，请重新构建"));
+        }
         manifest.image.recheck_guard_locals(&manifest.program, &mut Vec::new());
         manifest.code.finish_deserialize(manifest.base_ids);
         let library = unsafe { Library::open(&canonical_lib) }?;
