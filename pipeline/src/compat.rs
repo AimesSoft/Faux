@@ -293,7 +293,7 @@ fn anchored_api(hosts: &[Publication], decl: Scope<'_>, anchor: Option<&str>) ->
         return Some(Interface { params: vec![], result, captures: vec![] });
     };
     let node = decl.nodes().find(|node| node.key == anchor)?;
-    let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. }) {
+    let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. } | Op::Mark { .. }) {
         Ty::Prim { name: "unit".into() }
     } else { node.ty.clone() };
     let mut params = vec![];

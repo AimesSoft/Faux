@@ -394,13 +394,19 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             } else if !matches!(patch.advice, Advice::Before | Advice::After) {
                 return Err("绑定整句锚点只接受前后通知或恰好执行一次 `next()` 的包围通知".into());
             }
+        } else if matches!(anchor.op, Op::Mark { .. }) {
+            // Mark 的内部值可能是 return 交给函数的值。整句本身只交出 unit。
+            if patch.api.result != (Ty::Prim { name: "unit".into() }) || !patch.api.params.is_empty()
+                || !matches!(patch.advice, Advice::Before | Advice::After | Advice::Around | Advice::Replace) {
+                return Err("语句锚点没有参数或结果".into());
+            }
         } else if patch.api.result != anchor.ty { return Err("补丁结果与锚点类型不同".into()); }
         if anchor.op == Op::CallFn && patch.api.params != signature(nodes, anchor)?.call_slots() {
             return Err("补丁参数与函数值调用签名不同".into());
         }
         if let Advice::Replace = patch.advice {
             let body = patch.body.as_ref().ok_or("替换缺少补丁体")?;
-            if crate::stage::node(&body.nodes, &body.root)?.ty != anchor.ty { return Err("替换体与锚点类型不同".into()); }
+            if crate::stage::node(&body.nodes, &body.root)?.ty != patch.api.result { return Err("替换体与锚点类型不同".into()); }
         }
         if let Advice::ExtraCase { pattern } = &patch.advice {
             if !matches!(anchor.op, Op::MatchOn { .. }) { return Err("新增分支的目标不是匹配".into()); }

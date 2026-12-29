@@ -27,18 +27,48 @@ fn resembles(op: &Op, expr: &Expr) -> bool {
 }
 
 fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
+    use ast::StmtKind;
+    let is_block = matches!(op, Op::Block);
+    let statement = matches!(op, Op::Mark { .. } | Op::Bind { .. } | Op::Alias { .. });
+    let block = |b: &Block| (format!("b{}", b.id.0), b.pos);
     let mut result = Vec::new();
+    if is_block {
+        result.push(block(body));
+    }
     let mut labels = BTreeMap::new();
     faux::walk::scope(
         body,
         &mut |stmt| {
-            if let Some(name) = &stmt.label {
-                result.push((name.clone(), stmt.pos));
+            if statement && (stmt.label.is_some() || !matches!(stmt.kind, StmtKind::Expr(_))) {
+                let key = stmt
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
+                result.push((key, stmt.pos));
+            }
+            if is_block {
+                match &stmt.kind {
+                    StmtKind::Guard {
+                        otherwise: body, ..
+                    }
+                    | StmtKind::While { body, .. }
+                    | StmtKind::Loop(body)
+                    | StmtKind::For { body, .. }
+                    | StmtKind::With { body, .. }
+                    | StmtKind::Defer(body) => result.push(block(body)),
+                    _ => (),
+                }
             }
         },
         &mut |_| {},
     );
+    if statement {
+        return result;
+    }
     faux::walk::scope(body, &mut |_| {}, &mut |expr| {
+        if is_block && let ExprKind::Block(child) | ExprKind::If { then: child, .. } = &expr.kind {
+            result.push(block(child));
+        }
         if let ExprKind::Labeled { label, inner } = &expr.kind {
             labels.insert(inner.id, label);
             return;

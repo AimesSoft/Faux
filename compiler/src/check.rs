@@ -182,11 +182,16 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     if c.diagnostics.is_empty() && !c.skippable.is_empty() {
         let mut woven = checker();
         woven.skippable = std::mem::take(&mut c.skippable);
+        // 被跳过的 return 也可能在一层通知里。它的接口和可见局部来自
+        // 其他文件的宿主，按首轮的词法依赖顺序重新检查整条链。
         for file in 0..program.files.len() {
-            if woven.skippable.iter().any(|(host, _)| *host == file) {
-                woven.file = file;
-                woven.file_decls();
-            }
+            woven.file = file;
+            woven.file_decls();
+        }
+        for binding in &c.bindings {
+            let patch = &resolution.symbols[binding.patch.0];
+            woven.file = patch.file;
+            woven.file_patch(patch.decl, binding.target);
         }
         woven.check_projections();
         for mut diagnostic in woven.diagnostics {
@@ -2735,7 +2740,8 @@ impl<'a> Checker<'a> {
             });
             nodes
         };
-        let (expr, at, whole) = if matches!(site, Site::Structure(_) | Site::Position(_)) {
+        let (expr, at, whole) = if matches!(site, Site::Structure(_) | Site::Position(_))
+            || found == 0 && matches!(site, Site::Node { whole: true, .. }) {
             let tree = tree();
             let empty = HashMap::new();
             let mut candidates = crate::selector::select(&tree, site, structural.unwrap_or(&empty));
@@ -2852,7 +2858,7 @@ impl<'a> Checker<'a> {
         let result = interface.result.clone();
         let exits = !matches!(advice, Advice::Before(_) | Advice::After { .. });
         self.patch = Some(Interface {
-            has_next: matches!(advice, Advice::Around { .. }) || interface.statement && matches!(advice, Advice::Replace { .. }),
+            has_next: matches!(advice, Advice::Around { .. }),
             may_return: exits,
             ..interface.clone()
         });

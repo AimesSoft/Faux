@@ -234,6 +234,11 @@ pub(crate) fn select<'a, 'n>(nodes: &'n [Node<'a>], site: &Site, named: &HashMap
             }
         }
         Site::Position(pos) => visit(nodes, &[], named, Some(*pos), "", &mut hits),
+        Site::Node { id, whole: true } => {
+            visit(nodes, &[], named, None, "", &mut hits);
+            hits.retain(|(node, _)| node.block.is_some_and(|block| block.id == *id)
+                || node.stmt.is_some_and(|stmt| stmt.id == *id));
+        }
         _ => unreachable!(),
     }
     let mut seen = std::collections::HashSet::new();

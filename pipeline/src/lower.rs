@@ -1726,6 +1726,8 @@ impl Builder<'_> {
                         let parent = self.linked.patches.iter().find(|p| key(&p.id) == self.source)
                             .ok_or("子句入口无所属通知")?;
                         &node(nodes, &parent.body.as_ref().ok_or("子句缺通知体")?.root)?.ty
+                    } else if matches!(node(nodes, id)?.op, c::Op::Mark { .. } | c::Op::Bind { .. } | c::Op::Alias { .. }) {
+                        &patch.api.result
                     } else { &node(nodes, id)?.ty };
                     let layout = add_layout(ty, &mut self.pool.layouts)?;
                     self.choose(id, test, Ty::Value(layout), |builder| advice_body(builder, &scope),
@@ -1913,7 +1915,7 @@ impl Builder<'_> {
                         return Ok(last.unwrap());
                     }
                 }
-                if matches!(&n.ty, c::Ty::Prim { name } if name == "unit") {
+                if matches!(n.op, C::Mark { .. }) || matches!(&n.ty, c::Ty::Prim { name } if name == "unit") {
                     self.unit(id)
                 } else {
                     last.ok_or("值块缺结果".into())

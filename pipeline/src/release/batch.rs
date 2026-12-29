@@ -107,13 +107,17 @@ impl Packages {
     }
 }
 
-// e17 也可能是作者写下的标签。仅没有同名标签时才解释成结构化节点号。
+// e17、b17 也可能是作者写下的标签。仅没有同名标签时才解释成结构化节点号。
 fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool {
     let label = anchor.strip_suffix("$expr").unwrap_or(anchor);
-    if !label.starts_with('e') {
+    if !label.starts_with(['e', 'b']) {
         return false;
     }
     let mut found = false;
+    let mut statement = false;
+    let mut check_stmt = |stmt: &ast::Stmt| {
+        statement |= stmt.label.as_deref() == Some(label);
+    };
     let mut check = |expr: &ast::Expr| {
         found |= matches!(&expr.kind,ast::ExprKind::Labeled { label: name, .. } if name == label);
     };
@@ -124,30 +128,33 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
         if let Some(index) = release.entry_index(file, target)
             && let DeclKind::Define(registration) = &file.decls[index].kind
         {
-            faux::walk::expr(&registration.value, &mut |_| {}, &mut check);
+            faux::walk::expr(&registration.value, &mut check_stmt, &mut check);
         }
         if let Some(app) = syntax::application(file, target) {
             for expr in app.routine.params.iter().filter_map(|p| p.default.as_ref()) {
-                faux::walk::expr(expr, &mut |_| {}, &mut check);
+                faux::walk::expr(expr, &mut check_stmt, &mut check);
             }
             if let Some(body) = &app.routine.body {
-                faux::walk::block(body, &mut |_| {}, &mut check);
+                faux::walk::block(body, &mut check_stmt, &mut check);
             }
         }
         for decl in &file.decls {
             match &decl.kind {
                 DeclKind::Routine(routine) if routine.name.join(".") == target.name => {
                     for expr in routine.params.iter().filter_map(|p| p.default.as_ref()) {
-                        faux::walk::expr(expr, &mut |_| {}, &mut check);
+                        faux::walk::expr(expr, &mut check_stmt, &mut check);
                     }
                     if let Some(body) = &routine.body {
-                        faux::walk::block(body, &mut |_| {}, &mut check);
+                        faux::walk::block(body, &mut check_stmt, &mut check);
                     }
                 }
                 DeclKind::Patch(patch) if patch.name == revision::clause(&target.name).0 => {
                     for body in patch.advice.iter().filter_map(Advice::body) {
-                        faux::walk::block(body, &mut |_| {}, &mut check);
+                        faux::walk::block(body, &mut check_stmt, &mut check);
                     }
+                }
+                DeclKind::Generate { name, body, .. } if name == &target.name => {
+                    faux::walk::block(body, &mut check_stmt, &mut check);
                 }
                 DeclKind::Const { name, value, .. }
                 | DeclKind::State {
@@ -155,13 +162,13 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
                     value: Some(value),
                     ..
                 } if name == &target.name => {
-                    faux::walk::expr(value, &mut |_| {}, &mut check);
+                    faux::walk::expr(value, &mut check_stmt, &mut check);
                 }
                 _ => {}
             }
         }
     }
-    found
+    found || statement
 }
 
 pub(super) fn apply(
@@ -251,10 +258,19 @@ pub(super) fn site(release: &Release, files: &[Syntax], target: &Id, anchor: &st
         let (label, whole) = anchor
             .strip_suffix("$expr")
             .map_or((anchor, false), |s| (s, true));
-        if !named(release, files, target, anchor)
-            && let Some(index) = label
-                .strip_prefix('e')
-                .and_then(|s| s.split('$').next()?.parse().ok())
+        let numbered = label
+            .strip_prefix('e')
+            .map(|s| (s.strip_suffix("$read").unwrap_or(s), whole))
+            .or_else(|| anchor.strip_prefix('b').map(|s| (s, true)))
+            .or_else(|| {
+                anchor
+                    .strip_prefix('s')?
+                    .strip_suffix("$stmt")
+                    .map(|s| (s, true))
+            });
+        if let Some((digits, whole)) = numbered
+            && let Ok(index) = digits.parse()
+            && !named(release, files, target, anchor)
         {
             Site::Node {
                 id: NodeId(index),

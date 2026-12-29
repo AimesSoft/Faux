@@ -81,6 +81,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 对直接调用和函数值调用，`spot` 或 `e17` 作用于实参求好后的调用。换成 `spot$expr` 或 `e17$expr` 就包含目标和实参的求值。没有标签的调用首次选中整式后才需要生成外层节点。函数值的 `next` 可以重新传参，沿用已求出的函数和捕获。修订时把 `#spot f(n)` 改成 `#spot g(n)` 需要明确给出对应，即使二者签名相同。见[函数值调用](tests/indirect_sites.rs)。
 
+`b17` 选取源程序中的块，`s17$stmt` 选取整句，编号来自被编辑版本。`s17` 这样的内部操作不能替代整句。作者给出的标签优先。跳过 `return` 时会复查正常退出路径能否给出所需结果。整句绑定只能用前后通知或恰好执行一次 `next()` 的包围通知。见[结构化位置和重绑](tests/structured_sites.rs)。
+
 `start #spot submit(n)` 和 `schedule(#spot send(n), frames: delay())` 在实参、默认值和延迟求好后进入 `spot`。这里的 `next` 每执行一次就排一份工作。排队交出 `unit`，后续工作按自己的入口执行。替换 `spot$expr` 也会略过延迟的求值。`next` 自身、内建运算和变体构造器只有整式位置。见[排队与延迟](tests/queued_sites.rs)。
 
 `target` 也可以直接指向有通知体的子句。省略 `key` 或写 `"$entry"` 就只包装这段通知体。例如在已有 `patch raise on quote.adjust { map(x) { x+1 } }` 的模块 `tax` 上，追加下面这条变更。
