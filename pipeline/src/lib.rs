@@ -43,7 +43,7 @@ impl From<&Script> for ExecutionLimits {
 }
 
 /// 标准调度器的输入。普通函数也可以直接通过 evolution::Instance 调用。
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
     pub frames: u64,

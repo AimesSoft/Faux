@@ -282,15 +282,20 @@ impl Executable {
         self.loaded.backend_plan().unwrap()
     }
     pub fn session(&self, handler: Option<ExternHandler>) -> Result<AotSession<'_>, String> {
+        let mut session = self.mixed_session()?;
+        session.set_extern_handler(handler);
+        Ok(AotSession::from_mixed(session))
+    }
+
+    /// 让自行管理事务的调度器也使用已验证的交付计划。
+    pub fn mixed_session(&self) -> Result<faux_vm::MixedSession<'_>, String> {
         let table = MixedTable {
             program: &self.loaded.program,
             image: &self.image,
             library: self.library.clone(),
             sites: self.image.sites.clone().into(),
         };
-        let mut session = unsafe { table.session(&self.code, self.plan()) }?;
-        session.set_extern_handler(handler);
-        Ok(AotSession::from_mixed(session))
+        unsafe { table.session(&self.code, self.plan()) }
     }
 }
 

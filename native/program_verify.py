@@ -6,12 +6,17 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 
 NATIVE = Path(__file__).resolve().parent
 ROOT = NATIVE.parent
 OUTPUT = Path(os.environ.get('FAUX_VERIFY_OUT', Path(tempfile.gettempdir()) / 'faux-native-verify'))
 TARGET = Path(os.environ.get('CARGO_TARGET_DIR', NATIVE / 'target')) / os.environ.get('FAUX_VERIFY_PROFILE', 'release')
+
+
+sys.path.insert(0, str(ROOT))
+from conformance.run import expected_rejection
 
 
 def modules(sources):
@@ -23,22 +28,28 @@ def invoke(*args, timeout=20):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
-def run_case(case, compiler, program, budget):
+def run_case(case, compiler, program, budget, delivery=False):
     try:
-        return compare_case(case, compiler, program, budget)
+        return compare_case(case, compiler, program, budget, delivery)
     except subprocess.TimeoutExpired as error:
         return str(case.relative_to(ROOT / 'conformance')), ['超时', str(error.cmd[0])]
 
 
-def compare_case(case, compiler, program, budget):
+def compare_case(case, compiler, program, budget, delivery=False):
     name = case.relative_to(ROOT / 'conformance')
-    if list(case.glob('mod_*.fx')):
+    mods = sorted(case.glob('mod_*.fx'))
+    if mods and not delivery:
         return str(name), ['有模组']
     source = case / 'host.fx'
     full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', source]
-    result = invoke(compiler, *full)
+    result = invoke(compiler, *full, *(arg for mod in mods for arg in ('--mod', mod)))
+    expect = json.loads((case / 'expect.txt').read_text())
     if result.returncode:
+        if delivery and not expected_rejection(expect, result.returncode, result.stderr):
+            return str(name), ['失败', '意外的前端拒绝', result.stderr.strip()]
         return str(name), ['前端拒绝', result.stderr.strip()]
+    if delivery and 'reject' in expect:
+        return str(name), ['失败', '前端没有拒绝', expect['reject']]
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--frames', type=int, default=60)
     parser.add_argument('--input', action='append', default=[])
@@ -50,19 +61,54 @@ def compare_case(case, compiler, program, budget):
         frame, event, value = item.split(':', 2)
         if int(frame) < len(inputs):
             inputs[int(frame)].append(dict(type=event, data=json.loads(value)))
-    out = OUTPUT / 'cases' / name
+    out = OUTPUT / ('delivery' if delivery else 'cases') / name
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob('*.json'):
-        old.unlink()
+    if not delivery:
+        for old in out.glob('*.json'):
+            old.unlink()
+    script = out / 'script.json'
+    config = dict(frames=options.frames, inputs=inputs, call=options.call,
+                  budget=budget, fuel=5000000, depth=1024)
+    if delivery:
+        script.write_text(json.dumps(config))
+        files = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', source.name]
+        # 部分根模块在获得接口实现前无法单独构成合法程序。
+        # 用独立前端找出首个合法前缀。交付器构建或选版失败时不能重选前缀。
+        required = 0
+        while required < len(mods):
+            prefix = invoke(compiler, *full, *(arg for mod in mods[:required] for arg in ('--mod', mod)))
+            if prefix.returncode == 0:
+                break
+            if prefix.returncode < 0:
+                return str(name), ['失败', '检查基础版本时前端异常退出']
+            required += 1
+        if required:
+            files.extend(['--required', *(path.name for path in mods[:required])])
+        if required < len(mods):
+            files.extend(['--mods', *(path.name for path in mods[required:])])
+        controls = case / 'control.json'
+        flags = ['--control', controls] if controls.exists() else []
+        result = invoke(program, 'compare-delivery', case, script, out, *flags, *files, timeout=1200)
+        if result.returncode:
+            return str(name), ['失败', result.stderr.strip() or f'退出码 {result.returncode}']
+        row = json.loads(result.stdout)
+        row['required'] = [path.name for path in mods[:required]]
+        incremental = required < len(mods)
+        modes = ['interpreter', 'jit'] + (['native'] if incremental else [])
+        if len({row[key]['execution'] for key in modes}) != 1:
+            return str(name), ['失败', '执行身份不一致', row]
+        for key in modes:
+            actual = row[key]['outcome']
+            if actual['committed'] != expect['frame'] or bool(actual['fault']) != ('fault' in expect):
+                return str(name), ['失败', '提交帧或故障与预期不符', row]
+        return str(name), ['增量一致' if incremental else '全原生一致', row]
     sources = full if invoke(compiler, source).returncode else [source]
     emitted = invoke(compiler, 'emit', *sources, '-o', out)
     if emitted.returncode:
         return str(name), ['发射失败', emitted.stderr.strip()]
     # 编译器会自动带上用到的标准库模块，产出了哪些就交给原生端哪些。
     names = sorted(path.stem for path in out.glob('*.json'))
-    script = out / 'script.json'
-    script.write_text(json.dumps(dict(frames=options.frames, inputs=inputs, call=options.call,
-                                      budget=budget, fuel=5000000, depth=1024)))
+    script.write_text(json.dumps(config))
     args = [out, script, out, *names]
     audit = invoke(program, 'audit', *args)
     yielding = audit.returncode and audit.stderr.strip().startswith('不在封闭验收范围')
@@ -88,12 +134,15 @@ def main():
     target = TARGET
     parser.add_argument('--compiler', type=Path, default=target / 'fauxc')
     parser.add_argument('--program', type=Path, default=target / 'program')
+    parser.add_argument('--delivery', action='store_true', help='从完整发布物逐帧对照两种交付配置，包含扩展包')
     parser.add_argument('--budget', type=int, default=200000000)
-    parser.add_argument('--report', type=Path, default=OUTPUT / 'conformance.json')
+    parser.add_argument('--report', type=Path, default=None)
     args = parser.parse_args()
+    if args.report is None:
+        args.report = OUTPUT / ('delivery.json' if args.delivery else 'conformance.json')
     cases = sorted(path.parent for path in (ROOT / 'conformance').glob('*/*/run.txt'))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget), cases))
+        rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget, args.delivery), cases))
     counts = dict(Counter(row[0] for row in rows.values()))
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(dict(budget=args.budget, counts=counts, cases=rows), ensure_ascii=False, indent=2) + '\n')

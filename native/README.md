@@ -34,4 +34,19 @@ python3 -B native/verify_hybrid.py report
 - `--reference` 另核对编译器参考会话。`--static` 比较封闭镜像与带替代区域的镜像，检查优化后的 IR 和消除装载地址差异的区域指令。`demo_trace.py` 用这个静态镜像对照参考会话。旧的 `emit-static` 镜像仍可解释任务，这组诊断不能证明原生覆盖。
 - iOS 交叉检查生成 arm64 目标文件。在 Apple SDK 与 Rust 目标均可用的机器上可加 `--link-ios`。生成目标文件或链接可执行文件均未验证真机运行。
 
+### 交付物逐帧差分
+
+在支持 LLVM JIT 的平台运行完整语料。部分燃料用例会用尽 500 万步，建议用优化构建。
+
+```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/faux-target}"
+cargo build --release --locked --offline --manifest-path compiler/Cargo.toml --bin fauxc
+cargo build --release --locked --offline --manifest-path native/Cargo.toml --bin program --features faux-vm/count
+FAUX_VERIFY_PROFILE=release python3 -B native/program_verify.py --delivery
+```
+
+`--delivery` 逐例用前端检查预期拒绝的文件、行和错误类别。其余用例从磁盘分别装入两种策略，未变更的程序要求全部预编译。带扩展的用例从第一个合法版本追加剩余扩展，另行全量构建同一个修改后版本。如果根模块必须有接口实现才能编译，报告的 `required` 列出初版所需的包。只有实际追加了包的用例计入增量组。
+
+每个配置与重新解码后建立的参考会话逐帧对照状态、事件、任务数、对外效果、故障位置和重试。脚本另查预期提交帧数和是否故障。完整语料预期字段由 `conformance/run.py` 检查。结果写入验证目录的 `delivery.json`，含执行身份、入口选择及跨后端次数。只有 `counted` 为真时才采集运行计数。
+
 修改后程序的性能和复现步骤见 [演化成本实验](../bench/evolution/README.md)。

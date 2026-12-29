@@ -1,3 +1,6 @@
+#[path = "program/delivery.rs"]
+mod delivery;
+
 use faux_exec::{
     abi::Layout,
     ir::{Op, Program},
@@ -182,8 +185,8 @@ fn compare_effects(
 }
 
 fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script: &Script,
-    systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>], controls: Vec<Control>,
-) -> Result<(), String> {
+    systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>], controls: &[Control],
+) -> Result<Value, String> {
     let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
     let roots = link(systems)?;
     let presentation = link(views)?;
@@ -196,9 +199,13 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let check = |scheduler: &MixedScheduler<'_>, oracle: &mut Oracle<'_>, effects: &Effects, attempt| {
         let snapshot = scheduler.session().snapshot();
         if scheduler.frame() != oracle.frame { return Err(format!("第 {attempt} 次尝试帧号不同")); }
+        let resources = oracle.world.resource_snapshot();
+        if snapshot.resources.keys().ne(resources.keys()) {
+            return Err(format!("第 {attempt} 次尝试资源集合不同"));
+        }
         for (name, actual) in snapshot.resources {
-            let expected = oracle.world.read(&Place { root: Root::Resource(name.clone()), path: vec![] }).unwrap();
-            if actual != expected { return Err(format!("第 {attempt} 次尝试资源 {name}：{actual} ≠ {expected}")); }
+            let expected = &resources[&name];
+            if &actual != expected { return Err(format!("第 {attempt} 次尝试资源 {name}：{actual} ≠ {expected}")); }
         }
         if snapshot.entities != oracle.world.entity_snapshot() { return Err(format!("第 {attempt} 次尝试实体不同")); }
         if snapshot.events != oracle.events || scheduler.task_count() != oracle.task_count() {
@@ -223,7 +230,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let warmup = std::env::var("N6_WARMUP").ok().map(|value| value.parse::<u64>().map_err(|_| "预热帧数不合法")).transpose()?.unwrap_or(0);
     let (mut attempts, mut timed, mut native_ns, mut oracle_ns) = (0, 0, 0, 0);
     let mut failure = None;
-    let mut controls = controls.into_iter();
+    let mut controls = controls.iter();
     loop {
         if failure.is_some() || attempts >= script.frames {
             match controls.next() {
@@ -281,8 +288,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
         check(&scheduler, &mut oracle, &effects, attempts)?;
         if attempts % 100 == 0 { eprintln!("共享世界已核对 {attempts} 帧"); }
     }
-    println!("{}", json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}));
-    Ok(())
+    Ok(json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}))
 }
 fn input_value(
     program: &Program,
@@ -416,14 +422,50 @@ fn input_value(
             .from_literal(value),
     })
 }
+fn script_inputs(
+    script: &Script, program: &Program, linked: &faux_pipeline::link::Linked,
+) -> Result<Vec<Vec<Event>>, String> {
+    script
+        .inputs
+        .iter()
+        .map(|frame| {
+            let mut events = vec![];
+            for item in frame {
+                let (Some(name), Some(value)) =
+                    (item.get("type").and_then(Value::as_str), item.get("data"))
+                else {
+                    continue;
+                };
+                let Some((layout, _)) = linked
+                    .decls
+                    .iter()
+                    .find(|(id, decl)| id.as_str() == name || decl.id.name == name)
+                else {
+                    continue;
+                };
+                if program.config.layouts.contains_key(layout)
+                    && let Some(value) = input_value(program, linked, layout, value)?
+                {
+                    events.push(Event {
+                        layout: layout.clone(),
+                        value,
+                    });
+                }
+            }
+            Ok::<_, String>(events)
+        })
+        .collect()
+}
+
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
-        return Err("用法：program audit|compare|compare-sealed|bench-sealed|compare-mixed|compare-shared|bench-shared|audit-shared|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]".into());
+        return Err("用法：program audit|compare|compare-sealed|bench-sealed|compare-mixed|compare-shared|bench-shared|audit-shared|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]\nprogram compare-delivery 源码目录 脚本 输出目录 [--control 控制脚本] 本体文件… [--required 必需包…] [--mods 追加包…]".into());
     };
     if !matches!(
         mode.as_str(),
         "audit"
+            | "compare-delivery"
             | "compare"
             | "compare-sealed" | "bench-sealed"
             | "compare-mixed"
@@ -450,6 +492,9 @@ fn run() -> Result<(), String> {
     } else {
         (vec![], modules)
     };
+    if mode == "compare-delivery" {
+        return delivery::compare(Path::new(directory), &script, Path::new(output), modules, &controls);
+    }
     let shared = matches!(mode.as_str(), "audit-shared" | "audit-entries" | "compare-mixed" | "compare-shared" | "bench-shared");
     let (baseline_dir, modules) = if shared {
         let [flag, dir, rest @ ..] = modules else {
@@ -653,36 +698,7 @@ fn run() -> Result<(), String> {
         println!("符合封闭筛选");
         return Ok(());
     }
-    let inputs = script
-        .inputs
-        .iter()
-        .map(|frame| {
-            let mut events = vec![];
-            for item in frame {
-                let (Some(name), Some(value)) =
-                    (item.get("type").and_then(Value::as_str), item.get("data"))
-                else {
-                    continue;
-                };
-                let Some((layout, _)) = linked
-                    .decls
-                    .iter()
-                    .find(|(id, decl)| id.as_str() == name || decl.id.name == name)
-                else {
-                    continue;
-                };
-                if program.config.layouts.contains_key(layout)
-                    && let Some(value) = input_value(program, &linked, layout, value)?
-                {
-                    events.push(Event {
-                        layout: layout.clone(),
-                        value,
-                    });
-                }
-            }
-            Ok::<_, String>(events)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = script_inputs(&script, program, &linked)?;
     let image = if let Some(image) = mixed_image {
         image
     } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
@@ -839,7 +855,8 @@ fn run() -> Result<(), String> {
         }
         let session = unsafe { table.session(&code, plan) }?;
         if matches!(mode.as_str(), "compare-shared" | "compare-mixed") {
-            return compare_shared(session, program, &script, &systems, &views, kickoff.as_deref(), &inputs, controls);
+            println!("{}", compare_shared(session, program, &script, &systems, &views, kickoff.as_deref(), &inputs, &controls)?);
+            return Ok(());
         }
         println!("共享世界冻结入口链接通过：{}", plan.entries.len());
         return Ok(());
@@ -879,7 +896,7 @@ fn run() -> Result<(), String> {
     let mut native_view_ns = 0;
     let mut oracle_view_ns = 0;
     let mut failure = None;
-    let mut controls = controls.into_iter();
+    let mut controls = controls.iter();
     let mut advance = false;
     let mut snapshots = 0;
     'compare: loop {

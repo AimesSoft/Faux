@@ -79,6 +79,15 @@ def verify(snapshot, expect):
             raise ValueError(f'{key} = {field(snapshot, key)!r}')
 
 
+def expected_rejection(expect, returncode, stderr):
+    if 'reject' in expect and returncode > 0:
+        filename, line, rule = expect['reject']
+        for where, number, message in re.findall(r'^(.+?):(\d+):\d+: (.+)$', stderr, re.M):
+            if Path(where).name == filename and int(number) == line and matches(rule, message):
+                return True
+    return False
+
+
 def run(case, expect, options):
     mods = sorted(case.glob('mod_*.fx'))
     files = [ROOT / 'std' / name for name in ('core.fx', 'shell.fx')] + [case / 'host.fx']
@@ -86,11 +95,8 @@ def run(case, expect, options):
     command = [str(options.fauxc), 'run', *files, *(arg for mod in mods for arg in ('--mod', mod)), *args]
     proc = subprocess.run(command, capture_output=True, text=True, timeout=options.timeout, cwd=case)
     if proc.returncode:
-        if 'reject' in expect and proc.returncode > 0:
-            filename, line, rule = expect['reject']
-            for where, number, message in re.findall(r'^(.+?):(\d+):\d+: (.+)$', proc.stderr, re.M):
-                if Path(where).name == filename and int(number) == line and matches(rule, message):
-                    return
+        if expected_rejection(expect, proc.returncode, proc.stderr):
+            return
         raise ValueError(proc.stderr.strip() or f'退出码 {proc.returncode}')
     snapshot = json.loads(proc.stdout.strip().splitlines()[-1])
     verify(snapshot, expect)
