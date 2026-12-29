@@ -268,3 +268,40 @@ fn branch_uses_mock_and_promotion_rechecks_the_live_state() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(i.promote(&trial), Err(Error::Stale));
 }
+
+#[test]
+fn non_prefix_changes_validate_origins_before_reusing_live_roots_and_extended_fields() {
+    use faux_pipeline::release::Release;
+    let files = faux::library::complete(vec![
+        SourceFile {
+            path: "base.fx".into(),
+            text: DATA.into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "fields.fx".into(),
+            text: FIELDS.into(),
+            is_mod: true,
+        },
+    ]);
+    let release = Release::compile(&files).unwrap();
+    let original = Revision::from_release(&release).unwrap();
+    let mut i = Instance::new(&original).unwrap();
+    i.call("quality::rate").unwrap();
+    let change = release
+        .change(&json!([
+            {"remove":"quality"},
+            {"add":FIELDS.replace("= 9","= 27"),"path":"new-origin.fx"}
+        ]))
+        .unwrap();
+    let target = release.derive(&change).unwrap();
+    let next = Revision::from_release(&target).unwrap();
+    assert!(
+        matches!(i.prepare_change(&release,&change,&next,Migration::default()),Err(Error::Blocked(why)) if why[0].contains("confidence"))
+    );
+    assert_eq!(i.value("storage::data").unwrap()["live"]["confidence"], 10);
+    let reset = Migration::default().initialize("storage::data");
+    let plan = i.prepare_change(&release, &change, &next, reset).unwrap();
+    i.adopt(&plan).unwrap();
+    assert_eq!(i.value("storage::data").unwrap()["live"]["confidence"], 27);
+}

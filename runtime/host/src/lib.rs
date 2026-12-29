@@ -48,7 +48,7 @@ pub struct Host {
 
 impl Host {
     pub fn open(release: Release) -> Result<Self, Error> {
-        let revision = Revision::from_modules(release.modules().to_vec(), release.hosts())?;
+        let revision = Revision::from_release(&release)?;
         let instance = Instance::new(&revision)?;
         Ok(Self {
             release,
@@ -146,13 +146,13 @@ impl Host {
             }
             Command::Adopt(change) => {
                 let next = self.release.derive(&change).map_err(Error::Conflict)?;
-                let revision = Revision::from_modules(next.modules().to_vec(), next.hosts())?;
-                let plan = if next.modules().len() < self.release.modules().len() {
-                    self.instance
-                        .prepare_rollback(&revision, Default::default())?
-                } else {
-                    self.instance.prepare(&revision)?
-                };
+                let revision = Revision::from_release(&next)?;
+                let plan = self.instance.prepare_change(
+                    &self.release,
+                    &change,
+                    &revision,
+                    Default::default(),
+                )?;
                 self.instance.adopt(&plan)?;
                 self.release = next;
                 Ok(self.status())

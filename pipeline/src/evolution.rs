@@ -1,6 +1,7 @@
 //! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
 mod activity;
 mod migration;
+mod origins;
 mod trial;
 mod work;
 pub use activity::{Activity, Hold, Lease};
