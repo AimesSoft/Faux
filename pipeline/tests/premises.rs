@@ -90,6 +90,34 @@ fn whole_causes_include_nested_layouts_and_sum_variants() {
 }
 
 #[test]
+fn recursive_environment_facts_still_include_siblings_and_the_captured_layout() {
+    let mut program = program();
+    let fields = |data: &str| Layout::Record(Fields::from([
+        ("callback".into(), "Sum".into()),
+        ("data".into(), data.into()),
+    ]));
+    program.config.layouts.extend([
+        ("Sum".into(), Layout::Sum(Names::from([
+            ("wrap".into(), "Environment".into()),
+            ("zero".into(), "Pair".into()),
+        ]))),
+        ("Environment".into(), Layout::Array("Captures".into())),
+        ("Captures".into(), fields("i32")),
+    ]);
+    let fact = Fact::Whole("Sum".into());
+    let before = premises::fact_value(&program, &fact).unwrap();
+    let causes = premises::whole_because(&program, &"Sum".into());
+    for name in ["Pair", "Captures"] {
+        assert!(causes.contains(&Fact::Layout(name.into())));
+    }
+    program.config.layouts.insert("Captures".into(), fields("i64"));
+    let after = premises::fact_value(&program, &fact).unwrap();
+    assert_ne!(before, after);
+    program.config.layouts.insert("Pair".into(), Layout::I32);
+    assert_ne!(after, premises::fact_value(&program, &fact).unwrap());
+}
+
+#[test]
 fn whole_value_ignores_registry_entries() {
     let program = program();
     let before = premises::fact_value(&program, &Fact::Whole("Nest".into())).unwrap();

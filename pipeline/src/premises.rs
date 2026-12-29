@@ -239,31 +239,46 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
 }
 
 fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> {
+    expand_layout(program, layout, &mut BTreeSet::new())
+}
+
+fn expand_layout<'a>(
+    program: &'a Program,
+    layout: &'a Id,
+    path: &mut BTreeSet<&'a Id>,
+) -> Option<serde_json::Value> {
     use serde_json::json;
-    Some(match program.config.layouts.get(layout)? {
+    // 同签名的闭包可能捕获另一个闭包。只在本条路径上回指已有布局，
+    // 首次出现的全部字段和所有兄弟分支仍参与机器码失效判定。
+    if !path.insert(layout) {
+        return Some(json!({"Ref": layout}));
+    }
+    let value = match program.config.layouts.get(layout)? {
         // 记录按声明序平铺，成员表按声明序写成有序对，顺序变了值也变。
         Layout::Record(fields) => json!({
             "Record": fields
                 .iter()
-                .map(|(name, ty)| json!([name, expanded_layout(program, ty)]))
+                .map(|(name, ty)| json!([name, expand_layout(program, ty, path)]))
                 .collect::<Vec<_>>()
         }),
         Layout::Sum(arms) => json!({
             "Sum": arms
                 .iter()
-                .map(|(name, ty)| (name.clone(), expanded_layout(program, ty)))
+                .map(|(name, ty)| (name.clone(), expand_layout(program, ty, path)))
                 .collect::<BTreeMap<_, _>>()
         }),
-        Layout::Array(item) => json!({"Array": expanded_layout(program, item)}),
-        Layout::Map(key, item) => json!({"Map": [expanded_layout(program, key), expanded_layout(program, item)]}),
+        Layout::Array(item) => json!({"Array": expand_layout(program, item, path)}),
+        Layout::Map(key, item) => json!({"Map": [expand_layout(program, key, path), expand_layout(program, item, path)]}),
         Layout::FixedArray(item, len) => {
-            json!({"FixedArray": [expanded_layout(program, item), len]})
+            json!({"FixedArray": [expand_layout(program, item, path), len]})
         }
         // 注册表编号占一字，本体条目的编号在会话里不变；条目清单的变化由折叠位点的
         // `Registry` 前提承担，不算布局变化。
         Layout::RegistryId(_) => json!("RegistryId"),
         other => serde_json::to_value(other).ok()?,
-    })
+    };
+    path.remove(layout);
+    Some(value)
 }
 
 /// 值字段的字偏移，顺序与当前记录平铺一致。
