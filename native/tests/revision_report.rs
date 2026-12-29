@@ -27,6 +27,7 @@ fn scale(x:i32)->i32 { x*10 }
 fn call()->i32 { scale(app.advance()) }"}]))
         .unwrap();
     let first = target.version().to_owned();
+    let archive = target.encode().unwrap();
     let call = "calc::call";
     let scale = "calc::scale";
     let build = |release, limits, cache: &std::path::Path| {
@@ -105,14 +106,26 @@ fn call()->i32 { scale(app.advance()) }"}]))
         assert_eq!(value, reference.invoke(call, &[]).unwrap());
         assert_eq!(value, interpreted.invoke(call, &[]).unwrap());
     }
-    let removed = target.edit(&json!([{"remove":"calc"}])).unwrap();
+    // 第一批的 scale 随 call 一直留存。回到当初的归档时无需再编译它。
+    let rollback = app
+        .prepare(Release::decode(&archive).unwrap(), Default::default())
+        .unwrap();
+    assert_eq!(rollback.report().compile_ns, 0);
+    assert_eq!(rollback.report().reused_from[call], first);
+    assert_eq!(rollback.report().reused_from[scale], first);
+    app.adopt(rollback).unwrap();
+    assert_eq!(app.invoke(call, &[]).unwrap(), 130);
+    let removed = app
+        .current_release()
+        .edit(&json!([{"remove":"calc"}]))
+        .unwrap();
     assert_eq!(removed.encode().unwrap(), initial.encode().unwrap());
     app.adopt(app.prepare(removed, Default::default()).unwrap())
         .unwrap();
     assert!(history.iter().all(|w| !w.alive() && w.live_batches() == 0));
     assert!(app.executable().report().compiled.is_empty());
     assert!(app.executable().report().reused_jit.is_empty());
-    assert_eq!(app.invoke("app::advance", &[]).unwrap(), 13);
+    assert_eq!(app.invoke("app::advance", &[]).unwrap(), 14);
     drop(app);
     fs::remove_dir_all(dir).unwrap();
 }
