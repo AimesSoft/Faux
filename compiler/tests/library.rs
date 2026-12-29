@@ -489,3 +489,105 @@ fn qualified_runner_calls_use_the_same_contract_as_direct_imports() {
         assert!(error.contains("纯匿名函数"), "{error}");
     }
 }
+
+#[test]
+fn strengthening_a_runner_bound_rechecks_every_use_as_a_regular_external_call() {
+    use faux::core::{Kind, Op, PlanTarget};
+
+    let program = |bound: &str, extra: &str| {
+        library::complete(vec![
+            file(
+                "std.game",
+                &format!(
+                    "
+                interface Event {{}}
+                interface Stamped {{}}
+                extern fn emit<T: {bound}>(value:T)
+            "
+                ),
+            ),
+            file(
+                "feed",
+                &format!(
+                    "
+                use std.game.*
+                struct Sample {{ n:i32 }}
+                impl Event for Sample {{}}
+                {extra}
+                fn publish() {{ emit(Sample {{ n:2 }}) }}
+            "
+                ),
+            ),
+        ])
+    };
+    let role = |built: &faux::Built| {
+        let runner = built
+            .program
+            .files
+            .iter()
+            .find(|(_, file)| file.module == ["std", "game"])
+            .unwrap();
+        library::column_role(&runner.1, "Event")
+    };
+    let old = build(&program("Event", "")).unwrap();
+    assert_eq!(role(&old), Some(faux::ast::Record::Event));
+    for strengthened in ["Event + Stamped", "Stamped + Event"] {
+        let err = build(&program(strengthened, "")).err().unwrap().join("\n");
+        assert!(
+            err.contains("std.game.Stamped") && err.contains("Sample"),
+            "{err}"
+        );
+
+        let inputs = program(strengthened, "impl Stamped for Sample {}");
+        let updated = build(&inputs).unwrap();
+        assert_eq!(role(&updated), None);
+        let modules = faux::emit_artifacts(&inputs).unwrap();
+        let feed = modules.iter().find(|m| m.pkg == "feed").unwrap();
+        assert_eq!(
+            feed.decls
+                .iter()
+                .find(|d| d.id.name == "Sample")
+                .unwrap()
+                .kind,
+            Kind::Record
+        );
+        let publish = feed.decls.iter().find(|d| d.id.name == "publish").unwrap();
+        assert!(publish.body.as_ref().unwrap().nodes.iter().any(|n|
+            matches!(&n.op, Op::Apply { plan }
+                if matches!(&plan.target, PlanTarget::Decl(id) if id.pkg=="std.game" && id.name=="emit"))));
+    }
+}
+
+#[test]
+fn a_constrained_external_input_uses_result_type_inference_and_checks_the_bound() {
+    let sources = |implementation: &str| {
+        [
+            file(
+                "std.game",
+                "interface Stamped {}
+extern fn inputs<T:Stamped>()->[T]",
+            ),
+            file(
+                "samples",
+                &format!(
+                    "
+            use std.game.*
+            struct Reading {{ value:i32 }}
+            {implementation}
+            fn sum()->i32 {{
+                let data:[Reading]=inputs()
+                var total=0
+                for incoming in data {{ total+=incoming.value }}
+                total
+            }}"
+                ),
+            ),
+        ]
+    };
+    let missing = build(&sources("")).err().unwrap().join("\n");
+    assert!(
+        missing.contains("Stamped") && missing.contains("Reading"),
+        "{missing}"
+    );
+    build(&sources("impl Stamped for Reading {}")).unwrap();
+}

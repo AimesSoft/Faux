@@ -92,3 +92,53 @@ fn a_supplied_submodule_keeps_its_identity_across_publication_and_new_imports() 
     assert_eq!(instance.invoke("user::read", &[]).unwrap(), 42);
     assert_eq!(instance.invoke("second::read", &[]).unwrap(), 43);
 }
+
+#[test]
+fn reloading_a_custom_event_library_cannot_skip_its_new_type_bound() {
+    let original = "module std.game : sim
+        interface Event {}
+        interface Stamped {}
+        extern fn emit<T:Event>(v:T)";
+    let stricter = original.replace("T:Event", "T:Event + Stamped");
+    let consumer = "module readings : sim
+        use std.game.*
+        struct Value { n:i32 }
+        impl Event for Value {}
+        fn publish() { emit(Value { n:7 }) }";
+    let base = Release::compile(&[
+        src("module service : sim\nfn idle() {}", false),
+        src(original, true),
+        src(consumer, true),
+    ])
+    .unwrap();
+    let loaded = Release::decode(&base.encode().unwrap()).unwrap();
+    let error = loaded
+        .edit(&json!([{"remove":"std.game"}, {"add":stricter}]))
+        .err()
+        .expect("旧的 Value 没有实现 Stamped");
+    assert!(
+        error.contains("Stamped") && error.contains("Value"),
+        "{error}"
+    );
+    assert_eq!(loaded.version(), base.version());
+    let repaired = format!("{consumer}\nimpl Stamped for Value {{}}");
+    let edits = json!([
+        {"remove":"readings"}, {"remove":"std.game"},
+        {"add":stricter}, {"add":repaired}
+    ]);
+    let (change, updated) = loaded.preview(&edits).unwrap();
+    let replayed = base
+        .derive(&serde_json::from_str(&serde_json::to_string(&change).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(replayed.version(), updated.version());
+    let modules = replayed.modules();
+    let value = modules
+        .iter()
+        .find(|m| m.pkg == "readings")
+        .unwrap()
+        .decls
+        .iter()
+        .find(|d| d.id.name == "Value")
+        .unwrap();
+    assert_eq!(value.kind, faux::core::Kind::Record);
+}

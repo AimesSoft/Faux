@@ -5,6 +5,7 @@ mod bindings;
 mod access;
 pub(crate) use access::{Access, call_access};
 pub(crate) use bindings::Bindings;
+pub use bindings::column_role;
 
 pub fn query(name: &str) -> Option<usize> {
     let count = name.strip_prefix("query")?;

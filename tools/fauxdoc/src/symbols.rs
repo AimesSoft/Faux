@@ -510,6 +510,8 @@ pub struct SymbolIndex {
     pub impls_by_interface: BTreeMap<(String, String), Vec<ImplRecord>>,
     /// `(类型所在模块, 类型名)` -> 它实现的接口。
     implemented: HashMap<Key, Vec<Implemented>>,
+    /// 没有给出运行器时按标准库导入解释，给出替代模块时遵循该模块的实际契约。
+    column_roles: HashMap<&'static str, &'static str>,
     forms: HashMap<Key, FormSchema>,
     /// 注册表 -> 条目名 -> 登记它的各处。
     entries: HashMap<Key, HashMap<String, Vec<SymbolTarget>>>,
@@ -588,12 +590,18 @@ impl SymbolIndex {
             }
         }
 
+        let runner = modules.iter().find(|m| m.module_name == "std.game");
+        let column_roles = [("Component", "组件"), ("Event", "事件")]
+            .into_iter()
+            .filter(|(name, _)| runner.is_none_or(|m| faux::library::column_role(&m.file, name).is_some()))
+            .collect();
         let mut index = Self {
             modules: mod_set,
             by_module,
             unique_global,
             impls_by_interface: BTreeMap::new(),
             implemented: HashMap::new(),
+            column_roles,
             forms: HashMap::new(),
             entries: HashMap::new(),
         };
@@ -766,7 +774,7 @@ impl<'a> LinkContext<'a> {
         })
     }
 
-    /// 标准游戏库的标记接口。只看名字从哪里来，所以输入里没有 `std/game.fx` 时也认得出。
+    /// 标准游戏库的标记接口。提供了同名替代包时，还要核对接口对应的运行器签名。
     pub fn game_role(&self, iface: &[String]) -> Option<&'static str> {
         const GAME: &str = "std.game";
         let (name, prefix) = iface.split_last()?;
@@ -779,11 +787,10 @@ impl<'a> LinkContext<'a> {
             [alias] => alias == "game" && self.imported("std", "game"),
             _ => prefix.join(".") == GAME,
         };
-        match name.as_str() {
-            "Component" if from_game => Some("组件"),
-            "Event" if from_game => Some("事件"),
-            _ => None,
+        if !from_game {
+            return None;
         }
+        self.index.column_roles.get(name.as_str()).copied()
     }
 
     fn form(&self, name: &str) -> Option<&'a FormSchema> {

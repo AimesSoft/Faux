@@ -132,7 +132,6 @@ mod tests {
     use super::*;
 
     const CORE: &str = include_str!("../../../std/core.fx");
-    const GAME: &str = include_str!("../../../std/game.fx");
 
     #[test]
     fn source_positions_and_crlf_unicode() {
@@ -350,7 +349,8 @@ patch tune_pos on helper at @12:5 {
     around { next() }
 }
 "#;
-        let docs = render_sources(&[("game.fx", GAME), ("demo.fx", src)]).unwrap();
+        let game = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/game.fx")).unwrap();
+        let docs = render_sources(&[("game.fx", &game), ("demo.fx", src)]).unwrap();
         let page = &docs.pages["full.demo"];
 
         // 全部细分分组标题
@@ -529,6 +529,32 @@ patch more on inc { map(v) { v } }
         let docs = render_sources(&[("a.fx", game), ("b.fx", local)]).unwrap();
         assert!(docs.pages["a"].contains("[`Hp`](#struct-hp)（组件）"), "{}", docs.pages["a"]);
         assert!(!docs.pages["b"].contains("（组件）"), "{}", docs.pages["b"]);
+    }
+
+    #[test]
+    fn replacing_the_protocol_changes_documented_roles() {
+        let source = "module sensor : sim
+            use std.game.*
+            struct Sample { n:i32 }
+            impl Event for Sample {}
+            struct Reading { n:i32 }
+            impl Component for Reading {}";
+        let protocol = "module std.game : sim
+            interface Event {}
+            interface Component {}
+            interface Stamped {}";
+        for (extension, column, event) in [
+            ("", false, false),
+            ("extern struct Entity", true, false),
+            ("extern fn emit<T:Event>(v:T)", false, true),
+            ("extern fn emit<T:Event + Stamped>(v:T)", false, false),
+        ] {
+            let replacement = format!("{protocol}\n{extension}");
+            let docs = render_sources(&[("lib.fx", &replacement), ("sensor.fx", source)]).unwrap();
+            let page = &docs.pages["sensor"];
+            assert_eq!(page.contains("（组件）"), column, "{page}");
+            assert_eq!(page.contains("（事件）"), event, "{page}");
+        }
     }
 
     #[test]

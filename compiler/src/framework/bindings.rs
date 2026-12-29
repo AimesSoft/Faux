@@ -35,11 +35,12 @@ fn game_primitive(r: &Routine, entity: bool) -> bool {
     let plain = r.generics.is_empty();
     let result = r.result.as_ref();
     let bound = |name: &str| {
-        r.generics.iter().all(|param| {
-            r.bounds
-                .iter()
-                .any(|(ty, path)| ty == param && path == &[name])
-        })
+        r.generics.len() == r.bounds.len()
+            && r.generics.iter().all(|param| {
+                r.bounds
+                    .iter()
+                    .any(|(ty, path)| ty == param && path == &[name])
+            })
     };
     match name.as_str() {
         "spawn" => entity && plain && empty && result.is_some_and(|ty| named(ty, "Entity")),
@@ -53,7 +54,11 @@ fn game_primitive(r: &Routine, entity: bool) -> bool {
         "events" | "inputs" => {
             empty
                 && r.generics.len() == 1
-                && (name == "inputs" || bound("Event"))
+                && if name == "inputs" {
+                    r.bounds.is_empty()
+                } else {
+                    bound("Event")
+                }
                 && matches!(result, Some(Type::Array(ty)) if named(ty, &r.generics[0]))
         }
         "pairs" => plain && empty && result.is_none(),
@@ -67,6 +72,31 @@ fn game_primitive(r: &Routine, entity: bool) -> bool {
     }
 }
 
+/// 一个显式提供的模块中，运行器是否把该接口的实现视为组件或事件。
+/// 供只解析声明的工具和实际编译过程共用。
+pub fn column_role(file: &File, name: &str) -> Option<Record> {
+    if file.module != ["std", "game"]
+        || !matches!(name, "Component" | "Event")
+        || !file
+            .decls
+            .iter()
+            .any(|d| matches!(&d.kind, DeclKind::Interface { name: n, .. } if n == name))
+    {
+        return None;
+    }
+    if name == "Component" {
+        return handle(file, "Entity").then_some(Record::Component);
+    }
+    let events = file.decls.iter().any(|d| {
+        d.external
+            && matches!(&d.kind, DeclKind::Routine(r)
+            if r.const_generics.is_empty()
+                && (r.name == ["events"] || r.name == ["emit"])
+                && game_primitive(r, false))
+    });
+    events.then_some(Record::Event)
+}
+
 impl Bindings {
     pub fn collect(program: &Program, res: &Resolution) -> Self {
         let mut bindings = Self::default();
@@ -77,8 +107,6 @@ impl Bindings {
             }
             let entity = game && handle(file, "Entity");
             let snapshot = !game && handle(file, "WorldSnapshot");
-            let mut event = None;
-            let mut events = false;
             for (index, decl) in file.decls.iter().enumerate() {
                 let Some(&id) = res.decl_syms.get(&(owner, index)) else {
                     continue;
@@ -91,7 +119,6 @@ impl Bindings {
                     }
                     DeclKind::Routine(r) if decl.external && r.const_generics.is_empty() => {
                         if game && game_primitive(r, entity) {
-                            events |= r.name == ["events"] || r.name == ["emit"];
                             bindings.primitives.insert(id);
                         }
                         if snapshot
@@ -105,10 +132,11 @@ impl Bindings {
                             bindings.primitives.insert(id);
                         }
                     }
-                    DeclKind::Interface { name, .. } if entity && name == "Component" => {
-                        bindings.columns.insert(id, Record::Component);
+                    DeclKind::Interface { name, .. } => {
+                        if let Some(role) = column_role(file, name) {
+                            bindings.columns.insert(id, role);
+                        }
                     }
-                    DeclKind::Interface { name, .. } if game && name == "Event" => event = Some(id),
                     DeclKind::State {
                         name,
                         param: Some((param, bounds)),
@@ -117,16 +145,13 @@ impl Bindings {
                     } if entity
                         && name == "components"
                         && path == &["Map"]
-                        && bounds.iter().any(|bound| bound == &["Component"])
+                        && matches!(bounds.as_slice(), [bound] if bound == &["Component"])
                         && matches!(args.as_slice(), [key, value] if named(key, "Entity") && named(value, param)) =>
                     {
                         bindings.store = Some(id);
                     }
                     _ => {}
                 }
-            }
-            if events && let Some(id) = event {
-                bindings.columns.insert(id, Record::Event);
             }
         }
         bindings
