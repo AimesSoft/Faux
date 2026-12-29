@@ -308,3 +308,170 @@ fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
         }
     }
 }
+
+#[test]
+fn an_unedited_call_cannot_follow_a_different_wildcard_provider() {
+    let files = [
+        source("a.fx", "module a : sim\nfn rate()->i32 { 1 }", false),
+        source("b.fx", "module b : sim\nfn fee()->i32 { 2 }", false),
+        source(
+            "reader.fx",
+            "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { rate() }\nfn other()->i32 { 0 }",
+            false,
+        ),
+    ];
+    let base = reopened(Release::compile_project(&files).unwrap());
+    let mut draft = files.clone();
+    draft[0].text = files[0].text.replace("rate", "original");
+    draft[1].text = files[1].text.replace("fee", "rate");
+    let check = |message: String| {
+        for value in ["reader", "a::rate", "b::rate"] {
+            assert!(message.contains(value), "{message}");
+        }
+    };
+    assert_eq!(bill(&base), 1);
+    let deliver = |draft: &[SourceFile], extra: Value| {
+        base.with_project_files(draft, &Default::default(), &extra)
+    };
+    check(deliver(&draft, json!([])).err().unwrap());
+    let rebound = reopened(deliver(&draft, json!([{"remove":"reader"}])).unwrap());
+    assert_eq!(bill(&rebound), 2);
+    assert_ne!(
+        origin(&rebound, "reader::bill"),
+        origin(&base, "reader::bill")
+    );
+    draft[2].text = files[2].text.replace("{ 0 }", "{ 9 }");
+    draft.swap(0, 1);
+    check(deliver(&draft, json!([])).err().unwrap());
+    draft[2].text = draft[2].text.replace("rate()", "b.rate()");
+    let explicit = apply(&base, &draft);
+    assert_eq!(bill(&explicit), 2);
+    assert_eq!(
+        origin(&explicit, "reader::bill"),
+        origin(&base, "reader::bill")
+    );
+
+    let detached = Release::decode(&base.without_project().encode().unwrap()).unwrap();
+    let mut change = json!([
+        {"remove":"a"},{"add":draft[1].text},
+        {"remove":"b"},{"add":draft[0].text}
+    ]);
+    check(detached.edit(&change).err().unwrap());
+    change
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"revise":"reader::bill","body":"{ b.rate() }"}));
+    let next = detached.edit(&change).unwrap();
+    assert_eq!(next.project_revision(), None);
+    assert_eq!(bill(&Release::decode(&next.encode().unwrap()).unwrap()), 2);
+    assert_eq!(bill(&base), 1);
+}
+
+#[test]
+fn an_earlier_wildcard_cannot_capture_an_initializer_type_or_declaration() {
+    for (name, declaration, read) in [
+        ("fee", "const fee:i32=3", "var cost:i32=fee"),
+        ("Tag", "struct Tag {n:i32}", "var saved:Tag=Tag{n:1}"),
+        (
+            "Tag",
+            "struct Tag {n:i32}",
+            "var tally<T>:i32=0\nfn bill()->i32 { tally<Tag> }",
+        ),
+        ("Tag", "struct Tag {n:i32}", "extend Tag { margin:i32=0 }"),
+        (
+            "Scores",
+            "interface Scores { fn points(self)->i32 }",
+            "impl Scores for i32 as Data { fn points(self)->i32 { self } }",
+        ),
+        (
+            "Scores",
+            "interface Scores { fn points(self)->i32 }",
+            "fn get<T: Scores>(n:T)->i32 { n.points() }",
+        ),
+        (
+            "seed",
+            "stage seed",
+            "registry Items:i32\ngenerate fill in seed { define Items[\"first\"] = 2 }",
+        ),
+    ] {
+        let mut files = [
+            source("a.fx", "module a : sim\nfn unrelated()->i32 { 1 }", false),
+            source("b.fx", &format!("module b : sim\n{declaration}"), false),
+            source(
+                "reader.fx",
+                &format!("module reader : sim\nuse a.*\nuse b.*\n{read}"),
+                true,
+            ),
+        ];
+        let base = reopened(Release::compile_project(&files).unwrap());
+        files[0].text.push_str(&format!("\n{declaration}"));
+        Release::compile_project(&files).unwrap();
+        let message = base
+            .with_project_files(&files, &Default::default(), &json!([]))
+            .err()
+            .unwrap();
+        for pkg in ["a", "b"] {
+            assert!(message.contains(&format!("{pkg}::{name}")), "{message}");
+        }
+        let explicit = base
+            .with_project_files(&files, &Default::default(), &json!([{"remove":"reader"}]))
+            .unwrap();
+        reopened(explicit);
+    }
+}
+
+#[test]
+fn separate_valid_dependencies_must_not_collide() {
+    let files = [
+        source("a.fx", "module a : sim\nfn rate()->i32 { 1 }", false),
+        source("b.fx", "module b : sim\nfn fee()->i32 { 2 }", false),
+        source(
+            "reader.fx",
+            "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { 9 }\nfn other()->i32 { 0 }",
+            false,
+        ),
+    ];
+    let base = reopened(Release::compile_project(&files).unwrap());
+    let change_a = base
+        .change(&json!([
+            {"revise":"reader::bill","body":"{rate()}"},
+            {"add":"module more : sim\nfn constant()->i32 { 7 }"}
+        ]))
+        .unwrap();
+    let change_b = base
+        .change(&json!([{"revise":"reader::other","body":"{fee()}"}]))
+        .unwrap();
+    let next = base.derive_batch(&[change_a, change_b]).unwrap();
+    assert_eq!(bill(&next), 1);
+}
+
+#[test]
+fn a_sibling_change_cannot_redirect_a_fresh_reference_even_if_its_number_shifted() {
+    let files = [
+        source("a.fx", "module a : sim\nfn other()->i32 { 1 }", false),
+        source("b.fx", "module b : sim\nfn rate()->i32 { 2 }", false),
+        source(
+            "reader.fx",
+            "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { 9 }\nfn helper()->i32 { 0 }",
+            false,
+        ),
+    ];
+    let base = reopened(Release::compile_project(&files).unwrap());
+    let change_a = base
+        .change(&json!([
+            {"revise":"reader::helper","body":"{3+1}"}, {"remove":"a"},
+            {"add":"module a : sim\nfn rate()->i32 { 1 }"}
+        ]))
+        .unwrap();
+    let change_b = base
+        .change(&json!([{"revise":"reader::bill","body":"{rate()}"}]))
+        .unwrap();
+    assert_eq!(bill(&base.derive(&change_b).unwrap()), 2);
+    for pair in [[change_a.clone(), change_b.clone()], [change_b, change_a]] {
+        let message = base.derive_batch(&pair).err().unwrap();
+        assert!(
+            message.contains("a::rate") && message.contains("b::rate"),
+            "{message}"
+        );
+    }
+}

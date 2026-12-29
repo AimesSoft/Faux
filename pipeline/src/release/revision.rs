@@ -5,6 +5,7 @@ use ast::{Advice, Block, DeclKind, File, Site};
 
 mod choices;
 mod additions;
+mod bindings;
 mod closures;
 mod condition;
 mod forms;

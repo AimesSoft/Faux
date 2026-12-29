@@ -604,6 +604,7 @@ impl Release {
             }
         }
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
+        self.check_lexical_bindings(&result, &removed, None)?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
         self.check_generated_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets, &generated)?;

@@ -96,6 +96,7 @@ impl Release {
                     .map(|(id, _)| id.clone())
                     .collect();
                 part.check_dependencies(&next, &removed_elsewhere, &moved_elsewhere)?;
+                part.check_lexical_bindings(&next, &removed_elsewhere, Some(self))?;
             }
         }
         Ok((Change {
