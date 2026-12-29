@@ -376,6 +376,7 @@ pub unsafe fn play_linked(
     }
     let mut inputs = spec.inputs.into_iter();
     let trace = std::env::var_os("N6_TRACE").is_some();
+    let codec = trace.then(|| faux_vm::extern_json::JsonExtern::new(&program, session.runtime_ids()));
     let warmup = std::env::var("N6_WARMUP")
         .ok()
         .map(|s| s.parse::<u64>().map_err(|_| "预热帧数不合法"))
@@ -394,8 +395,13 @@ pub unsafe fn play_linked(
         session
             .step(&spec.systems, events, spec.budget, spec.fuel)
             .map_err(report)?;
+        let sim_requests = session.host_requests.len();
         let view_errors = session.views(&spec.views, spec.budget, spec.fuel);
-        if trace {
+        if let Some(codec) = &codec {
+            let mut overlay = session.overlay.clone();
+            for request in &session.host_requests[sim_requests..] {
+                overlay.push(json!(codec.request(request)?));
+            }
             let resources = program
                 .config
                 .resources
@@ -407,7 +413,7 @@ pub unsafe fn play_linked(
                 "{}",
                 json!({"frame":session.frame(),"tasks":session.task_count(),"fault":null,
                 "resources":resources,"entities":session.entities(),"output":session.output,"log":session.log,
-                "overlay":session.overlay,"viewErrors":view_errors.iter().map(|failure| json!([failure.kind,failure.frame,failure.segment,failure.site])).collect::<Vec<_>>(),
+                "overlay":overlay,"viewErrors":view_errors.iter().map(|failure| json!([failure.kind,failure.frame,failure.segment,failure.site])).collect::<Vec<_>>(),
                 "events":session.events.iter().map(|event| json!([event.layout,event.value])).collect::<Vec<_>>() })
             );
         }

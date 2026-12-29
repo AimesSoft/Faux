@@ -120,6 +120,7 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
             let (segments, emitted) = scheduler.step(input.to_vec(), &mut meter(), roots.len(), |frame, index| frame.enter_root(&roots[index]))?
                 .map_err(|error| mixed_fault(&error).to_string())?;
             effects.overlay.clear();
+            effects.requests.clear();
             effects.append(emitted, index, false);
             if !views.is_empty() {
                 let (emitted, _) = scheduler.present(&presentation, segments, input, meter)?;
@@ -138,6 +139,7 @@ struct Effects {
     output: Vec<String>,
     log: Vec<String>,
     overlay: Vec<faux_vm::Overlay>,
+    requests: Vec<faux_vm::HostRequest>,
 }
 
 impl Effects {
@@ -151,10 +153,32 @@ impl Effects {
                     format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
                 }),
                 faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(value),
-                faux_vm::MixedEffect::Overlay(_) | faux_vm::MixedEffect::HostRequest(_) => (),
+                faux_vm::MixedEffect::HostRequest(request) => self.requests.push(request),
+                faux_vm::MixedEffect::Overlay(_) => (),
             }
         }
     }
+}
+
+/// 外部请求和内建表现效果在原生端分开保存。参考会话还把表现域请求复制进 overlay。
+fn compare_effects(
+    codec: &faux_vm::extern_json::JsonExtern,
+    requests: &[faux_vm::HostRequest],
+    overlay: impl Iterator<Item = Value>,
+    expected: &Oracle<'_>,
+    attempt: u64,
+) -> Result<(), String> {
+    let decoded = requests.iter().map(|request| codec.request(request)).collect::<Result<Vec<_>, _>>()?;
+    if decoded != expected.host_requests {
+        return Err(format!("第 {attempt} 次尝试外部请求不同：{decoded:?} ≠ {:?}", expected.host_requests));
+    }
+    let intrinsic = expected.overlay.iter().filter(|item| {
+        matches!(item["call"].as_str(), Some(faux_exec::ir::OVERLAY_FILL_CELL | faux_exec::ir::OVERLAY_PANEL_TEXT))
+    });
+    if !overlay.eq(intrinsic.cloned()) {
+        return Err(format!("第 {attempt} 次尝试表现输出不同"));
+    }
+    Ok(())
 }
 
 fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script: &Script,
@@ -164,6 +188,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let roots = link(systems)?;
     let presentation = link(views)?;
     let kickoff_entry = kickoff.map(|name| session.link(name)).transpose()?;
+    let codec = faux_vm::extern_json::JsonExtern::new(program, session.runtime_ids());
     let mut scheduler = MixedScheduler::new(session);
     let mut oracle = Oracle::new(program)?;
     let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
@@ -179,7 +204,8 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
         if snapshot.events != oracle.events || scheduler.task_count() != oracle.task_count() {
             return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
         }
-        if effects.output != oracle.output || effects.log != oracle.log || effects.overlay != oracle.overlay {
+        compare_effects(&codec, &effects.requests, effects.overlay.iter().map(faux_vm::Overlay::value), oracle, attempt)?;
+        if effects.output != oracle.output || effects.log != oracle.log {
             return Err(format!("第 {attempt} 次尝试外壳效果不同"));
         }
         Ok(())
@@ -224,6 +250,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
         match (actual, expected) {
             (Ok((actual, emitted)), Ok(expected)) if actual == expected => {
                 effects.overlay.clear();
+                effects.requests.clear();
                 effects.append(emitted, index, false);
                 if !views.is_empty() {
                     let start = Instant::now();
@@ -244,6 +271,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
                     oracle.output = presented.output;
                     oracle.log = presented.log;
                     oracle.overlay = presented.overlay;
+                    oracle.host_requests = presented.host_requests;
                 }
                 failure = None;
             }
@@ -819,6 +847,7 @@ fn run() -> Result<(), String> {
     let mut oracle = Oracle::new(program)?;
     let mut native = unsafe { Session::new(program, &image, &library) }?;
     let prepared = inputs.iter().map(|events| native.prepare_inputs(events)).collect::<Vec<_>>();
+    let codec = faux_vm::extern_json::JsonExtern::new(program, native.runtime_ids());
     let empty = native.prepare_inputs(&[]);
     let meter = || FrameMeter {
         budget: script.budget,
@@ -893,6 +922,7 @@ fn run() -> Result<(), String> {
                 }
                 oracle.output = view.output;
                 oracle.overlay = view.overlay;
+                oracle.host_requests = view.host_requests;
                 if attempt > warmup {
                     oracle_view_ns += start.elapsed().as_nanos();
                 }
@@ -934,10 +964,8 @@ fn run() -> Result<(), String> {
         if native.events != oracle.events || native.task_count() != oracle.task_count() {
             return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
         }
-        if native.output != oracle.output
-            || native.log != oracle.log
-            || native.overlay != oracle.overlay
-        {
+        compare_effects(&codec, &native.host_requests, native.overlay.iter().cloned(), &oracle, attempt)?;
+        if native.output != oracle.output || native.log != oracle.log {
             return Err(format!("第 {attempt} 次尝试含未接入的外壳观察"));
         }
         if advance && script.frames >= 100 && attempt % 100 == 0 {
