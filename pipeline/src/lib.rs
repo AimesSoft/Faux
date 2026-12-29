@@ -8,10 +8,11 @@ pub mod premises;
 mod lower;
 pub mod resume;
 mod stage;
+mod runner;
 mod composition;
 mod ownership;
 mod relocate;
-use faux::core::{Artifact, Body, Domain, Kind, Node};
+use faux::core::{Artifact, Body, Kind, Node};
 use faux_exec::{
     abi::{self, BackendFacts, Change, Fact, Names, SessionPlan},
     ir::Program,
@@ -226,7 +227,7 @@ pub fn load_program(
     options: &LoadOptions,
 ) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
-    let tables = stage::freeze(&mut linked)?;
+    let (tables, stages) = stage::freeze(&mut linked)?;
     stage::initials(&mut linked, &tables, true)?;
     let pool = lower::config(
         &linked,
@@ -237,24 +238,7 @@ pub fn load_program(
     )?;
     let mut fallback_uses = BTreeMap::new();
     let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
-    let stages = topo(&stage::graph(&linked, Kind::Stage), &BTreeSet::new())?;
-    let mut systems = vec![];
-    let mut done = BTreeSet::new();
-    for stage in std::iter::once(None).chain(stages.into_iter().map(Some)) {
-        let group = stage::graph(&linked, Kind::System)
-            .into_iter()
-            .filter(|(id, _)| linked.decls[id].stage.as_ref().map(key) == stage)
-            .collect::<Vec<_>>();
-        let ordered = topo(&group, &done)?;
-        done.extend(ordered.clone());
-        systems.extend(ordered);
-    }
-    if systems.len() != stage::graph(&linked, Kind::System).len() {
-        return Err("系统阶段缺失".into());
-    }
-    let (views, systems) = systems
-        .into_iter()
-        .partition(|id| linked.domains[&linked.decls[id].id.pkg] == Domain::View);
+    let (systems, views) = runner::schedule(&linked, stages)?;
     let mut changes = linked.changes.clone();
     let roots = faux::core::patch_roots(&linked.patches)?;
     for id in &linked.order {

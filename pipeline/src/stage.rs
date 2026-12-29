@@ -890,7 +890,7 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
         if !progress { return if last { failure.map_or(Ok(()), Err) } else { Ok(()) }; }
     }
 }
-pub fn freeze(linked: &mut Linked) -> Check<Tables> {
+pub fn freeze(linked: &mut Linked) -> Check<(Tables, Vec<String>)> {
     let stages = graph(linked, Kind::Stage);
     let mut frozen = Tables::new();
     for d in linked.decls.values() {
@@ -906,18 +906,19 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
         }
     }
     let mut history = vec![];
-    for stage in topo(&stages, &BTreeSet::new())? {
+    let order = topo(&stages, &BTreeSet::new())?;
+    for stage in &order {
         let generators: Vec<_> = linked
             .order
             .iter()
             .filter(|id| {
                 let d = &linked.decls[*id];
                 matches!(d.kind, Kind::Entry | Kind::Generator)
-                    && d.stage.as_ref().map(key).as_ref() == Some(&stage)
+                    && d.stage.as_ref().map(key).as_ref() == Some(stage)
             })
             .map(|id| (id.clone(), linked.decls[id].after.iter().map(key).collect()))
             .collect();
-        let prior = ancestors(&stages, &stage);
+        let prior = ancestors(&stages, stage);
         let mut batch = vec![];
         for id in topo(&generators, &BTreeSet::new())? {
             let pred = ancestors(&generators, &id);
@@ -986,5 +987,5 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
         frozen = next;
         history.extend(batch.into_iter().map(|(_, rows)| (stage.clone(), rows)));
     }
-    Ok(frozen)
+    Ok((frozen, order))
 }
