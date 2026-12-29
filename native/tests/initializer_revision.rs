@@ -306,3 +306,101 @@ patch adjust when active on billing.step { around(n) { #price scale(next(n)) } }
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_running_module_can_revise_a_computed_adjustment_and_reuse_the_original_aot_after_undo() {
+    let sources = faux::library::complete(vec![SourceFile {
+        path: "absent/batch.fx".into(),
+        is_mod: false,
+        text: r#"module batch : sim
+use std.program.*
+const width:i32=2
+fn value(n:i32)->i32 { n }
+fn other(n:i32)->i32 { n+1 }
+fn draft()->i32 { batch.width*3 }
+var ticket:i64=0
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn update(source:Text, pointer:Text)->i32 {
+    let body=read_property(inspect_definition(source),pointer)
+    ticket=request_adoption(revise_definition("reserve::count",body))
+    value(3)
+}"#
+        .into(),
+    }]);
+    let reserve = "module reserve : sim
+patch count on batch.value { add batch.width+1, scale 2 }";
+    let initial = Release::compile(&sources)
+        .unwrap()
+        .edit(&json!([{"add":reserve}]))
+        .unwrap();
+    let root =
+        std::env::temp_dir().join(format!("faux-computed-adjustment-{}", std::process::id()));
+    let app = root.join("app");
+    let code = root.join("code");
+    Executable::build_program(initial, Default::default(), &code, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(code).unwrap();
+    let mut fresh = None;
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut service = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        assert_eq!(
+            service
+                .invoke(
+                    "batch::update",
+                    &[json!("batch::draft"), json!("/editableBody")]
+                )
+                .unwrap(),
+            12
+        );
+        assert_eq!(service.invoke("batch::status", &[]).unwrap(), "Adopted");
+        let report = service.executable().report();
+        assert!(report.aot.contains("batch::other"));
+        match profile {
+            Profile::Jit => {
+                assert!(report.compiled.contains("batch::value") && report.bytecode.is_empty())
+            }
+            Profile::Interpreter => {
+                assert!(report.bytecode.contains_key("batch::value") && report.compiled.is_empty())
+            }
+        }
+        let next = Release::decode(&service.current_release().encode().unwrap()).unwrap();
+        let full = fresh.get_or_insert_with(|| {
+            Instance::new(
+                Executable::build_program(
+                    next,
+                    Default::default(),
+                    &root.join("fresh"),
+                    Profile::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        for n in [-7, 0, 3, 11] {
+            let args = [json!(n)];
+            let answer = service.invoke("batch::value", &args).unwrap();
+            assert_eq!(answer, (n + 6) * 2);
+            assert_eq!(answer, full.invoke("batch::value", &args).unwrap());
+        }
+        assert_eq!(
+            service
+                .invoke(
+                    "batch::update",
+                    &[json!("reserve::count"), json!("/introducedBody")]
+                )
+                .unwrap(),
+            18
+        );
+        assert_eq!(service.invoke("batch::status", &[]).unwrap(), "Adopted");
+        assert_eq!(service.invoke("batch::value", &[json!(3)]).unwrap(), 12);
+        let report = service.executable().report();
+        assert!(
+            report.aot.contains("batch::value")
+                && report.compiled.is_empty()
+                && report.bytecode.is_empty()
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
