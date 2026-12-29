@@ -727,3 +727,62 @@ fn attach(n:i32) {
         call(host, json!({"release":{"id":id}})).unwrap();
     });
 }
+
+#[test]
+fn moving_a_root_and_initializing_its_old_name_preserves_only_the_moved_identity() {
+    let base = Release::compile(&[SourceFile {
+        path: "totals.fx".into(),
+        text: "module totals : sim\nvar current:i32=4\nfn add(n:i32) { current+=n }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(
+            &json!([{"add":"module archived : sim\nvar prior:i32=0\nfn add(n:i32) { prior+=n }"}]),
+        )
+        .unwrap();
+    let restore = base
+        .derive(&change)
+        .unwrap()
+        .change(&json!([{"remove":"archived"}]))
+        .unwrap();
+    let before = "totals::current";
+    let after = "archived::prior";
+    let movement = json!({"relocate":[before,after]});
+    let restart = json!({"initialize":before});
+    let apply =
+        |steps: Value| json!({"migrate":{"generation":0,"change":change,"migration":steps}});
+    let track = json!({"track":{"name":before}});
+    profiles(&base, |host| {
+        let original = call(host, track.clone()).unwrap();
+        let read = json!({"read":{"id":original}});
+        call(host, json!({"invoke":{"entry":"totals::add","args":[5]}})).unwrap();
+        for invalid in [json!([movement]), json!([movement, restart, movement])] {
+            assert!(matches!(call(host, apply(invalid)), Err(Error::Blocked(_))));
+            assert_eq!(call(host, read.clone()).unwrap(), 9);
+        }
+        let moved = call(host, apply(json!([movement, restart]))).unwrap();
+        assert_eq!(moved["generation"], 1);
+        let fresh = call(host, track.clone()).unwrap();
+        call(host, json!({"invoke":{"entry":"archived::add","args":[3]}})).unwrap();
+        assert_eq!(call(host, read.clone()).unwrap(), 12);
+        assert_eq!(call(host, json!({"read":{"id":fresh}})).unwrap(), 4);
+        let state = call(host, json!("snapshot")).unwrap();
+        assert_eq!(state["resources"], json!({before:4,after:12}));
+        let restore =
+            |steps: Value| json!({"migrate":{"generation":1,"change":restore,"migration":steps}});
+        let back = json!({"relocate":[after,before]});
+        assert!(matches!(
+            call(host, restore(json!([back]))),
+            Err(Error::Blocked(_))
+        ));
+        let result = call(host, restore(json!([back,{"discard":before}]))).unwrap();
+        assert_eq!(result["generation"], 2);
+        assert_eq!(result["version"], base.version());
+        assert_eq!(call(host, read).unwrap(), 12);
+        assert_eq!(call(host, json!({"read":{"id":fresh}})), Err(Error::Stale));
+        for id in [original, fresh] {
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
+    });
+}

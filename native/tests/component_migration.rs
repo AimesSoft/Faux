@@ -37,6 +37,65 @@ fn versions() -> (Release, Change, Release) {
 }
 
 #[test]
+fn relocating_into_a_discarded_component_name_only_preserves_the_source_installation() {
+    let (base, _, _) = versions();
+    let change = base
+        .change(&json!([{"remove":"sensor"},{"add":r#"
+module sensor : sim
+use std.game.*
+struct Reading { rank:i32 }
+impl Component for Reading {}
+"#}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-component-reuse-{}", std::process::id()));
+    let source = "sensor::Marker";
+    let target = "sensor::Reading";
+    let move_only = Migration::default()
+        .discard("sensor::Tag")
+        .relocate(source, target);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let executable =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let mut live = Instance::new(executable).unwrap();
+        let mut reference = base.instantiate().unwrap();
+        let id = live.invoke("sensor::create", &[json!(6)]).unwrap();
+        assert_eq!(reference.invoke("sensor::create", &[json!(6)]).unwrap(), id);
+        let id = id.as_u64().unwrap();
+        let from = live.component_handle(id, source, &[]).unwrap();
+        let retired = live.component_handle(id, target, &[]).unwrap();
+        let old_from = reference.component_handle(id, source, &[]).unwrap();
+        let old_retired = reference.component_handle(id, target, &[]).unwrap();
+        let ambiguous = live.prepare(next.clone(), move_only.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, move_only.clone())
+            .unwrap();
+        assert!(matches!(live.adopt(ambiguous), Err(Error::Blocked(_))));
+        assert!(matches!(reference.adopt(&other), Err(Error::Blocked(_))));
+        assert_eq!(live.resolve(&retired).unwrap(), json!({"value":6}));
+        assert_eq!(live.resolve(&retired), reference.resolve(&old_retired));
+        let migration = move_only.clone().discard(target);
+        let plan = live.prepare(next.clone(), migration.clone()).unwrap();
+        let other = reference
+            .prepare_change(&base, &change, &revision, migration)
+            .unwrap();
+        live.adopt(plan).unwrap();
+        reference.adopt(&other).unwrap();
+        assert_eq!(live.resolve(&from).unwrap(), json!({"rank":7}));
+        assert_eq!(live.resolve(&from), reference.resolve(&old_from));
+        assert_eq!(live.resolve(&retired), Err(Error::Stale));
+        assert_eq!(reference.resolve(&old_retired), Err(Error::Stale));
+        assert_eq!(live.root_index(), reference.root_index());
+        assert_eq!(
+            live.root_index()["entities"][id.to_string()],
+            json!({target:target})
+        );
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
 fn batch_conversion_reads_every_installation_at_the_publish_boundary() {
     const ROWS: u64 = 128;
     let (base, change, next) = versions();

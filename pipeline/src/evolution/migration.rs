@@ -191,7 +191,9 @@ impl Migration {
         let mut sources = Names::new();
         for source in before.components.keys() {
             if self.discard.contains(source) {
-                if after.components.contains_key(source) {
+                if after.components.contains_key(source)
+                    && !mapped.values().any(|(target, _)| *target == source)
+                {
                     return Err(blocked(format!("待删除的组件仍有声明：{source}")));
                 }
                 continue;
@@ -332,7 +334,9 @@ impl Migration {
             }
         }
         for root in &self.discard {
-            if !resources.contains_key(root) || after.resources.contains_key(root) {
+            if !resources.contains_key(root)
+                || (after.resources.contains_key(root) && !mappings.contains_key(root))
+            {
                 return Err(blocked(format!("待删除的根无效：{root}")));
             }
         }
@@ -352,28 +356,26 @@ impl Migration {
             let (source, entry) = mappings
                 .get(target)
                 .map_or((target, None), |(name, entry)| (*name, entry.as_deref()));
-            let value = if let Some(value) = resources.get(source) {
+            // initialize 描述新目标，旧的同名根仍可显式移往另一处。
+            let value = if self.initialize.contains(target) {
+                initial.clone()
+            } else if let Some(value) = resources.get(source) {
                 if !consumed.insert(source.clone()) {
                     return Err(blocked(format!("根 {source} 有多个迁移目标")));
                 }
-                if self.initialize.contains(target) {
-                    initial.clone()
-                } else {
-                    let old_ty = &before.resources[source].0;
-                    if let Some(entry) = entry {
-                        self.ensure_no_closure(old, old_ty, value, source)?;
-                        let input = validate_converter(old, next, entry, old_ty, ty)?;
-                        if !fits(value, input, &after.layouts) {
-                            return Err(blocked(format!(
-                                "迁移函数 {entry} 的输入不合旧布局 {old_ty}"
-                            )));
-                        }
-                        conversions.push((target, ty, entry, value));
-                        continue;
-                    } else {
-                        self.transfer(old, next, old_ty, ty, value, source)?
+                let old_ty = &before.resources[source].0;
+                if let Some(entry) = entry {
+                    self.ensure_no_closure(old, old_ty, value, source)?;
+                    let input = validate_converter(old, next, entry, old_ty, ty)?;
+                    if !fits(value, input, &after.layouts) {
+                        return Err(blocked(format!(
+                            "迁移函数 {entry} 的输入不合旧布局 {old_ty}"
+                        )));
                     }
+                    conversions.push((target, ty, entry, value));
+                    continue;
                 }
+                self.transfer(old, next, old_ty, ty, value, source)?
             } else {
                 initial.clone()
             };
@@ -382,7 +384,10 @@ impl Migration {
             }
             output.insert(target.clone(), value);
         }
-        if let Some(name) = resources.keys().find(|key| !consumed.contains(*key)) {
+        if let Some(name) = resources
+            .keys()
+            .find(|key| !consumed.contains(*key) && !self.initialize.contains(*key))
+        {
             return Err(blocked(format!("删除 {name} 需要迁往新根或明确丢弃")));
         }
         for (target, ty, entry, old_value) in conversions {
@@ -400,12 +405,13 @@ impl Migration {
 
     /// 保留身份的映射。显式转换产生新对象，旧句柄不能再次指向这个新对象。
     pub fn retained_target<'a>(&'a self, root: &'a str) -> Option<&'a str> {
-        if self.discard.contains(root) || self.initialize.contains(root) {
+        if self.discard.contains(root) {
             return None;
         }
         match self.transforms.iter().find(|(source, _, _)| source == root) {
             Some((_, target, None)) => Some(target),
             Some((_, _, Some(_))) => None,
+            None if self.initialize.contains(root) => None,
             None => Some(root),
         }
     }
@@ -421,7 +427,10 @@ impl Migration {
     pub fn closure_blockers(&self, old: &Loaded, resources: &Names<Value>) -> Vec<String> {
         let mut blockers = Vec::new();
         for (name, value) in resources {
-            if self.initialize.contains(name) || self.discard.contains(name) {
+            if self.discard.contains(name)
+                || (self.initialize.contains(name)
+                    && !self.transforms.iter().any(|(from, _, _)| from == name))
+            {
                 continue;
             }
             let Some((ty, _)) = old.program.config.resources.get(name) else {
