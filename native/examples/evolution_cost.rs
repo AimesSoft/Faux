@@ -134,6 +134,7 @@ fn sample(version: &str, name: &str, input: &[i32], sessions: &mut [(&str, AotSe
                 assert_eq!(stats.ops, 0);
             }
             let row = &mut result[*mode];
+            row["bridges"] = json!(stats.bridges);
             row["ops"] = json!(stats.ops);
             row["to_vm"] = json!(stats.native_to_vm);
             row["to_native"] = json!(stats.vm_to_native);

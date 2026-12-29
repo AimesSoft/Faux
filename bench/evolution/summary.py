@@ -2,11 +2,14 @@
 import argparse
 import json
 import sys
+from collections import Counter
 from statistics import mean, median
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--counts", type=argparse.FileType("r"),
                     help="read actual operation and boundary counts from a matching instrumented run")
+parser.add_argument("--sites", type=argparse.FileType("r"),
+                    help="check the per-site allocation replay for the same program, input and sites")
 parser.add_argument("--clock", choices=("wall", "thread"), default="wall",
                     help="use wall time or the execution thread's CPU time for steady-state samples")
 options = parser.parse_args()
@@ -29,6 +32,17 @@ def check_samples(rows):
         cpu = []
         for mode in series:
             data = row[mode]
+            if "bridges" in data:
+                actual = Counter()
+                for site in data["bridges"]:
+                    key = site["key"]
+                    if not key["site"] or site["calls"] <= 0:
+                        raise ValueError(f"invalid call site in {row['entry']} {mode}")
+                    actual[key["direction"]] += site["calls"]
+                expected = Counter(native_to_vm=data["to_vm"], vm_to_native=data["to_native"],
+                                   aot_to_jit=data["to_jit"], jit_to_aot=data["to_aot"])
+                if actual != expected:
+                    raise ValueError(f"inconsistent bridge counts in {row['entry']} {mode}")
             spans = data["intervals_ns"]
             ns = [duration / row["repeat"] for _, duration in spans]
             if (len(spans) != row["rounds"] or min(ns) <= 0
@@ -66,6 +80,8 @@ def attach_counts(timed, measured):
         for mode in modes:
             for key in ("ops", "to_vm", "to_native", "to_jit", "to_aot"):
                 a[mode][key] = b[mode][key]
+            if "bridges" in b[mode]:
+                a[mode]["bridges"] = b[mode]["bridges"]
             if mode != "interp" and a[mode]["ops"]:
                 raise ValueError(f"unexpected VM operations for {mode}")
 
@@ -77,6 +93,44 @@ if options.counts:
     attach_counts(rows, counted)
 elif any(not row.get("instrumented", True) for row in samples):
     parser.error("timings without instrumentation require --counts")
+
+
+def check_sites(samples, allocations):
+    def identity(record):
+        return record["version"], record["entry"].removeprefix("load::"), tuple(record["input"])
+
+    measured = {identity(row): row for row in samples if "aot" in row}
+    seen = set()
+    for record in allocations:
+        key = identity(record)
+        mode = {"interpreter": "interp", "jit": "jit"}[record["profile"]]
+        if (key, mode) in seen:
+            raise ValueError(f"duplicate allocation sample for {key} {mode}")
+        seen.add((key, mode))
+        if key not in measured:
+            raise ValueError(f"unknown version or input in allocation replay for {key}")
+        row = measured[key]
+        sites = record["sites"]
+        if row["result"] != record["result"] or row[mode]["bridges"] != [
+                dict(site, requests=None) for site in sites]:
+            raise ValueError(f"allocation replay disagrees on result or call sites for {key} {mode}")
+        if (any(site["requests"] < 0 for site in sites)
+                or sum(site["requests"] for site in sites) != record["inside"]):
+            raise ValueError(f"inconsistent allocation counts for {key} {mode}")
+        print("Allocation replay", key[1:], mode, "requests", record["requests"],
+              "inside", record["inside"])
+        for site in sites:
+            data = site["key"]
+            width = data["words"]
+            words = [w * site["calls"] for w in width] if width is not None else None
+            print(data["direction"], data["caller"], data["target"], data["site"],
+                  "calls", site["calls"], "input/result words", words, "requests", site["requests"])
+    if not seen or any((key, mode) not in seen for key, _ in seen for mode in ("jit", "interp")):
+        raise ValueError("allocation replays need both profiles for every input")
+
+
+if options.sites:
+    check_sites(samples, map(json.loads, options.sites))
 
 
 def time(row, mode):
