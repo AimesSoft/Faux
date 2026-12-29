@@ -1,5 +1,5 @@
 //! 两种执行器共用宿主的请求格式。选中后仅在本执行器上进入和采用。
-use super::{Change, Error, ExternHandler, Instance, Release, Revision, Value, json};
+use super::{Change, Error, ExternHandler, Instance, Migration, Release, Revision, Value, json};
 use faux::core::Kind;
 use faux_exec::{abi::Ty, reference::HostRequest};
 use faux_pipeline::{Loaded, evolution::Continuation, link::key};
@@ -147,16 +147,22 @@ impl Backend {
         }
     }
 
-    pub fn adopt(&mut self, old: &Release, change: &Change, next: &Release) -> Result<(), Error> {
+    pub fn adopt(
+        &mut self,
+        old: &Release,
+        change: &Change,
+        next: &Release,
+        migration: Migration,
+    ) -> Result<(), Error> {
         match self {
             Self::Reference(i) => {
                 let revision = Revision::from_release(next)?;
-                let plan = i.prepare_change(old, change, &revision, Default::default())?;
+                let plan = i.prepare_change(old, change, &revision, migration)?;
                 i.adopt(&plan)
             }
             #[cfg(feature = "native")]
             Self::Native(i, _) => {
-                let plan = i.prepare(next.clone(), Default::default())?;
+                let plan = i.prepare(next.clone(), migration)?;
                 i.adopt(plan)
             }
         }

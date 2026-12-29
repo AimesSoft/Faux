@@ -5,7 +5,7 @@ use faux_exec::{
     reference::ExternHandler,
 };
 use faux_pipeline::{
-    evolution::{Error, Instance, Revision},
+    evolution::{Error, Instance, Migration, Revision},
     release::{Change, Release},
 };
 use faux_runtime::host::{Reply, Request};
@@ -28,15 +28,37 @@ pub enum Command {
     Status,
     Report,
     Requests,
-    Inspect { name: String },
-    Invoke { entry: String, args: Vec<Value> },
-    Begin { entry: String },
-    Complete { id: u64, args: Vec<Value> },
-    Cancel { id: u64 },
-    Submit { entry: String, request: Request },
-    Poll { id: u64 },
+    Inspect {
+        name: String,
+    },
+    Invoke {
+        entry: String,
+        args: Vec<Value>,
+    },
+    Begin {
+        entry: String,
+    },
+    Complete {
+        id: u64,
+        args: Vec<Value>,
+    },
+    Cancel {
+        id: u64,
+    },
+    Submit {
+        entry: String,
+        request: Request,
+    },
+    Poll {
+        id: u64,
+    },
     Drain,
     Adopt(Change),
+    Migrate {
+        generation: u64,
+        change: Change,
+        migration: Migration,
+    },
     Export,
 }
 
@@ -126,7 +148,10 @@ impl Host {
         if installed {
             self.instance.set_extern_handler(callback);
         }
-        let returns_status = matches!(command, Command::Drain | Command::Adopt(_));
+        let returns_status = matches!(
+            command,
+            Command::Drain | Command::Adopt(_) | Command::Migrate { .. }
+        );
         let result = self.execute(command);
         if installed {
             self.instance.set_extern_handler(None);
@@ -143,6 +168,14 @@ impl Host {
         } else {
             result
         }
+    }
+
+    fn adopt(&mut self, change: Change, migration: Migration) -> Result<Value, Error> {
+        let next = self.release.derive(&change).map_err(Error::Conflict)?;
+        self.instance
+            .adopt(&self.release, &change, &next, migration)?;
+        self.release = next;
+        Ok(Value::Null)
     }
 
     fn execute(&mut self, command: Command) -> Result<Value, Error> {
@@ -190,11 +223,18 @@ impl Host {
                 self.instance.drain_once()?;
                 Ok(Value::Null)
             }
-            Command::Adopt(change) => {
-                let next = self.release.derive(&change).map_err(Error::Conflict)?;
-                self.instance.adopt(&self.release, &change, &next)?;
-                self.release = next;
-                Ok(Value::Null)
+            Command::Adopt(change) => self.adopt(change, Migration::default()),
+            Command::Migrate {
+                generation,
+                change,
+                migration,
+            } => {
+                if generation != self.instance.generation()
+                    || change.base() != self.release.version()
+                {
+                    return Err(Error::Stale);
+                }
+                self.adopt(change, migration)
             }
             Command::Export => {
                 let blockers = self.instance.blockers();

@@ -32,7 +32,10 @@ C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。第二
 | `"drain"` | 推进当前版本的延迟队列一次 |
 | `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置 |
 | `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
+| `{"migrate":{"generation":0,"change":{"base":"…","edits":[…]},"migration":[{"convert":["service::total","service::total","adjust::scale"]}]}}` | 同时提交变更和显式状态迁移，核对预期发布代次与基础版本 |
 | `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+
+`migration` 接受与 [程序内请求和发布工具](../../examples/evolving/self_edit.md) 一致的操作数组。代次或版本不符返回 `FAUX_STALE`，还有回调在途时返回 `FAUX_BLOCKED`。转换函数在隔离会话中执行，故障时返回 `FAUX_FAILED`，旧实例的版本、代次和业务数据不变。
 
 `submit` 的回调签名为 `([i32], Text)`。字节取值 0 到 255，空错误文本表示成功。除读文件外，支持 `{"write":{"path":"data.bin","data":[1,2]}}`、`{"exchange":{"peer":"127.0.0.1:9000","data":[1],"timeout_ms":500}}` 和 `"clock"`。TCP 每次请求建一条连接，发完关闭写端，读到对端关闭，超时用于连接和各次读写。时钟返回 Unix 毫秒的十进制 ASCII 字节。操作在独立线程执行，结果在调用者轮询时交付。完成与取消只能有一个胜者，迟来的重复结算得到过期错误。已经提交到操作系统的请求可能在取消或关闭后完成。
 

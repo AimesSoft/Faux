@@ -256,3 +256,57 @@ fn self_programming_refreshes_the_host_entry_table_and_exported_version() {
     }
     std::fs::remove_dir_all(cache).unwrap();
 }
+
+#[test]
+fn checked_migration_guards_the_generation_and_keeps_old_data_after_failure() {
+    let p = release();
+    let change = p
+        .change(&serde_json::from_str(include_str!("change.json")).unwrap())
+        .unwrap();
+    let mut host = Host::open(p).unwrap();
+    let invoke = |n: i32| Command::Invoke {
+        entry: "service::step".into(),
+        args: vec![json!(n)],
+    };
+    let migrate = |generation, entry| {
+        serde_json::from_value::<Command>(json!({"migrate":{
+            "generation":generation,
+            "change":change,
+            "migration":[{"convert":["service::total","service::total",entry]}]
+        }}))
+        .unwrap()
+    };
+    assert_eq!(host.dispatch(invoke(10), None).unwrap(), 10);
+    let id = host
+        .dispatch(
+            Command::Begin {
+                entry: "service::step".into(),
+            },
+            None,
+        )
+        .unwrap()
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        host.dispatch(migrate(1, "adjust::scale"), None),
+        Err(Error::Stale)
+    );
+    assert!(matches!(
+        host.dispatch(migrate(0, "adjust::scale"), None),
+        Err(Error::Blocked(_))
+    ));
+    host.dispatch(Command::Cancel { id }, None).unwrap();
+    assert!(
+        matches!(host.dispatch(migrate(0,"adjust::fail"),None), Err(Error::Failed(why)) if why.contains("DivideZero"))
+    );
+    assert_eq!(host.dispatch(invoke(0), None).unwrap(), 10);
+    assert_eq!(
+        host.dispatch(migrate(0, "adjust::scale"), None).unwrap()["generation"],
+        1
+    );
+    assert_eq!(
+        host.dispatch(migrate(0, "adjust::scale"), None),
+        Err(Error::Stale)
+    );
+    assert_eq!(host.dispatch(invoke(2), None).unwrap(), 1012);
+}
