@@ -42,7 +42,13 @@ cargo test --locked --offline --manifest-path compiler/Cargo.toml --no-default-f
 
 同步调用按声明顺序提供全部值参数。参数校验失败不进入函数，执行故障撤销本次写入。浏览器回复保留 `errors`，并在 `fault` 中给出调用故障的种类和语义位点。若函数经子句可能让出，需从支持挂起恢复的宿主调用。
 
-上面的构建和测试无需 `std/game.fx`。完整回归中的兼容调度测试会自行读入该文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
+上面的构建和测试无需 `std/game.fx`。要验证物理缺少这个文件的情况，在仓库根目录运行以下命令。需要 Python 3、离线 Cargo 缓存、本机 clang 和 LLVM JIT。
+
+```sh
+CC=clang python3 examples/evolving/verify_core.py
+```
+
+[检查脚本](verify_core.py)只在临时目录复制所需源码，略去 `std/game.fx` 和图形外壳。它检查源码与浏览器调用、中间层构形与求值、VM 差分、参考与原生框架、宿主测试以及三种 C 客户端。完整回归中的兼容调度测试会自行提供协议文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
 
 ## 注册消息入口与重建闭包
 
