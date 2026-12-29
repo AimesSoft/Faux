@@ -1,4 +1,4 @@
-use crate::{Script, link::{Check, IdentityLedger, key}};
+use crate::link::{Check, IdentityLedger, key};
 use faux::{core::*, lineage::{self, Publication, Scope}};
 use serde::Serialize;
 use faux_exec::abi::Names;
@@ -467,10 +467,9 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
         }
     }
     if report.shape.is_empty() {
-        let script = Script { frames: 0, call: None, inputs: vec![], budget: crate::budget(), fuel: crate::fuel(), depth: crate::depth() };
         let mut artifacts = new.iter().map(|host| host.artifact.clone()).collect::<Vec<_>>();
         artifacts.push(module);
-        report.composition = Some(crate::load_modules_with_ledger(artifacts, new.len(), &script, Some(&Ledgers(new)))
+        report.composition = Some(crate::load_program(artifacts, new.len(), Default::default(), Some(&Ledgers(new)), &Default::default())
             .and_then(|loaded| loaded.program.check()));
     }
     report

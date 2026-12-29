@@ -22,6 +22,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 每次工作的执行上限。装载程序不需要提供入口或调度脚本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionLimits {
+    pub budget: u64,
+    pub fuel: u64,
+}
+
+impl Default for ExecutionLimits {
+    fn default() -> Self {
+        Self { budget: budget(), fuel: fuel() }
+    }
+}
+
+impl From<&Script> for ExecutionLimits {
+    fn from(script: &Script) -> Self {
+        Self { budget: script.budget, fuel: script.fuel }
+    }
+}
+
+/// 标准调度器的输入。普通函数也可以直接通过 evolution::Instance 调用。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
@@ -193,14 +213,25 @@ pub fn load_modules_with_options(
     ledger: Option<&dyn IdentityLedger>,
     options: &LoadOptions,
 ) -> Check<Loaded> {
+    load_program(artifacts, hosts, script.into(), ledger, options)
+}
+
+/// 装配有序的基础模块与扩展。外部布局、身份账本和执行预算独立于调度方式。
+pub fn load_program(
+    artifacts: Vec<Artifact>,
+    hosts: usize,
+    limits: ExecutionLimits,
+    ledger: Option<&dyn IdentityLedger>,
+    options: &LoadOptions,
+) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
     let tables = stage::freeze(&mut linked)?;
     stage::initials(&mut linked, &tables, true)?;
     let pool = lower::config(
         &linked,
         &tables,
-        script.budget,
-        script.fuel,
+        limits.budget,
+        limits.fuel,
         &options.extern_layouts,
     )?;
     let mut fallback_uses = BTreeMap::new();

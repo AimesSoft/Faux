@@ -1,9 +1,10 @@
 //! 可再次编程的发布物。保留未织入的类型图和结构化语法，无需项目文件或源码。
 //! 新旧模块合并检查，检查通过才构造不可变候选。装载不依赖活实例。
 use crate::{
-    Loaded, Script,
+    ExecutionLimits, Loaded, Script,
+    evolution::{Error, Instance, Revision},
     link::{Check, key, link_modules},
-    load_modules,
+    load_program,
     resume::digest,
 };
 use faux::{
@@ -174,7 +175,17 @@ impl Release {
     }
 
     pub fn load(&self, script: &Script) -> Check<Loaded> {
-        load_modules(self.modules().to_vec(), self.hosts(), script)
+        self.load_program(script.into())
+    }
+
+    pub fn load_program(&self, limits: ExecutionLimits) -> Check<Loaded> {
+        load_program(self.modules().to_vec(), self.hosts(), limits, None, &Default::default())
+    }
+
+    /// 创建独立的参考执行实例。应用选择要调用的函数以及下一次工作的时机。
+    pub fn instantiate(&self) -> Result<Instance<'static>, Error> {
+        let revision = Revision::from_modules(self.modules().to_vec(), self.hosts())?;
+        Instance::new(&revision)
     }
 
     pub fn append(&self, sources: &[SourceFile]) -> Check<Self> {

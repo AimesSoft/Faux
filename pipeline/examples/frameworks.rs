@@ -1,7 +1,7 @@
 //! 两个宿主使用同一发布协议。工作入口、事件检查和布局重建由各自的库决定。
 use faux::SourceFile;
 use faux_pipeline::{
-    evolution::{Error, Hold, Instance, Revision},
+    evolution::{Error, Hold, Instance},
     release::Release,
 };
 use serde_json::json;
@@ -19,7 +19,7 @@ macro_rules! source {
 }
 
 // 每个作者只拿到上一次发布的包和自己的新模块。
-fn build(files: [(&str, &str); 3]) -> Result<[Revision; 3]> {
+fn build(files: [(&str, &str); 3]) -> Result<[Release; 3]> {
     let [base, first, second] = files.map(|(name, text)| SourceFile {
         path: format!("{name}.fx"),
         text: text.into(),
@@ -28,13 +28,7 @@ fn build(files: [(&str, &str); 3]) -> Result<[Revision; 3]> {
     let original = Release::compile(&faux::library::complete(vec![base]))?;
     let a = Release::decode(&original.encode()?)?.append(&[first])?;
     let b = Release::decode(&a.encode()?)?.append(&[second])?;
-    let revision = |p: Release| {
-        assert!(!p.modules().iter().any(|m| m.pkg == "std.game"));
-        let revision = Revision::from_modules(p.modules().to_vec(), p.hosts())?;
-        assert!(revision.loaded().systems().is_empty() && revision.loaded().views().is_empty());
-        Ok::<_, Error>(revision)
-    };
-    Ok([revision(original)?, revision(a)?, revision(b)?])
+    Ok([original, a, b])
 }
 
 #[cfg(unix)]
@@ -51,7 +45,7 @@ fn connection() -> std::io::Result<(impl Write, impl std::io::Read)> {
 
 pub fn service() -> Result<()> {
     let [base, a, b] = build([source!("service"), source!("rule"), source!("correction")])?;
-    let mut worker = Instance::new(&base)?;
+    let mut worker = base.instantiate()?;
     let (mut sender, receiver) = connection()?;
     let mut lines = BufReader::new(receiver).lines();
     // 三条消息在换版前就已到达套接字。只有被接纳的工作绑定当前版本。
@@ -59,12 +53,14 @@ pub fn service() -> Result<()> {
     let mut read = || lines.next().expect("连接意外结束");
     let pending = worker.hold(Hold::Callback, "connection → receive");
     let message = read()?;
+    let a = worker.revision().derive_release(&a)?;
     let plan = worker.prepare(&a)?;
     assert!(matches!(worker.adopt(&plan), Err(Error::Blocked(_))));
     let initial = worker.invoke("service::receive", &[json!(message)])?;
     drop(pending);
     worker.adopt(&plan)?;
     let first = worker.invoke("service::receive", &[json!(read()?)])?;
+    let b = worker.revision().derive_release(&b)?;
     worker.adopt(&worker.prepare(&b)?)?;
     let second = worker.invoke("service::receive", &[json!(read()?)])?;
     assert_eq!(json!([initial, first, second]), json!([1, 3, 8]));
@@ -79,11 +75,12 @@ pub fn service() -> Result<()> {
 
 pub fn panel() -> Result<()> {
     let [base, a, b] = build([source!("panel"), source!("inspector"), source!("compact")])?;
-    let mut ui = Instance::new(&base)?;
+    let mut ui = base.instantiate()?;
     let rebuild = |ui: &mut Instance<'_>| ui.invoke("panel::rebuild", &[json!(ui.generation())]);
     rebuild(&mut ui)?;
     assert_eq!(ui.invoke("panel::click", &[json!(0), json!(10)])?, true);
     ui.invoke("panel::edit", &[json!("still here")])?;
+    let a = ui.revision().derive_release(&a)?;
     ui.adopt(&ui.prepare(&a)?)?;
     let state = ui.value("panel::panel").unwrap();
     assert_eq!(state["width"], 240);
@@ -93,6 +90,7 @@ pub fn panel() -> Result<()> {
     assert_eq!(before["children"][2]["id"], 30);
     let old_target = &before["children"][1]["id"];
     ui.invoke("panel::drag", std::slice::from_ref(old_target))?;
+    let b = ui.revision().derive_release(&b)?;
     ui.adopt(&ui.prepare(&b)?)?;
     rebuild(&mut ui)?;
     let after = ui.value("panel::panel").unwrap();

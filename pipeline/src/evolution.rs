@@ -9,7 +9,7 @@ pub use migration::Migration;
 pub use trial::{Pin, Trial, Watch};
 pub use work::{Continuation, Work, WorkHost};
 
-use crate::{Loaded, Script, load_modules};
+use crate::{Loaded, load_program, release::Release};
 use faux::{
     SourceFile,
     core::{Artifact, Kind},
@@ -134,16 +134,14 @@ impl Revision {
         if definition.hosts == 0 || definition.hosts > definition.modules.len() {
             return Err(Error::Conflict("基础模块数量不合法".into()));
         }
-        let script = Script {
-            frames: 0,
-            call: None,
-            inputs: Vec::new(),
-            budget: crate::budget(),
-            fuel: crate::fuel(),
-            depth: crate::depth(),
-        };
-        let loaded = load_modules(definition.modules.clone(), definition.hosts, &script)
-            .map_err(Error::Conflict)?;
+        let loaded = load_program(
+            definition.modules.clone(),
+            definition.hosts,
+            Default::default(),
+            None,
+            &Default::default(),
+        )
+        .map_err(Error::Conflict)?;
         loaded.program.check().map_err(Error::Conflict)?;
         // start 可以排队一个会挂起的任务，发起它的同步函数本身仍可正常返回。
         // 按织入后的实际同步调用和 next 边检查，不能用声明的保守效果代替。
@@ -172,6 +170,17 @@ impl Revision {
 
     pub fn loaded(&self) -> &Loaded {
         &self.loaded
+    }
+
+    /// 从发布物采用一批追加模块，仍需验证基础定义与当前版本的完整前缀相同。
+    pub fn derive_release(&self, release: &Release) -> Result<Self, Error> {
+        self.derive(&Change {
+            base_len: self.modules().len(),
+            definition: Definition {
+                hosts: release.hosts(),
+                modules: release.modules().to_vec(),
+            },
+        })
     }
 
     pub fn derive(&self, change: &Change) -> Result<Self, Error> {
