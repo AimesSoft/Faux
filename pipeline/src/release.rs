@@ -70,7 +70,10 @@ fn external_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<b
 impl Archive {
     fn version(&mut self) -> Check<String> {
         let saved = external_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
+        // 声明顺序表由归档中的语法和名称绑定唯一确定。旧格式只有平铺通知。
+        let groups = self.modules.iter_mut().map(|m| std::mem::take(&mut m.patch_groups)).collect::<Vec<_>>();
         let bytes = serde_json::to_vec(self);
+        for (module, order) in self.modules.iter_mut().zip(groups) { module.patch_groups = order; }
         for (bit, value) in external_bits(&mut self.modules).zip(saved) {
             *bit = value;
         }
@@ -224,6 +227,11 @@ impl Release {
                 for (i, current) in stored.imports.iter_mut().zip(&checked.imports) {
                     i.allowed.external = current.allowed.external;
                 }
+            }
+        }
+        if archive.modules.iter().all(|module| module.patch_groups.is_empty()) {
+            for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
+                stored.patch_groups.clone_from(&checked.patch_groups);
             }
         }
         if result.modules() != archive.modules {
@@ -419,7 +427,7 @@ impl Release {
             }
             files.push(file.clone());
         }
-        let (introductions, targets) = self.revise(&mut files, &removed, revisions)?;
+        let (introductions, targets) = self.revise(&mut files, &removed, &added, revisions)?;
         files.extend(added);
         let anchors = batch::apply(self, &mut files, patches)?;
         let result = Self::checked(files, self.hosts(), introductions)?;

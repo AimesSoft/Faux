@@ -100,11 +100,37 @@ impl Release {
         Some(json!(result))
     }
 
+    // 平铺的 after 还包含别的包对本声明写下的 before。那是组合结果，
+    // 不是这个声明的修订。可选约束的生效与否同样由当前版本决定。
+    pub(super) fn patch_revision(&self, id: &Id, definition: &Value) -> Option<Value> {
+        if definition.get("advice").is_none() {
+            return None;
+        }
+        let constraints = self.patch_order(id);
+        let mut after = constraints
+            .iter()
+            .filter(|edge| edge.after && !edge.optional)
+            .map(|edge| &edge.target)
+            .collect::<Vec<_>>();
+        after.sort();
+        let mut result = definition.clone();
+        result["after"] = json!(after);
+        if constraints.iter().any(|edge| !edge.after || edge.optional) {
+            result["order"] = json!(constraints);
+        }
+        Some(result)
+    }
+
     pub(super) fn revision_definitions(&self) -> BTreeMap<String, Value> {
         let mut definitions = self
             .definitions()
             .into_iter()
-            .map(|(name, (_, definition))| (name, definition))
+            .map(|(name, (id, definition))| {
+                (
+                    name,
+                    self.patch_revision(id, &definition).unwrap_or(definition),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         for decl in self.modules().iter().flat_map(|module| &module.decls) {
             if let Some(item) = self.registration_revision(decl) {

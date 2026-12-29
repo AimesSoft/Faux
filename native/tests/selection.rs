@@ -18,6 +18,7 @@ fn rejection_collects_changes_from_companion_facts() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -79,6 +80,7 @@ fn rejection_does_not_repeat_the_primary_fact_history() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -142,6 +144,7 @@ fn selection_observes_derived_backend_facts() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -205,6 +208,7 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],

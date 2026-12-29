@@ -114,10 +114,11 @@ pub struct Resolution {
     pub lambda_sites: HashMap<(usize, NodeId), NodeId>,
     /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
-    /// 每个声明（文件，位置）写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
-    pub orders: HashMap<(usize, Pos), Vec<(bool, SymId)>>,
-    /// 每个系统（文件，位置）所在的阶段。
-    pub phases: HashMap<(usize, Pos), SymId>,
+    /// 每个声明写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
+    pub orders: HashMap<SymId, Vec<(bool, SymId)>>,
+    pub(crate) patch_orders: HashMap<SymId, Vec<crate::core::PatchOrder>>,
+    /// 每个系统或生成器所在的阶段。
+    pub phases: HashMap<SymId, SymId>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -146,6 +147,22 @@ const INTRINSIC_VALUES: &[&str] = &["todo"];
 
 /// 所有模块自动引入的模块。
 const PRELUDE: &str = "std.core";
+
+impl Resolution {
+    // 用已绑定的声明身份找先后约束。结构化编辑可以使多个声明拥有相同的行列。
+    pub(crate) fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
+        let indices: HashMap<_, _> = symbols.iter().enumerate().map(|(i, &sym)| (sym, i)).collect();
+        let mut edges = vec![];
+        for (index, sym) in symbols.iter().enumerate() {
+            for (after, other) in self.orders.get(sym).into_iter().flatten() {
+                if let Some(&other) = indices.get(other) {
+                    edges.push(if *after { (other, index) } else { (index, other) });
+                }
+            }
+        }
+        edges
+    }
+}
 
 pub fn resolve(program: &Program) -> Resolution {
     let mut r = declarations(program);
@@ -596,7 +613,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Generate { stage, order, body, .. } => {
                         self.expect(ctx, stage, SymKind::Stage, "数据阶段", pos);
                         if let Some(Target::Sym(id)) = self.lookup_path(ctx, stage) {
-                            self.out.phases.insert((file, pos), id);
+                            self.out.phases.insert(ctx.owner_sym.unwrap(), id);
                         }
                         self.stage_orders(ctx, order, pos);
                         self.block(ctx, body);
@@ -623,7 +640,7 @@ impl<'a> Resolver<'a> {
             }
         }
         for (file, (_, ast)) in program.files.iter().enumerate() {
-            for decl in &ast.decls {
+            for (decl_index, decl) in ast.decls.iter().enumerate() {
                 let DeclKind::Generate { order, .. } = &decl.kind else { continue };
                 for constraint in order {
                     let (stage, module) = constraint.target.split_last().unwrap();
@@ -631,11 +648,11 @@ impl<'a> Resolver<'a> {
                         if symbol.kind != SymKind::Generate || program.files[symbol.file].1.module != module {
                             continue;
                         }
-                        let other = &program.files[symbol.file].1.decls[symbol.decl];
-                        if let Some(id) = self.out.phases.get(&(symbol.file, other.pos))
+                        if let Some(id) = self.out.phases.get(&SymId(index))
                             && &self.out.symbols[id.0].name == stage
                         {
-                            self.out.orders.entry((file, decl.pos)).or_default().push((constraint.after, SymId(index)));
+                            let owner = self.out.decl_syms[&(file, decl_index)];
+                            self.out.orders.entry(owner).or_default().push((constraint.after, SymId(index)));
                         }
                     }
                 }
@@ -693,10 +710,21 @@ impl<'a> Resolver<'a> {
             };
             let found = target.is_some();
             if let Some(id) = target {
-                self.out.orders.entry((ctx.file, pos)).or_default().push((order.after, id));
+                self.out.orders.entry(ctx.owner_sym.unwrap()).or_default().push((order.after, id));
             }
             let module = order.target[..order.target.len() - 1].join(".");
-            let absent = order.target.len() > 1 && !self.modules.contains_key(&module);
+            // use corp.rules 后写 optional rules.missing 仍指向已安装的模块。
+            let absent = order.target.len() > 1 && !self.modules.contains_key(&module)
+                && self.lookup(ctx, &order.target[0]).is_none();
+            if kind == SymKind::Patch {
+                let name = target.map(|id| {
+                    let sym = &self.out.symbols[id.0];
+                    crate::core::Id::named(sym.module.clone(), sym.name.clone())
+                }).unwrap_or_else(|| crate::core::Id::named(module, order.target.last().unwrap().clone()));
+                self.out.patch_orders.entry(ctx.owner_sym.unwrap()).or_default().push(crate::core::PatchOrder {
+                    after: order.after, optional: order.optional, target: name,
+                });
+            }
             if !(found || order.optional && absent) {
                 self.error(ctx.file, pos, format!("先后约束里找不到 `{}`", order.target.join(".")));
             }
@@ -741,7 +769,7 @@ impl<'a> Resolver<'a> {
         if let Some(phase) = &routine.phase {
             self.expect(ctx, &vec![phase.clone()], SymKind::Phase, "阶段", pos);
             if let Some(Target::Sym(id)) = self.lookup(ctx, phase) {
-                self.out.phases.insert((ctx.file, pos), id);
+                self.out.phases.insert(ctx.owner_sym.unwrap(), id);
             }
         }
         self.orders(ctx, &routine.order, SymKind::Routine, pos);

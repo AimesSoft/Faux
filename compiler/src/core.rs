@@ -703,6 +703,25 @@ pub struct Extension {
     pub members: Vec<Member>,
 }
 
+/// 声明级先后约束。模组可以独立装载，before 必须随写下它的模块分发。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchOrder {
+    pub after: bool,
+    pub optional: bool,
+    pub target: Id,
+}
+
+/// 补丁按源声明排列，每个声明占用 patches 中接下来的 count 条通知。
+/// 静态关闭的声明没有执行体，仍能作为其他声明的排序目标。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchGroup {
+    pub id: Id,
+    pub count: usize,
+    pub order: Vec<PatchOrder>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Artifact {
@@ -714,6 +733,8 @@ pub struct Artifact {
     pub decls: Vec<Decl>,
     pub extensions: Vec<Extension>,
     pub patches: Vec<Patch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch_groups: Vec<PatchGroup>,
 }
 
 /// 每个子句在织入时最终附着的声明。不可把子句自身当作独立函数入口。

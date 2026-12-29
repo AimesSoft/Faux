@@ -20,6 +20,7 @@ fn empty(pkg: &str, base: &str) -> Artifact {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     }
 }
 

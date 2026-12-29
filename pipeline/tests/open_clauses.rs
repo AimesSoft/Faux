@@ -339,3 +339,191 @@ patch adjust on notes.line at #cost { around(n) { next(n)+host.value } }";
         );
     }
 }
+
+#[test]
+fn order_constraints_enclose_all_advice_from_the_preceding_patch() {
+    let first = "module tax : sim
+patch fee on counter.step { order after tariff.all
+map(v) { v+5 } }";
+    let last = "module tariff : sim
+patch all on counter.step { map(v) { v*2 }, map(v) { v*3 } }";
+    let pair = sources(&[BASE, first, last]);
+    let mut reference = faux::run::Session::new(faux::build(&pair).unwrap().code, &[]).unwrap();
+    assert_eq!(
+        reference
+            .call("counter.step", vec![Product::Int(1)])
+            .unwrap(),
+        Product::Int(42)
+    );
+    let program = faux_pipeline::release::Release::compile(&pair).unwrap();
+    let layers = program.inspect("counter::step").unwrap()["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|layer| layer["id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        json!(layers),
+        json!(["tariff::all", "tariff::all@2", "tax::fee"])
+    );
+    assert_eq!(run(compiled(&[BASE, first, last]), "counter::step", 1), 42);
+}
+
+#[test]
+fn disabled_ordering_nodes_are_projected_after_the_stable_declaration_sort() {
+    let first = "module tax : sim
+patch fee on counter.step { order after bridge.rule
+map(v) { v+5 } }";
+    let middle = "module middle : sim
+patch scale on counter.step { map(v) { v*2 } }";
+    let last = "module bridge : sim
+const active:bool = false
+patch rule when active on counter.step { map(v) { v*3 } }";
+    let pair = sources(&[BASE, first, middle, last]);
+    let mut reference = faux::run::Session::new(faux::build(&pair).unwrap().code, &[]).unwrap();
+    assert_eq!(
+        reference
+            .call("counter.step", vec![Product::Int(1)])
+            .unwrap(),
+        Product::Int(14)
+    );
+    let program = faux_pipeline::release::Release::compile(&pair).unwrap();
+    let active = program
+        .edit(&json!([{"revise":"bridge::active","body":"{ true }"}]))
+        .unwrap();
+    for (program, result) in [(&program, 14), (&active, 42)] {
+        let loaded = faux_pipeline::release::Release::decode(&program.encode().unwrap()).unwrap();
+        assert_eq!(
+            loaded
+                .instantiate()
+                .unwrap()
+                .invoke("counter::step", &[json!(1)])
+                .unwrap(),
+            result
+        );
+    }
+    assert_eq!(
+        run(compiled(&[BASE, first, middle, last]), "counter::step", 1),
+        14
+    );
+    assert!(program.remove(&["bridge"]).is_err());
+}
+
+#[test]
+fn order_before_stays_with_its_author_when_installed_on_a_prior_baseline() {
+    let fee = "module tax : sim
+patch fee on counter.step { map(v) { v+5 } }";
+    let tariff = "module tariff : sim
+patch all on counter.step { order before tax.fee
+map(v) { v*2 }, map(v) { v*3 } }";
+    let mut before = compiled(&[BASE, fee]);
+    let mut together = compiled(&[BASE, fee, tariff]);
+    let more = together.pop().unwrap();
+    // 装入先前生成的包，或者从全图取走同一补丁，都无需重写 tax。
+    before.push(faux::core::decode(&faux::core::encode(&more).unwrap()).unwrap());
+    assert_eq!(run(before, "counter::step", 1), 42);
+    assert_eq!(run(together, "counter::step", 1), 7);
+
+    let prior = faux_pipeline::release::Release::compile(&sources(&[BASE, fee])).unwrap();
+    let after = prior.append(&sources(&[BASE, fee, tariff])[2..]).unwrap();
+    let old = prior.inspect("tax::fee").unwrap();
+    let loaded = after.inspect("tax::fee").unwrap();
+    assert_eq!(old["origin"], loaded["origin"]);
+    assert_eq!(old["revision"], loaded["revision"]);
+    assert!(
+        loaded["uses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["kind"] == "order" && u["owner"] == "tariff::all" && u["after"] == false)
+    );
+    assert!(
+        !prior
+            .revision_diff(&after)
+            .unwrap()
+            .revisions
+            .contains_key("tax::fee")
+    );
+    assert!(after.inspect("tax::*").unwrap()["bindings"]["tariff"].is_null());
+    assert!(after.inspect("tariff::*").unwrap()["bindings"]["tax"].is_string());
+    assert!(
+        after
+            .edit(&json!([{"remove":"tax"},{"add":fee.replace("+5","+9")}]))
+            .is_err()
+    );
+    assert!(
+        after
+            .edit(&json!([{"remove":"tariff"},{"add":tariff.replace("*3","*5")}]))
+            .is_ok()
+    );
+    assert_eq!(
+        prior.version(),
+        after.remove(&["tariff"]).unwrap().version()
+    );
+    let mut archived = serde_json::from_str::<serde_json::Value>(&after.encode().unwrap()).unwrap();
+    let mut partial = archived.clone();
+    partial["modules"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("patchGroups");
+    assert!(faux_pipeline::release::Release::decode(&partial.to_string()).is_err());
+    for module in archived["modules"].as_array_mut().unwrap() {
+        module.as_object_mut().unwrap().remove("patchGroups");
+    }
+    let reopened = faux_pipeline::release::Release::decode(&archived.to_string()).unwrap();
+    assert_eq!(reopened.version(), after.version());
+    assert_eq!(reopened.encode().unwrap(), after.encode().unwrap());
+    assert_eq!(run(reopened.modules().to_vec(), "counter::step", 1), 42);
+}
+
+#[test]
+fn optional_order_can_activate_in_a_separately_loaded_module_and_detect_a_late_cycle() {
+    let fee = "module tax : sim
+patch fee on counter.step { order after optional tariff.all
+map(v) { v+5 } }";
+    let tariff = "module tariff : sim
+patch all on counter.step { map(v) { v*2 }, map(v) { v*3 } }";
+    let base = faux_pipeline::release::Release::compile(&sources(&[BASE, fee])).unwrap();
+    let newly_compiled = |body: &str| compiled(&[BASE, body]).pop().unwrap();
+    let alias = fee.replace("patch fee", "use corp.tariff\npatch fee");
+    let installed = "module corp.tariff : sim\nfn other() {}";
+    assert!(faux::emit_artifacts(&sources(&[BASE, &alias, installed])).is_err());
+    let mut graph = base.modules().to_vec();
+    graph.push(newly_compiled(tariff));
+    assert_eq!(run(graph.clone(), "counter::step", 1), 42);
+    let cycle = "module tariff : sim
+patch all on counter.step { order after optional tax.fee
+map(v) { v*3 } }";
+    graph[2] = newly_compiled(cycle);
+    assert!(faux_pipeline::link::link(graph.clone(), None).is_err());
+    graph[2] = newly_compiled("module tariff : sim\nfn other() {}");
+    assert!(faux_pipeline::link::link(graph.clone(), None).is_err());
+    graph[2] = newly_compiled(tariff);
+    graph[2].patch_groups[0].count = 1;
+    assert!(faux_pipeline::link::link(graph, None).is_err());
+    let after = base.edit(&json!([{"add":tariff}])).unwrap();
+    let without = after.remove(&["tariff"]).unwrap();
+    let origin = base.inspect("tax::fee").unwrap();
+    for (p, result) in [(&base, 7), (&after, 42), (&without, 7)] {
+        let renewed = faux_pipeline::release::Release::decode(&p.encode().unwrap()).unwrap();
+        assert_eq!(run(renewed.modules().to_vec(), "counter::step", 1), result);
+        let query = renewed.inspect("tax::fee").unwrap();
+        assert_eq!(query["origin"], origin["origin"]);
+        assert_eq!(query["revision"], origin["revision"]);
+        assert_eq!(query["order"][0]["target"], "tariff::all");
+        assert_eq!(query["order"][0]["optional"], true);
+        assert_eq!(query["order"][0]["bound"], result == 42);
+    }
+}
+
+#[test]
+fn structured_patch_order_resolves_each_owner_even_when_positions_coincide() {
+    let edits = "module adjust : sim
+patch extra on counter.step { order after twice
+map(v) { v+5 } }
+patch twice on counter.step { map(v) { v*2 } }";
+    let mut syntax = faux::parse_sources(&sources(&[BASE, edits])).unwrap();
+    syntax[1].1.decls[1].pos = syntax[1].1.decls[0].pos;
+    let program = faux_pipeline::release::Release::from_syntax(syntax, 1).unwrap();
+    assert_eq!(run(program.modules().to_vec(), "counter::step", 1), 14);
+}

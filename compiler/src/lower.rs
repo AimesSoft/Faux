@@ -156,6 +156,15 @@ struct Lower<'a> {
     pos: Pos,
 }
 
+pub(crate) fn patch_declarations<'a>(res: &Resolution, checked: &'a Checked) -> Vec<&'a Binding> {
+    let mut bindings = checked.bindings.iter().collect::<Vec<_>>();
+    bindings.sort_by_key(|binding| {
+        let symbol = &res.symbols[binding.patch.0];
+        (symbol.file, symbol.decl)
+    });
+    bindings
+}
+
 /// 按约束排序：`edges` 里的 (a, b) 表示 a 在 b 前面；没有约束的保持原来的先后。
 fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
     let mut placed = vec![false; count];
@@ -293,13 +302,9 @@ impl<'a> Lower<'a> {
 
         // 同一个节点上的补丁排成一串。没有约束时，模组列表里靠前的在外面；
         // `order after X` 表示排在 X 之后进入，也就是在 X 里面。
-        let mut bindings = self.checked.bindings.iter().collect::<Vec<_>>();
-        bindings.sort_by_key(|binding| {
-            let symbol = &res.symbols[binding.patch.0];
-            (symbol.file, symbol.decl)
-        });
+        let bindings = patch_declarations(res, self.checked);
         let patches: Vec<_> = bindings.iter().map(|binding| binding.patch).collect();
-        let edges = self.order_edges(&patches);
+        let edges = res.order_edges(&patches);
         let order = self.order(&patches, &edges);
         if !self.diagnostics.is_empty() { return; }
         let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
@@ -320,19 +325,6 @@ impl<'a> Lower<'a> {
             groups.entry((binding.target, binding.node)).or_default().push(binding);
         }
         self.woven = groups;
-    }
-
-    fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
-        let mut edges = vec![];
-        for (index, &sym) in symbols.iter().enumerate() {
-            let (file, decl) = self.symbol_decl(sym);
-            for (after, other) in self.res.orders.get(&(file, decl.pos)).into_iter().flatten() {
-                if let Some(other) = symbols.iter().position(|sym| sym == other) {
-                    edges.push(if *after { (other, index) } else { (index, other) });
-                }
-            }
-        }
-        edges
     }
 
     fn note_defaults(&mut self, record: SymId, file: usize, fields: &'a [Field]) {
@@ -520,10 +512,7 @@ impl<'a> Lower<'a> {
         self.end(func, outer, 0);
         self.out.stages.push((func, vec![]));
 
-        let stage_of = |sym| {
-            let (file, decl) = self.symbol_decl(sym);
-            self.res.phases[&(file, decl.pos)]
-        };
+        let stage_of = |sym| self.res.phases[&sym];
         // `after m.stage`：排在模块 m 在该阶段的生成器后面。
         let module_of = |file: usize| &program.files[file].1.module;
         let mut edges = vec![];
@@ -539,7 +528,7 @@ impl<'a> Lower<'a> {
         }
         let stages: Vec<_> = self.res.symbols.iter().enumerate().filter(|(_, sym)| sym.kind == SymKind::Stage)
             .map(|(index, _)| SymId(index)).collect();
-        let stage_edges = self.order_edges(&stages);
+        let stage_edges = self.res.order_edges(&stages);
         let generated_stages: Vec<_> = generates.iter().map(|(_, sym, ..)| stage_of(*sym)).collect();
         let stage_order = self.order(&stages, &stage_edges);
         if !self.diagnostics.is_empty() { return; }
@@ -643,29 +632,18 @@ impl<'a> Lower<'a> {
             for (index, decl) in ast.decls.iter().enumerate() {
                 let Some(&sym) = res.decl_syms.get(&(file, index)) else { continue };
                 match &decl.kind {
-                    DeclKind::Phase { .. } => phases.push((sym, file, decl.pos)),
-                    DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }) => systems.push((sym, file, decl.pos)),
+                    DeclKind::Phase { .. } => phases.push(sym),
+                    DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }) => systems.push(sym),
                     _ => {}
                 }
             }
         }
-        let edges = |items: &[(SymId, usize, Pos)]| {
-            let mut edges = vec![];
-            for (index, (_, file, pos)) in items.iter().enumerate() {
-                for (after, other) in res.orders.get(&(*file, *pos)).into_iter().flatten() {
-                    if let Some(other) = items.iter().position(|(sym, ..)| sym == other) {
-                        edges.push(if *after { (other, index) } else { (index, other) });
-                    }
-                }
-            }
-            edges
-        };
-        let phase_order = self.order(&phases.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&phases));
-        let system_order = self.order(&systems.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&systems));
+        let phase_order = self.order(&phases, &res.order_edges(&phases));
+        let system_order = self.order(&systems, &res.order_edges(&systems));
         for phase in phase_order {
             for &index in &system_order {
-                let (sym, file, pos) = systems[index];
-                if res.phases.get(&(file, pos)) != Some(&phases[phase].0) {
+                let sym = systems[index];
+                if res.phases.get(&sym) != Some(&phases[phase]) {
                     continue;
                 }
                 let symbol = &res.symbols[sym.0];
@@ -673,7 +651,7 @@ impl<'a> Lower<'a> {
                     func: self.out.by_sym[&sym],
                     name: symbol.name.clone(),
                     module: symbol.module.clone(),
-                    view: program.files[file].1.domain == "view",
+                    view: program.files[symbol.file].1.domain == "view",
                 });
             }
         }

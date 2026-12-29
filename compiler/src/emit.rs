@@ -278,6 +278,18 @@ impl Context<'_> {
         })
     }
 
+    fn predecessors(&self, sym: SymId) -> Vec<Id> {
+        let mut result = vec![];
+        for (&owner, orders) in &self.res.orders {
+            for &(after, other) in orders {
+                let (from, to) = if after { (other, owner) } else { (owner, other) };
+                if to == sym { result.push(self.id(from)); }
+            }
+        }
+        result.sort();
+        result
+    }
+
     fn declaration(&self, file: usize, index: usize) -> Result<Decl, String> {
         let source = &self.program.files[file].1.decls[index];
         let sym = self.res.decl_syms[&(file, index)];
@@ -301,25 +313,10 @@ impl Context<'_> {
                 suspend: effect.suspends,
                 external: (source.external || effect.external).then_some(effect.external),
             },
-            stage: self.res.phases.get(&(file, source.pos)).map(|sym| self.id(*sym)),
-            after: vec![],
+            stage: self.res.phases.get(&sym).map(|sym| self.id(*sym)),
+            after: self.predecessors(sym),
             transient: false, nosuspend: false,
         };
-        for ((owner, pos), orders) in &self.res.orders {
-            for &(after, other) in orders {
-                if after && (*owner, *pos) == (file, source.pos) {
-                    decl.after.push(self.id(other));
-                }
-                if !after
-                    && other == sym
-                    && let Some((idx, _)) = self.program.files[*owner].1.decls.iter().enumerate().find(|(_, d)| d.pos == *pos)
-                {
-                    decl.after.push(self.id(self.res.decl_syms[&(*owner, idx)]));
-                }
-            }
-        }
-        decl.after
-            .sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
         match &source.kind {
             DeclKind::Phase { .. } | DeclKind::Stage { .. } => {}
             DeclKind::Interface { assoc, .. } => {
@@ -1865,25 +1862,6 @@ impl Tree<'_> {
     }
 }
 
-fn declaration_order(ctx: &Context<'_>, file: usize, pos: Pos, sym: SymId) -> Vec<Id> {
-    let mut result = vec![];
-    for ((owner, at), orders) in &ctx.res.orders {
-        for &(after, other) in orders {
-            if after && (*owner, *at) == (file, pos) {
-                result.push(ctx.id(other))
-            }
-            if !after
-                && other == sym
-                && let Some(index) = ctx.program.files[*owner].1.decls.iter().position(|decl| decl.pos == *at)
-            {
-                result.push(ctx.id(ctx.res.decl_syms[&(*owner, index)]));
-            }
-        }
-    }
-    result.sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
-    result
-}
-
 fn restricted_imports(artifact: &Artifact) -> BTreeMap<Id, bool> {
     fn visit(nodes: &[Node], roots: impl IntoIterator<Item = String>, mut visit_call: impl FnMut(&Id)) {
         let index = nodes.iter().map(|node| (node.key.as_str(), node)).collect::<HashMap<_, _>>();
@@ -2276,6 +2254,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             decls: vec![],
             extensions: vec![],
             patches: vec![],
+            patch_groups: vec![],
         };
         for (index, source) in module.decls.iter().enumerate() {
             if !instance_check && let DeclKind::Impl { .. } = &source.kind {
@@ -2578,7 +2557,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 api: api.clone(),
                 advice,
                 body,
-                after: declaration_order(&ctx, file, source.pos, sym),
+                after: ctx.predecessors(sym),
             });
         }
         if target.pkg != artifact.pkg {
@@ -2600,8 +2579,27 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             })
         }
     }
+    // 保留格式 1 的平铺前驱用于旧读者。装载时按声明分组排序，所有通知
+    // 一起展开。没有约束且每个声明只有一条通知的包不需要额外信息。
+    for binding in crate::lower::patch_declarations(res, checked) {
+        let sym = binding.patch;
+        let owner = &res.symbols[sym.0];
+        let Some(&at) = indices.get(&owner.file) else { continue };
+        let source = &program.files[owner.file].1.decls[owner.decl];
+        let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
+        let id = ctx.id(sym);
+        artifacts[at].patch_groups.push(PatchGroup {
+            count: if order.contains_key(&id) { patch.advice.len() } else { 0 },
+            id,
+            order: res.patch_orders.get(&sym).cloned().unwrap_or_default(),
+        });
+    }
     for artifact in &mut artifacts {
         artifact.patches.sort_by_key(|patch| order[&patch.id]);
+        if artifact.patch_groups.iter().all(|group| group.count == 1 && group.order.is_empty())
+            && artifact.patches.iter().all(|patch| patch.after.is_empty()) {
+            artifact.patch_groups.clear();
+        }
     }
     for decl in ctx.derived.into_inner() {
         artifacts.iter_mut().find(|artifact| artifact.pkg == decl.id.pkg).unwrap().decls.push(decl);

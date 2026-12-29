@@ -97,6 +97,9 @@ impl Relocation {
             }
             self.id(&mut import.target);
         }
+        for group in &mut artifact.patch_groups {
+            for edge in &mut group.order { self.id(&mut edge.target); }
+        }
         for patch in &mut artifact.patches {
             self.api(&mut patch.api);
             patch.after.iter_mut().for_each(|id| self.id(id));

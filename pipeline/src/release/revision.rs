@@ -39,11 +39,16 @@ pub(super) fn dependencies(release: &Release, module: &Artifact) -> BTreeSet<Str
         .iter()
         .map(|i| &i.target)
         .chain(module.extensions.iter().map(|e| &e.target))
+        .chain(module.patches.iter().map(|p| &p.target.decl))
         .chain(
             module
-                .patches
+                .patch_groups
                 .iter()
-                .flat_map(|p| std::iter::once(&p.target.decl).chain(&p.after)),
+                .flat_map(|group| &group.order)
+                .filter(|order| {
+                    !order.optional || release.modules().iter().any(|m| m.pkg == order.target.pkg)
+                })
+                .map(|order| &order.target),
         )
         .chain(
             release
@@ -271,12 +276,34 @@ impl Release {
         &self,
         files: &mut [Syntax],
         removed: &BTreeSet<String>,
+        added: &[Syntax],
         edits: Vec<BodyEdit>,
     ) -> Check<(Introductions, Targets)> {
         let mut introductions = self.archive.introductions.clone();
         introductions.retain(|name, _| !removed.contains(name));
         let mut targets = Targets::new();
-        if edits.is_empty() {
+        // 安装或撤回可选排序目标会改变当前绑定，不改变原包的引入身份。
+        let added = added
+            .iter()
+            .map(|(_, file)| file.module.join("."))
+            .collect::<BTreeSet<_>>();
+        let changed_orders = self
+            .modules()
+            .iter()
+            .filter(|module| {
+                !removed.contains(&module.pkg)
+                    && module
+                        .patch_groups
+                        .iter()
+                        .flat_map(|group| &group.order)
+                        .any(|edge| {
+                            edge.optional
+                                && (removed.contains(&edge.target.pkg)
+                                    || added.contains(&edge.target.pkg))
+                        })
+            })
+            .collect::<Vec<_>>();
+        if edits.is_empty() && changed_orders.is_empty() {
             return Ok((introductions, targets));
         }
         let groups = self.introduction_groups()?;
@@ -319,6 +346,9 @@ impl Release {
             }
             Ok(index)
         };
+        for module in changed_orders {
+            remember(&module.pkg)?;
+        }
         let fields = self.fields();
         let mut prepared = vec![];
         for edit in &edits {

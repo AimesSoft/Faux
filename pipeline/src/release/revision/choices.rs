@@ -91,7 +91,7 @@ impl Release {
             .filter(|(_, file)| !removed.contains(&file.module.join(".")))
             .cloned()
             .collect::<Vec<_>>();
-        self.revise(&mut files, &removed, revisions)?;
+        self.revise(&mut files, &removed, &[], revisions)?;
         let mut selectors = vec![];
         for (id, anchor) in self.selectors() {
             let parameter = self.parameter(anchor);

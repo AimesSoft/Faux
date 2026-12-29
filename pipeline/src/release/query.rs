@@ -176,6 +176,20 @@ impl Release {
         definitions
     }
 
+    fn patch_order(&self, id: &Id) -> &[faux::core::PatchOrder] {
+        if id.derivation().is_some() { return &[]; }
+        let (name, _) = revision::clause(&id.name);
+        self.modules().iter().find(|module| module.pkg == id.pkg)
+            .and_then(|module| module.patch_groups.iter().find(|group| group.id.name == name))
+            .map_or(&[], |group| &group.order)
+    }
+
+    fn order_edges(&self) -> impl Iterator<Item = (&Id, &faux::core::PatchOrder)> {
+        self.modules().iter().flat_map(|module| &module.patch_groups)
+            .flat_map(|group| group.order.iter().map(|edge| (&group.id, edge)))
+            .filter(|(_, edge)| !edge.optional || self.modules().iter().any(|m| m.pkg == edge.target.pkg))
+    }
+
     pub(super) fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
@@ -209,6 +223,9 @@ impl Release {
             for reference in &c.references {
                 users.entry(key(reference)).or_default().insert(key(id));
             }
+        }
+        for (owner, edge) in self.order_edges() {
+            users.entry(key(&edge.target)).or_default().insert(key(owner));
         }
         for choice in &self.dispatch {
             for source in [&choice.method, &choice.implementation] {
@@ -319,6 +336,13 @@ impl Release {
                 uses.push(json!({"owner":key(owner),"key":"$when","kind":"condition"}));
             }
         }
+        for (owner, edge) in self.order_edges().filter(|(_, edge)| &edge.target == id) {
+            uses.push(json!({"owner":key(owner),"kind":"order","after":edge.after,"key":"$order"}));
+        }
+        let order = self.patch_order(id).iter().map(|edge| {
+            let bound = self.modules().iter().any(|m| m.pkg == edge.target.pkg);
+            json!({"target":key(&edge.target),"after":edge.after,"optional":edge.optional,"bound":bound})
+        }).collect::<Vec<_>>();
         let mut sites = Vec::new();
         let mut defaults = BTreeMap::<String, Vec<Value>>::new();
         let mut anonymous = Vec::new();
@@ -389,14 +413,15 @@ impl Release {
         let file = &self.syntax()[at].1;
         let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
         let normalized = self.modules()[at].decls.iter().find(|d| &d.id == id)
-            .and_then(|d| self.registration_revision(d));
+            .and_then(|d| self.registration_revision(d))
+            .or_else(|| self.patch_revision(id, definition));
         let revision = diff::revision(normalized.as_ref().unwrap_or(definition))?;
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":self.published_body(file,id)?,
             "introducedBody":self.introduced_body(file,id)?,"defaultArguments":default_arguments,
             "declarationForm":syntax::application(file,id).map(|app|&app.form),
-            "condition":self.conditions.get(id),
+            "condition":self.conditions.get(id),"order":order,
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )

@@ -2,6 +2,8 @@ use faux::core::*;
 use faux_exec::abi::{Change, Fact, Names};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod patch_order;
+
 pub type Check<T> = Result<T, String>;
 type NamesRef<'a> = std::collections::BTreeMap<&'a str, &'a Node>;
 pub fn key(id: &Id) -> String {
@@ -273,7 +275,6 @@ pub fn link_modules(
         .collect();
     let mut decls = Names::new();
     let mut patches = Names::new();
-    let mut patch_order = vec![];
     let mut order = vec![];
     let mut changes = vec![];
     for art in &artifacts {
@@ -302,10 +303,9 @@ pub fn link_modules(
         }
         for patch in &art.patches {
             let id = key(&patch.id);
-            if patch.id.pkg != art.pkg || patches.insert(id.clone(), patch.clone()).is_some() {
+            if patch.id.pkg != art.pkg || patches.insert(id, patch.clone()).is_some() {
                 return Err("补丁身份不合法".into());
             }
-            patch_order.push((id, patch.after.iter().map(key).collect()));
         }
     }
     let mut rules = vec![];
@@ -440,10 +440,7 @@ pub fn link_modules(
             }
         }
     }
-    let patches = topo(&patch_order, &BTreeSet::new())?
-        .into_iter()
-        .map(|id| patches.remove(&id).unwrap())
-        .collect::<Vec<_>>();
+    let patches = patch_order::ordered(&artifacts, patches)?;
     let roots = patch_roots(&patches)?;
     let mut replacements = BTreeSet::new();
     for patch in &patches {
