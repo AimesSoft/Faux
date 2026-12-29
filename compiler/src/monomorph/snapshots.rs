@@ -224,33 +224,116 @@ pub(super) struct Scope<'a> {
     tail: bool,
 }
 
+// 从目标体而非最终声明的总效果判断一次 next 自身会不会挂起。
+// 后者还包含外层子句在最后一次 next 之后才执行的 yield。
+fn downstream_suspends<'a>(loader: &Loader<'a>, mut patch: &'a Patch) -> bool {
+    loop {
+        let owner = &patch.target.decl;
+        let parent = loader.patches.get(owner).copied();
+        let decl = loader.declarations.get(&key(owner)).copied();
+        let body = parent
+            .and_then(|p| p.body.as_ref())
+            .or_else(|| decl?.body.as_ref());
+        let Some(body) = body else {
+            return decl.is_some_and(|d| d.effects.suspend);
+        };
+        let mut forwards = false;
+        let root = match patch.target.key.as_str() {
+            "$entry" => body.root.as_str(),
+            key => key,
+        };
+        let mut pending = vec![root];
+        let mut seen = HashSet::new();
+        let nodes = body
+            .nodes
+            .iter()
+            .chain(decl.into_iter().flat_map(|d| &d.default_nodes))
+            .map(|n| (n.key.as_str(), n))
+            .collect::<HashMap<_, _>>();
+        while let Some(site) = pending.pop() {
+            if !seen.insert(site) {
+                continue;
+            }
+            let Some(node) = nodes.get(site) else {
+                continue;
+            };
+            if operation_suspends(loader, &node.op, |p| loader.suspending.contains(&p.id))
+                || loader
+                    .patches_at(owner, site)
+                    .iter()
+                    .any(|p| p.id != patch.id && loader.suspending.contains(&p.id))
+            {
+                return true;
+            }
+            forwards |= matches!(node.op, Op::Next { .. });
+            pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+        }
+        let Some(next) = parent.filter(|_| forwards) else {
+            return false;
+        };
+        patch = next;
+    }
+}
+
 // 对 around，以 next 为一次对下游原有输入的读取，沿分支、循环和退出路径
 // 检查此前是否经过挂起。先用完输入再挂起，不会延长下游输入的寿命。
-fn pauses_before_next(loader: &Loader, patch: &Patch) -> bool {
+fn pauses_before_next<'a>(loader: &Loader<'a>, patch: &'a Patch) -> bool {
     let Some(body) = &patch.body else {
         return false;
     };
-    if loader.by_site.get(&patch.id).is_some_and(|sites| {
-        sites
-            .values()
-            .flatten()
-            .any(|p| loader.suspending.contains(&p.id))
-    }) {
-        return true;
-    }
     let mut scope = Scope::default();
+    let repeated = body.nodes.iter().any(|n| matches!(n.op, Op::Loop))
+        || body
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, Op::Next { .. }))
+            .nth(1)
+            .is_some();
+    let downstream = repeated && downstream_suspends(loader, patch);
     for node in &body.nodes {
         if matches!(node.op, Op::Next { .. }) {
             scope.forwarded.insert(&node.key);
+            if downstream {
+                scope.pauses.insert(&node.key);
+            }
         }
         if operation_suspends(loader, &node.op, |p| loader.suspending.contains(&p.id)) {
             scope.pauses.insert(&node.key);
+        }
+        for child in loader.patches_at(&patch.id, &node.key) {
+            scope.clause_pause(loader, child, node);
+        }
+        if node.key == body.root {
+            for child in loader.patches_at(&patch.id, "$entry") {
+                scope.clause_pause(loader, child, node);
+            }
         }
     }
     scope.check(&body.nodes, Some(&body.root)).is_err()
 }
 
 impl<'a> Scope<'a> {
+    fn clause_pause<'p>(&mut self, loader: &Loader<'p>, patch: &'p Patch, node: &'a Node) {
+        let suspends = loader.suspending.contains(&patch.id);
+        // 在子句入口挂接时，根节点若恰是调用，实参也还未求值。
+        let before = (patch.target.key == "$entry"
+            || !matches!(
+                node.op,
+                Op::Apply { .. } | Op::Start { .. } | Op::Schedule { .. } | Op::CallFn
+            ))
+            && match patch.advice {
+                Advice::Before => suspends,
+                Advice::Around => pauses_before_next(loader, patch),
+                _ => false,
+            };
+        if before {
+            self.before.insert(&node.key);
+        }
+        if suspends || before {
+            self.pauses.insert(&node.key);
+        }
+    }
+
     pub(super) fn record(
         &mut self,
         loader: &mut Loader,
@@ -317,20 +400,7 @@ impl<'a> Scope<'a> {
             .copied()
             .collect::<Vec<_>>();
         for patch in patches {
-            if loader.suspending.contains(&patch.id) {
-                // 在子句入口挂接时，根节点若恰是调用，实参也还未求值。
-                if (patch.advice == Advice::Before
-                    || patch.advice == Advice::Around && pauses_before_next(loader, patch))
-                    && (patch.target.key == "$entry"
-                        || !matches!(
-                            node.op,
-                            Op::Apply { .. } | Op::Start { .. } | Op::Schedule { .. } | Op::CallFn
-                        ))
-                {
-                    self.before.insert(&node.key);
-                }
-                self.pauses.insert(&node.key);
-            }
+            self.clause_pause(loader, patch, node);
             for slot in &patch.api.captures {
                 let actual = loader.project(
                     substitute(&slot.ty, bindings),

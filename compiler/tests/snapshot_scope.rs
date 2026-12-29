@@ -205,6 +205,56 @@ fn nested_clauses_keep_only_values_consumed_in_the_same_segment() {
 }
 
 #[test]
+fn a_repeated_next_cannot_reuse_an_input_consumed_before_a_pause() {
+    let program = "fn wrap(old:WorldSnapshot) { write(old); MAIN }
+        patch mark on wrap { around(item) { BASE } }
+        patch again on mark { around { BODY } }
+        LAST
+        task run() { wrap(snapshot()) }";
+    for (main, base, body, last, reason) in [
+        ("yield", "next(item)", "next();next()", "", Some("挂起")),
+        ("", "next(item);yield", "next();next()", "", Some("挂起")),
+        ("yield", "next(snapshot())", "next();next()", "", None),
+        ("", "next(item)", "next();next();yield", "", None),
+        (
+            "",
+            "next(item)",
+            "next()",
+            "patch late on again {after{yield}}",
+            None,
+        ),
+        (
+            "",
+            "next(item)",
+            "next()",
+            "patch late on again {around{yield;next()}}",
+            Some("挂起"),
+        ),
+        (
+            "",
+            "next(item)",
+            "#pass next()",
+            "patch late on again at #pass {after{yield}}",
+            None,
+        ),
+        (
+            "",
+            "next(item)",
+            "#pass next()",
+            "patch late on again at #pass {before{yield}}",
+            Some("挂起"),
+        ),
+    ] {
+        let source = program
+            .replace("MAIN", main)
+            .replace("BASE", base)
+            .replace("BODY", body)
+            .replace("LAST", last);
+        check(&[module(&source)], reason);
+    }
+}
+
+#[test]
 fn indirect_clauses_inherit_suspension_only_from_used_defaults() {
     let program = "fn hook() {}
         task run() { let old=snapshot(); hook(); write(old) }
