@@ -174,3 +174,44 @@ fn project_paths_are_relative_and_checkout_can_represent_them() {
             .is_err()
     );
 }
+
+#[test]
+fn a_valid_definition_with_no_writable_location_keeps_its_detached_candidate() {
+    let base = base();
+    let saved = base.encode().unwrap();
+    let extra = SourceFile {
+        path: "extras.fx".into(),
+        text: "module fee : sim\nfn vat()->i32 { 19 }".into(),
+        is_mod: true,
+    };
+    let mut syntax = faux::parse_sources(&[extra]).unwrap().pop().unwrap().1;
+    let faux::ast::DeclKind::Routine(r) = &mut syntax.decls[0].kind else {
+        panic!()
+    };
+    r.name[0] = "sales vat".into();
+    for edit in [
+        json!([{"add":"module fee : sim\nfn vat()->i32 { 19 }","path":"源/base.fx"}]),
+        json!([{"module":syntax,"path":"extras.fx"}]),
+    ] {
+        assert!(base.edit(&edit).is_err());
+        let conflict = base.preview_report(&edit, "").unwrap_err();
+        assert!(
+            conflict["error"].as_str().unwrap().contains(".fx"),
+            "{conflict}"
+        );
+        assert_eq!(
+            conflict["projectRevision"],
+            base.project_revision().unwrap()
+        );
+        let pending = &conflict["writeback"];
+        let archive = pending["structuredCandidate"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{conflict}"));
+        let candidate = Release::decode(archive).unwrap();
+        assert_eq!(candidate.version(), pending["version"]);
+        assert!(candidate.project_revision().is_none());
+        assert!(candidate.check_project_base(&base).is_err());
+        assert_eq!(candidate.modules().len(), 2);
+        assert_eq!(base.encode().unwrap(), saved);
+    }
+}

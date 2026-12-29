@@ -150,7 +150,28 @@ type CheckChoice<'a> = dyn Fn(&Value) -> Check<(Option<Change>, Release)> + 'a;
 impl Release {
     /// 有冲突时带回实际来源和重绑目标。简易接口 preview 仍只返回错误文字。
     pub fn preview_with_conflicts(&self, edits: &Value) -> Result<(Change, Self), Value> {
-        self.preview(edits).map_err(|error| self.conflict_report(edits, error, None))
+        let (change, candidate) = self.structured_preview(edits)
+            .map_err(|error| self.conflict_report(edits, error, None))?;
+        if self.project_revision().is_none() {
+            return Ok((change, candidate));
+        }
+        // 未找到可用的文本表示时保留已检查的结构候选，调用者可以修正
+        // 草稿或另存。它没有配对的工程，不作为本次预检成功的结果交付。
+        match self.write_project(candidate.clone(), change.edits()) {
+            Ok(next) => Ok((change, next)),
+            Err(error) => {
+                let mut report = json!({
+                    "version": self.version(),
+                    "projectRevision": self.project_revision(),
+                    "error": error, "selectors": [],
+                    "writeback": {"version":candidate.version(), "edits":change.edits()},
+                });
+                if let Ok(archive) = candidate.encode() {
+                    report["writeback"]["structuredCandidate"] = Value::String(archive);
+                }
+                Err(report)
+            }
+        }
     }
 
     pub(in crate::release) fn conflict_report(

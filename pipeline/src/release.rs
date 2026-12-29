@@ -401,8 +401,14 @@ impl Release {
 
     /// 同一次派生返回可保存的变更和只读候选，便于工具继续查询。
     pub fn preview(&self, edits: &Value) -> Check<(Change, Self)> {
+        let (change, next) = self.structured_preview(edits)?;
+        let projected = self.write_project(next, &change.edits)?;
+        Ok((change, projected))
+    }
+
+    fn structured_preview(&self, edits: &Value) -> Check<(Change, Self)> {
         let edits = self.pinned_edits(edits)?;
-        let next = self.apply_edits(&edits)?;
+        let next = self.apply_edits_with_layout(&edits, None)?;
         let change = Change {
             base: self.version.clone(),
             project_revision: self.project_revision().map(String::from),
