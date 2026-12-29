@@ -7,15 +7,59 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
-from program_verify import ROOT, OUTPUT, modules
+from program_verify import TARGET, ROOT, OUTPUT, modules
+
+
+def stream_sources():
+    std = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'game', 'bits', 'math', 'shell')]
+    return std + sorted((ROOT / 'bench/stream/base').glob('*.fx'))
 
 
 def run(*command):
     return subprocess.check_output(command, text=True)
 
 
+APPLE = sys.platform == 'darwin'
+WEB_LIB = 'libfaux_web.dylib' if APPLE else 'libfaux_web.so'
+
+
+def ios_object(source, destination):
+    # LLVM IR 本身不引入 SDK 头文件。非 Apple 构建机只检查生成 arm64 目标文件。
+    clang = ['xcrun', '--sdk', 'iphoneos', 'clang'] if APPLE else ['clang']
+    run(*clang, '-target', 'arm64-apple-ios16.0', '-O3', '-Wno-override-module', '-c', source, '-o', destination)
+
+
+def elf_regions(image):
+    # 只比较符号界内的机器指令，直接分支使用符号和相对偏移，排除装载地址。
+    sizes = {}
+    starts = []
+    for line in run('nm', '-S', '--defined-only', image).splitlines():
+        symbol = re.fullmatch(r'([0-9a-f]+) ([0-9a-f]+) [Tt] (region(?:\d+|_entry))', line)
+        if symbol:
+            starts.append(int(symbol[1], 16))
+            sizes[symbol[3]] = starts[-1] + int(symbol[2], 16)
+    if not sizes:
+        raise ValueError(f'缺少原生区域符号：{image}')
+    result = {}
+    current = None
+    for line in run('objdump', '-d', '--no-show-raw-insn',
+                    '--start-address=' + hex(min(starts)), '--stop-address=' + hex(max(sizes.values())), image).splitlines():
+        heading = re.match(r'^[0-9a-f]+ <(.*)>:', line)
+        if heading:
+            current = heading[1] if heading[1] in sizes else None
+            continue
+        inst = re.fullmatch(r'\s*([0-9a-f]+):\s+(.*)', line)
+        if current and inst and int(inst[1], 16) < sizes[current]:
+            asm = re.sub(r'^((?:call|j\w+)\s+)[0-9a-f]+ (<[^>]+>)$', r'\1\2', inst[2])
+            result.setdefault('_' + current, []).append(asm)
+    return result
+
+
 def machine(image):
+    if not APPLE:
+        return elf_regions(image)
     text = run('xcrun', 'llvm-objdump', '-d', '--symbolize-operands', image)
     functions = {}
     body = None
@@ -52,7 +96,7 @@ def compiler_frames(library, sources, frames):
         reply = lib.faux_request(address, len(data))
         return json.loads(ctypes.string_at(reply, lib.faux_reply_len()))
 
-    initial = request(op='load', setup='tidegarden.setup.new_game',
+    initial = request(op='load', setup='stream.session.setup',
                       files=[dict(path=str(path), text=path.read_text(), mod=False) for path in sources])
     if initial.get('errors') or initial.get('fault'):
         raise ValueError(f'参考编译器开局失败：{initial}')
@@ -108,6 +152,14 @@ def compare_reference(pipeline, library, out, script, sources, frames):
     print(json.dumps(report, ensure_ascii=False), flush=True)
 
 
+def dependency_paths(target):
+    # Cargo 可将依赖放在统一 deps 或按包、哈希划分的目录。
+    dirs = {target / 'deps'} if (target / 'deps').is_dir() else {
+        path for path in target.glob('build/*/*/out')
+    }
+    return [arg for directory in sorted(dirs) for arg in ('-L', f'dependency={directory}')]
+
+
 def build_linked(out, target, program, script, modules, link_ios):
     directory = out / 'static'
     directory.mkdir(exist_ok=True)
@@ -137,9 +189,9 @@ def build_linked(out, target, program, script, modules, link_ios):
         ir[name] = {
             match[1]: match[0] for match in re.finditer(r'^define [^\n]*?@(\w+)\([^\n]*\n.*?^}', llvm.read_text(), re.M | re.S)
         }
-        command = ['rustc', '--edition=2024', '-O', '-L', f'dependency={target / "deps"}',
+        command = ['rustc', '--edition=2024', '-O', '-C', 'linker=clang', *dependency_paths(target),
                    '--extern', f'faux_native={target / "libfaux_native.rlib"}', '-C', f'link-arg={obj}',
-                   '-C', 'link-arg=-Wl,-dead_strip', ROOT / 'native' / 'linked_main.rs', '-o', image]
+                   '-C', 'link-arg=-Wl,-dead_strip' if APPLE else 'link-arg=-Wl,--gc-sections', ROOT / 'native' / 'linked_main.rs', '-o', image]
         if name == 'patch-capable':
             command.extend(['--cfg', 'patch_capable'])
         subprocess.run(command, env=env, check=True)
@@ -166,9 +218,8 @@ def build_linked(out, target, program, script, modules, link_ios):
             changed.append(name)
     strip_md = lambda text: re.sub(r'(!|#)\d+', r'\1编号', text)
     different_ir = sorted(name for name in names if strip_md(ir['sealed-only'][name]) != strip_md(ir['patch-capable'][name]))
-    ios_object = directory / 'sealed-only-ios.o'
-    run('xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios', '-O3',
-        '-Wno-override-module', '-c', primary, '-o', ios_object)
+    ios_file = directory / 'sealed-only-ios.o'
+    ios_object(primary, ios_file)
     ios_binary = None
     if link_ios:
         cargo_target = target.parent
@@ -178,22 +229,35 @@ def build_linked(out, target, program, script, modules, link_ios):
         ios = cargo_target / 'aarch64-apple-ios' / 'release'
         ios_binary = directory / 'sealed-only-ios'
         subprocess.run(['rustc', '--edition=2024', '--target', 'aarch64-apple-ios', '-O',
-                        '-L', f'dependency={ios / "deps"}', '-L', f'dependency={target / "deps"}',
-                        '--extern', f'faux_native={ios / "libfaux_native.rlib"}', '-C', f'link-arg={ios_object}',
-                        '-C', 'link-arg=-Wl,-dead_strip', ROOT / 'native' / 'linked_main.rs', '-o', ios_binary],
+                        *dependency_paths(ios), *dependency_paths(target),
+                        '--extern', f'faux_native={ios / "libfaux_native.rlib"}', '-C', f'link-arg={ios_file}',
+                        '-C', 'link-arg=-Wl,-dead_strip' if APPLE else 'link-arg=-Wl,--gc-sections', ROOT / 'native' / 'linked_main.rs', '-o', ios_binary],
                        env=dict(env, SDKROOT=run('xcrun', '--sdk', 'iphoneos', '--show-sdk-path').strip()), check=True)
         (directory / 'ios-platform.txt').write_text(run('xcrun', 'vtool', '-show-build', ios_binary))
     report = dict(regions=len(symbols), emitted=len(retained), removed_in_both=sorted(removed), machine_equal=len(names) - len(changed),
                   machine_differing=changed, ir_equal=len(names) - len(different_ir), ir_differing=different_ir,
-                  smoke_frames=3, ios_object=ios_object.name, ios_executable=ios_binary.name if ios_binary else None)
+                  smoke_frames=3, ios_object=ios_file.name, ios_executable=ios_binary.name if ios_binary else None)
     (directory / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps(report, ensure_ascii=False), flush=True)
     return changed or different_ir
 
 
+def compare_shared(program, source, script, out, names, warmup=0):
+    with (out / 'progress.txt').open('w') as progress:
+        report = json.loads(subprocess.check_output(
+            [program, 'compare-shared', source, script, out, '--baseline', source, *names],
+            text=True, stderr=progress, env=dict(os.environ, N6_WARMUP=str(warmup))))
+    entries = json.loads((out / 'entries.json').read_text())
+    if entries['fast_vm'] or entries['exec']:
+        raise ValueError('未修改的流处理制品仍有解释入口')
+    if report['fault'] or report['committed'] != json.loads(script.read_text())['frames']:
+        raise ValueError(f'流处理程序执行中断：{report}')
+    return report
+
+
 def main():
-    parser = argparse.ArgumentParser(description='真实 demo 制品、热代码与 iOS 编译验证')
-    target = Path(os.environ.get('CARGO_TARGET_DIR', '/tmp/N6-program-target')) / 'release'
+    parser = argparse.ArgumentParser(description='流处理制品、热代码与 iOS 编译验证')
+    target = TARGET
     parser.add_argument('--compiler', type=Path, default=target / 'fauxc')
     parser.add_argument('--program', type=Path, default=target / 'program')
     parser.add_argument('--frames', type=int, default=2000)
@@ -203,46 +267,48 @@ def main():
     parser.add_argument('--static', action='store_true')
     parser.add_argument('--link-ios', action='store_true')
     args = parser.parse_args()
+    if args.link_ios and not APPLE:
+        parser.error('--link-ios 需要 Apple SDK 和对应 Rust 目标')
     out = OUTPUT / ('demo-no-tasks' if args.without_tasks else 'demo-with-tasks')
     out.mkdir(parents=True, exist_ok=True)
     script = out / 'script.json'
-    script.write_text(json.dumps(dict(frames=args.frames, call='tidegarden.setup.new_game')))
-    std = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'shell', 'tide')]
-    game = sorted((ROOT / 'demo/src/game').glob('*.fx'))
-    rays = next(path for path in game if path.name == 'rays.fx')
-    replacement = out / rays.name
-    no_task, definitions = re.subn(r'^task swim\([^\n]+\{\n[\s\S]*?^}\n', '', rays.read_text(), flags=re.M)
-    no_task, starts = re.subn(r'^    start swim\(id\)\n', '', no_task, flags=re.M)
-    if (definitions, starts) != (1, 1):
-        raise ValueError('去任务源码变换的目标不是唯一的')
+    script.write_text(json.dumps(dict(frames=args.frames, call='stream.session.setup')))
+    sources = stream_sources()
     if args.without_tasks:
+        session = next(path for path in sources if path.name == 'session.fx')
+        replacement = out / session.name
+        no_task, definitions = re.subn(r'^task flush\(\) \{\n[\s\S]*?^}\n', '', session.read_text(), flags=re.M)
+        no_task, starts = re.subn(r'^    start flush\(\)\n', '', no_task, flags=re.M)
+        if (definitions, starts) != (1, 1):
+            raise ValueError('去任务源码变换的目标不是唯一的')
         replacement.write_text(no_task)
-    sources = std + [replacement if args.without_tasks and path == rays else path for path in game]
+        sources = [replacement if path == session else path for path in sources]
     run(args.compiler, 'emit', *sources, '-o', out)
     module_names = modules(sources)
     run(args.program, 'emit', out, script, out, *module_names)
-    run('xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios', '-O3',
-        '-Wno-override-module', '-c', out / 'program.ll', '-o', out / 'program-ios.o')
+    ios_object(out / 'program.ll', out / 'program-ios.o')
 
     alternate = out / 'alternate'
     alternate.mkdir(exist_ok=True)
-    currents = next(path for path in game if path.name == 'currents.fx')
-    replacement = alternate / currents.name
-    changed, count = re.subn(r'^const tide_speed: fix = 0\.002$', 'const tide_speed: fix = 0.003', currents.read_text(), flags=re.M)
+    transform = next(path for path in sources if path.name == 'transform.fx')
+    replacement = alternate / transform.name
+    changed, count = re.subn(r'^const stride: i32 = 3$', 'const stride: i32 = 4', transform.read_text(), flags=re.M)
     if count != 1:
         raise ValueError('替代版本的本体常量不唯一')
     replacement.write_text(changed)
-    run(args.compiler, 'emit', *[replacement if path == currents else path for path in sources], '-o', alternate)
+    run(args.compiler, 'emit', *[replacement if path == transform else path for path in sources], '-o', alternate)
     run(args.program, 'emit-alt', alternate, script, alternate, *module_names)
     base_ir = (out / 'program.ll').read_text()
     alt_ir = (alternate / 'program.ll').read_text()
     declarations = {line for line in base_ir.splitlines() if line.startswith('declare ')}
     combined = out / 'with-alternate.ll'
     combined.write_text(base_ir + '\n' + '\n'.join(line for line in alt_ir.splitlines() if line not in declarations) + '\n')
-    sealed = out / 'sealed-object.dylib'
-    patched = out / 'with-alternate-object.dylib'
+    suffix = '.dylib' if APPLE else '.so'
+    sealed = out / ('sealed-object' + suffix)
+    patched = out / ('with-alternate-object' + suffix)
+    flags = ['-dynamiclib'] if APPLE else ['-shared', '-fPIC']
     for source, destination in ((out / 'program.ll', sealed), (combined, patched)):
-        run('clang', '-O3', '-Wno-override-module', '-dynamiclib', source, '-o', destination)
+        run('clang', '-O3', '-Wno-override-module', *flags, source, '-o', destination)
     baseline, variant = machine(sealed), machine(patched)
     symbols = json.loads((out / 'symbols.json').read_text())
     changed = [name for name, index in symbols.items()
@@ -254,11 +320,11 @@ def main():
     if args.static or args.link_ios:
         changed.extend(build_linked(out, target, args.program, script, module_names, args.link_ios))
     if args.reference:
-        compare_reference(target / 'faux-pipeline', target / 'libfaux_web.dylib', out, script, sources, args.frames)
+        compare_reference(target / 'faux-pipeline', target / WEB_LIB, out, script, sources, args.frames)
     if not args.emit_only:
-        result = run(args.program, 'compare', out, script, out, *module_names)
-        (out / 'comparison.json').write_text(result)
-        print(result, end='')
+        result = compare_shared(args.program, out, script, out, module_names)
+        (out / 'comparison.json').write_text(json.dumps(result) + '\n')
+        print(json.dumps(result))
     return int(bool(changed))
 
 
