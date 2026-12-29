@@ -10,6 +10,17 @@ use faux_pipeline::Loaded;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 与程序镜像一起生成的静态声明必须区分三种入口签名。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticEntry {
+    /// 通过 Bridge 调用的普通函数。
+    Bridge,
+    /// 以 RegionContextV2 进入的托管区域。
+    Hosted,
+    /// 以 RegionContext 进入的单字字段操作。
+    Field,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StaticBundle {
     format_version: u32,
@@ -59,12 +70,16 @@ impl StaticBundle {
     }
 
     pub fn symbols(&self) -> BTreeSet<String> {
+        self.static_entries().into_keys().collect()
+    }
+
+    pub fn static_entries(&self) -> BTreeMap<String, StaticEntry> {
         self.image
             .symbols
             .values()
             .chain(self.table.values())
-            .map(|index| format!("region{index}"))
-            .chain(self.image.hosted_symbols().map(|(symbol, _)| symbol.to_owned()))
+            .map(|index| (format!("region{index}"), StaticEntry::Bridge))
+            .chain(self.image.hosted_symbols().map(|(symbol, _)| (symbol.to_owned(), StaticEntry::Hosted)))
             .chain(
                 [
                     "n6_region_load",
@@ -74,7 +89,7 @@ impl StaticBundle {
                 ]
                 .into_iter()
                 .filter(|_| self.image.has_region_fields())
-                .map(str::to_owned),
+                .map(|symbol| (symbol.to_owned(), StaticEntry::Field)),
             )
             .collect()
     }

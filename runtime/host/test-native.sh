@@ -18,6 +18,8 @@ for converter in fail scale; do
 done
 target=${CARGO_TARGET_DIR:-runtime/host/target}/debug
 "$target/examples/link" "$tmp/program.json" "$tmp"
+# 在同一翻译单元检查静态地址表的声明与生成的区域定义。
+"${CC:-clang}" -std=c11 -I runtime/include -fsyntax-only -include "$tmp/hosted.c" "$tmp/symbols.c"
 "${CC:-clang}" -O3 -Wno-override-module -c "$tmp/program.ll" -o "$tmp/program.o"
 "${CC:-clang}" -O3 -c "$tmp/hosted.c" -o "$tmp/hosted.o"
 linked_only=

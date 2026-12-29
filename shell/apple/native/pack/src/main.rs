@@ -6,7 +6,7 @@ mod content;
 mod layout;
 
 use faux::SourceFile;
-use faux_native::bundle::StaticBundle;
+use faux_native::bundle::{StaticBundle, StaticEntry};
 use faux_pipeline::release::Release;
 use std::{
     error::Error,
@@ -113,13 +113,11 @@ fn pack(
     // 强引用使链接器保留所有候选；计时结束后的核对局可换用记录入口的静态包装。
     let mut bindings =
         String::from("fn symbol(name: &str, trace: bool) -> Option<*mut c_void> {\nmatch name {\n");
-    for name in bundle.symbols() {
-        let kind = if name.starts_with("region") {
-            "bridge"
-        } else if name.starts_with("n6_hosted_") {
-            "hosted"
-        } else {
-            "helper"
+    for (name, entry) in bundle.static_entries() {
+        let kind = match entry {
+            StaticEntry::Bridge => "bridge",
+            StaticEntry::Hosted => "hosted",
+            StaticEntry::Field => "helper",
         };
         bindings.push_str(&format!(
             "\"{name}\" => Some(address!({kind}, {name}, trace)),\n"

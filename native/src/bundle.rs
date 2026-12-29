@@ -6,7 +6,8 @@
 
 use crate::aot::{AotArtifact, AotModule};
 mod linked;
-pub use linked::StaticBundle;
+pub use linked::{StaticBundle, StaticEntry};
+pub use faux_runtime::{RegionContext, RegionContextV2};
 use crate::program::Image;
 use crate::program::run::Library;
 use faux_exec::{abi::SessionPlan, ir::Program};
