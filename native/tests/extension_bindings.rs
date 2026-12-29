@@ -88,3 +88,69 @@ fn change(again:bool)->Text {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn folded_literals_are_selectable_from_a_running_program_after_distribution() {
+    let source = r#"module book : sim
+use std.program.*
+struct Entry { amount:i32=2 }
+var saved:Entry=Entry{amount:3}
+const tax:i32=5
+var ticket:i64=0
+fn status()->Text { read_property(adoption_result(ticket),"/status") }
+fn tune(layer:Text,owner:Text)->Text {
+    let site=read_property(inspect_definition(owner),"/sites/0")
+    let candidate=patch_integer(layer,owner,read_property(site,"/key"),"add",10)
+    ticket=request_adoption(candidate)
+    read_property(site,"/op/lit/v")
+}"#;
+    let base = Release::compile(&[SourceFile {
+        path: "missing.fx".into(),
+        text: source.into(),
+        is_mod: false,
+    }])
+    .unwrap()
+    .edit(&json!([{"add":"module extra : sim
+use book.*
+extend Entry { fee:i32=7 }
+fn fresh()->i32 { let row=Entry{}; row.amount+row.fee+tax }
+fn current()->i32 { saved.amount+saved.fee+tax }"}]))
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-folded-sites-{}", std::process::id()));
+    let cache = root.join("cache");
+    let package = root.join("program");
+    Executable::build_program(base, Default::default(), &cache, Profile::default())
+        .unwrap()
+        .export(&package)
+        .unwrap();
+    std::fs::remove_dir_all(&cache).unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut live = Instance::new(Executable::load(&package, profile).unwrap()).unwrap();
+        assert_eq!(live.invoke("extra::fresh", &[]).unwrap(), 14);
+        assert_eq!(live.invoke("extra::current", &[]).unwrap(), 15);
+        for (layer, owner, old, fresh, current) in [
+            ("prices::base", "book::Entry.amount", "2", 24, 15),
+            ("prices2::fee", "book::Entry.fee", "7", 34, 15),
+            ("prices3::fixed", "book::tax", "5", 44, 25),
+            ("prices4::initial", "book::saved", "3", 44, 25),
+        ] {
+            let value = live
+                .invoke("book::tune", &[json!(layer), json!(owner)])
+                .unwrap();
+            assert_eq!(value, old);
+            assert_eq!(live.invoke("book::status", &[]).unwrap(), "Adopted");
+            assert_eq!(live.invoke("extra::fresh", &[]).unwrap(), fresh);
+            assert_eq!(live.invoke("extra::current", &[]).unwrap(), current);
+        }
+        assert_eq!(live.generation(), 4);
+        let republished = root.join(format!("{profile:?}"));
+        live.executable().republish(&republished, &cache).unwrap();
+        let full = Executable::load(&republished, profile).unwrap();
+        assert_eq!(full.release().version(), live.current_release().version());
+        assert!(full.report().compiled.is_empty() && full.report().bytecode.is_empty());
+        let mut full = Instance::new(full).unwrap();
+        assert_eq!(full.invoke("extra::fresh", &[]).unwrap(), 44);
+        assert_eq!(full.invoke("extra::current", &[]).unwrap(), 45);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
