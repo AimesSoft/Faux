@@ -355,7 +355,8 @@ impl<'a> Loader<'a> {
                 if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id), Some(&body.root))?; }
             }
         }
-        collections.check(nodes, result)
+        let lookup = |id: &Id| self.declarations.get(&key(id)).copied();
+        collections.check(nodes, result, |id| lookup(id).is_some_and(|d| crate::standard::provides(d, lookup)))
     }
 
     fn default_tree(&mut self, decl: &Decl, root: &str, bindings: &Bindings) -> Result<(), String> {

@@ -84,6 +84,7 @@ pub struct State {
 /// 一段执行对外界的请求。帧提交之后才由外壳处理。
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub(crate) standard: bool,
     pub name: String,
     pub args: Vec<Value>,
 }
@@ -695,10 +696,10 @@ impl Machine {
                     frame.types = rule.0.iter().map(|param| (param.name().to_owned(), bindings[param.name()].clone())).collect();
                     self.stack.push(frame);
                 }
-                Instr::Extern { name, args, dst, result, unit } => {
+                Instr::Extern { name, standard, args, dst, result, unit } => {
                     self.charge()?;
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
-                    let mut value = self.external(name, args, *unit)?;
+                    let mut value = self.external(name, *standard, args, *unit)?;
                     if let (Value::Int(raw), Some(Num::Int { bits, signed, over })) = (&value, result) {
                         value = fit(Some(*raw), *raw, *bits, *signed, *over)?;
                     }
@@ -1010,13 +1011,16 @@ impl Machine {
 
     // ---- 运行时提供的函数 ----
 
-    fn external(&mut self, name: &str, args: Vec<Value>, unit: bool) -> Step_<Value> {
+    fn external(&mut self, name: &str, standard: bool, args: Vec<Value>, unit: bool) -> Step_<Value> {
         // 实参里的位置先读成值；要写回去的函数自己留着位置。
         let read = |machine: &Self, value: &Value| match value {
             Value::Place(place) => machine.find(place).cloned(),
             value => Ok(value.clone()),
         };
         let values: Vec<Value> = args.iter().map(|arg| read(self, arg)).collect::<Step_<_>>()?;
+        if !standard {
+            return self.host_external(name, standard, values, unit);
+        }
         Ok(match (name, values.as_slice()) {
             ("std.core.abs", [Value::Int(x)]) => Value::Int(x.abs()),
             ("std.core.abs", [Value::Fix(x)]) => Value::Fix(x.checked_abs().ok_or(Trouble::Overflow)?),
@@ -1076,17 +1080,21 @@ impl Machine {
                 }
                 Value::Unit
             }
-            ("std.shell.SaveSlot.custom", [Value::Text(path)]) if self.code.save_actions.contains_key(name) => Value::Text(path.clone()),
-            ("std.shell.save_ticket", [slot]) if self.code.save_actions.contains_key(name) => Value::Tuple(vec![slot.clone()]),
-            _ => match self.natives.get(name) {
-                Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参")))?,
-                None if unit => {
-                    self.requests.push(Request { name: name.into(), args: values });
-                    Value::Unit
-                }
-                None => return Err(Trouble::Internal(format!("运行时没有提供 `{name}`"))),
-            },
+            ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
+            ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
+            _ => return self.host_external(name, standard, values, unit),
         })
+    }
+
+    fn host_external(&mut self, name: &str, standard: bool, values: Vec<Value>, unit: bool) -> Step_<Value> {
+        match self.natives.get(name) {
+            Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参"))),
+            None if unit => {
+                self.requests.push(Request { name: name.into(), standard, args: values });
+                Ok(Value::Unit)
+            }
+            None => Err(Trouble::Internal(format!("运行时没有提供 `{name}`"))),
+        }
     }
 }
 

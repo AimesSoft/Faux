@@ -20,6 +20,7 @@ pub mod parser;
 pub mod resolve;
 pub mod run;
 pub mod save;
+pub mod standard;
 pub mod types;
 pub mod vm;
 pub mod walk;

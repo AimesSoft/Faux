@@ -353,7 +353,8 @@ fn call(scope: Scope<'_>, target: &Decl, slots: Names<Slot>, result: &Ty, locals
             let args = target.api.params.iter().map(|p| locals.slots.get(&p.key).cloned().ok_or("内建调用缺实参"))
                 .collect::<Result<Vec<_>, _>>()?;
             let values = args.iter().map(|slot| locals.read(slot)).collect::<Check<Vec<_>>>()?;
-            return Ok(builtin(target, &args, &values, result, locals)?);
+            // 协议按原声明核对，实际运算使用已具体化的类型。
+            return Ok(builtin(scope.linked, target, &args, &values, result, locals)?);
         };
         // 本体里提前的 `return` 只离开本体，外面的补丁还要接着走。
         match evaluate(Scope { body, ..inner }, &body.root, locals) {
@@ -362,10 +363,11 @@ fn call(scope: Scope<'_>, target: &Decl, slots: Names<Slot>, result: &Ty, locals
         }
     }))
 }
-fn builtin(target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals: &mut Locals) -> Check<Value> {
+fn builtin(linked: &Linked, target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals: &mut Locals) -> Check<Value> {
     use faux_exec::ir::Builtin as B;
     let unknown = || format!("装载期还不能调用 {}", key(&target.id));
-    let kind = crate::lower::builtin(&target.id).ok_or_else(unknown)?;
+    let original = linked.decls.get(&key(&target.id)).ok_or_else(unknown)?;
+    let kind = crate::lower::builtin(linked, original).ok_or_else(unknown)?;
     let number = crate::lower::number(result);
     let raw = |index: usize| values.get(index).and_then(|value| number?.from_literal(value)).ok_or_else(unknown);
     let done = |value: Value| Ok(literal(number.unwrap(), value));

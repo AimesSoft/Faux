@@ -528,8 +528,8 @@ fn save_layout(handle: faux::save::protocol::Handle) -> Layout {
 
 fn runtime_builtin(decl: &c::Decl, linked: &Linked, layouts: &Names<Layout>) -> Option<Builtin> {
     use faux::save::protocol::{Action, Handle, action};
-    if decl.id.pkg != "std.shell" { return builtin(&decl.id); }
-    if !decl.generics.is_empty() || decl.kind != c::Kind::Function { return None; }
+    if decl.id.pkg != "std.shell" { return builtin(linked, decl); }
+    if !decl.generics.is_empty() || !faux::standard::compatible_effects(decl) { return None; }
     action(&decl.id.name, &decl.api, |handle| {
         let key = format!("std.shell::{}", handle.name());
         linked.decls.get(&key).and_then(Handle::from_decl) == Some(handle)
@@ -541,7 +541,9 @@ fn runtime_builtin(decl: &c::Decl, linked: &Linked, layouts: &Names<Layout>) -> 
     })
 }
 
-pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
+pub(crate) fn builtin(linked: &Linked, decl: &c::Decl) -> Option<Builtin> {
+    if !faux::standard::provides(decl, |id| linked.decls.get(&key(id))) { return None; }
+    let id = &decl.id;
     if id.pkg == "std.bits" {
         return Some(match id.name.as_str() {
             "bit_and" => Builtin::BitAnd,
@@ -1203,15 +1205,15 @@ impl Builder<'_> {
     fn emit_collection_intrinsic(
         &mut self,
         id: &str,
-        target: &c::Id,
+        target: &c::Decl,
         dst: &str,
         args: &[String],
         charge: bool,
     ) -> Check<bool> {
-        if target.pkg != "std.core" {
+        if target.id.pkg != "std.core" || !faux::standard::provides(target, |id| self.linked.decls.get(&key(id))) {
             return Ok(false);
         }
-        match (target.name.as_str(), args) {
+        match (target.id.name.as_str(), args) {
             ("Map.has" | "OrderedMap.has" | "Set.has", [table, key]) => {
                 let table_layout = match self.slot(table)? {
                     Ty::Inout(name) | Ty::ReadOnly(name) => name,
@@ -1632,7 +1634,7 @@ impl Builder<'_> {
                             .collect();
                         if let Some(intrinsic) = runtime_builtin(target, self.linked, &self.pool.layouts) {
                             self.emit(id, Op::Builtin(dst.clone(), intrinsic, args, true));
-                        } else if !self.emit_collection_intrinsic(id, &target.id, &dst, &args, true)? {
+                        } else if !self.emit_collection_intrinsic(id, target, &dst, &args, true)? {
                             self.emit(
                                 id,
                                 Op::ExternCall(dst.clone(), key(&target.id), args, true),
@@ -4246,7 +4248,7 @@ pub fn lower(
                 let dst = builder.temp(Ty::Value(signature.result.clone()));
                 if let Some(intrinsic) = runtime_builtin(d, builder.linked, &builder.pool.layouts) {
                     builder.emit("$entry", Op::Builtin(dst.clone(), intrinsic, args, false));
-                } else if !builder.emit_collection_intrinsic("$entry", &d.id, &dst, &args, false)? {
+                } else if !builder.emit_collection_intrinsic("$entry", d, &dst, &args, false)? {
                     builder.emit(
                         "$entry",
                         Op::ExternCall(dst.clone(), key(&d.id), args, false),

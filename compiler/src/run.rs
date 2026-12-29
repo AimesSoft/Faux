@@ -492,11 +492,10 @@ impl Session {
     fn commit(&mut self) {
         self.host_requests.clear();
         for request in std::mem::take(&mut self.machine.requests) {
-            if let ("std.core.print", [Value::Text(line)]) = (request.name.as_str(), request.args.as_slice()) {
+            if let (true, "std.core.print", [Value::Text(line)]) = (request.standard, request.name.as_str(), request.args.as_slice()) {
                 self.output.push(line.clone());
-            }
-            if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), snapshot]) = (request.name.as_str(), request.args.as_slice())
-                && self.machine.code.save_actions.contains_key(&request.name)
+            } else if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), snapshot]) = (request.name.as_str(), request.args.as_slice())
+                && request.standard
             {
                 let frame = self.machine.state.frame;
                 self.log.push(match ticket.first() {
@@ -516,7 +515,7 @@ impl Session {
                     Some(Value::Text(issued)) => format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"),
                     _ => format!("第 {frame} 帧：拒绝存档。没有有效的票"),
                 });
-            } else if request.name != "std.core.print" {
+            } else {
                 self.host_requests.push(request);
             }
         }
@@ -533,7 +532,7 @@ impl Session {
             match self.machine.run(task) {
                 Ok(_) => {
                     for request in std::mem::take(&mut self.machine.requests) {
-                        if let ("std.core.print", [Value::Text(line)]) = (request.name.as_str(), request.args.as_slice()) {
+                        if let (true, "std.core.print", [Value::Text(line)]) = (request.standard, request.name.as_str(), request.args.as_slice()) {
                             self.output.push(line.clone());
                         } else {
                             self.overlay.push(request);

@@ -2,6 +2,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+fn present_bool<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
+}
+
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(input: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(input)
 }
@@ -544,6 +548,9 @@ pub struct Decl {
     /// 无成员记录可以是普通空值，也可以是宿主提供的句柄。旧制品未作区分。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extern_record: Option<bool>,
+    /// 标准库同名外调的原始效果声明是否符合运行时协议。独立于通知合并后的摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_bool")]
+    pub standard_effects: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

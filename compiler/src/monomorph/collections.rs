@@ -50,7 +50,12 @@ impl<'a> Uses<'a> {
         }
     }
 
-    pub(super) fn check(&self, nodes: &[Node], result: Option<&str>) -> Result<(), String> {
+    pub(super) fn check(
+        &self,
+        nodes: &[Node],
+        result: Option<&str>,
+        standard: impl Fn(&Id) -> bool,
+    ) -> Result<(), String> {
         if self.shared.is_empty() && self.read_only.is_empty() {
             return Ok(());
         }
@@ -118,6 +123,7 @@ impl<'a> Uses<'a> {
                     if i == 1
                         && let PlanTarget::Decl(target) = &plan.target
                         && crate::check::saves_element(&target.pkg, &target.name)
+                        && standard(target)
                     {
                         saves.push(&edge.child);
                     }

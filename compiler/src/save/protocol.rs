@@ -86,7 +86,7 @@ pub(crate) fn bindings(
     file: &crate::ast::File,
     resolution: &crate::resolve::Resolution,
     signatures: &crate::types::Signatures,
-) -> std::collections::HashMap<String, Action> {
+) -> std::collections::HashMap<crate::resolve::SymId, Action> {
     use crate::ast::{DeclKind, Record};
     let handles: Vec<_> = file
         .decls
@@ -120,14 +120,16 @@ pub(crate) fn bindings(
             let DeclKind::Routine(routine) = &decl.kind else {
                 return None;
             };
-            if !decl.external || !routine.generics.is_empty() {
+            let id = resolution.decl_syms[&(owner, index)];
+            let name = &resolution.symbols[id.0].name;
+            if !routine.generics.is_empty()
+                || crate::standard::effects("std.shell", name, decl) != Some(true)
+            {
                 return None;
             }
-            let id = resolution.decl_syms[&(owner, index)];
             let api = crate::emit::signature_api(resolution, &signatures.routines[&id]);
-            let name = &resolution.symbols[id.0].name;
             let op = action(name, &api, |handle| handles.contains(&handle))?;
-            Some((format!("std.shell.{name}"), op))
+            Some((id, op))
         })
         .collect()
 }

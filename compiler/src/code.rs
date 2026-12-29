@@ -93,7 +93,7 @@ pub enum Instr {
     CallFn { callee: Slot, args: Vec<Slot>, dst: Slot },
     CallMethod { receiver: crate::core::Ty, iface: crate::core::Id, method: String, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
-    Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
+    Extern { name: String, standard: bool, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
     Ret(Slot),
     /// 函数内部的跳转，`Back` 回到跳出的地方。织入后的 `next` 就是它。
     Sub(usize),
@@ -197,7 +197,6 @@ pub(crate) struct Entry {
 pub struct Program {
     pub funcs: Vec<Func>,
     pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
-    pub(crate) save_actions: HashMap<String, crate::save::protocol::Action>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,

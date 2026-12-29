@@ -2164,7 +2164,9 @@ impl<'a> Checker<'a> {
             let (ty, access) = self.argument(&arg.value, mode, &want);
             self.pass(mode, &arg.value, &ty, access, &want);
             let symbol = &self.res.symbols[id.0];
-            if slot == 1 && saves_element(&symbol.module, &symbol.name) {
+            if slot == 1 && saves_element(&symbol.module, &symbol.name)
+                && crate::standard::source(self.program, self.res, self.sigs, id)
+            {
                 self.require_independent(&arg.value);
             }
             if mode == Mode::Inout {

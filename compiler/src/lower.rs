@@ -47,6 +47,7 @@ fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, 
         sigs,
         checked,
         out: Code::default(),
+        save_actions: HashMap::new(),
         woven: HashMap::new(),
         defaults: HashMap::new(),
         default_types: vec![],
@@ -142,6 +143,7 @@ struct Lower<'a> {
     sigs: &'a Signatures,
     checked: &'a Checked,
     out: Code,
+    save_actions: HashMap<SymId, crate::save::protocol::Action>,
     /// 每个节点（文件，节点；`None` 是整个声明，用声明的符号区分）上的补丁，外层在前。
     woven: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>>,
     /// 字段的默认值写在哪里。
@@ -224,7 +226,7 @@ impl<'a> Lower<'a> {
         for (file, (path, ast)) in program.files.iter().enumerate() {
             let module = ast.module.join(".");
             if module == "std.shell" {
-                self.out.save_actions = crate::save::protocol::bindings(file, ast, res, self.sigs);
+                self.save_actions = crate::save::protocol::bindings(file, ast, res, self.sigs);
             }
             if mods.contains(&file) && !self.out.mods.contains(&module) {
                 self.out.mods.push(module.clone());
@@ -2180,7 +2182,9 @@ impl<'a> Lower<'a> {
     fn emit_extern(&mut self, target: SymId, ty: &Ty, args: &[Slot], dst: Slot) {
         let result = num(ty).filter(|num| matches!(num, Num::Int { .. }));
         let unit = self.sigs.routines[&target].result == Ty::Unit;
-        self.emit(Instr::Extern { name: self.qualified(target), args: args.to_vec(), dst, result, unit });
+        let standard = self.save_actions.contains_key(&target)
+            || crate::standard::source(self.program, self.res, self.sigs, target);
+        self.emit(Instr::Extern { name: self.qualified(target), standard, args: args.to_vec(), dst, result, unit });
     }
 
     fn extern_boundary(&mut self, target: SymId, ty: &Ty) -> usize {

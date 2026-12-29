@@ -65,11 +65,11 @@ struct Archive {
     introductions: Introductions,
 }
 
-// 外调效果和空记录的外部标记由语法和绑定唯一导出。格式 1 的版本摘要保持
+// 外调效果、标准协议和空记录的外部标记由语法和绑定唯一导出。格式 1 的版本摘要保持
 // 首次发布时的输入，避免重开旧包时使已有变更和签名 AOT 目录失效。
 fn derived_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bool>> {
     modules.iter_mut().flat_map(|m| {
-        m.decls.iter_mut().flat_map(|d| [&mut d.effects.external, &mut d.extern_record])
+        m.decls.iter_mut().flat_map(|d| [&mut d.effects.external, &mut d.extern_record, &mut d.standard_effects])
             .chain(m.imports.iter_mut().map(|i| &mut i.allowed.external))
     })
 }
@@ -246,11 +246,13 @@ impl Release {
                 && m.imports.iter().all(|i| i.allowed.external.is_none())
         });
         let old_records = archive.modules.iter().flat_map(|m| &m.decls).all(|d| d.extern_record.is_none());
+        let old_protocol = archive.modules.iter().flat_map(|m| &m.decls).all(|d| d.standard_effects.is_none());
         let old_groups = archive.modules.iter().all(|m| m.patch_groups.is_empty());
         let old_linear = archive.modules.iter().flat_map(|m| &m.patches).all(|p| !p.linear);
         for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
             for (d, current) in stored.decls.iter_mut().zip(&checked.decls) {
                 if old_effects { d.effects.external = current.effects.external; }
+                if old_protocol { d.standard_effects = current.standard_effects; }
                 if old_records { d.extern_record = current.extern_record; }
             }
             if old_effects {

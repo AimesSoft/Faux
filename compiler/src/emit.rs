@@ -309,6 +309,7 @@ impl Context<'_> {
         let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
         let mut decl = Decl {
             extern_record: None,
+            standard_effects: crate::standard::effects(&id.pkg, &id.name, source),
             private: source.private,
             was: source.was.clone(),
             default_nodes: vec![],
@@ -1365,6 +1366,7 @@ impl Tree<'_> {
                 });
                 let declaration = Decl {
                     extern_record: Option::None,
+                    standard_effects: Option::None,
                     id: target.clone(), kind: Kind::Function, api, was: Option::None, private: false,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false, external: Some(*sim) },
@@ -2437,6 +2439,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
                     extern_record: None,
+                    standard_effects: None,
                     private: false,
                     was: None,
                     default_nodes: vec![],
@@ -2900,6 +2903,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
         extern_record: None,
+        standard_effects: None,
         id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None, private: false,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false, external: None },
