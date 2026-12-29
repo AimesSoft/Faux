@@ -13,6 +13,7 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Instant,
 };
 
 const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命令
@@ -32,6 +33,8 @@ enum Action {
         entry: String,
         #[serde(default)]
         args: Vec<Value>,
+        #[serde(default)]
+        sample: bool,
     },
     Inspect {
         #[serde(default)]
@@ -90,7 +93,10 @@ enum Action {
         name: String,
     },
     Adopt,
-    Drain,
+    Drain {
+        #[serde(default)]
+        sample: bool,
+    },
     Roots,
     Snapshot,
     Checkpoint {
@@ -184,7 +190,7 @@ impl Live {
         let instance = &mut self.instance;
         let release = instance.current_release();
         Ok(match action {
-            Action::Call { entry, args } => match instance.work(&entry, &args)? {
+            Action::Call { entry, args, .. } => match instance.work(&entry, &args)? {
                 Some(value) => ("Returned", value),
                 None => ("Suspended", Value::Null),
             },
@@ -197,7 +203,10 @@ impl Live {
             ),
             Action::Frames { region } => (
                 "Frames",
-                instance.executable().frames(&region).map_err(Error::Failed)?,
+                instance
+                    .executable()
+                    .frames(&region)
+                    .map_err(Error::Failed)?,
             ),
             Action::Closures => ("Closures", json!(instance.closures().ids())),
             Action::ReleaseClosure { id } => {
@@ -301,7 +310,7 @@ impl Live {
                 self.plan = HeldPlan::Empty;
                 ("Adopted", Value::Null)
             }
-            Action::Drain => ("Drained", json!(instance.advance()?)),
+            Action::Drain { .. } => ("Drained", json!(instance.advance()?)),
             Action::Checkpoint { path } => {
                 instance.checkpoint()?.write(&path)?;
                 ("Checkpointed", json!(path))
@@ -335,6 +344,7 @@ impl Live {
     fn run(&mut self, input: impl BufRead) -> Result<(), String> {
         let mut out = io::stdout().lock();
         let mut failures = 0;
+        let clock = Instant::now();
         for (index, line) in input.lines().enumerate() {
             let line = line.map_err(|e| e.to_string())?;
             if line.trim().is_empty() {
@@ -343,11 +353,37 @@ impl Live {
             let before = self.instance.current_release().version().to_owned();
             let generation = self.instance.generation();
             let mut branch = None;
+            let mut sample = None;
             let result = serde_json::from_str::<Action>(&line)
                 .map_err(|e| Error::Failed(e.to_string()))
                 .and_then(|action| {
                     branch = action.branch().map(str::to_owned);
-                    self.execute(action)
+                    let input = match &action {
+                        Action::Call {
+                            entry,
+                            args,
+                            sample: true,
+                        } => json!({"entry":entry,"args":args}),
+                        Action::Drain { sample: true } => json!({"drain":true}),
+                        _ => return self.execute(action),
+                    };
+                    // 自更新可能在本次工作结束时生效。采样绑定接纳时的版本。
+                    let report = self.instance.executable().report();
+                    let mut data = json!({
+                        "version":before,"generation":generation,"executionId":report.execution_id,
+                        "profile":report.profile,"input":input,
+                    });
+                    if faux_vm::count::ENABLED {
+                        faux_vm::count::start();
+                    }
+                    let begin = clock.elapsed();
+                    let result = self.execute(action);
+                    let end = clock.elapsed();
+                    let counts = faux_vm::count::ENABLED.then(faux_vm::count::take);
+                    data["intervalNs"] = json!([begin.as_nanos(), end.as_nanos()]);
+                    data["counts"] = json!(counts);
+                    sample = Some(data);
+                    result
                 });
             let mut reply = match result {
                 Ok((status, value)) => json!({"status":status,"result":value}),
@@ -364,6 +400,9 @@ impl Live {
                     reply
                 }
             };
+            if let Some(data) = sample {
+                reply["sample"] = data;
+            }
             if let Some(name) = branch {
                 reply["trial"] = match self.trials.get_mut(&name) {
                     Some(Branch { trial, replay }) => json!({
@@ -556,6 +595,7 @@ mod tests {
             let undo = json!([{"remove":"bonus"}]);
             let (_, result) = live
                 .execute(Action::Call {
+                    sample: false,
                     entry: "notebook::compose".into(),
                     args: vec![json!(undo.to_string())],
                 })
@@ -573,6 +613,7 @@ mod tests {
             live.execute(Action::Finish).unwrap();
             live.execute(Action::Preview).unwrap();
             live.execute(Action::Call {
+                sample: false,
                 entry: "notebook::score".into(),
                 args: vec![json!(1)],
             })
@@ -581,6 +622,7 @@ mod tests {
             assert_eq!(live.execute(Action::Adopt), Err(Error::Stale));
             live.execute(prepare(true)).unwrap();
             live.execute(Action::Call {
+                sample: false,
                 entry: "notebook::revise".into(),
                 args: vec![json!(3)],
             })

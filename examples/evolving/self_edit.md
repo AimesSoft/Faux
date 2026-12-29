@@ -205,3 +205,19 @@ faux_live --profile interpreter run "$work/meter" "$work/meter.jsonl"
 首次返回 7，随后可读到状态 `Adopted`。旧累计值换算成 700，第二笔再增加 200，快照中的 `meter::total` 为 900。变换出错会保留已提交的业务写入和旧程序，票据报告失败。
 
 端到端回归命令为 `cargo test --locked --offline --manifest-path native/Cargo.toml --test live_cli --test self_edit --test live_delivery --test live_data`。
+
+## 按一次工作采样
+
+在前面构建的 `initial` 上运行。第一条请求结束后程序采用新版，第二次调用查询新版，第三次调用溢出。三次都返回采样记录，最后一条故障使运行命令以非零状态退出。
+
+```sh
+faux_live --profile interpreter run initial <<'JSON'
+{"op":"call","entry":"notebook::revise","args":[3],"sample":true}
+{"op":"call","entry":"notebook::score","args":[1],"sample":true}
+{"op":"call","entry":"notebook::score","args":[2147483647],"sample":true}
+JSON
+```
+
+给 `call` 或 `drain` 增加 `"sample":true`。返回的 `sample` 记录工作开始时的版本、代次、执行身份、策略和输入。`intervalNs` 为相对本次命令流开始的单调时钟起止值，包含工作结算，故自更新的准备和采用也会计入。第一条的采样版本与 `start.version` 相同，可能与结算后的 `version` 不同。
+
+使用 `--features faux-vm/count` 构建时，`sample.counts` 给出解释操作、JIT 进入与恢复、四个方向的跨界总数。发生跨界时 `bridges` 逐项给出调用者、目标、方向和次数。`site` 标识调用位置，`inlined_at` 从内到外列出内联调用点。`words` 表示一次调用的输入与返回窗口字数，逻辑值路径不估算字数。旧制品可能缺少位置。未编入计数器时 `counts` 为 `null`。普通工作只执行一次，不会为测量分配而重放。

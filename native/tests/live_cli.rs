@@ -569,3 +569,61 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
         }
     }
 }
+
+#[test]
+fn sample_the_accepted_version_even_when_a_call_adopts_or_faults() {
+    let app = App::from_source(
+        "sample",
+        include_str!("../../examples/evolving/self_edit.fx"),
+    );
+    for profile in ["interpreter", "jit"] {
+        let rows = app.run(
+            profile,
+            "base",
+            &[
+                json!({"op":"report"}),
+                json!({"op":"call","entry":"notebook::revise","args":[3],"sample":true}),
+                json!({"op":"report"}),
+                json!({"op":"call","entry":"notebook::score","args":[1],"sample":true}),
+                json!({"op":"call","entry":"notebook::score","args":[i32::MAX],"sample":true}),
+                json!({"op":"drain","sample":true}),
+                json!({"op":"call","entry":"notebook::score","args":[2]}),
+            ],
+            false,
+        );
+        assert_eq!(rows[1]["generation"], 1);
+        assert_ne!(rows[1]["version"], rows[1]["sample"]["version"]);
+        assert_eq!(rows[3]["result"], 5);
+        assert_eq!(rows[4]["status"], "Fault");
+        assert_eq!(rows[5]["sample"]["input"], json!({"drain":true}));
+        assert!(rows[6].get("sample").is_none());
+        assert_eq!(rows[6]["result"], 6);
+        let mut end = 0;
+        for i in [1, 3, 4, 5] {
+            let data = &rows[i]["sample"];
+            let report = &rows[if i == 1 { 0 } else { 2 }]["result"];
+            assert_eq!(data["executionId"], report["execution_id"]);
+            assert_eq!(data["profile"], report["profile"]);
+            assert_eq!(data["version"], rows[i]["start"]["version"]);
+            assert_eq!(data["generation"], rows[i]["start"]["generation"]);
+            let begin = data["intervalNs"][0].as_u64().unwrap();
+            assert!(begin >= end);
+            end = data["intervalNs"][1].as_u64().unwrap();
+            assert!(end >= begin);
+            assert_eq!(data["counts"].is_object(), faux_vm::count::ENABLED);
+        }
+        assert_eq!(
+            rows[3]["sample"]["input"],
+            json!({"entry":"notebook::score","args":[1]})
+        );
+        if faux_vm::count::ENABLED {
+            let counts = &rows[3]["sample"]["counts"];
+            if profile == "jit" {
+                assert_eq!(counts["ops"], 0);
+                assert!(!counts["jit_regions"].as_object().unwrap().is_empty());
+            } else {
+                assert!(counts["ops"].as_u64().unwrap() > 0);
+            }
+        }
+    }
+}
