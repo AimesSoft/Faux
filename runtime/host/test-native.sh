@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cargo build --locked --offline --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib --example link
-faux_release pack "$tmp/program.json" runtime/host/tests/service.fx
+faux_release pack "$tmp/program.json" runtime/host/tests/service.fx runtime/host/tests/storage.fx
 faux_release change "$tmp/program.json" "$tmp/change.json" runtime/host/tests/change.json
 faux_release derive "$tmp/program.json" "$tmp/next.json" "$tmp/change.json"
 printf '[{"remove":"adjust"}]' > "$tmp/remove"

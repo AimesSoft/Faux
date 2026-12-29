@@ -148,7 +148,23 @@ static uint32_t invalid_rating(void *context, FauxSpan json, FauxWrite write, vo
     return write(dest, span("{\"$tag\":2}"));
 }
 
-static void exercise(void) {
+static void exercise(int native) {
+    expect("{\"invoke\":{\"entry\":\"std.shell::archive\",\"args\":[\"daily\",1]}}", FAUX_OK, "11", NULL);
+    expect("{\"invoke\":{\"entry\":\"std.shell::archive\",\"args\":[\"daily\",0]}}", FAUX_FAULT, NULL, NULL);
+    if (native) expect("\"checkpoint\"", FAUX_BLOCKED, NULL, NULL);
+    char *saved = response("\"saves\"", FAUX_OK);
+    assert(strstr(saved, "\"slot\":\"daily\"") && strstr(saved, "\"commit\":1"));
+    assert(strstr(saved, "\"error\":null") && !strstr(saved, "scratch"));
+    assert(!strstr(saved, "},{\"commit\""));
+    if (native) {
+        assert(strstr(saved, "\"format\":\"fauxsave-v1\""));
+        assert(strstr(saved, "std.shell.sequence") && strstr(saved, "\\\"Int\\\":\\\"1\\\""));
+    } else {
+        assert(strstr(saved, "\"format\":\"reference-values\""));
+        assert(strstr(saved, "std.shell::sequence\\\":1"));
+    }
+    free(saved);
+    expect("\"saves\"", FAUX_OK, "[]", NULL);
     expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"ping\",2]}}", FAUX_OK, "6", NULL);
     expect("{\"invoke\":{\"entry\":\"service::announce\",\"args\":[\"drop\",0]}}", FAUX_FAULT, NULL, NULL);
     expect("\"requests\"", FAUX_OK, "[]", NULL);
@@ -462,7 +478,7 @@ int main(int argc, char **argv) {
     drain_plan(prepare);
     assert(api->open(view(program), &host, &result) == FAUX_OK);
     api->release(result);
-    exercise();
+    exercise(0);
     uint64_t trial = branch(request);
     position("promote", trial, FAUX_OK, NULL);
     new_instantiations();
@@ -495,7 +511,7 @@ int main(int argc, char **argv) {
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
     initial_report();
-    exercise();
+    exercise(1);
     update(change,request,rollback,"Interpreter");
     assert(api->open_linked(view(program),view(catalog),resolve,&host,&result)==FAUX_OK);
     api->release(result);
@@ -553,7 +569,7 @@ int main(int argc, char **argv) {
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
         initial_report();
-        exercise();
+        exercise(1);
         update(change,request,rollback,profile==FAUX_JIT ? "Jit":"Interpreter");
         assert(api->open_package(span(argv[3]),profile,&host,&result)==FAUX_OK);
         api->release(result);
