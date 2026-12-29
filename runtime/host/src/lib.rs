@@ -82,6 +82,10 @@ pub enum Command {
     Read {
         id: u64,
     },
+    HoldResource {
+        generation: u64,
+        origin: String,
+    },
     Borrow {
         id: u64,
         origin: String,
@@ -233,6 +237,7 @@ pub struct Host {
     registrations: BTreeMap<u64, Registration>,
     handles: BTreeMap<u64, Handle>,
     borrows: BTreeMap<u64, Borrow>,
+    resources: BTreeMap<u64, Lease>,
     trials: BTreeMap<u64, Branch>,
     plans: plans::Plans,
     pins: BTreeMap<u64, inspection::Pin>,
@@ -266,6 +271,7 @@ impl Host {
             registrations: BTreeMap::new(),
             handles: BTreeMap::new(),
             borrows: BTreeMap::new(),
+            resources: BTreeMap::new(),
             trials: BTreeMap::new(),
             plans: Default::default(),
             pins: BTreeMap::new(),
@@ -343,7 +349,12 @@ impl Host {
         let borrows: Vec<_> = self.borrows.iter().map(|(id,b)| {
             json!({"id":id,"generation":b.generation,"handle":b.handle,"origin":b.lease.origin()})
         }).collect();
+        // 外部资源持有期间不能换版，所以登记代次始终等于当前代次。
+        let resources: Vec<_> = self.resources.iter().map(|(id, lease)| {
+            json!({"id":id,"generation":self.instance.generation(),"origin":lease.origin()})
+        }).collect();
         json!({"version":self.release.version(),"generation":self.instance.generation(),
+               "external_resources":resources,
                "blockers":self.instance.blockers(),"operations":self.operations.keys().collect::<Vec<_>>(),
                "stored_blockers": self.instance.stored_blockers(),
                "operation_details":operations, "borrow_details":borrows,
@@ -485,6 +496,14 @@ impl Host {
             Command::Read { id } => self
                 .instance
                 .read(self.handles.get(&id).ok_or(Error::Stale)?),
+            Command::HoldResource { generation, origin } => {
+                if generation != self.instance.generation() {
+                    return Err(Error::Stale);
+                }
+                let id = reference_id()?;
+                self.resources.insert(id, self.instance.hold_resource(origin));
+                Ok(json!(id))
+            }
             Command::Borrow { id, origin } => {
                 let handle = self.handles.get(&id).ok_or(Error::Stale)?;
                 let lease = self.instance.borrow(handle, origin)?;
@@ -503,6 +522,7 @@ impl Host {
             Command::Release { id } => {
                 if self.handles.remove(&id).is_none()
                     && self.borrows.remove(&id).is_none()
+                    && self.resources.remove(&id).is_none()
                     && self.registrations.remove(&id).is_none()
                     && self.trials.remove(&id).is_none()
                     && self.pins.remove(&id).is_none()

@@ -1509,3 +1509,47 @@ fn debug_references_resolve_only_the_captured_plan_across_rollback_and_republica
         assert_eq!(call(host, json!({"invoke":{"entry":"fees::quote","args":[]}})).unwrap(), 7);
     });
 }
+
+#[test]
+fn independent_host_resources_hold_the_publishing_boundary_until_each_is_released() {
+    let base = Release::compile(&[SourceFile {
+        path: "writer.fx".into(),
+        text: "module writer : sim\nvar bytes:i32=0\nfn record()->i32 { bytes+=1; bytes }".into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"writer::record","body":"{ bytes+=10; bytes }"}]))
+        .unwrap();
+    let mut another = Host::open(base.clone()).unwrap();
+    profiles(&base, |host| {
+        let hold = json!({"hold_resource":{"generation":0,"origin":"archive writer"}});
+        let plan = call(host, json!({"prepare":{"generation":0,"change":change}})).unwrap();
+        let first = call(host, hold.clone()).unwrap();
+        let second = call(host, hold.clone()).unwrap();
+        assert_ne!(first, second);
+        let release = json!({"release":{"id":first}});
+        assert_eq!(call(&mut another, release.clone()), Err(Error::Stale));
+        let record = json!({"invoke":{"entry":"writer::record","args":[]}});
+        assert_eq!(call(host, record.clone()).unwrap(), 1);
+        assert!(matches!(call(host, json!({"adopt_plan":{"id":plan}})), Err(Error::Blocked(paths))
+            if paths == ["Resource → archive writer", "Resource → archive writer"]));
+        call(host, release.clone()).unwrap();
+        assert_eq!(call(host, release), Err(Error::Stale));
+        let status = call(host, json!("status")).unwrap();
+        assert_eq!(status["external_resources"], json!([{"id":second,"origin":"archive writer","generation":0}]));
+        assert!(matches!(call(host, json!("export")), Err(Error::Blocked(_))));
+        if call(host, json!("report")).unwrap()["profile"] != "Reference" {
+            assert!(matches!(call(host, json!("checkpoint")), Err(Error::Blocked(_))));
+        }
+        let drain = json!({"drain_plan":{"id":plan,"timeout_ms":30000}});
+        assert_eq!(call(host, drain).unwrap()["draining"], plan);
+        assert!(matches!(call(host, record.clone()), Err(Error::Blocked(_))));
+        call(host, json!({"release":{"id":second}})).unwrap();
+        let adopted = call(host, json!({"drain_plan":{"id":plan}})).unwrap();
+        assert_eq!(adopted["generation"], 1);
+        assert_eq!(adopted["external_resources"], json!([]));
+        assert_eq!(call(host, hold), Err(Error::Stale));
+        assert_eq!(call(host, record).unwrap(), 11);
+    });
+}

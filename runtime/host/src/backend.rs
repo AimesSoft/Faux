@@ -9,7 +9,7 @@ use {
     faux_vm::extern_json::JsonExtern,
 };
 
-use faux_pipeline::evolution::{Closures, Lease, Registration};
+use faux_pipeline::evolution::{Closures, Hold, Lease, Registration};
 use faux_runtime::host::io_service::Service;
 use std::sync::Arc;
 
@@ -122,6 +122,14 @@ impl Backend {
             (Self::Native(i, _), Handle::Native(h)) => i.borrow_handle(h, origin),
             #[cfg(feature = "native")]
             _ => Err(Error::Invalid),
+        }
+    }
+
+    pub fn hold_resource(&self, origin: String) -> Lease {
+        match self {
+            Self::Reference(i, _) => i.hold(Hold::Resource, origin),
+            #[cfg(feature = "native")]
+            Self::Native(i, _) => i.hold(Hold::Resource, origin),
         }
     }
 

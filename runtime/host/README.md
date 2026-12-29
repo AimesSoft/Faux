@@ -56,8 +56,9 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 | `{"track":{"name":"service::total"}}` | 跟踪根的位置，返回句柄号 |
 | `{"track":{"entity":2,"name":"sensor::Reading","path":[{"Field":"value"}]}}` | 跟踪出生号为 2 的对象上的组件字段 |
 | `{"read":{"id":1}}` | 复核位置见证并复制当前值 |
+| `{"hold_resource":{"generation":0,"origin":"archive writer"}}` | 绑定外部资源到当前代次，返回独立的资源号 |
 | `{"borrow":{"id":1,"origin":"serializer"}}` | 从有效句柄登记借用，返回单独的借用号 |
-| `{"release":{"id":2}}` | 释放一份调试引用、注册、闭包、借用或句柄，返回 `null` |
+| `{"release":{"id":2}}` | 释放一份调试引用、注册、闭包、外部资源、借用或句柄，返回 `null` |
 | `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳同步工作，按当前版本调用，返回值 |
 | `{"work":{"entry":"service::delayed","args":[3]}}` | 接纳按值传参的函数或任务，首次挂起返回 `{"status":"Suspended"}`，直接完成返回 `{"status":"Completed","value":结果}` |
 | `{"register":{"entry":"service::step","params":["i32"],"result":"i32"}}` | 校验参数及结果布局，注册逻辑入口，返回注册号 |
@@ -104,6 +105,8 @@ FAUX_CROSS_TARGETS="arm64-apple-ios16.0 arm64-apple-ios16.0-simulator aarch64-no
 `status.operations` 列出操作号，`status.blockers` 的回调路径以 `#操作号` 结尾。`operation_details` 逐项列出 `id`、接纳代次 `generation`、回调入口 `entry`、种类 `kind` 和状态 `state`。`pending` 时仍可竞争取消。`claimed` 表示完成线程已取得续体，旧版仍受它阻塞，宿主应继续 `poll` 至收到结果。交付或成功取消后移除记录。种类取 `begin`、`read`、`write`、`exchange` 或 `clock`，不保留请求内容。
 
 注册、句柄和借用只属于打开它们的实例。路径可以按顺序组合 `{"Field":"字段名"}`、`{"Case":"分支名"}`、`{"Index":0}` 和 `{"Key":"规范键名"}`。句柄不阻塞换版，兼容迁移时重绑。删除或重新构造位置后旧句柄返回 `FAUX_STALE`，仍须释放。借用固定当前布局，阻塞换版和导出程序，但业务可以继续更新数据。释放句柄不会替宿主结束借用。每个借用号都要单独调用 JSON `release` 命令，函数表中的 `release` 仍只释放本次调用的输出缓冲区。关闭实例时回收剩余引用。
+
+对没有托管地址的外部资源，宿主可用 `hold_resource` 登记持有关系。持有期间正常接单，采用、导出和检查点等待所有持有者分别 `release`。排空中允许在途工作继续登记本代资源。已切换代次后再登记旧资源返回 `FAUX_STALE`。`status.external_resources` 按资源号列出代次和来源。实际资源由宿主自行关闭，在关闭后释放登记。
 
 `status.borrows` 列出借用号，`borrow_details` 中每个 `id` 可查取得借用时的代次 `generation`、原句柄号 `handle` 和完整来源路径 `origin`。即使同一来源登记多份借用，或原句柄已释放，仍可逐项定位。
 
