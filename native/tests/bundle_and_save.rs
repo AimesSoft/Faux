@@ -935,14 +935,12 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
     let bundle_dir = TempDir::new("voxel-bundle");
     let manifest_path = source_module.export_bundle(bundle_dir.path(), &meta).unwrap();
     assert_eq!(manifest_path, bundle_dir.path().join(BUNDLE_MANIFEST_FILE));
-    let expected_lib = bundle_dir
-        .path()
-        .join(format!("program.{}", std::env::consts::DLL_EXTENSION));
-    assert!(expected_lib.exists(), "制品包动态库应存在");
-
     let raw_manifest = fs::read_to_string(&manifest_path).unwrap();
     assert!(!raw_manifest.contains('\n'), "bundle.json 应为紧凑单行 JSON");
     let manifest_json: Value = serde_json::from_str(&raw_manifest).unwrap();
+    let library_file = manifest_json["library_file"].as_str().unwrap();
+    assert_eq!(library_file, format!("program-{}.{}", manifest_json["dylib_sha256"].as_str().unwrap(), std::env::consts::DLL_EXTENSION));
+    assert!(bundle_dir.path().join(library_file).is_file(), "制品包动态库应存在");
     assert_eq!(manifest_json["image"]["ll"], json!(""), "Image.ll 必须已剥离");
     for lowering in manifest_json["image"]["hosted"].as_array().unwrap() {
         assert_eq!(lowering["source"], json!(""), "Lowering.source 必须已剥离");

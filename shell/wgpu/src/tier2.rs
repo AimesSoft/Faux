@@ -2876,13 +2876,10 @@ system render_it in render {
                 &bundle_dir,
             )
             .unwrap_or_else(|e| panic!("export_aot_bundle {label} failed: {e}"));
-            assert!(manifest_path.is_file(), "bundle.json should exist");
-            assert!(
-                bundle_dir
-                    .join(format!("program.{}", std::env::consts::DLL_EXTENSION))
-                    .is_file(),
-                "compiled dylib should exist in bundle dir"
-            );
+            let manifest: JsonValue =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            let library = manifest["library_file"].as_str().unwrap();
+            assert!(bundle_dir.join(library).is_file(), "compiled dylib should exist in bundle dir");
 
             let mut h_direct = SessionHost::start_with_backend(
                 sources,

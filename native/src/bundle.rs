@@ -6,6 +6,8 @@
 
 use crate::aot::{AotArtifact, AotModule};
 mod linked;
+mod source;
+pub(crate) use source::SourceImage;
 pub use linked::{StaticBundle, StaticEntry};
 pub use faux_runtime::{RegionContext, RegionContextV2};
 use crate::program::Image;
@@ -113,7 +115,7 @@ fn validate_library_filename(name: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn stage_file(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -144,44 +146,30 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("写入临时文件 `{}` 失败：{err}", tmp_path.display()));
     }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp_path, path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "无法替换目标文件 `{}`：{err} / {err2}",
-                    path.display()
-                ));
-            }
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("无法移动文件到 `{}`：{err}", path.display()));
-        }
-    }
-    Ok(())
+    Ok(tmp_path)
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp_path = stage_file(path, bytes)?;
+    // 改名失败时仍须保留旧清单或检查点。
+    fs::rename(&tmp_path, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("无法替换目标文件 `{}`：{err}", path.display())
+    })
 }
 
 impl AotModule {
     /// 将当前已编译的 AOT 模块导出为可零 `clang` 直载的预编译制品包目录。
     ///
     /// 目录产出：
-    /// - `program.<DLL_EXTENSION>`：预编译动态库；
+    /// - `program-<dylib_sha256>.<DLL_EXTENSION>`：预编译动态库；
     /// - `bundle.json`：紧凑格式清单（已剥离 `Image.ll` 与 `Lowering.source` 编译期文本）。
     pub fn export_bundle(&self, dir: &Path, meta: &BundleMeta) -> Result<PathBuf, String> {
         fs::create_dir_all(dir)
             .map_err(|err| format!("无法创建制品包目录 `{}`：{err}", dir.display()))?;
-        let library_file = format!("program.{}", std::env::consts::DLL_EXTENSION);
-        let dst_lib = dir.join(&library_file);
-
-        let lib_bytes = fs::read(&self.artifact().path).map_err(|err| {
-            format!(
-                "无法读取已编译动态库 `{}`：{err}",
-                self.artifact().path.display()
-            )
-        })?;
-        let dylib_sha256 = faux_pipeline::resume::digest(&lib_bytes);
-        atomic_write(&dst_lib, &lib_bytes)?;
+        let dylib_sha256 = &self.source.hash;
+        let library_file = format!("program-{dylib_sha256}.{}", std::env::consts::DLL_EXTENSION);
+        self.source.export(&dir.join(&library_file))?;
 
         let stripped_image = self.image().stripped_for_bundle();
         let manifest = BundleManifestRef {
@@ -190,7 +178,7 @@ impl AotModule {
             target_os: std::env::consts::OS,
             target_arch: std::env::consts::ARCH,
             library_file: &library_file,
-            dylib_sha256: &dylib_sha256,
+            dylib_sha256,
             mode: self.mode(),
             meta,
             program: self.program(),
@@ -276,14 +264,9 @@ impl AotModule {
             ));
         }
 
-        let lib_bytes = fs::read(&canonical_lib).map_err(|err| {
-            format!(
-                "无法读取制品包动态库 `{}`：{err}",
-                canonical_lib.display()
-            )
-        })?;
-        let actual_sha = faux_pipeline::resume::digest(&lib_bytes);
-        if actual_sha != manifest.dylib_sha256 {
+        let source = SourceImage::open(&canonical_lib)?;
+        let actual_sha = &source.hash;
+        if actual_sha != &manifest.dylib_sha256 {
             return Err(format!(
                 "制品包动态库 SHA-256 校验失败：期望 `{}`，实际 `{actual_sha}`",
                 manifest.dylib_sha256
@@ -302,6 +285,7 @@ impl AotModule {
             manifest.program,
             manifest.image,
             artifact,
+            source,
             manifest.code,
             manifest.plan,
             manifest.mode,

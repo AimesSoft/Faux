@@ -3,7 +3,7 @@
 //! 面向宿主（例如 `shell/wgpu`），将 `clang -O3` 编译（带内容哈希缓存、Windows `/EXPORT:`
 //! 与 LLVM 默认安装路径探测）及共享世界 `MixedTable` / `MixedScheduler` 封装为几行即可接入的高层句柄。
 
-use crate::bundle::{BundleMode};
+use crate::bundle::{BundleMode, SourceImage};
 pub use crate::bundle::{
     BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta,
 };
@@ -298,6 +298,7 @@ pub struct AotModule {
     program: Program,
     image: Image,
     artifact: AotArtifact,
+    pub(crate) source: SourceImage,
     code: faux_vm::Code,
     plan: SessionPlan,
     mode: BundleMode,
@@ -402,6 +403,7 @@ impl AotModule {
         Ok(Self {
             program: program.clone(),
             image,
+            source: SourceImage::open(&artifact.path)?,
             artifact,
             code,
             plan,
@@ -451,6 +453,7 @@ impl AotModule {
             Self {
                 program: current.program.clone(),
                 image,
+                source: SourceImage::open(&artifact.path)?,
                 artifact,
                 code,
                 plan: audit.plan.clone(),
@@ -464,6 +467,7 @@ impl AotModule {
         program: Program,
         image: Image,
         artifact: AotArtifact,
+        source: SourceImage,
         code: faux_vm::Code,
         plan: SessionPlan,
         mode: BundleMode,
@@ -472,6 +476,7 @@ impl AotModule {
             program,
             image,
             artifact,
+            source,
             code,
             plan,
             mode,

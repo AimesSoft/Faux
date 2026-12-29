@@ -7,7 +7,7 @@ mod package;
 mod revisions;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},
-    bundle::StaticBundle,
+    bundle::{SourceImage, StaticBundle},
     jit::Machine,
     program::{
         Image, lower_delta,
@@ -164,7 +164,7 @@ struct Baseline {
     pool: Arc<JitPool>,
     catalog: StaticBundle,
     library: Rc<Library>,
-    source: Option<package::SourceImage>,
+    source: Option<SourceImage>,
     release: Release,
     limits: ExecutionLimits,
     depth: u64,
@@ -224,7 +224,7 @@ impl Executable {
             pool: JitPool::for_image(symbol, profile),
             catalog,
             library: artifact.library,
-            source: Some(package::SourceImage::open(&artifact.path)?),
+            source: Some(SourceImage::open(&artifact.path)?),
             release: release.clone(),
             limits,
             depth,
