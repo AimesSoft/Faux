@@ -7,7 +7,7 @@ use faux_exec::number::{Number, NumericOp, Overflow};
 use faux_exec::{abi::*, ir::*, key::{self as table_key, Keys}};
 use faux_exec::{exact::Exact, number::Coefficient};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type FallbackUse = (String, String, String, String);
 
@@ -576,8 +576,12 @@ pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
         _ => return None,
     })
 }
-/// 泛型函数按给定实参写出的一份：签名、默认实参和函数体里不再有类型参数。
-pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<c::Decl> {
+/// 装载期缓存同一类型实参下的声明和子句，子句仍按各自的词法身份寻址。
+pub(crate) struct StageInstance {
+    pub decl: c::Decl,
+    pub clauses: BTreeMap<c::Id, c::Body>,
+}
+pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<StageInstance> {
     let types = substitution(linked, decl, types)?;
     let mut decl = decl.clone();
     for ty in decl.api.params.iter_mut().map(|slot| &mut slot.ty).chain([&mut decl.api.result]) {
@@ -587,7 +591,17 @@ pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> C
     instantiate_nodes(linked, &mut decl.default_nodes, &types)?;
     if let Some(body) = &mut decl.body { instantiate_nodes(linked, &mut body.nodes, &types)?; }
     decl.generics.clear();
-    Ok(decl)
+    let mut clauses = BTreeMap::new();
+    if linked.patches.iter().any(|patch| patch.target.decl == decl.id) {
+        let roots = c::patch_roots(&linked.patches)?;
+        for patch in linked.patches.iter().filter(|p| *roots[&p.id] == decl.id) {
+            if let Some(mut body) = patch.body.clone() {
+                instantiate_nodes(linked, &mut body.nodes, &types)?;
+                clauses.insert(patch.id.clone(), body);
+            }
+        }
+    }
+    Ok(StageInstance { decl, clauses })
 }
 /// 某种布局的一个合法的值，内容马上会被盖掉。
 fn blank(layouts: &Names<Layout>, ty: &str) -> Check<Value> {

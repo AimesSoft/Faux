@@ -2590,6 +2590,7 @@ impl<'a> Checker<'a> {
                 }
                 DeclKind::Const { .. } => Interface { result: sigs.consts[&target].clone(), ..base },
                 DeclKind::State { .. } => Interface { result: sigs.states[&target].clone(), ..base },
+                DeclKind::Generate { .. } => base,
                 _ => {
                     self.error(pos, "这种声明目前还不能打补丁");
                     return None;
@@ -2636,6 +2637,7 @@ impl<'a> Checker<'a> {
             DeclKind::Patch(patch) => for body in patch.advice.iter().filter_map(Advice::body) {
                 crate::walk::block(body, &mut on_stmt, &mut on_expr);
             },
+            DeclKind::Generate { body, .. } => crate::walk::block(body, &mut on_stmt, &mut on_expr),
             DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
             _ => {}
         }

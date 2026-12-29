@@ -559,7 +559,7 @@ impl<'a> Lower<'a> {
             }).collect();
             let func = self.reserve(self.qualified(sym), file);
             let outer = self.begin(file, 0, Ty::Unit);
-            let result = self.block(body);
+            let result = self.node(sym, None, true, vec![], None, &mut |l, _| l.block(body));
             self.emit(Instr::Ret(result));
             self.end(func, outer, file);
             self.out.stages.push((func, after));

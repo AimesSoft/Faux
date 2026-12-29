@@ -1,4 +1,4 @@
-use crate::link::*;
+use crate::{link::*, lower::StageInstance};
 use faux::core::*;
 use faux_exec::abi::{Change, Fact, Names};
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ struct Locals {
     values: Vec<Value>,
     rows: Tables,
     /// 已按实参写出的泛型函数。
-    generic: Names<std::rc::Rc<Decl>>,
+    generic: Names<std::rc::Rc<StageInstance>>,
     steps: usize,
     depth: usize,
     /// 当前这次调用的编号，和已经用掉的编号数。
@@ -124,10 +124,7 @@ impl Locals {
         for step in path { value = part_mut(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
         Ok(value)
     }
-    fn specialized(&mut self, linked: &Linked, target: &Decl, types: &[Ty]) -> Check<std::rc::Rc<Decl>> {
-        if linked.patches.iter().any(|patch| patch.target.decl == target.id) {
-            return Err(format!("数据阶段里还不能调用被补丁的泛型函数：{}", key(&target.id)));
-        }
+    fn specialized(&mut self, linked: &Linked, target: &Decl, types: &[Ty]) -> Check<std::rc::Rc<StageInstance>> {
         let name = crate::lower::region_key(&target.id, types);
         if !self.generic.contains_key(&name) {
             self.generic.insert(name.clone(), crate::lower::specialized(linked, target, types)?.into());
@@ -166,34 +163,46 @@ struct Scope<'a> {
     linked: &'a Linked,
     tables: &'a Tables,
     owner: &'a Id,
+    instance: Option<&'a StageInstance>,
     body: &'a Body,
     next: Option<&'a StageAction<'a>>,
 }
 
-fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, original: &StageAction<'_>) -> Flow<Value> {
-    if layers.is_empty() { return original(locals, Names::new()); }
+/// 调用位点的实参已经求值。它们和宿主的同名槽分开，每次 next 以原窗口为起点。
+fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, arguments: Option<&Names<Slot>>, original: &StageAction<'_>) -> Flow<Value> {
+    let base = |locals: &mut Locals| original(locals, arguments.cloned().unwrap_or_default());
+    if layers.is_empty() { return base(locals); }
     let Some(index) = layers.iter().position(|patch| patch.body.is_some()) else {
         let (delta, scale, floor, cap) = crate::lower::adjustments(layers)?;
         let number = crate::lower::number(&layers[0].api.result).ok_or("阶段调整需要数值")?;
-        return adjust_literal(number, &original(locals, Names::new())?, &delta, &scale, floor, cap)
+        return adjust_literal(number, &base(locals)?, &delta, &scale, floor, cap)
             .map_err(|fault| format!("阶段调整失败：{fault:?}").into());
     };
     let patch = layers[index];
     let tail = layers[..index].iter().chain(&layers[index+1..]).copied().collect::<Vec<_>>();
-    let body = patch.body.as_ref().unwrap();
+    let body = match scope.instance {
+        Some(instance) => instance.clauses.get(&patch.id).ok_or("数据阶段缺少子句实例")?,
+        None => patch.body.as_ref().unwrap(),
+    };
     let (host, call) = (locals.slots.clone(), locals.call);
-    let downstream = |locals: &mut Locals, window: Names<Slot>| {
+    let downstream = |locals: &mut Locals, replace: Names<Slot>| {
         // 下游属于被补丁的那次调用，里面的 `return` 要回到它那里。
+        let mut window = arguments.unwrap_or(&host).clone();
+        window.extend(replace);
+        check_inout(&patch.api, &window)?;
         let own = std::mem::replace(&mut locals.call, call);
-        let result = locals.within(host.clone().into_iter().chain(window).collect(), |locals| layered(scope, &tail, locals, original));
+        let result = match arguments {
+            Some(_) => locals.within(host.clone(), |locals| layered(scope, &tail, locals, Some(&window), original)),
+            None => locals.within(window, |locals| layered(scope, &tail, locals, None, original)),
+        };
         locals.call = own;
         result
     };
     let advice = |locals: &mut Locals, result: Option<&Value>| {
         let mut slots: Names<Slot> = host.iter().map(|(name, slot)| (format!("host.{name}"), slot.clone())).collect();
-        // 接在整个函数上的补丁，参数直接按名字可见。
+        // 整个函数的参数在入口环境中；调用位点的参数来自此次求出的实参包。
         for param in &patch.api.params {
-            if let Some(slot) = host.get(&param.key) { slots.insert(param.key.clone(), slot.clone()); }
+            if let Some(slot) = arguments.unwrap_or(&host).get(&param.key) { slots.insert(param.key.clone(), slot.clone()); }
         }
         if let Some(value) = result {
             let slot = locals.data(value.clone());
@@ -213,14 +222,30 @@ fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, original: &
         _ => Err("阶段节点通知种类不符".into()),
     }
 }
+fn check_inout(api: &Interface, window: &Names<Slot>) -> Check<()> {
+    let mut positions: Vec<(&usize, &[String])> = vec![];
+    for param in api.params.iter().filter(|p| p.mode == Mode::Inout) {
+        let Some(Slot::Data(index, path)) = window.get(&param.key) else { return Err("阶段调用缺少可写实参".into()) };
+        for (other, steps) in &positions {
+            if index == *other && (path.starts_with(*steps) || steps.starts_with(path)) {
+                return Err("数据阶段的可写实参位置重叠".into());
+            }
+        }
+        positions.push((index, path.as_slice()));
+    }
+    Ok(())
+}
 fn evaluate(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
     locals.steps += 1;
     if locals.steps > STEPS { return Err("数据阶段执行的步数太多".into()); }
     let layers: Vec<_> = scope.linked.patches.iter().filter(|patch| patch.target.key == id && &patch.target.decl == scope.owner).collect();
-    if layers.is_empty() {
-        evaluate_node(scope, id, locals)
+    let n = node(&scope.body.nodes, id)?;
+    if let Op::Apply { plan } = &n.op {
+        apply(scope, n, plan, &layers, locals)
+    } else if layers.is_empty() {
+        evaluate_node(scope, n, locals)
     } else {
-        layered(scope, &layers, locals, &|locals, _| evaluate_node(scope, id, locals))
+        layered(scope, &layers, locals, None, &|locals, _| evaluate_node(scope, n, locals))
     }
 }
 /// 节点表示的位置。不是位置的节点先算出值，再给这个值一个临时位置。
@@ -276,22 +301,21 @@ fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Flow<bool> {
     Ok(true)
 }
 /// 调用一个函数，连同打在它上面的补丁。参数已经放好位置。
-fn call(scope: Scope<'_>, target: &Decl, args: Vec<Slot>, captures: Names<Slot>, result: &Ty, locals: &mut Locals) -> Flow<Value> {
+fn call(scope: Scope<'_>, target: &Decl, slots: Names<Slot>, result: &Ty, locals: &mut Locals) -> Flow<Value> {
     let layers: Vec<_> = scope.linked.patches.iter()
         .filter(|patch| patch.target.key == "$entry" && patch.target.decl == target.id).collect();
-    let Some(body) = &target.body else {
-        if !layers.is_empty() { return Err(format!("数据阶段里还不能给外部函数打补丁：{}", key(&target.id)).into()); }
-        let values = args.iter().map(|slot| locals.read(slot)).collect::<Check<Vec<_>>>()?;
-        return Ok(builtin(target, &args, &values, result, locals)?);
-    };
-    if !target.generics.is_empty() { return Err(format!("数据阶段里还不能调用泛型函数：{}", key(&target.id)).into()); }
+    if !target.generics.is_empty() { return Err(format!("阶段调用缺少类型实参：{}", key(&target.id)).into()); }
     if !matches!(target.kind, Kind::Function) { return Err(format!("数据阶段里只能调用函数：{}", key(&target.id)).into()); }
-    let mut slots = captures;
-    for (param, arg) in target.api.params.iter().zip(args) { slots.insert(param.key.clone(), arg); }
-    let inner = Scope { owner: &target.id, body, next: None, ..scope };
-    locals.activation(slots, |locals| layered(inner, &layers, locals, &|locals, _| {
+    let inner = Scope { owner: &target.id, next: None, ..scope };
+    locals.activation(slots, |locals| layered(inner, &layers, locals, None, &|locals, _| {
+        let Some(body) = &target.body else {
+            let args = target.api.params.iter().map(|p| locals.slots.get(&p.key).cloned().ok_or("内建调用缺实参"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let values = args.iter().map(|slot| locals.read(slot)).collect::<Check<Vec<_>>>()?;
+            return Ok(builtin(target, &args, &values, result, locals)?);
+        };
         // 本体里提前的 `return` 只离开本体，外面的补丁还要接着走。
-        match evaluate(inner, &body.root, locals) {
+        match evaluate(Scope { body, ..inner }, &body.root, locals) {
             Err(Stop::Return(from, value)) if from == locals.call => Ok(value),
             result => result,
         }
@@ -372,9 +396,51 @@ fn binary(name: &str, ty: &Ty, result: &Ty, left: &Value, right: &Value) -> Chec
     let value = number.binary(op, &raw(left)?, &right).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?;
     Ok(if op.comparison() { value } else { literal(crate::lower::number(result).unwrap_or(number), value) })
 }
-fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
+/// 先求完显式实参和默认值，再进入调用位点的子句。包住表达式的子句在外层节点上。
+fn apply(scope: Scope<'_>, n: &Node, plan: &Plan, layers: &[&Patch], locals: &mut Locals) -> Flow<Value> {
+    let Scope { linked, body, .. } = scope;
+    let (target, types) = linked.call_target(plan)?;
+    let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
+    let target = written.as_ref().map_or(target, |instance| &instance.decl);
+    let actuals = node(&body.nodes, &n.edges.first().ok_or("调用缺实参包")?.child)?;
+    let kids = &actuals.edges;
+    let callee = Scope { instance: written.as_deref(), ..scope };
+    let mut window = Names::new();
+    // 先按书写顺序求出给了的实参，再补默认值。
+    let mut given = vec![];
+    for (index, edge) in kids.iter().enumerate() {
+        let mode = plan.slots.iter().position(|(_, origin)| match origin {
+            Origin::Receiver => index == 0,
+            Origin::Arg { index: at } => *at as usize + usize::from(plan.receiver) == index,
+            Origin::DefaultValue => false,
+        }).and_then(|at| target.api.params.get(at)).map(|param| &param.mode);
+        given.push(if matches!(mode, Some(Mode::Ref | Mode::Inout)) {
+            position(scope, &edge.child, locals)?
+        } else {
+            let value = evaluate(scope, &edge.child, locals)?;
+            locals.data(value)
+        });
+    }
+    for ((_, origin), param) in plan.slots.iter().zip(&target.api.params) {
+        let arg = match origin {
+            Origin::Receiver => given.first().cloned().ok_or("调用缺接收者")?,
+            Origin::Arg { index } => given.get(*index as usize + usize::from(plan.receiver)).cloned().ok_or("调用缺实参")?,
+            Origin::DefaultValue => {
+                let root = param.default_root.as_ref().ok_or("形参没有默认值")?;
+                let tree = Body { nodes: target.default_nodes.clone(), root: root.clone() };
+                let value = locals.activation(window.clone(), |locals|
+                    evaluate(Scope { owner: &target.id, body: &tree, next: None, ..callee }, root, locals))?;
+                locals.data(value)
+            }
+        };
+        window.insert(param.key.clone(), arg);
+    }
+    check_inout(&target.api, &window)?;
+    if layers.is_empty() { return call(callee, target, window, &n.ty, locals); }
+    layered(scope, layers, locals, Some(&window), &|locals, window| call(callee, target, window, &n.ty, locals))
+}
+fn evaluate_node(scope: Scope<'_>, n: &Node, locals: &mut Locals) -> Flow<Value> {
     let Scope { linked, tables, body, next, .. } = scope;
-    let n = node(&body.nodes, id)?;
     let child = |index: usize| {
         n.edges
             .get(index)
@@ -526,44 +592,6 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
             let slot = locals.slots.get(slot).ok_or_else(|| format!("阶段值槽不存在：{slot}"))?;
             return Ok(locals.read(slot)?);
         }
-        Op::Apply { plan } => {
-            let (target, types) = linked.call_target(plan)?;
-            let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
-            let target = written.as_deref().unwrap_or(target);
-            let actuals = node(&body.nodes, child(0)?)?;
-            let kids = &actuals.edges;
-            let mut args: Vec<Slot> = vec![];
-            // 先按书写顺序求出给了的实参，再补默认值。
-            let mut given = vec![];
-            for (index, edge) in kids.iter().enumerate() {
-                let mode = plan.slots.iter().position(|(_, origin)| match origin {
-                    Origin::Receiver => index == 0,
-                    Origin::Arg { index: at } => *at as usize + usize::from(plan.receiver) == index,
-                    Origin::DefaultValue => false,
-                }).and_then(|at| target.api.params.get(at)).map(|param| &param.mode);
-                given.push(if matches!(mode, Some(Mode::Ref | Mode::Inout)) {
-                    position(scope, &edge.child, locals)?
-                } else {
-                    let value = evaluate(scope, &edge.child, locals)?;
-                    locals.data(value)
-                });
-            }
-            for ((_, origin), param) in plan.slots.iter().zip(&target.api.params) {
-                args.push(match origin {
-                    Origin::Receiver => given.first().cloned().ok_or("调用缺接收者")?,
-                    Origin::Arg { index } => given.get(*index as usize + usize::from(plan.receiver)).cloned().ok_or("调用缺实参")?,
-                    Origin::DefaultValue => {
-                        let root = param.default_root.as_ref().ok_or("形参没有默认值")?;
-                        let tree = Body { nodes: target.default_nodes.clone(), root: root.clone() };
-                        let slots = target.api.params.iter().zip(&args).map(|(param, arg)| (param.key.clone(), arg.clone())).collect();
-                        let value = locals.activation(slots, |locals|
-                            evaluate(Scope { owner: &target.id, body: &tree, next: None, ..scope }, root, locals))?;
-                        locals.data(value)
-                    }
-                });
-            }
-            return call(scope, target, args, Names::new(), &n.ty, locals);
-        }
         _ => (),
     }
     let mut values = vec![];
@@ -591,14 +619,16 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
             let id: Id = serde_json::from_value(id).map_err(illegal)?;
             let target = linked.decls.get(&key(&id)).ok_or("函数值的目标不存在")?;
             let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
-            let target = written.as_deref().unwrap_or(target);
+            let target = written.as_ref().map_or(target, |instance| &instance.decl);
             let mut captures = Names::new();
             for (name, value) in function["captures"].as_object().into_iter().flatten() {
                 let slot = locals.data(value.clone());
                 captures.insert(name.clone(), slot);
             }
-            let args = args.iter().map(|value| locals.data(value.clone())).collect();
-            call(scope, target, args, captures, &n.ty, locals)
+            for (param, value) in target.api.params.iter().zip(args) {
+                captures.insert(param.key.clone(), locals.data(value.clone()));
+            }
+            call(Scope { instance: written.as_deref(), ..scope }, target, captures, &n.ty, locals)
         }
         (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
         (Op::Binary { name }, [left, right]) => Ok(binary(name, &node(&body.nodes, child(0)?)?.ty, &n.ty, left, right)?),
@@ -736,7 +766,7 @@ pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Chec
         for id in &pending {
             let decl = &linked.decls[id];
             let body = decl.body.as_ref().unwrap();
-            let scope = Scope { linked, tables, owner: &decl.id, body, next: None };
+            let scope = Scope { linked, tables, owner: &decl.id, body, next: None, instance: None };
             let mut locals = Locals::default();
             match locals.activation(Names::new(), |locals| evaluate(scope, &body.root, locals)) {
                 Ok(value) => {
@@ -809,10 +839,10 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
             let body = d.body.as_ref().ok_or("生成器没有函数体")?;
             let layers: Vec<_> = linked.patches.iter().filter(|patch|
                 patch.target.decl == d.id && patch.target.key == "$entry").collect();
-            let scope = Scope { linked, tables: &visible, owner: &d.id, body, next: None };
+            let scope = Scope { linked, tables: &visible, owner: &d.id, body, next: None, instance: None };
             let mut locals = Locals::default();
             match locals.activation(Names::new(), |locals|
-                layered(scope, &layers, locals, &|locals, _| evaluate(scope, &body.root, locals)))
+                layered(scope, &layers, locals, None, &|locals, _| evaluate(scope, &body.root, locals)))
             {
                 Ok(_) => (),
                 Err(Stop::Error(error)) => return Err(error),

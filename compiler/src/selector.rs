@@ -38,6 +38,7 @@ pub(crate) fn tree<'a>(decl: &'a Decl, matched: &impl Fn(&Expr) -> String) -> Ve
             nodes
         }
         DeclKind::Const { value, .. } => vec![expr(value, matched)],
+        DeclKind::Generate { body, .. } => vec![block_node("body", body, matched)],
         DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body)
             .map(|body| block_node("body", body, matched)).collect(),
         _ => vec![],
