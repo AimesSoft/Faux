@@ -1,0 +1,256 @@
+//! cargo run --manifest-path native/Cargo.toml --release --features faux-vm/count --example evolution_cost
+use faux::SourceFile;
+use faux_exec::reference::FrameMeter;
+use faux_native::{
+    aot::{AotModule, AotSession},
+    delivery::{Executable, Instance, Profile},
+};
+use faux_pipeline::{Script, release::Release};
+use faux_vm::count;
+use serde_json::{Value, json};
+use std::{env, fs, path::Path, process::Command, rc::Rc, time::Instant};
+
+const TOTAL: i32 = 2_000;
+const ROUNDS: usize = 11;
+const REPEAT: usize = 16;
+const SEED: i32 = 41;
+const BASE: &str = include_str!("../../bench/evolution/base.fx");
+const EDIT: &str = include_str!("../../bench/evolution/edit.fx");
+const LEAF: &str = include_str!("../../bench/evolution/leaf.fx");
+
+fn script() -> Script {
+    serde_json::from_value(json!({"frames":0})).unwrap()
+}
+
+fn memory() -> Value {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |label: &str| {
+        status.lines().find_map(|line| {
+            line.strip_prefix(label)?
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    json!({"rss_kib":kb("VmRSS:"), "peak_kib":kb("VmHWM:")})
+}
+
+fn run(session: &mut AotSession, entry: &str, args: &[Value]) -> i64 {
+    session
+        .invoke(
+            entry,
+            args,
+            FrameMeter {
+                budget: 100_000_000,
+                fuel: 100_000_000,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .as_i64()
+        .unwrap()
+}
+
+fn sample(name: &str, input: &[i32], sessions: &mut [(&str, AotSession)]) -> Value {
+    let entry = format!("load::{name}");
+    let args: Vec<_> = input.iter().map(|n| json!(n)).collect();
+    let expected = run(&mut sessions[0].1, &entry, &args);
+    let mut result = json!({"entry":name,"input":input,"result":expected});
+    for (mode, session) in sessions.iter_mut() {
+        for _ in 0..8 {
+            assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
+        }
+    }
+    // 轮流改变各策略的先后顺序，计数时单独再跑一次。
+    let mut times = vec![vec![]; sessions.len()];
+    for round in 0..ROUNDS {
+        for shift in 0..sessions.len() {
+            let i = (shift + round) % sessions.len();
+            let (mode, session) = &mut sessions[i];
+            let begin = Instant::now();
+            for _ in 0..REPEAT {
+                assert_eq!(run(session, &entry, &args), expected, "{mode} {entry}");
+            }
+            times[i].push(begin.elapsed().as_nanos() as f64 / REPEAT as f64);
+        }
+    }
+    for ((mode, session), mut timings) in sessions.iter_mut().zip(times) {
+        timings.sort_by(f64::total_cmp);
+        count::start();
+        assert_eq!(run(session, &entry, &args), expected);
+        let stats = count::take();
+        assert_ne!(
+            stats.native_calls + stats.ops,
+            0,
+            "请开启 --features faux-vm/count"
+        );
+        if *mode != "interp" {
+            assert_eq!(stats.ops, 0);
+        }
+        result[*mode] = json!({
+            "ns": timings[ROUNDS/2], "min":timings[0], "max":timings[ROUNDS-1],
+            "ops":stats.ops, "to_vm":stats.native_to_vm,"to_native":stats.vm_to_native
+        });
+    }
+    result
+}
+
+fn built(release: &Release, cache: &Path, profile: Profile) -> Result<Executable, String> {
+    let app = Executable::build(release.clone(), script(), cache, profile)?;
+    assert!(app.report().compiled.is_empty() && app.report().bytecode.is_empty());
+    Ok(app)
+}
+
+fn prepare(base: &Rc<Executable>, next: &Release) -> Result<Rc<Executable>, String> {
+    let mut instance = Instance::shared(base.clone()).map_err(|e| e.to_string())?;
+    let before = memory();
+    let start = Instant::now();
+    let plan = instance
+        .prepare(next.clone(), Default::default())
+        .map_err(|e| e.to_string())?;
+    let wall = start.elapsed().as_nanos();
+    let after = memory();
+    let start = Instant::now();
+    instance.adopt(plan).map_err(|e| e.to_string())?;
+    let pause = start.elapsed().as_nanos();
+    let exe = instance.executable().clone();
+    let report = exe.report();
+    assert_eq!(instance.current_release().version(), next.version());
+    println!(
+        "{}",
+        json!({
+            "prepare":report.profile,"version":report.version,"before":before,"after":after,"adopt_ns":pause,
+            "wall_ns":wall,"select_ns":report.prepare_ns,"compile_ns":report.compile_ns,
+            "rejected":report.rejected.iter().map(|r|(&r.entry.region, &r.symbol, &r.fact)).collect::<Vec<_>>(),
+            "reused":report.aot, "compiled":report.compiled,"bytecode":report.bytecode,
+        })
+    );
+    Ok(exe)
+}
+
+fn restart(path: &Path, profile: Profile) -> Result<(), String> {
+    let before = memory();
+    let start = Instant::now();
+    let app = Executable::load(path, profile)?;
+    let wall = start.elapsed().as_nanos();
+    let result = run(
+        &mut app.session(None)?,
+        "load::outer",
+        &[json!(SEED), json!(TOTAL), json!(TOTAL)],
+    );
+    assert_eq!(
+        result,
+        (0..TOTAL).fold(SEED, |x, _| (x * 3 + 7) % 32749) as i64
+    );
+    println!(
+        "{}",
+        json!({"restart":profile,"wall_ns":wall,"compile_ns":app.report().compile_ns,
+        "before":before,"after":memory()})
+    );
+    Ok(())
+}
+
+fn experiment(dir: &Path) -> Result<(), String> {
+    let cache = dir.join("cache");
+    let release = Release::compile(&[SourceFile {
+        path: "base.fx".into(),
+        text: BASE.into(),
+        is_mod: false,
+    }])?;
+    let initial = Rc::new(built(&release, &cache, Profile::Interpreter)?);
+    let jit = Rc::new(built(&release, &cache, Profile::Jit)?);
+    let program = &initial.loaded().program;
+    let roots: Vec<_> = program.regions.keys().cloned().collect();
+    let plain = AotModule::compile_program(program, &roots, &[], &cache)?;
+    assert!(plain.bytecode_entries().is_empty());
+    for name in ["inner", "outer"] {
+        println!(
+            "{}",
+            sample(
+                name,
+                &[SEED, TOTAL, TOTAL],
+                &mut [
+                    ("plain", plain.session(None)?),
+                    ("unchanged", initial.session(None)?)
+                ]
+            )
+        );
+    }
+
+    for (kind, edit) in [("kernel", EDIT), ("tree", LEAF)] {
+        let changed = release.derive(&release.change(&json!([{"add":edit}]))?)?;
+        println!("{}", json!({"edit":kind,"version":changed.version()}));
+        let full = built(&changed, &cache, Profile::Interpreter)?;
+        let delta = prepare(&initial, &changed)?;
+        let machine = prepare(&jit, &changed)?;
+        for app in [&delta, &machine] {
+            assert_eq!(app.report().version, full.report().version);
+        }
+        let mut sessions = [
+            ("aot", full.session(None)?),
+            ("interp", delta.session(None)?),
+            ("jit", machine.session(None)?),
+        ];
+        if kind == "tree" {
+            println!("{}", sample("tree", &[SEED, 256], &mut sessions));
+            continue;
+        }
+        let path = dir.join("published");
+        delta.export(&path)?;
+        for mode in ["interp", "jit"] {
+            let status = Command::new(env::current_exe().unwrap())
+                .arg(&path)
+                .arg(mode)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        for n in [0, TOTAL] {
+            println!("{}", sample("kernel", &[SEED, n], &mut sessions));
+        }
+        for name in ["empty", "narrow", "wide"] {
+            let row = sample(name, &[SEED, 256], &mut sessions);
+            assert_eq!(row["interp"]["to_vm"], 256);
+            assert_eq!(
+                row["interp"]["to_native"],
+                if name == "empty" { 0 } else { 256 }
+            );
+            println!("{row}");
+        }
+        for hot in [0, TOTAL / 100, TOTAL / 10, TOTAL / 2, TOTAL] {
+            let mut answers = vec![];
+            for name in ["inner", "outer"] {
+                let row = sample(name, &[SEED, hot, TOTAL], &mut sessions);
+                assert_eq!(
+                    row["interp"]["to_vm"],
+                    if name == "inner" { hot } else { hot.signum() }
+                );
+                assert_eq!(row["interp"]["to_native"], 0);
+                answers.push(row["result"].clone());
+                println!("{row}");
+            }
+            assert_eq!(answers[0], answers[1]);
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    if let Some(path) = env::args_os().nth(1) {
+        return restart(
+            Path::new(&path),
+            match env::args().nth(2).as_deref() {
+                Some("interp") => Profile::Interpreter,
+                Some("jit") => Profile::Jit,
+                _ => return Err("重启模式无效".into()),
+            },
+        );
+    }
+    let work = env::temp_dir().join(format!("faux-evolution-cost-{}", std::process::id()));
+    fs::create_dir(&work).map_err(|e| e.to_string())?;
+    let result = experiment(&work);
+    fs::remove_dir_all(work).map_err(|e| e.to_string())?;
+    result
+}
