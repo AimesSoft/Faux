@@ -177,6 +177,7 @@ enum Symbols {
     Overlay(Rc<Library>, Names<Rc<crate::jit::Machine>>),
     Dynamic(*mut c_void),
     Linked(fn(&str) -> Option<*mut c_void>),
+    Table(Names<*mut c_void>),
 }
 
 impl Library {
@@ -195,6 +196,14 @@ impl Library {
     /// 地址表须与镜像同源，所有入口的 ABI 必须匹配，且在整个进程内有效。
     pub unsafe fn linked(resolve: fn(&str) -> Option<*mut c_void>) -> Self {
         Self(Symbols::Linked(resolve))
+    }
+
+    /// 保存宿主提供的静态入口表。多个应用的符号名可以相同。
+    ///
+    /// # Safety
+    /// 调用方确保每个地址与构建清单的 ABI 相符，且在整个进程内有效。
+    pub unsafe fn linked_table(symbols: Names<*mut c_void>) -> Self {
+        Self(Symbols::Table(symbols))
     }
 
     /// # Safety
@@ -237,6 +246,8 @@ impl Library {
             Symbols::Linked(resolve) => {
                 return resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}"));
             }
+            Symbols::Table(ref entries) => return entries.get(name).copied()
+                .filter(|p| !p.is_null()).ok_or_else(||format!("静态镜像缺少入口 {name}")),
             Symbols::Dynamic(handle) => handle,
         };
         if cfg!(target_os = "ios") {
@@ -2771,9 +2782,9 @@ impl Context<'_> {
                                 let layout = ty(&args[2]);
                                 let color = self.codec.decode(layout, &self.raw(layout, unsafe { extra.read() }));
                                 let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
+                                json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[first,second,fields]})
                             } else {
-                                json!({"call":"tidegarden.render.panel_text","args":[first,second]})
+                                json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[first,second]})
                             });
                             self.value(rt::Value::Record(BTreeMap::new()))
                         }

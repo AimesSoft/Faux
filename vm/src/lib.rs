@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 mod code;
+pub mod extern_json;
 pub mod count;
 mod fits;
 pub mod key;
