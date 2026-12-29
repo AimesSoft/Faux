@@ -9,6 +9,7 @@ use faux_pipeline::{
 };
 use host::Result;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 
 struct Pair {
@@ -89,11 +90,23 @@ impl Pair {
         let plan = self.native.prepare(next, Migration::default())?;
         let report = plan.report();
         assert_ne!(report.version, self.native.executable().report().version);
+        // 多个面板可同时使用同一镜像。每个增量区域要么新编译，要么
+        // 已由仍在运行的面板编译并通过本次选版检查。
+        let delta = revision.loaded().program.regions.keys()
+            .filter(|name| !report.aot.contains(*name))
+            .collect::<BTreeSet<_>>();
+        assert!(!delta.is_empty());
         match report.profile {
             Profile::Interpreter => {
-                assert!(!report.bytecode.is_empty() && report.compiled.is_empty())
+                assert!(report.compiled.is_empty() && report.reused_jit.is_empty());
+                assert_eq!(delta, report.bytecode.keys().collect());
             }
-            Profile::Jit => assert!(!report.compiled.is_empty() && report.bytecode.is_empty()),
+            Profile::Jit => {
+                assert!(report.bytecode.is_empty());
+                assert!(report.compiled.is_disjoint(&report.reused_jit));
+                assert!(report.reused_jit.iter().eq(report.reused_from.keys()));
+                assert_eq!(delta, report.compiled.union(&report.reused_jit).collect());
+            }
         }
         let response = if let Some((name, args)) = pending {
             let refused = self.native.adopt(&plan);
@@ -199,6 +212,22 @@ fn main() -> Result<()> {
         service(profile)?;
         panel(profile)?;
         delayed_panel(profile)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn publishing_a_panel_while_another_host_holds_the_same_jit_batch() -> Result<()> {
+    let (base, inspector, compact) = host::panel()?;
+    let mut first = Pair::open(base.clone(), Profile::Jit, "first-host")?;
+    let mut second = Pair::open(base, Profile::Jit, "second-host")?;
+    for edit in [inspector, compact] {
+        first.publish(edit.clone(), None)?;
+        second.publish(edit, None)?;
+        let report = second.native.executable().report();
+        assert!(report.compiled.is_empty());
+        assert!(!report.reused_jit.is_empty());
+        assert_eq!(report.compile_ns, 0);
     }
     Ok(())
 }
