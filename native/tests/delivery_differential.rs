@@ -492,3 +492,131 @@ extend Mark { code:i32 = 4 }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn live_events_keep_declaration_origins_and_block_before_a_faulting_converter() {
+    use faux_native::delivery::Instance;
+    use faux_pipeline::evolution::{Error, Migration, Revision};
+    use std::time::{Duration, Instant};
+    const NOTICE: &str = r#"
+module notice : sim
+use std.game.*
+struct Mark { value:i32 }
+impl Event for Mark {}
+struct Hook { f:escaping fn(i32)->i32 }
+impl Event for Hook {}
+task post() { emit(Mark { value:7 }) }
+fn queue() { start post() }
+fn send() { emit(Mark { value:8 }) }
+fn capture(bias:i32) {
+    let f:escaping fn(i32)->i32 = fn(x:i32) { x+bias }
+    emit(Hook { f:f })
+}
+"#;
+    let base = Release::compile(&[
+        SourceFile {
+            path: "game.fx".into(),
+            text: include_str!("../../std/game.fx").into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "store.fx".into(),
+            text: "module store : sim\nvar n:i32=2".into(),
+            is_mod: false,
+        },
+        SourceFile {
+            path: "notice.fx".into(),
+            text: NOTICE.into(),
+            is_mod: true,
+        },
+    ])
+    .unwrap();
+    let change = base
+        .change(&json!([{"remove":"notice"},{"add":NOTICE.replace("value:8","value:80")}]))
+        .unwrap();
+    let next = base.derive(&change).unwrap();
+    let revision = Revision::from_release(&next).unwrap();
+    let fault = base
+        .change(&json!([{"add":"module audit : sim\nfn fail(n:i32)->i32 { 1/(n-2) }"}]))
+        .unwrap();
+    let bad = base.derive(&fault).unwrap();
+    let failing = Revision::from_release(&bad).unwrap();
+    let convert = Migration::default().convert("store::n", "store::n", "audit::fail");
+    let blocked = |r: Result<(), Error>, path: &str| {
+        assert!(
+            matches!(&r,Err(Error::Blocked(why)) if why.iter().any(|s| s.contains(path))),
+            "{r:?}"
+        );
+    };
+    let mut reference = base.instantiate().unwrap();
+    let plan = reference
+        .prepare_change(&base, &change, &revision, Migration::default())
+        .unwrap();
+    let fail = reference
+        .prepare_change(&base, &fault, &failing, convert.clone())
+        .unwrap();
+    reference.invoke("notice::capture", &[json!(3)]).unwrap();
+    blocked(reference.adopt(&fail), "notice::Hook.f");
+    reference.drain_once().unwrap();
+    assert!(matches!(reference.adopt(&fail), Err(Error::Failed(_))));
+    reference.call("notice::queue").unwrap();
+    reference.drain_once().unwrap();
+    blocked(reference.adopt(&plan), "同名异源");
+    reference.drain_once().unwrap();
+    reference.call("notice::send").unwrap();
+    blocked(reference.adopt(&plan), "同名异源");
+    assert!(
+        reference
+            .prepare_change(&base, &change, &revision, Migration::default())
+            .unwrap()
+            .blockers()
+            .iter()
+            .any(|s| s.contains("notice::Mark"))
+    );
+    let events = reference.events().to_vec();
+    let deadline = || Instant::now() + Duration::from_secs(3);
+    reference
+        .drain_and_adopt(&plan, deadline(), |_| Ok(()))
+        .unwrap();
+    reference.call("notice::send").unwrap();
+    assert_eq!(reference.events()[0].value["value"], 80);
+    let dir =
+        std::env::temp_dir().join(format!("faux-migrate-events-origin-{}", std::process::id()));
+    for mode in [Profile::Interpreter, Profile::Jit] {
+        let exe = Executable::build(base.clone(), script(), &dir, mode).unwrap();
+        let mut instance = Instance::new(exe).unwrap();
+        let plan = instance
+            .prepare(next.clone(), Migration::default())
+            .unwrap();
+        let fail = instance.prepare(bad.clone(), convert.clone()).unwrap();
+        instance.invoke("notice::capture", &[json!(3)]).unwrap();
+        blocked(instance.adopt(&fail), "notice::Hook.f");
+        instance.drain_once().unwrap();
+        assert!(matches!(instance.adopt(&fail), Err(Error::Failed(_))));
+        instance.invoke("notice::queue", &[]).unwrap();
+        instance.drain_once().unwrap();
+        blocked(instance.adopt(&plan), "同名异源");
+        instance.drain_once().unwrap();
+        instance.invoke("notice::send", &[]).unwrap();
+        blocked(instance.adopt(&plan), "同名异源");
+        assert_eq!(instance.snapshot().events, events);
+        assert_eq!(instance.generation(), 0);
+        let async_plan = instance
+            .prepare_async(next.clone(), Migration::default())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(
+            async_plan
+                .blockers()
+                .iter()
+                .any(|s| s.contains("notice::Mark"))
+        );
+        instance
+            .drain_and_adopt(&async_plan, deadline(), |_| Ok(()))
+            .unwrap();
+        instance.invoke("notice::send", &[]).unwrap();
+        assert_eq!(instance.snapshot().events, reference.events());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

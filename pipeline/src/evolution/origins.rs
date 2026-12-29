@@ -1,10 +1,11 @@
 //! 删除并同名重建模块不能把旧根或同名扩展字段隐式交给新声明。
-use super::{Error, Instance, Migration, Plan, Revision};
+use super::{Error, Instance, Loaded, Migration, Plan, Revision};
 use crate::{
     link::key,
     release::{Change, Release},
 };
 use faux::core::{Kind, Ty};
+use faux_exec::reference::Event;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn dependencies(ty: &Ty, names: &mut Vec<String>) {
@@ -32,18 +33,15 @@ fn dependencies(ty: &Ty, names: &mut Vec<String>) {
 
 struct Origins {
     roots: BTreeSet<String>,
-    owner: BTreeMap<String, String>,
     edges: BTreeMap<String, Vec<String>>,
 }
 
 impl Origins {
-    fn new(release: &Release) -> Result<Self, Error> {
+    fn new(release: &Release) -> Self {
         let mut roots = BTreeSet::new();
-        let mut owner = BTreeMap::new();
         let mut edges = BTreeMap::<String, Vec<String>>::new();
-        let identities = release.source_identities().map_err(Error::Failed)?;
-        for (module, origin) in release.modules().iter().zip(identities) {
-            for (ordinal, decl) in module.decls.iter().enumerate() {
+        for module in release.modules() {
+            for decl in &module.decls {
                 if !matches!(
                     decl.kind,
                     Kind::Resource
@@ -56,7 +54,6 @@ impl Origins {
                     continue;
                 }
                 let name = key(&decl.id);
-                owner.insert(name.clone(), format!("{origin}/{ordinal}"));
                 if matches!(decl.kind, Kind::Resource | Kind::Component) {
                     roots.insert(name.clone());
                 }
@@ -66,53 +63,100 @@ impl Origins {
                     dependencies(&member.ty, children);
                 }
             }
-            for (ordinal, extension) in module.extensions.iter().enumerate() {
+            for extension in &module.extensions {
                 let target = key(&extension.target);
-                for (i, member) in extension.members.iter().enumerate() {
+                for member in &extension.members {
                     let field = format!("{target}.{}", member.name);
                     edges.entry(target.clone()).or_default().push(field.clone());
-                    owner.insert(field.clone(), format!("{origin}/ext{ordinal}/{i}"));
                     dependencies(&member.ty, edges.entry(field).or_default());
                 }
             }
         }
-        Ok(Self {
-            roots,
-            owner,
-            edges,
-        })
+        Self { roots, edges }
+    }
+
+    /// 复用发布物已固定的引入身份。发射次序会受匿名函数和生成默认值影响。
+    fn conflict(&self, old: &Release, next: &Release, root: &str) -> Option<String> {
+        let mut pending = vec![root];
+        let mut visited = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
+                continue;
+            }
+            if let (Some(before), Some(after)) =
+                (old.definition_origin(name), next.definition_origin(name))
+                && before != after
+            {
+                return Some(format!("{root} → {name} 同名异源"));
+            }
+            if let Some(children) = self.edges.get(name) {
+                pending.extend(children.iter().map(String::as_str));
+            }
+        }
+        None
     }
 }
 
 impl Migration {
     /// 当目标不是简单追加时，按未织入定义的引入来源检查根以及全部可达成员。
     pub fn validate_origins(&self, old: &Release, next: &Release) -> Result<(), Error> {
-        let before = Origins::new(old)?;
-        let after = Origins::new(next)?;
+        let before = Origins::new(old);
+        let after = Origins::new(next);
         let replaced = self.replaced();
         for root in before.roots.intersection(&after.roots) {
-            if replaced.contains(root) {
-                continue;
-            }
-            let mut pending = vec![root];
-            let mut visited = BTreeSet::new();
-            while let Some(name) = pending.pop() {
-                if !visited.insert(name) {
-                    continue;
-                }
-                if let Some(origin) = before.owner.get(name)
-                    && after.owner.get(name).is_some_and(|target| target != origin)
-                {
-                    return Err(Error::Blocked(vec![format!(
-                        "{root} → {name} 同名异源，需要显式迁移或重建"
-                    )]));
-                }
-                if let Some(children) = before.edges.get(name) {
-                    pending.extend(children);
-                }
+            if !replaced.contains(root)
+                && let Some(why) = before.conflict(old, next, root)
+            {
+                return Err(Error::Blocked(vec![format!("{why}，需要显式迁移或重建")]));
             }
         }
         Ok(())
+    }
+
+    /// 活动事件只有一段可见窗口。保留同源值，其他事件等旧程序按正常规则令其过期。
+    pub fn event_blockers(
+        &self,
+        old: &Loaded,
+        versions: Option<(&Release, &Release)>,
+        events: &[Event],
+    ) -> Vec<String> {
+        if events.is_empty() {
+            return vec![];
+        }
+        let mut blockers = vec![];
+        if let Some((before, after)) = versions {
+            let origins = Origins::new(before);
+            let mut checked = BTreeSet::new();
+            for event in events {
+                let ty = &event.layout;
+                if !checked.insert(ty) {
+                    continue;
+                }
+                if before.definition_origin(ty).is_some() && after.definition_origin(ty).is_none() {
+                    blockers.push(format!("已提交事件 {ty} 的声明已移除"));
+                } else if let Some(why) = origins.conflict(before, after, ty) {
+                    blockers.push(format!("已提交事件 {why}"));
+                }
+            }
+        }
+        if old
+            .program
+            .config
+            .layouts
+            .keys()
+            .any(|ty| ty.starts_with("$fn:"))
+        {
+            for (i, event) in events.iter().enumerate() {
+                let ty = &event.layout;
+                let path = format!("已提交事件[{i}] {ty}");
+                if let Err(Error::Blocked(paths)) =
+                    self.transfer(old, old, ty, ty, &event.value, &path)
+                {
+                    blockers.extend(paths);
+                }
+            }
+        }
+        blockers
     }
 }
 

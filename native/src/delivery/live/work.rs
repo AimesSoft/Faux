@@ -55,7 +55,14 @@ impl Instance {
         self.draining = true;
         let result = (|| loop {
             self.check_plan(plan)?;
-            let blockers = self.blockers();
+            let mut blockers = self.blockers();
+            let events = plan.migration.event_blockers(
+                self.loaded(),
+                Some((self.current_release(), plan.candidate.release())),
+                &self.bound.session.scheduler.session().committed_events(),
+            );
+            let expire = !events.is_empty();
+            blockers.extend(events);
             if Instant::now() >= deadline {
                 let mut reasons = vec!["排空超时".to_owned()];
                 reasons.extend(blockers);
@@ -64,7 +71,7 @@ impl Instance {
             if blockers.is_empty() {
                 return self.adopt(plan);
             }
-            if self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
+            if expire || self.tasks.busy() || !self.bound.session.scheduler.blockers().is_empty() {
                 self.advance()?;
             }
             progress(self)?;

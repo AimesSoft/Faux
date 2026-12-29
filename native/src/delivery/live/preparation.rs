@@ -44,6 +44,7 @@ impl Instance {
     /// 固定提交者和基础版本。准备不保留状态快照，采用时按最新值迁移并重查阻塞者。
     pub fn prepare_async(&self, next: Release, migration: Migration) -> Result<Preparation, Error> {
         migration.validate_origins(self.current_release(), &next)?;
+        let blockers = self.preparation_blockers(&migration, &next);
         let current = self.executable().clone();
         let (selection, retained) = Selection::new(&current.base, current.report().profile);
         let worker = thread::Builder::new()
@@ -54,7 +55,6 @@ impl Instance {
                 Ok((next, selected))
             })
             .map_err(|e| Error::Unavailable(e.to_string()))?;
-        let blockers = self.preparation_blockers(&migration);
         Ok(Preparation {
             owner: self.owner.clone(),
             generation: self.generation,

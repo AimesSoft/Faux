@@ -457,6 +457,11 @@ impl<'p> Instance<'p> {
 
     fn plan<'r>(&self, next: &'r Revision, migration: Migration) -> Plan<'r> {
         let mut blockers = self.blockers();
+        blockers.extend(migration.event_blockers(
+            &self.revision.loaded,
+            self.current_release().zip(next.release.as_deref()),
+            &self.session.events,
+        ));
         blockers.extend(migration.stored_blockers(
             &self.revision.loaded,
             &self.session.world.resource_snapshot(),
@@ -500,16 +505,21 @@ impl<'p> Instance<'p> {
         let old = &self.revision.loaded;
         let next = &plan.next.loaded;
         let migration = &plan.migration;
+        let resources = world.resource_snapshot();
+        let components = world.entity_snapshot();
+        let mut blockers = migration.stored_blockers(old, &resources, &components);
+        blockers.extend(migration.event_blockers(
+            old,
+            self.current_release().zip(plan.next.release.as_deref()),
+            &self.session.events,
+        ));
+        if !blockers.is_empty() {
+            return Err(Error::Blocked(blockers));
+        }
         let events = self.session.map_events(|event| {
             let ty = &event.layout;
             migration.transfer(old, next, ty, ty, &event.value, &format!("已提交事件 {ty}"))
         })?;
-        let resources = world.resource_snapshot();
-        let components = world.entity_snapshot();
-        let blockers = migration.stored_blockers(old, &resources, &components);
-        if !blockers.is_empty() {
-            return Err(Error::Blocked(blockers));
-        }
         let state = migration.migrate_state(old, next, &resources, &components)?;
         let world = world
             .migrated(&next.program.config, &state)
