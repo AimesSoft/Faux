@@ -2134,7 +2134,7 @@ impl<'a> Lower<'a> {
                 let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(call, name, args)
             }
-            Some(Target::Next) => self.next(args),
+            Some(Target::Next) => self.next(call, args),
             Some(_) => self.apply(call, None, args),
             None => match &callee.kind {
                 ExprKind::Field { base, name } => self.method(call, base, name, args),
@@ -2406,19 +2406,19 @@ impl<'a> Lower<'a> {
     }
 
     /// `next(…)`：实参放进下一层的参数槽，进去，回来取结果。
-    fn next(&mut self, args: &'a [Arg]) -> Slot {
+    fn next(&mut self, call: &Expr, args: &'a [Arg]) -> Slot {
         let Some(below) = self.f.nexts.last() else { return self.constant(Value::Unit) };
         let (params, enter, result, binding) = (below.params.clone(), below.enter, below.result, below.binding);
         // 先求完所有实参再放进去：后面的实参可能还要读前面的参数。
-        let values: Vec<Slot> = args
-            .iter()
-            .zip(&binding.params)
-            .map(|(arg, (ty, mode))| match mode {
+        let mut values = vec![0; params.len()];
+        for (arg, &index) in args.iter().zip(&self.checked.next_slots[&(self.file, call.id)]) {
+            let (ty, mode) = &binding.params[index];
+            values[index] = match mode {
                 Mode::Value => self.coerced(&arg.value, ty),
                 Mode::Ref | Mode::Inout => self.place(&arg.value),
                 Mode::Own => self.expr(&arg.value),
-            })
-            .collect();
+            };
+        }
         // 换了实参就是一次新的调用，可写的实参要重新过一遍重叠检查。
         let modes: Vec<Mode> = binding.params.iter().map(|(_, mode)| *mode).collect();
         self.disjoint(&values, &modes);

@@ -583,3 +583,86 @@ patch write on queue.enabled { before { queue.mode+=1 } }";
         assert!(error.contains(expected), "{error}");
     }
 }
+
+fn compare_next(host: &str, patch: &str, expected: i32) {
+    let files = sources(&[host, patch]);
+    let mut source = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    assert_eq!(
+        source.call("bill.read", vec![Product::Int(1)]).unwrap(),
+        Product::Int(expected.into())
+    );
+    let release = faux_pipeline::release::Release::compile(&files).unwrap();
+    let reopened = faux_pipeline::release::Release::decode(&release.encode().unwrap()).unwrap();
+    assert_eq!(run(reopened.modules().to_vec(), "bill::read", 1), expected);
+}
+
+#[test]
+fn named_next_evaluates_in_source_order_and_passes_values_in_declaration_order() {
+    let host = "module bill : sim
+var seen:i32=0
+fn record(x:i32)->i32 { seen=seen*10+x; x }
+fn pair(first:i32,second:i32=2)->i32 { first*10+second }
+fn read(n:i32)->i32 { let value=#item pair(n); 100*value+seen }";
+    for target in ["bill.pair", "bill.read at #item"] {
+        let patch = format!(
+            "module fee : sim
+patch forward on {target} {{ around(x,y) {{
+    next(second:bill.record(y),first:bill.record(x))
+}} }}"
+        );
+        compare_next(host, &patch, 1221);
+        let graph = compiled(&[host, &patch]);
+        let body = graph[1].patches[0].body.as_ref().unwrap();
+        assert!(body.nodes.iter().any(
+            |n| matches!(&n.op, Op::Next { replace } if replace == &["second", "first"])
+        ));
+    }
+}
+
+#[test]
+fn named_next_uses_the_mode_of_the_selected_slot_and_rechecks_its_name() {
+    let host = "module bill : sim
+fn pair(first:inout i32,second:own i32)->i32 { first+=second; first }
+fn read(n:i32)->i32 { var v=n; let k=2; let value=#item pair(&v,move k); 100*value+v }";
+    for target in ["bill.pair", "bill.read at #item"] {
+        let patch = format!(
+            "module fee : sim
+patch forward on {target} {{ around(x,y) {{ next(second:move y,first:&x) }} }}"
+        );
+        compare_next(host, &patch, 303);
+    }
+}
+
+#[test]
+fn named_next_rejects_unknown_or_duplicate_names_and_unnamed_windows() {
+    let host = "module bill : sim
+fn pair(first:i32,second:i32)->i32 { first*10+second }
+fn read(n:i32)->i32 { let f:fn(i32,i32)->i32=pair; #item f(n,2) + #direct pair(n,3) }";
+    compare_next(
+        host,
+        "module fee : sim
+patch forward on bill.read at #item { around(x,y) { next(x,y) } }",
+        25,
+    );
+    for (target, args) in [
+        ("bill.pair", "second:y,second:x"),
+        ("bill.pair", "x,first:y"),
+        ("bill.pair", "absent:x,second:y"),
+        ("bill.read at #item", "first:x,second:y"),
+    ] {
+        let patch = format!(
+            "module fee : sim
+patch forward on {target} {{ around(x,y) {{ next({args}) }} }}"
+        );
+        let files = sources(&[host, &patch]);
+        for error in [
+            faux::build(&files).err().unwrap().join(" "),
+            faux::emit_artifacts(&files).unwrap_err().join(" "),
+        ] {
+            assert!(error.contains("next") && error.contains("参数"), "{error}");
+        }
+    }
+    let bad = "module fee : sim
+patch forward on bill.read at expr #direct { around { next(first:2) } }";
+    assert!(faux::emit_artifacts(&sources(&[host, bad])).is_err());
+}

@@ -1446,7 +1446,7 @@ impl Tree<'_> {
                 self.val(Op::Construct { form: "variant".into(), names: vec![name.clone()] }, ty.unwrap(), pos, &kids)
             }
             Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
-                let params = self.params.clone();
+                let params = ctx.checked.next_slots[&key].iter().map(|&index| self.params[index].clone()).collect::<Vec<_>>();
                 let mut children = vec![];
                 for (arg, slot) in args.iter().zip(&params) {
                     let child = self.expr(&arg.value, slot.mode != Mode::Val)?;
@@ -1454,7 +1454,7 @@ impl Tree<'_> {
                 }
                 let next = self.val(
                     Op::Next {
-                        replace: params.iter().take(args.len()).map(|slot| slot.key.clone()).collect(),
+                        replace: params.iter().map(|slot| slot.key.clone()).collect(),
                     },
                     ty.unwrap(),
                     pos,

@@ -634,15 +634,16 @@ impl<'src> Analysis<'src> {
                     }
                 } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {
                     if !args.is_empty() && let Some(binding) = binding {
+                        let slots = &self.checked.next_slots[&key];
                         if let Some((host, call)) = self.call_expr(binding) {
-                            let positions = args.iter().enumerate().filter_map(|(index, arg)| {
+                            let positions = slots.iter().zip(args).filter_map(|(&index, arg)| {
                                 self.place(file, &arg.value).map(|place| (Parameter::Call(host, call, index), place))
                             }).collect();
                             part.edges.push(Edge { key: Key::Call(host, call), args: Some(positions) });
                         } else if binding.node.is_none() {
                             let (owner, DeclKind::Routine(routine)) = self.declaration(binding.target) else { return };
-                            let positions = routine.params.iter().zip(args).filter_map(|(param, arg)| {
-                                self.place(file, &arg.value).map(|place| (self.parameter(owner, param), place))
+                            let positions = slots.iter().zip(args).filter_map(|(&index, arg)| {
+                                self.place(file, &arg.value).map(|place| (self.parameter(owner, &routine.params[index]), place))
                             }).collect();
                             part.edges.push(Edge { key: Key::Decl(binding.target), args: Some(positions) });
                         }

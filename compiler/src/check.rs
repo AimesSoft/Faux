@@ -101,6 +101,8 @@ pub struct Checked {
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
     pub calls: HashMap<(usize, NodeId), CallPlan>,
+    /// 每次 next 按源码顺序求值的实参各自对应的下游形参序号。
+    pub(crate) next_slots: HashMap<(usize, NodeId), Vec<usize>>,
     pub bindings: Vec<Binding>,
     pub(crate) host_writes: HashMap<(usize, NodeId), HashSet<Name>>,
     pub effects: HashMap<SymId, Effect>,
@@ -136,6 +138,7 @@ fn new_checker<'a>(
         types: HashMap::new(),
         access: HashMap::new(),
         calls: HashMap::new(),
+        next_slots: HashMap::new(),
         locals: HashMap::new(),
         moved: HashSet::new(),
         has_transfers: false,
@@ -289,7 +292,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], action_instances: vec![], closure_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
-        extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+        next_slots: c.next_slots, extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -336,6 +339,8 @@ struct Interface {
     whole: bool,
     call: bool,
     params: Vec<(Ty, Mode)>,
+    /// 直接调用使用原声明的参数名，函数值签名没有参数名。
+    names: Vec<Name>,
     result: Ty,
     /// 节点处可见的宿主变量，内层的在后。
     slots: Vec<(Name, LocalId)>,
@@ -370,6 +375,7 @@ struct Checker<'a> {
     types: HashMap<(usize, NodeId), Ty>,
     access: HashMap<(usize, NodeId), Access>,
     calls: HashMap<(usize, NodeId), CallPlan>,
+    next_slots: HashMap<(usize, NodeId), Vec<usize>>,
     locals: HashMap<LocalId, Local>,
     aliases: HashMap<LocalId, Alias>,
     position_params: HashSet<LocalId>,
@@ -2008,7 +2014,7 @@ impl<'a> Checker<'a> {
                 let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(name, args, pos)
             }
-            Some(Target::Next) => self.next(args, pos),
+            Some(Target::Next) => self.next(call, args),
             Some(Target::Local(_) | Target::Host(_)) => self.call_value(callee, args, pos),
             Some(_) => self.bad(pos, "这不是一个可以调用的东西").0,
             // 没有解析到声明：`值.函数(…)`。
@@ -2514,7 +2520,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `next(…)`：进入被包住的那部分。实参与节点收到的东西一一对应。
-    fn next(&mut self, args: &[Arg], pos: Pos) -> Ty {
+    fn next(&mut self, call: &Expr, args: &[Arg]) -> Ty {
+        let pos = call.pos;
         let Some(interface) = self.patch.clone().filter(|interface| interface.has_next) else {
             return self.bad(pos, "`next` 只能用在 `around` 里").0;
         };
@@ -2522,7 +2529,28 @@ impl<'a> Checker<'a> {
             self.error(pos, format!("`next` 需要 {} 个参数，这里给了 {} 个", interface.params.len(), args.len()));
         }
         let mut places = vec![];
-        for (index, (arg, (want, mode))) in args.iter().zip(&interface.params).enumerate() {
+        let mut slots = Vec::with_capacity(args.len());
+        let mut positional = 0;
+        let mut given = vec![false; interface.params.len()];
+        for arg in args {
+            let index = match &arg.label {
+                Some(label) => interface.names.iter().position(|name| name == label),
+                None => {
+                    positional += 1;
+                    Some(positional - 1).filter(|&index| index < interface.params.len())
+                }
+            };
+            let Some(index) = index else {
+                self.arg(&arg.value);
+                self.error(arg.value.pos, "`next` 多出参数，或者下游没有这个名字的参数");
+                continue;
+            };
+            if given[index] {
+                self.error(arg.value.pos, "`next` 给同一个下游参数传了两次值");
+            }
+            given[index] = true;
+            slots.push(index);
+            let (want, mode) = &interface.params[index];
             let (ty, access) = self.argument(&arg.value, *mode, want, borrows_callback(want));
             self.pass(*mode, &arg.value, &ty, access, want);
             if interface.retained_inputs.contains(&index) && self.borrowed_argument(&arg.value, &interface.ready) {
@@ -2537,6 +2565,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.disjoint(&places, args, None);
+        self.next_slots.insert((self.file, call.id), slots);
         interface.result
     }
 }
@@ -2737,6 +2766,7 @@ impl<'a> Checker<'a> {
             whole: false,
             call: false,
             params: vec![],
+            names: vec![],
             result: Ty::Unit,
             slots: vec![],
             queued: false,
@@ -2781,6 +2811,7 @@ impl<'a> Checker<'a> {
                     let slots = routine.params.iter().map(|p| (p.binder.name.clone(), res.binders[&(host, p.binder.id)]));
                     Interface {
                         params: sig.params.iter().map(|p| (p.ty.clone(), p.mode)).collect(),
+                        names: sig.params.iter().map(|p| p.name.clone()).collect(),
                         result: sig.result.clone(),
                         slots: slots.collect(),
                         ..base
@@ -3010,6 +3041,7 @@ impl<'a> Checker<'a> {
             whole: call.is_none(),
             call: call.is_some(),
             params: call.unwrap_or_default(),
+            names: self.calls.get(&(host, expr.id)).filter(|_| !whole).map(|p| p.names.clone()).unwrap_or_default(),
             queued,
             retained_inputs,
             // 任务和动作完成时的返回值属于后续工作。
