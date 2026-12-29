@@ -487,6 +487,27 @@ int main(int argc, char **argv) {
         const char *step = "{\"invoke\":{\"entry\":\"service::step\",\"args\":[2]}}";
         expect(step, FAUX_OK, "12", NULL);
         FauxBuffer saved = command(span("\"checkpoint\""));
+        if (profile == FAUX_JIT) {
+            /* Each handle is driven by its own worker. Only the code is shared. */
+            FauxHost *first = host;
+            assert(api->resume_package(span(argv[3]),profile,view(saved),&host,&result)==FAUX_OK);
+            api->release(result);
+            contains("\"report\"", "\"compiled\":[]", 1);
+            contains("\"report\"", "\"reused_jit\":[\"", 1);
+            contains("\"report\"", "\"compile_ns\":0", 1);
+            contains("\"report\"", "\"bytecode\":{}", 1);
+            expect(step, FAUX_OK, "24", NULL);
+            assert(api->call(first,span("\"snapshot\""),NULL,NULL,&result)==FAUX_OK);
+            char *snapshot = calloc(result.len + 1, 1);
+            assert(snapshot);
+            memcpy(snapshot, result.data, result.len);
+            assert(strstr(snapshot, "\"service::total\":12"));
+            free(snapshot);
+            api->release(result);
+            api->close(first);
+            new_instantiations();
+            expect(step, FAUX_OK, "36", NULL);
+        }
         api->close(host);
         uint32_t other = profile == FAUX_JIT ? FAUX_INTERPRETER : FAUX_JIT;
         assert(api->resume_package(span(argv[3]),other,span("{}"),&host,&result)==FAUX_INVALID);
