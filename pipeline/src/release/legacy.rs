@@ -7,7 +7,9 @@ pub(super) fn matches(release: &Release, stored: &[Artifact]) -> bool {
     if matches_guard_graph(release, release.modules(), stored) {
         return true;
     }
-    let contains_calls = release.modules().iter().any(|m| {
+    let mut indirect = false;
+    let mut queued = false;
+    for m in release.modules() {
         let members = m
             .decls
             .iter()
@@ -20,11 +22,18 @@ pub(super) fn matches(release: &Release, stored: &[Artifact]) -> bool {
                     .filter_map(|item| item.fallback_tree.as_ref())
                     .flat_map(|tree| &tree.body.nodes),
             )
-            .any(|node| node.op == Op::CallFn)
-    });
-    contains_calls
-        && faux::emit::previous_call_graph(release.syntax().to_vec())
+            .for_each(|node| match node.op {
+                Op::CallFn => indirect = true,
+                Op::Schedule { .. } | Op::Start { .. } => queued = true,
+                _ => (),
+            });
+    }
+    queued
+        && faux::emit::previous_queue_graph(release.syntax().to_vec())
             .is_ok_and(|prior| prior == stored || matches_guard_graph(release, &prior, stored))
+        || indirect
+            && faux::emit::previous_call_graph(release.syntax().to_vec())
+                .is_ok_and(|prior| prior == stored || matches_guard_graph(release, &prior, stored))
 }
 
 fn matches_guard_graph(release: &Release, modules: &[Artifact], stored: &[Artifact]) -> bool {

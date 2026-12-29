@@ -135,3 +135,109 @@ fn inspected_queue_nodes_accept_structured_edits_at_either_stage() {
         }
     }
 }
+
+#[test]
+fn changing_the_enclosing_schedule_keeps_the_inner_call_addressable() {
+    let mut file = host(true, true);
+    file.text = file.text.replace("schedule(", "#outer schedule(");
+    check(
+        file,
+        "#outer { around { mark(6); next() } }
+patch inner on quote.enqueue at #spot { around(n,m){ mark(4); next(n+3,m) } }",
+        &[61324, 61324, 613245],
+    );
+}
+
+#[test]
+fn queued_work_cannot_supply_a_value_to_the_current_call() {
+    for scheduled in [false, true] {
+        let mut file = host(scheduled, true);
+        file.text = file
+            .text
+            .replace(") { mark(n+m) }", ")->i32 { mark(n+m); 77 }");
+        let bad = source(
+            "module sale : sim\npatch edit on quote.enqueue at #spot { map(v){v+1} }",
+            true,
+        );
+        assert!(faux::build(&[file.clone(), bad.clone()]).is_err());
+        assert!(Release::compile(&[file.clone(), bad]).is_err());
+        let expected = if scheduled {
+            [132, 132, 1322]
+        } else {
+            [13, 132, 132]
+        };
+        check(file, "#spot { around(n,m){ next(n,m) } }", &expected);
+    }
+}
+
+#[test]
+fn old_queued_results_are_converted_only_after_verifying_the_complete_graph() {
+    for scheduled in [false, true] {
+        let mut file = host(scheduled, false);
+        file.text = file
+            .text
+            .replace(") { mark(n+m) }", ")->i32 { mark(n+m); 77 }");
+        let current = Release::compile(&[file]).unwrap();
+        let mut old: serde_json::Value = serde_json::from_str(&current.encode().unwrap()).unwrap();
+        let nodes = old["modules"][0]["decls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["id"]["name"] == "enqueue")
+            .unwrap()["body"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let mut block = nodes.pop().unwrap();
+        let mut empty = block.clone();
+        let tail = nodes.last().unwrap();
+        empty["key"] = json!((nodes.len() + 1).to_string());
+        empty["edges"] = json!([]);
+        assert_eq!(tail["ty"]["prim"]["name"], "unit");
+        let start = nodes.len() - if scheduled { 1 } else { 2 };
+        for node in &mut nodes[start..] {
+            node["ty"] = json!({"prim":{"name":"i32"}});
+        }
+        block["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"child":empty["key"],"use":"read"}));
+        nodes.extend([empty, block]);
+        let opened = Release::decode(&old.to_string()).unwrap();
+        assert_eq!(opened.version(), current.version());
+        old["modules"][0]["decls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["id"]["name"] == "enqueue")
+            .unwrap()["body"]["nodes"][0]["edges"] = json!([{"child":"e0","use":"read"}]);
+        assert!(Release::decode(&old.to_string()).is_err());
+    }
+}
+
+#[test]
+fn independently_published_queued_sites_retain_the_evaluated_parameters() {
+    use faux::lineage::publish;
+    use faux_pipeline::compat::report_modules;
+    for scheduled in [false, true] {
+        let mut file = host(scheduled, true);
+        let layer = source(
+            "module sale : sim\npatch edit on quote.enqueue at #spot { around(n,m){ next(n+1,m) } }",
+            true,
+        );
+        let mut modules = faux::emit_artifacts(&[file.clone(), layer]).unwrap();
+        let layer = modules.pop().unwrap();
+        let old = publish(modules.remove(0), "1".into(), None, vec![]).unwrap();
+        file.text = file
+            .text
+            .replace("fn enqueue", "fn earlier()->i32 {9}\nfn enqueue");
+        let current = faux::emit_artifacts(&[file]).unwrap().remove(0);
+        let new = publish(current, "2".into(), Some(old.clone()), vec![]).unwrap();
+        let report = report_modules(&[old], &[new], layer);
+        assert!(
+            report.shape.is_empty(),
+            "{}",
+            serde_json::to_string(&report).unwrap()
+        );
+        report.composition.unwrap().unwrap();
+    }
+}

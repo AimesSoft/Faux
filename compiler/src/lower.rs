@@ -6,7 +6,7 @@
 //! 所以 `host.x` 就是宿主的那个槽，补丁里的 `yield` 也和宿主自己写的没有区别。
 
 use crate::ast::*;
-use crate::check::{Access, Binding, Checked, Source as From};
+use crate::check::{Access, Binding, Checked, Source as From, peel};
 use crate::code::{DefaultSite, Func, Instr, InstructionSite, Num, Program as Code, RecordInfo, Slot, Source, System, Tag, Term, Value};
 use crate::lexer::Pos;
 use crate::number::num;
@@ -2346,11 +2346,4 @@ fn state_argument(ty: &crate::core::Ty, terms: &[(crate::core::Ty, Ty)]) -> Opti
         "tuple" => Ty::Tuple(args.into_iter().rev().collect()),
         _ => return None,
     })
-}
-
-fn peel(expr: &Expr) -> &Expr {
-    match &expr.kind {
-        ExprKind::Labeled { inner, .. } => peel(inner),
-        _ => expr,
-    }
 }

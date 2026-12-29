@@ -112,7 +112,6 @@ struct Analysis<'src> {
     parameters: HashSet<LocalId>,
     captures: HashMap<(usize, NodeId), LocalId>,
     wrapped_calls: HashSet<(usize, NodeId)>,
-    queued: HashSet<(usize, NodeId)>,
     defaults: HashMap<(SymId, &'src str), (usize, &'src Expr)>,
     fallbacks: HashMap<SymId, Vec<Key>>,
 }
@@ -171,7 +170,7 @@ pub(crate) fn known(program: &Program, res: &Resolution, file: usize, expr: &Exp
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
     let mut analysis = Analysis {
         program, res, checked, aliases, expressions: HashMap::new(), parameters: HashSet::new(),
-        captures: HashMap::new(), wrapped_calls: HashSet::new(), queued: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
+        captures: HashMap::new(), wrapped_calls: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
     };
     let mut graph = HashMap::<Key, Fragment>::new();
     let mut woven = vec![];
@@ -296,9 +295,6 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     let mut pure_lambdas = Vec::new();
     for &(_, file, part, binding) in &parts {
         part.walk(&mut |stmt| {
-            if let StmtKind::Start(call) = &stmt.kind {
-                analysis.queued.insert((file, crate::check::peel(call).id));
-            }
             if let StmtKind::Defer(body) = &stmt.kind {
                 let key = Key::Defer(file, stmt.id);
                 synchronous.push((key, file, stmt.pos, "`defer` 块"));
@@ -307,14 +303,6 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         }, &mut |_| {}, true);
         part.walk(&mut |_| {}, &mut |expr| {
             analysis.expressions.insert((file, expr.id), expr);
-            if let ExprKind::Call { callee, args, .. } = &expr.kind
-                && let ExprKind::Name(name) = &callee.kind
-                && name == "schedule"
-                && res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic)
-                && let Some(action) = args.first()
-            {
-                analysis.queued.insert((file, crate::check::peel(&action.value).id));
-            }
             if let ExprKind::Lambda { params, body, .. } = &expr.kind
                 && let Some(Ty::Function { sim, .. }) = checked.types.get(&(file, expr.id))
             {
@@ -341,7 +329,6 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         analysis.bind_patch(binding);
     }
     for &(file, node) in &analysis.wrapped_calls {
-        if analysis.queued.contains(&(file, node)) { continue; }
         let Some(plan) = checked.calls.get(&(file, node)) else {
             // 函数值的实际目标由分派决定。把可能的写归给本次调用的参数，
             // 才能沿每次 next 的新实参追到它实际借用的位置。
@@ -353,6 +340,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             }
             continue;
         };
+        if plan.queued { continue; }
         for target in analysis.call_targets(plan) {
             let (owner, DeclKind::Routine(routine)) = analysis.declaration(target) else { unreachable!() };
             let args = routine.params.iter().enumerate().map(|(index, param)| {
@@ -614,7 +602,7 @@ impl<'src> Analysis<'src> {
                             }
                         }
                         // 排队时实参与默认值立即求值，任务体由后续工作调用。
-                        if !wrapped && !self.queued.contains(&key) {
+                        if !wrapped && !plan.queued {
                             part.edges.push(Edge { key: Key::Decl(target), args: Some(positions) });
                         }
                     }

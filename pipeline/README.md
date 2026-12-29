@@ -77,7 +77,11 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 "$tool" release reference "$out/next" service::receive '["two"]'
 ```
 
-这次输出 6。`change` 检查整批编辑并绑定基础版本，`derive` 核对版本后重新检查并发布。仅编辑当前版本可用 `release edit 输入 输出 编辑文件`。操作还支持 `scale`、`replace`、`atLeast`、`atMost`。指定 `key` 可以选中 `inspect` 返回的值表达式。调用节点保留实参求值，具名调用的 `$expr` 节点包含整个表达式。
+这次输出 6。`change` 检查整批编辑并绑定基础版本，`derive` 核对版本后重新检查并发布。仅编辑当前版本可用 `release edit 输入 输出 编辑文件`。操作还支持 `scale`、`replace`、`atLeast`、`atMost`。指定 `key` 可以选中 `inspect` 返回的值表达式。
+
+对直接调用和函数值调用，`spot` 或 `e17` 作用于实参求好后的调用。换成 `spot$expr` 或 `e17$expr` 就包含目标和实参的求值。没有标签的调用首次选中整式后才需要生成外层节点。函数值的 `next` 可以重新传参，沿用已求出的函数和捕获。修订时把 `#spot f(n)` 改成 `#spot g(n)` 需要明确给出对应，即使二者签名相同。见[函数值调用](tests/indirect_sites.rs)。
+
+`start #spot submit(n)` 和 `schedule(#spot send(n), frames: delay())` 在实参、默认值和延迟求好后进入 `spot`。这里的 `next` 每执行一次就排一份工作。排队交出 `unit`，后续工作按自己的入口执行。替换 `spot$expr` 也会略过延迟的求值。`next` 自身、内建运算和变体构造器只有整式位置。见[排队与延迟](tests/queued_sites.rs)。
 
 `target` 也可以直接指向有通知体的子句。省略 `key` 或写 `"$entry"` 就只包装这段通知体。例如在已有 `patch raise on quote.adjust { map(x) { x+1 } }` 的模块 `tax` 上，追加下面这条变更。
 
@@ -85,7 +89,7 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 [{"patch":"again::raise","target":"tax::raise","op":"add","value":5}]
 ```
 
-通知入口只在原通知实际执行时进入。它不接收新实参，外层 `around { next()+host.x }` 可以读原通知已经绑定的 `x`。外层的 `next()` 只求原通知体，原通知内的 `next` 仍指向原来的下游。通知中提前返回的值也会经过包装。`before` 和 `after` 的体只交出 `unit`。同一声明的第二条通知用 `tax::raise@2` 选择，后续依次编号。`add`、`scale`、`at_least` 和 `at_most` 的常量调整量用 `revise` 修改。参见[通知入口与词法捕获](tests/clause_entry.rs)和[运行中的程序继续修改上次发布的子句](../native/tests/clause_entry.rs)。
+通知入口只在原通知实际执行时进入。它不接收新实参，外层 `around { next()+host.x }` 可以读原通知已经绑定的 `x`。外层的 `next()` 只求原通知体，原通知内的 `next` 仍指向原来的下游。通知中提前返回的值也会经过入口包装。`at body` 选择入口内的块。块中提前返回会跳过块上的结果映射。`before` 和 `after` 的体只交出 `unit`。同一声明的第二条通知用 `tax::raise@2` 选择，后续依次编号。`add`、`scale`、`at_least` 和 `at_most` 的常量调整量用 `revise` 修改。参见[通知入口与词法捕获](tests/clause_entry.rs)和[运行中的程序继续修改上次发布的子句](../native/tests/clause_entry.rs)。
 
 补丁的 `order` 约束作用于整个声明。同一补丁的多条通知连续展开。按包序和声明序从就绪的声明中逐次选择，静态关闭的补丁参与排序但不执行。`inspect` 的 `order` 列出约束目标、方向 `after`、是否可选 `optional` 及当前是否绑定 `bound`，被引用方的 `uses` 列出写下该约束的补丁。仅在模块缺席时忽略显式可选的约束。
 
@@ -93,7 +97,7 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 查询返回的 `active` 表示该定义在本版执行图中保留。恒假条件下的子句、其内部的子句和匿名函数有类型化的 `sites` 和 `uses`，仍可编辑、显式重绑并在重发后启用。关闭期间它们没有执行入口。运行时条件是否满足取决于本次调用，不能从 `active` 推断。
 
-较早的格式 1 发布物曾把顺序通知的动态条件写成体内的分支。`release` 会用保留的语法重建并核对完整旧图，重开后生成当前版本的条件图。新版本中 `map` 和 `after` 都在进入下游前判定条件。发生这种转换时版本标识会变化，绑定旧版本的变更需按新版本重新检查，原生目录需重新构建。旧图有部分不一致时拒绝重开。见[兼容与反例](tests/release_guards.rs)。
+较早的格式 1 发布物曾把顺序通知的动态条件写成体内分支，把函数值调用记成单个位置，或把后续工作的返回类型记在排队节点上。`release` 用保留的语法重建完整旧图。只有旧图完全一致且当前类型检查通过时才转换。新版本中 `map` 和 `after` 都在进入下游前判定条件。发生转换时版本标识会变化，绑定旧版本的变更需按新版本重新检查，原生目录需重新构建和签名。见[兼容与反例](tests/release_guards.rs)。
 
 格式 1 模块的 `patchGroups` 表记录每个声明的身份、通知数和约束，独立装载时 `before` 随写下它的包生效。没有该表的旧模块沿用平铺通知的 `after`。完整发布物重开时从语法和绑定复核分组，旧发布物可补回缺失的整张表。见[子句组合与反例](tests/open_clauses.rs)。
 

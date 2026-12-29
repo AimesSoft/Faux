@@ -31,6 +31,8 @@ pub enum Access {
 #[derive(Clone, Debug)]
 pub struct CallPlan {
     pub target: SymId,
+    /// 实参在这里求值，函数体交给后续工作。
+    pub queued: bool,
     pub method: Option<(SymId, Name, Ty)>,
     pub names: Vec<Name>,
     pub types: Vec<Ty>,
@@ -976,7 +978,7 @@ impl<'a> Checker<'a> {
             StmtKind::Start(call) => {
                 self.mutates(pos, "启动任务");
                 self.infer(call);
-                if !self.calls_a(call, RoutineKind::Task) {
+                if !self.queue_call(call, RoutineKind::Task) {
                     self.error(pos, "`start` 后面应当是对一个任务的调用");
                 }
             }
@@ -995,9 +997,13 @@ impl<'a> Checker<'a> {
         self.loops.pop().unwrap()
     }
 
-    /// 这个表达式是不是对某一种函数（任务、动作）的调用。
-    fn calls_a(&self, call: &Expr, flavor: RoutineKind) -> bool {
-        self.calls.get(&(self.file, peel(call).id)).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor)
+    fn queue_call(&mut self, call: &Expr, flavor: RoutineKind) -> bool {
+        let key = (self.file, peel(call).id);
+        if !self.calls.get(&key).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor) {
+            return false;
+        }
+        self.calls.get_mut(&key).unwrap().queued = true;
+        true
     }
 
     /// 记下一个表达式在这里是当作位置用的。`#名` 标的是同一个东西。
@@ -2158,7 +2164,7 @@ impl<'a> Checker<'a> {
                 self.bounds.push((self.file, pos, self.routine_owner, *iface, ty.clone()));
             }
         }
-        self.calls.insert((self.file, call.id), CallPlan { target: id, method: None, names: sig.params.iter().map(|param| param.name.clone()).collect(), slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
+        self.calls.insert((self.file, call.id), CallPlan { target: id, queued: false, method: None, names: sig.params.iter().map(|param| param.name.clone()).collect(), slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
         inst(&sig.result)
     }
 
@@ -2320,7 +2326,7 @@ impl<'a> Checker<'a> {
                 match args {
                     [action, Arg { label: Some(label), value: frames }] if label == "frames" => {
                         self.infer(&action.value);
-                        if !self.calls_a(&action.value, RoutineKind::Action) {
+                        if !self.queue_call(&action.value, RoutineKind::Action) {
                             self.error(action.value.pos, "这里应当是对一个动作的调用");
                         }
                         let ty = self.infer(frames).0;
@@ -2817,10 +2823,14 @@ impl<'a> Checker<'a> {
         }
         Some(Interface {
             node: Some(expr.id),
-            whole,
+            // next、构造器和内建运算虽然写成调用，只有整式这个可选位置。
+            whole: call.is_none(),
             call: call.is_some(),
             params: call.unwrap_or_default(),
-            result: self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)),
+            // 任务和动作完成时的返回值属于后续工作。
+            result: if self.calls.get(&(host, expr.id)).is_some_and(|plan| plan.queued) {
+                Ty::Unit
+            } else { self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)) },
             slots: res.visible.get(&(host, at)).cloned().unwrap_or_default(),
             matched,
             ..base

@@ -272,3 +272,42 @@ patch outside on sale.change { map(v){v+4} }";
             .contains("互斥替换")
     );
 }
+
+#[test]
+fn wrapping_next_as_an_expression_keeps_its_original_lexical_chain() {
+    let original = "module tax : sim
+patch wrap on quote.adjust { around(n){ #spot next(n) + 1 } }";
+    for (advice, expected) in [
+        ("map(x){x*2}", 5),
+        ("replace {17}", 18),
+        ("around {next()+host.n}", 4),
+        ("around {next()+next()}", 5),
+    ] {
+        let child = format!("module child : sim\npatch edit on tax.wrap at #spot {{ {advice} }}");
+        check(&[HOST, original, &child], "quote::read", 1, expected);
+    }
+    for bad in ["around {next(7)}", "replace {next()}"] {
+        let child = format!("module child : sim\npatch edit on tax.wrap at #spot {{ {bad} }}");
+        let input = files(&[HOST, original, &child]);
+        assert!(faux::build(&input).is_err());
+        assert!(Release::compile(&input).is_err());
+    }
+}
+
+#[test]
+fn builtins_and_variant_constructors_have_one_expression_site() {
+    let host = "module quote : sim
+enum Result { Value(i32) }
+fn read(n:i32)->i32 { match #spot Result.Value(n) { Result.Value(v) => #convert i32(v) } }";
+    let layer = "module tax : sim
+use quote.*
+patch adjust on quote.read at #spot { replace { Result.Value(7) } }
+patch double on quote.read at #convert { map(x){2*x} }";
+    check(&[host, layer], "quote::read", 1, 14);
+    let duplicate = "module other : sim
+use quote.*
+patch duplicate on quote.read at expr #spot { replace { Result.Value(9) } }";
+    let input = files(&[host, layer, duplicate]);
+    assert!(faux::build(&input).is_err());
+    assert!(Release::compile(&input).is_err());
+}

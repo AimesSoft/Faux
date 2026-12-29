@@ -35,9 +35,12 @@ fn mode(mode: ast::Mode) -> Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CallEncoding { SingleCallback, PriorQueue, Current }
+
 struct Context<'a> {
     instance_check: bool,
-    legacy_calls: bool,
+    calls: CallEncoding,
     whole_calls: HashSet<(usize, ast::NodeId)>,
     // 字面量也有可选择的子节点。存在节点级子句时保留求值树，不能先折叠成一个值。
     node_targets: HashSet<SymId>,
@@ -959,7 +962,7 @@ impl Tree<'_> {
 
     fn has_call_stage(&self, index: usize) -> bool {
         matches!(self.nodes[index].op, Op::Apply { .. }) ||
-            !self.ctx.legacy_calls && self.nodes[index].op == Op::CallFn
+            self.ctx.calls != CallEncoding::SingleCallback && self.nodes[index].op == Op::CallFn
     }
 
     /// 排队是求好实参后的操作。标记和整式通知可以在其外面再包一层，
@@ -1469,7 +1472,13 @@ impl Tree<'_> {
                     }
                     ("schedule", [action, frames]) => {
                         let delay = self.expr(&frames.value, false)?;
-                        self.enqueue(&action.value, Some(delay))?
+                        let queued = self.enqueue(&action.value, Some(delay))?;
+                        // 外层 schedule 是内建求值表达式。它自己的标签不能改写动作调用的键。
+                        if ctx.calls == CallEncoding::Current && (matches!(action.value.kind, Labeled { .. })
+                            || ctx.checked.bindings.iter().any(|binding| binding.node == Some(expr.id)
+                                && ctx.res.symbols[binding.target.0].file == self.file)) {
+                            self.val(Op::Block, unit(), pos, &[queued])
+                        } else { queued }
                     }
                     (_, [arg]) if crate::resolve::INTRINSIC_TYPES.contains(&name.as_str()) => {
                         let child = self.expr(&arg.value, false)?;
@@ -1531,7 +1540,8 @@ impl Tree<'_> {
                         edge.r#use = Use::Consume;
                     }
                 }
-                self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
+                let result = if checked.queued && ctx.calls == CallEncoding::Current { unit() } else { ty.unwrap() };
+                self.val(Op::Apply { plan }, result, pos, &[arguments])
             }
             Call { callee, .. } if let Field { base, name } = &callee.kind
                 && ctx.checked.types.get(&(self.file, base.id)) == Some(&Type::Entity)
@@ -2327,18 +2337,29 @@ pub struct ReleaseBindings {
 /// 只在核对格式 1 的旧发布物时重建它的单一函数值调用位点。禁止用此图执行。
 #[doc(hidden)]
 pub fn previous_call_graph(files: Vec<(String, ast::File)>) -> Result<Vec<Artifact>, Vec<String>> {
+    prior_graph(files, CallEncoding::SingleCallback)
+}
+
+/// 较早的格式 1 还把任务或动作的返回类型记在排队节点上，仅用于重开时比较。
+#[doc(hidden)]
+pub fn previous_queue_graph(files: Vec<(String, ast::File)>) -> Result<Vec<Artifact>, Vec<String>> {
+    prior_graph(files, CallEncoding::PriorQueue)
+}
+
+fn prior_graph(files: Vec<(String, ast::File)>, calls: CallEncoding) -> Result<Vec<Artifact>, Vec<String>> {
     let (program, res, sigs, checked) = crate::check_syntax(files)?;
     let mut bindings = ReleaseBindings::default();
-    emit_graph(&program, &res, &sigs, &checked, false, Some(&mut bindings), true).map_err(|why| vec![why])
+    emit_graph(&program, &res, &sigs, &checked, false, Some(&mut bindings), calls).map_err(|why| vec![why])
 }
 
 pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
                         instance_check: bool, bindings: Option<&mut ReleaseBindings>) -> Result<Vec<Artifact>, String> {
-    emit_graph(program, res, sigs, checked, instance_check, bindings, false)
+    emit_graph(program, res, sigs, checked, instance_check, bindings, CallEncoding::Current)
 }
 
 fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
-          instance_check: bool, mut bindings: Option<&mut ReleaseBindings>, legacy_calls: bool) -> Result<Vec<Artifact>, String> {
+          instance_check: bool, mut bindings: Option<&mut ReleaseBindings>, calls: CallEncoding) -> Result<Vec<Artifact>, String> {
+    let legacy_calls = calls == CallEncoding::SingleCallback;
     let mut whole_calls = HashSet::new();
     for binding in &checked.bindings {
         let Some(node) = binding.node else { continue };
@@ -2357,7 +2378,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     }
     let ctx = Context {
         instance_check,
-        legacy_calls,
+        calls,
         whole_calls,
         node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
         program,
