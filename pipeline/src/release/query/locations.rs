@@ -21,6 +21,11 @@ impl Release {
     pub(in crate::release) fn project_site(&self, owner: &str, key: &str) -> Option<Value> {
         self.project_revision()?;
         let (path, def) = self.project_definition(owner)?;
+        let range = Self::site_range(def, key)?;
+        Some(json!({"path":path, "range":range}))
+    }
+
+    pub(in crate::release) fn site_range<'a>(def: &'a Value, key: &str) -> Option<&'a Value> {
         let range = if key == "$entry" {
             def.get("clauseRange").or_else(|| def.get("range"))?
         } else {
@@ -30,7 +35,7 @@ impl Release {
                 .ok()?;
             sites[i].get("range")?
         };
-        (!range.is_null()).then(|| json!({"path":path, "range":range}))
+        (!range.is_null()).then_some(range)
     }
 
     pub(super) fn project_order(&self, owner: &str, i: usize) -> Option<Value> {

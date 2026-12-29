@@ -28,6 +28,7 @@ mod fields;
 mod inline;
 mod legacy;
 mod project;
+pub(crate) use project::DiagnosticSources;
 pub use project::{ProjectStore, project_diff, project_file_diff, validate_path};
 mod query;
 mod revision;
@@ -357,13 +358,15 @@ impl Release {
     }
 
     pub fn load_program(&self, limits: ExecutionLimits) -> Check<Loaded> {
-        load_program(
+        let mut loaded = load_program(
             self.modules().to_vec(),
             self.hosts(),
             limits,
             None,
             &Default::default(),
-        )
+        )?;
+        loaded.diagnostic_sources = self.diagnostic_sources();
+        Ok(loaded)
     }
 
     /// 创建独立的参考执行实例。应用选择要调用的函数以及下一次工作的时机。

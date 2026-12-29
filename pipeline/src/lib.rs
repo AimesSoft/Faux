@@ -110,6 +110,8 @@ pub struct SourceLoc {
 pub struct FaultMap {
     pub mods: Vec<String>,
     pub sources: BTreeMap<String, BTreeMap<String, SourceLoc>>,
+    #[serde(default, rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
 }
 
 /// 一个源节点降低成几处操作时，锚点在源节点键后面带后缀；报告故障时只用源节点键。
@@ -170,6 +172,7 @@ impl FaultMap {
 pub struct Loaded {
     pub program: Program,
     pub changes: Vec<Change>,
+    diagnostic_sources: Option<release::DiagnosticSources>,
     systems: Vec<String>,
     views: Vec<String>,
     linked: Linked,
@@ -330,6 +333,7 @@ pub fn load_program(
         }
     }
     Ok(Loaded {
+        diagnostic_sources: None,
         local_handles: program.config.work_local_layouts(),
         program,
         changes,
@@ -459,6 +463,19 @@ impl Loaded {
         }
     }
 
+    fn diagnostic_location(&self, owner: &str, key: &str) -> Option<SourceLoc> {
+        if let Some(project) = &self.diagnostic_sources {
+            // 合成位置没有独立原文，不能用旧版的行列代替。
+            return project.source(owner, key);
+        }
+        let source = self.lookup_source(owner, key)?;
+        Some(SourceLoc {
+            file: source.file.clone(),
+            line: u32::try_from(source.line).ok()?,
+            col: u32::try_from(source.column).ok()?,
+        })
+    }
+
     pub fn fault_map(&self) -> FaultMap {
         let mut sources: BTreeMap<String, BTreeMap<String, SourceLoc>> = BTreeMap::new();
         for region in self.program.regions.values() {
@@ -475,24 +492,15 @@ impl Loaded {
                 {
                     continue;
                 }
-                if let Some(site) = self.lookup_source(&owner, anchor_key)
-                    && let (Ok(line), Ok(col)) =
-                        (u32::try_from(site.line), u32::try_from(site.column))
-                {
-                    sources.entry(owner).or_default().insert(
-                        anchor_key.to_owned(),
-                        SourceLoc {
-                            file: site.file.clone(),
-                            line,
-                            col,
-                        },
-                    );
+                if let Some(loc) = self.diagnostic_location(&owner, anchor_key) {
+                    sources.entry(owner).or_default().insert(anchor_key.to_owned(), loc);
                 }
             }
         }
         FaultMap {
             mods: self.linked.mods.clone(),
             sources,
+            project_revision: self.diagnostic_sources.as_ref().map(|s| s.revision().to_owned()),
         }
     }
 
@@ -539,11 +547,11 @@ impl Loaded {
             .split_once("::")
             .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
         let anchor_key = source_key(&raw_key);
-        let (file, line, col) = match self.lookup_source(&owner, anchor_key) {
+        let (file, line, col) = match self.diagnostic_location(&owner, anchor_key) {
             Some(site) => (
-                (!site.file.is_empty()).then(|| site.file.clone()),
-                u32::try_from(site.line).ok(),
-                u32::try_from(site.column).ok(),
+                (!site.file.is_empty()).then_some(site.file),
+                Some(site.line),
+                Some(site.col),
             ),
             None => (None, None, None),
         };
@@ -613,9 +621,11 @@ impl Loaded {
         } else {
             format!("{kind:?}")
         };
-        Ok(
-            json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":decl,"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)}),
-        )
+        let mut detail = json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":decl,"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)});
+        if let Some(sources) = &self.diagnostic_sources {
+            sources.annotate(&mut detail, &site.node);
+        }
+        Ok(detail)
     }
     pub fn run(&mut self, script: &Script, output: impl FnMut(Value)) -> Check<()> {
         self.run_control(script, &[], output)

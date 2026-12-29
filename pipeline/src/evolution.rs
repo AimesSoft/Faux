@@ -83,6 +83,19 @@ impl Error {
         }
         reply
     }
+
+    /// 用接纳本次工作的版本解释故障。试验分支须传入它自己的发布物。
+    pub fn diagnostic_at(&self, release: &Release) -> Value {
+        let mut reply = self.diagnostic();
+        if let Self::Fault(fault) = self {
+            let detail = &mut reply["fault"];
+            detail["version"] = json!(release.version());
+            if let Some(sources) = release.diagnostic_sources() {
+                sources.annotate(detail, &fault.site.node);
+            }
+        }
+        reply
+    }
 }
 
 // 暂用完整有序制品表示版本身份。包含来源位置，允许保守拒绝。
@@ -176,7 +189,7 @@ impl Revision {
         if definition.hosts == 0 || definition.hosts > definition.modules.len() {
             return Err(Error::Conflict("基础模块数量不合法".into()));
         }
-        let loaded = load_program(
+        let mut loaded = load_program(
             definition.modules.clone(),
             definition.hosts,
             Default::default(),
@@ -184,6 +197,7 @@ impl Revision {
             &Default::default(),
         )
         .map_err(Error::Conflict)?;
+        loaded.diagnostic_sources = release.as_deref().and_then(Release::diagnostic_sources);
         loaded.program.check().map_err(Error::Conflict)?;
         // start 可以排队一个会挂起的任务，发起它的同步函数本身仍可正常返回。
         // 按织入后的实际同步调用和 next 边检查，不能用声明的保守效果代替。

@@ -2,6 +2,8 @@
 //! 对应表和派生基础。编辑时只产生新快照，不写入原工程或安装目录。
 use super::*;
 mod delta;
+mod diagnostics;
+pub(crate) use diagnostics::DiagnosticSources;
 mod diff;
 pub use diff::{project_diff, project_file_diff};
 mod mapping;
