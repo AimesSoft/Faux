@@ -38,20 +38,27 @@ impl ObservedWrite {
             region: region.clone(),
             site: site.clone(),
             place,
-            records: Default::default(),
+            members: Default::default(),
         }
     }
 
     fn visit(&mut self, cfg: &Config, ty: &str, value: &Value) {
         match &cfg.layouts[ty] {
             Layout::Record(fields) => {
-                self.records.insert(ty.to_owned());
+                if let Some(tags) = fields.variants() {
+                    if let Some(tag) = value["$tag"].as_u64().and_then(|i| tags.get(i as usize)) {
+                        self.members.insert((ty.to_owned(), tag.clone()));
+                    }
+                    return;
+                }
                 for (name, child) in fields {
+                    self.members.insert((ty.to_owned(), name.clone()));
                     self.visit(cfg, child, &value[name]);
                 }
             }
-            Layout::Sum(arms) => {
+            Layout::Sum(arms) if !ty.starts_with("$fn:") => {
                 for (name, item) in value.as_object().unwrap() {
+                    self.members.insert((ty.to_owned(), name.clone()));
                     self.visit(cfg, &arms[name], item);
                 }
             }

@@ -118,9 +118,9 @@ pub struct ObservedWrite {
     pub region: Id,
     pub site: Site,
     pub place: Place,
-    /// 这一步实际替换、加入或移除的记录布局。只在显式观察时计算。
+    /// 这一步实际替换、加入或移除的记录字段和变体。只在显式观察时计算。
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub records: std::collections::BTreeSet<Id>,
+    pub members: std::collections::BTreeSet<(Id, Id)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -181,28 +181,41 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
         truncated: bool,
     }
     impl Scan<'_> {
+        fn member(&mut self, path: &Path, owner: &str, name: &str, value: &Value) {
+            if self
+                .field
+                .strip_prefix(owner)
+                .and_then(|tail| tail.strip_prefix('.'))
+                == Some(name)
+            {
+                if self.values.len() == MAX_LOCATIONS {
+                    self.truncated = true;
+                } else {
+                    self.values.insert(path.clone(), value.clone());
+                }
+            }
+        }
+
         fn visit(&mut self, path: &mut Path, ty: &str, value: &Value) {
             if self.truncated {
                 return;
             }
             match self.cfg.layouts.get(ty) {
                 Some(Layout::Record(fields)) => {
+                    // 无负载枚举按标签序号存放，观察仍用成员名及 unit 负载。
+                    if let Some(tags) = fields.variants() {
+                        if let Some(tag) = value["$tag"].as_u64().and_then(|i| tags.get(i as usize))
+                        {
+                            path.push(tag.clone());
+                            self.member(path, ty, tag, &json!({}));
+                            path.pop();
+                        }
+                        return;
+                    }
                     for (name, item) in fields.iter() {
                         if let Some(child) = value.get(name) {
                             path.push(name.clone());
-                            if self
-                                .field
-                                .strip_prefix(ty)
-                                .and_then(|tail| tail.strip_prefix('.'))
-                                == Some(name)
-                            {
-                                if self.values.len() == MAX_LOCATIONS {
-                                    self.truncated = true;
-                                    path.pop();
-                                    return;
-                                }
-                                self.values.insert(path.clone(), child.clone());
-                            }
+                            self.member(path, ty, name, child);
                             self.visit(path, item, child);
                             path.pop();
                         }
@@ -232,11 +245,12 @@ fn capture(instance: &impl LiveProgram, field: &str) -> (Values, bool) {
                         }
                     }
                 }
-                Some(Layout::Sum(arms)) => {
+                Some(Layout::Sum(arms)) if !ty.starts_with("$fn:") => {
                     if let Some(items) = value.as_object() {
                         for (key, child) in items {
                             if let Some(item) = arms.get(key) {
                                 path.push(key.clone());
+                                self.member(path, ty, key, child);
                                 self.visit(path, item, child);
                                 path.pop();
                             }

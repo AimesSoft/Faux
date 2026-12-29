@@ -298,3 +298,103 @@ fn reject(n:i32)->i32 { overwrite(n); 1/(n-n) }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn observers_report_only_selected_enum_members_by_name_and_payload() {
+    let program = Release::compile(&[SourceFile {
+        path: "ledger.fx".into(),
+        text: r#"module ledger : sim
+enum Phase { New, Due, Done }
+enum Outcome { None, Cost(i32), Closed }
+struct Status { phase:Phase=Phase.New, result:Outcome=Outcome.None }
+var status:Status=default
+fn charge(n:i32) { status=Status{phase:Phase.Due,result:Outcome.Cost(n)} }
+fn close() { status.phase=Phase.Done; status.result=Outcome.Closed }
+fn both(n:i32) { charge(n); close() }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let program = Release::decode(&program.encode().unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("faux-variant-observe-{}", std::process::id()));
+    let cost = "ledger::Outcome.Cost";
+    let due = "ledger::Phase.Due";
+    let both = program.observe("ledger::both", &[json!(3)]).unwrap();
+    for (name, writers) in [
+        (cost, vec!["ledger::charge", "ledger::close"]),
+        (due, vec!["ledger::charge", "ledger::close"]),
+        ("ledger::Phase.New", vec!["ledger::charge"]),
+        ("ledger::Outcome.Closed", vec!["ledger::close"]),
+    ] {
+        let report = program.inspect_observed(name, &both).unwrap();
+        let observed = report["writers"]["observed"]["writes"].as_array().unwrap();
+        assert_eq!(
+            observed
+                .iter()
+                .map(|v| v["owner"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            writers
+        );
+        assert!(observed.iter().all(|row| {
+            row["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|id| !id.as_str().unwrap().ends_with(".$tag"))
+        }));
+    }
+    let change = program.edit(&json!([{"revise":"ledger::charge","body":"{ status=Status{phase:Phase.Due,result:Outcome.Cost(n+4)} }"}])).unwrap();
+    let check = |report: Value, path: Value, expected: Value| {
+        let samples = &report["writers"]["observed"]["segments"];
+        assert_eq!(
+            samples[0]["writes"],
+            json!([{"path":path,"after":expected}])
+        );
+        assert_eq!(
+            samples[1]["writes"],
+            json!([{"path":path,"before":expected}])
+        );
+        assert_eq!(samples[2]["writes"], json!([]));
+    };
+    let mut reference = change.instantiate().unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let exe =
+            Executable::build_program(program.clone(), Default::default(), &dir, profile).unwrap();
+        let mut live = Instance::new(exe).unwrap();
+        live.adopt(live.prepare(change.clone(), Migration::default()).unwrap())
+            .unwrap();
+        for (field, path, expected) in [
+            (
+                cost,
+                json!(["resources", "ledger::status", "result", "Cost"]),
+                json!(7),
+            ),
+            (
+                due,
+                json!(["resources", "ledger::status", "phase", "Due"]),
+                json!({}),
+            ),
+        ] {
+            reference.observe_field(field, 3).unwrap();
+            live.observe_field(field, 3).unwrap();
+            for (entry, args) in [
+                ("ledger::charge", vec![json!(3)]),
+                ("ledger::close", vec![]),
+                ("ledger::close", vec![]),
+            ] {
+                assert_eq!(
+                    reference.invoke(entry, &args).unwrap(),
+                    live.invoke(entry, &args).unwrap()
+                );
+            }
+            check(
+                reference.inspect(field).unwrap(),
+                path.clone(),
+                expected.clone(),
+            );
+            check(live.inspect(field).unwrap(), path, expected);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

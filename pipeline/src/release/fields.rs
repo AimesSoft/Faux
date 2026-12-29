@@ -109,6 +109,12 @@ fn enclosing<'a>(field: &Field<'a>, fields: &BTreeMap<String, Field<'a>>) -> BTr
     owners
 }
 
+fn contains(ty: &Ty, owners: &BTreeSet<&Id>) -> bool {
+    let mut found = false;
+    named_values(ty, &mut |id| found |= owners.contains(id));
+    found
+}
+
 /// 反向走位置形成路径。复合赋值会先把左边保存到别名槽。
 fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &BTreeSet<&Id>) -> bool {
     if !matches!(write.op, Op::Store | Op::Insert | Op::InsertKey) {
@@ -123,14 +129,9 @@ fn assigns(nodes: &[&Node], write: &Node, field: &str, owners: &BTreeSet<&Id>) -
         let Some(dst) = nodes.iter().find(|n| n.key == edge.child) else {
             return false;
         };
-        if node.key == write.key {
-            let mut whole = false;
-            named_values(&dst.ty, &mut |id| whole |= owners.contains(id));
-            if whole {
-                return true;
-            }
-        }
-        if projected(dst, nodes).as_deref() == Some(field) {
+        if (node.key == write.key && contains(&dst.ty, owners))
+            || projected(dst, nodes).as_deref() == Some(field)
+        {
             return true;
         }
         node = match &dst.op {
@@ -168,14 +169,15 @@ fn resources(cfg: &Config, write: &ObservedWrite) -> Option<BTreeSet<String>> {
                 element
             }
             (Layout::Map(_, value), Projection::Key(_)) => value,
-            (Layout::Sum(variants), Projection::Case(tag)) => variants.get(tag)?,
+            (Layout::Sum(variants), Projection::Case(tag)) => {
+                names.insert(format!("{layout}.{tag}"));
+                variants.get(tag)?
+            }
             _ => return None,
         };
     }
-    for record in &write.records {
-        if let Some(Layout::Record(fields)) = cfg.layouts.get(record) {
-            names.extend(fields.iter().map(|(name, _)| format!("{record}.{name}")));
-        }
+    for (layout, member) in &write.members {
+        names.insert(format!("{layout}.{member}"));
     }
     Some(names)
 }
@@ -333,6 +335,14 @@ impl Release {
         let mut possible = vec![];
         let (_, mut unknown) = self.dependencies();
         for module in self.modules() {
+            // 保存闭包只写入函数值。环境中的副本不是可沿持久位置投影的记录。
+            for decl in &module.decls {
+                for slot in &decl.api.captures {
+                    if contains(&slot.ty, &owners) {
+                        unknown.push(json!({"kind":"closureEnvironment","owner":key(&decl.id),"slot":slot.key}));
+                    }
+                }
+            }
             for scope in faux::lineage::scopes(module) {
                 let nodes = scope.nodes().collect::<Vec<_>>();
                 for node in &nodes {

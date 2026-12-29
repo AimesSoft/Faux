@@ -370,3 +370,52 @@ fn sample() {
     assert_ne!(installation(0), installation(2));
     assert_ne!(installation(2), installation(4));
 }
+
+#[test]
+fn a_closed_over_copy_is_not_an_addressable_field_inside_the_callback() {
+    let text = r#"module ledger : sim
+struct Record { amount:i32 }
+struct Hooks { actions:[escaping fn(i32)->i32] }
+var hooks:Hooks=default
+fn install(n:i32) {
+    let captured=Record{amount:n}
+    let f:escaping fn(i32)->i32=fn(x:i32){x+captured.amount}
+    hooks.actions.push(f)
+}
+fn call(n:i32)->i32 { hooks.actions[0](n) }
+"#;
+    let release = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "ledger.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let field = "ledger::Record.amount";
+    let log = release.observe("ledger::install", &[json!(8)]).unwrap();
+    let report = release.inspect_observed(field, &log).unwrap();
+    assert_eq!(report["writers"]["observed"]["writes"], json!([]));
+    let lambda = &release.inspect("ledger::install").unwrap()["anonymous"][0];
+    assert!(
+        report["writers"]["unknown"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["kind"] == "closureEnvironment" && u["owner"] == *lambda)
+    );
+    let hooks = release
+        .inspect_observed("ledger::Hooks.actions", &log)
+        .unwrap();
+    assert_eq!(
+        owners(&hooks["writers"]["observed"]["writes"]),
+        ["ledger::install"]
+    );
+    let mut instance = release.instantiate().unwrap();
+    instance.observe_field(field, 1).unwrap();
+    instance.invoke("ledger::install", &[json!(8)]).unwrap();
+    let report = instance.inspect(field).unwrap();
+    assert_eq!(
+        report["writers"]["observed"]["segments"][0]["writes"],
+        json!([])
+    );
+    assert_eq!(instance.invoke("ledger::call", &[json!(3)]).unwrap(), 11);
+}
