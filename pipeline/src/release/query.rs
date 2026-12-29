@@ -310,20 +310,21 @@ impl Release {
             .map_or(&[], |group| &group.order)
     }
 
-    fn order_edges(&self) -> impl Iterator<Item = (&Id, &faux::core::PatchOrder)> {
+    // 序号按未筛选的源声明计算。未安装模块上的可选边仍占自己的区间。
+    fn order_edges(&self) -> impl Iterator<Item = (&Id, usize, &faux::core::PatchOrder)> {
         self.modules().iter().flat_map(|module| &module.patch_groups)
-            .flat_map(|group| group.order.iter().map(|edge| (&group.id, edge)))
-            .filter(|(_, edge)| !edge.optional || self.modules().iter().any(|m| m.pkg == edge.target.pkg))
+            .flat_map(|group| group.order.iter().enumerate().map(|(i, edge)| (&group.id, i, edge)))
+            .filter(|(_, _, edge)| !edge.optional || self.modules().iter().any(|m| m.pkg == edge.target.pkg))
     }
 
     pub(super) fn dependencies(&self) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
-        self.dependencies_at(false, |_, _, _, _, _| {})
+        self.dependencies_at(false, |_, _, _, _, _, _| {})
     }
 
     fn dependencies_at(
         &self,
         locations: bool,
-        mut at: impl FnMut(&str, &str, &str, &str, Option<&faux::core::Source>),
+        mut at: impl FnMut(&str, &str, &str, &str, Option<&faux::core::Source>, Option<usize>),
     ) -> (BTreeMap<String, BTreeSet<String>>, Vec<Value>) {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut unknown = Vec::new();
@@ -344,14 +345,14 @@ impl Release {
                     _ => None,
                 };
                 if let Some(registry) = &output {
-                    at(registry, &name, "registration", &node.key, Some(&node.site));
+                    at(registry, &name, "registration", &node.key, Some(&node.site), None);
                     users
                         .entry(name.clone())
                         .or_default()
                         .insert(registry.clone());
                 }
                 for dep in fields::field_defaults(node, &fields) {
-                    at(&name, dep, "fieldDefault", &node.key, Some(&node.site));
+                    at(&name, dep, "fieldDefault", &node.key, Some(&node.site), None);
                     users.entry(dep.into()).or_default().insert(name.clone());
                 }
                 for dep in deps.into_iter().chain(self.mentioned(node, &nodes, &fields)) {
@@ -362,7 +363,7 @@ impl Release {
                                 if matches!(&plan.target, PlanTarget::Decl(target) if key(target) == dep) => "call",
                             _ => "reference",
                         };
-                        at(&name, &dep, kind, &node.key, Some(&node.site));
+                        at(&name, &dep, kind, &node.key, Some(&node.site), None);
                         users.entry(dep).or_default().insert(name.clone());
                     }
                 }
@@ -374,13 +375,13 @@ impl Release {
                 users.entry(key(reference)).or_default().insert(key(id));
             }
         }
-        for (owner, edge) in self.order_edges() {
-            at(&key(owner), &key(&edge.target), "order", "$order", None);
+        for (owner, i, edge) in self.order_edges() {
+            at(&key(owner), &key(&edge.target), "order", "$order", None, Some(i));
             users.entry(key(&edge.target)).or_default().insert(key(owner));
         }
         for choice in &self.dispatch {
             for source in [&choice.method, &choice.implementation] {
-                at(&key(&choice.site.decl), &key(source), "dispatch", &choice.site.key, None);
+                at(&key(&choice.site.decl), &key(source), "dispatch", &choice.site.key, None, None);
                 users
                     .entry(key(source))
                     .or_default()
@@ -391,7 +392,7 @@ impl Release {
         for (root, template) in self.root_templates.iter() {
             let owner = key(&template.declaration);
             for target in template.references() {
-                at(&owner, &target, "stateType", root, None);
+                at(&owner, &target, "stateType", root, None, None);
                 users.entry(target).or_default().insert(owner.clone());
             }
         }
@@ -407,14 +408,14 @@ impl Release {
                     unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }
                 for dep in fields::field_defaults(node, &fields) {
-                    at(name, dep, "fieldDefault", &node.key, Some(&node.site));
+                    at(name, dep, "fieldDefault", &node.key, Some(&node.site), None);
                     users.entry(dep.into()).or_default().insert(name.clone());
                 }
                 for reference in references
                     .into_iter()
                     .chain(self.mentioned(node, &nodes, &fields))
                 {
-                    at(name, &reference, "field", &node.key, Some(&node.site));
+                    at(name, &reference, "field", &node.key, Some(&node.site), None);
                     users.entry(reference).or_default().insert(name.clone());
                 }
             }
@@ -422,7 +423,7 @@ impl Release {
         }
         for patch in self.patches() {
             for member in self.case_members(patch, &fields) {
-                at(&key(&patch.id), &member, "pattern", "$entry", None);
+                at(&key(&patch.id), &member, "pattern", "$entry", None, None);
                 users.entry(member).or_default().insert(key(&patch.id));
             }
             let raw = key(&patch.target.decl);
@@ -434,11 +435,11 @@ impl Release {
             } else {
                 None
             };
-            at(owner, &key(&patch.id), "layer", &patch.target.key, source);
+            at(owner, &key(&patch.id), "layer", &patch.target.key, source, None);
             users.entry(key(&patch.id)).or_default().insert(owner.clone());
             // 字段默认值还可能单独发射为常量声明。保留它的实际依赖。
             if *owner != raw && self.origins.contains_key(&raw) {
-                at(&raw, &key(&patch.id), "layer", &patch.target.key, source);
+                at(&raw, &key(&patch.id), "layer", &patch.target.key, source, None);
                 users.entry(key(&patch.id)).or_default().insert(raw);
             }
             if self.in_condition(&patch.target) {
@@ -446,7 +447,7 @@ impl Release {
                 for peer in self.conditions.keys().filter(|id| {
                     *id != owner && id.pkg == owner.pkg && revision::clause(&id.name).0 == owner.name
                 }) {
-                    at(&key(peer), &key(&patch.id), "layer", &patch.target.key, source);
+                    at(&key(peer), &key(&patch.id), "layer", &patch.target.key, source, None);
                     users.entry(key(&patch.id)).or_default().insert(key(peer));
                 }
             }
@@ -551,8 +552,13 @@ impl Release {
             .filter(|p| p.when.is_some())
             .map(|p| Ok((&p.id, crate::link::guard_nodes(p)?)))
             .collect::<Check<BTreeMap<_, _>>>()?;
-        for (owner, edge) in self.order_edges().filter(|(_, edge)| &edge.target == id) {
-            uses.push(json!({"owner":key(owner),"kind":"order","after":edge.after,"key":"$order"}));
+        for (owner, i, edge) in self.order_edges().filter(|(_, _, edge)| &edge.target == id) {
+            let owner = key(owner);
+            let mut item = json!({"owner":owner,"kind":"order","after":edge.after,"key":"$order"});
+            if let Some(source) = self.project_order(&owner, i) {
+                item["projectSource"] = source;
+            }
+            uses.push(item);
         }
         let order = self.patch_order(id).iter().map(|edge| {
             let bound = self.modules().iter().any(|m| m.pkg == edge.target.pkg);

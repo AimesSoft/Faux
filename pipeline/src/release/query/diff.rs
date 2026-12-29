@@ -308,12 +308,19 @@ impl Release {
         }
         diff.revisions = self.changed_revisions(next)?;
         for (bindings, program) in diff.bindings.iter_mut().zip([self, next]) {
-            let (users, _) = program.dependencies_at(locations, |owner, dep, kind, anchor, site| {
+            let (users, _) = program.dependencies_at(locations, |owner, dep, kind, anchor, site, order| {
                 if !locations {
                     return;
                 }
                 let mut location = json!({"kind":kind,"key":anchor,"source":site});
-                if let Some(source) = program.project_site(owner, anchor) {
+                // 登记是注册表对条目的依赖，执行节点在条目一侧。
+                let source = match (kind, order) {
+                    (_, Some(i)) => program.project_order(owner, i),
+                    ("registration", _) => program.project_site(dep, anchor),
+                    ("stateType", _) => None,
+                    _ => program.project_site(owner, anchor),
+                };
+                if let Some(source) = source {
                     location["projectSource"] = source;
                     program.stamp(&mut location);
                 }

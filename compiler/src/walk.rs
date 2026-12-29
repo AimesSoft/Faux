@@ -64,6 +64,11 @@ pub fn expression_scope<'t>(expr: &'t Expr, on_expr: &mut dyn FnMut(&'t Expr)) {
     expr_in(expr, &mut |_| {}, on_expr, false);
 }
 
+/// 表达式所属的整个词法作用域，包含条件块等内部语句，跳过匿名函数体。
+pub fn expression_scope_with_statements<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    expr_in(expr, on_stmt, on_expr, false);
+}
+
 pub(crate) fn expr_in<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     on_expr(expr);
     let mut e = |e: &'t Expr| expr_in(e, on_stmt, on_expr, lambdas);

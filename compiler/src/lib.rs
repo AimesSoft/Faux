@@ -163,6 +163,9 @@ pub struct SourceRanges {
     pub initializers: BTreeMap<usize, Range<usize>>,
     /// 补丁的子句，不含 order。
     pub advice: BTreeMap<usize, Vec<Range<usize>>>,
+    /// 声明中的先后约束，每项从 before 或 after 开始，按原文排列。
+    #[serde(default)]
+    pub orders: BTreeMap<usize, Vec<Range<usize>>>,
     /// 含 when。省略时指向补丁名后的空区间。
     pub patch_conditions: BTreeMap<usize, Range<usize>>,
     /// 不含 on 和 at。

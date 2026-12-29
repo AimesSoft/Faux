@@ -580,9 +580,11 @@ impl Parser {
     fn orders(&mut self) -> Parse<Vec<Order>> {
         let mut orders = vec![];
         while self.is("before") || self.is("after") {
+            let start = self.at;
             let after = self.bump() == Tok::Ident("after".into());
             let optional = self.eat("optional");
             orders.push(Order { after, optional, target: self.path()? });
+            self.mark(start, |r, span| r.orders.entry(r.decls.len()).or_default().push(span));
         }
         Ok(orders)
     }

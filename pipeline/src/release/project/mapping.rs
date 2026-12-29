@@ -108,18 +108,16 @@ impl Locations<'_> {
                 expressions.insert(format!("{label}$expr"), e.id);
             }
         };
+        let mut statement = |stmt: &faux::ast::Stmt| {
+            if let Some(label) = &stmt.label {
+                statements.insert(label.clone(), stmt.id);
+            }
+        };
         if let Some(block) = self.release.body(self.file, owner) {
-            faux::walk::scope(
-                block,
-                &mut |stmt| {
-                    if let Some(label) = &stmt.label {
-                        statements.insert(label.clone(), stmt.id);
-                    }
-                },
-                &mut visit,
-            );
+            faux::walk::scope(block, &mut statement, &mut visit);
         }
-        let mut expr = |e| faux::walk::expression_scope(e, &mut visit);
+        let mut expr =
+            |e| faux::walk::expression_scope_with_statements(e, &mut statement, &mut visit);
         if owner.derivation().is_none() {
             if let Some(routine) = syntax::routine(self.file, owner) {
                 routine
@@ -417,6 +415,12 @@ pub(super) fn index(
             && !group.order.is_empty()
         {
             def["order"] = json!(group.order);
+            let spans = ranges
+                .orders
+                .get(&index)
+                .filter(|spans| spans.len() == group.order.len())
+                .ok_or_else(|| format!("子句 {name} 的先后约束缺少源码区间"))?;
+            def["orderRanges"] = json!(spans);
         }
         if let Some(condition) = release.conditions.get(id) {
             def["conditionRange"] = json!(ranges.patch_conditions.get(&index));

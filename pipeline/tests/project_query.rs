@@ -105,6 +105,12 @@ fn same_program_distinct_locations_for_definitions_calls_members_and_frames() {
             .inspect_observed("counter::Result.value", &observed)
             .unwrap();
         assert_eq!(result["projectRevision"], revision);
+        let writer = &result["writers"]["possible"][0]["projectSource"];
+        assert_eq!(snippet(r, writer), "result.value=n");
+        assert_eq!(
+            result["writers"]["observed"]["writes"][0]["projectSource"],
+            *writer
+        );
         if path == "growth.fx" {
             assert!(
                 moved
@@ -230,4 +236,48 @@ fn call(a:Amount)->i32 {
     assert_eq!(bindings[1].1, param as u64);
     assert_eq!(bindings[2].1, local as u64);
     assert_eq!(bindings[3].1, param as u64);
+}
+
+#[test]
+fn default_statement_and_order_ranges_follow_the_exact_declaration() {
+    let base = "module t : sim
+fn f(x:i32=if true { #pick: let k=2; k } else { 3 })->i32 { x }";
+    let extra = "module m : sim
+patch first on t.f { map(v) { v*3 } }
+patch mid on t.f { order after first before optional extra.foo
+    order before last
+    map(v) { v+2 }
+}
+patch last on t.f { map(v) { v*4 } }";
+    let files = [("t.fx", base), ("m.fx", extra)].map(|(path, text)| SourceFile {
+        text: text.replace('\n', "\r\n"),
+        path: path.into(),
+        is_mod: path == "m.fx",
+    });
+    let release = Release::compile_project(&files).unwrap();
+    let project = Release::decode_project(&release.encode_project().unwrap()).unwrap();
+    let f = project.inspect("t::f").unwrap();
+    let pick = f["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "pick")
+        .unwrap();
+    assert_eq!(snippet(&project, &pick["projectSource"]), "#pick: let k=2");
+    let mid = project.inspect("m::mid").unwrap();
+    let order = &mid["order"];
+    assert_eq!(order[1]["bound"], false);
+    for (i, text) in ["after first", "before optional extra.foo", "before last"]
+        .iter()
+        .enumerate()
+    {
+        let source = &order[i]["projectSource"];
+        assert_eq!(snippet(&project, source), *text);
+        if order[i]["bound"] == true {
+            let target = project
+                .inspect(order[i]["target"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(target["uses"][0]["projectSource"], *source);
+        }
+    }
 }

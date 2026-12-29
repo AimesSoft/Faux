@@ -33,6 +33,13 @@ impl Release {
         (!range.is_null()).then(|| json!({"path":path, "range":range}))
     }
 
+    pub(super) fn project_order(&self, owner: &str, i: usize) -> Option<Value> {
+        self.project_revision()?;
+        let (path, def) = self.project_definition(owner)?;
+        let range = def.get("orderRanges")?.get(i)?;
+        Some(json!({"path":path, "range":range}))
+    }
+
     fn site_list(&self, name: &str, items: &mut Value) {
         if let Some(items) = items.as_array_mut() {
             for item in items {
@@ -88,6 +95,13 @@ impl Release {
         if let Some(choice) = def.get("explicitlyRetargeted") {
             result["explicitlyRetargeted"] = choice.clone();
         }
+        if let Some(orders) = result.get_mut("order").and_then(Value::as_array_mut) {
+            for (i, order) in orders.iter_mut().enumerate() {
+                if let Some(location) = self.project_order(name, i) {
+                    order["projectSource"] = location;
+                }
+            }
+        }
         if let Some(target) = result.get_mut("editableTarget")
             && let (Some(owner), Some(key)) = (target["owner"].as_str(), target["key"].as_str())
             && let Some(location) = self.project_site(owner, key)
@@ -99,11 +113,20 @@ impl Release {
             "sites",
             "uses",
             "defaultUses",
+            "layers",
+            "unknown",
             "registrations",
             "registryChecks",
         ] {
             if let Some(items) = result.get_mut(field) {
                 self.site_list(name, items);
+            }
+        }
+        if let Some(writers) = result.get_mut("writers") {
+            for field in ["possible", "unknown"] {
+                if let Some(items) = writers.get_mut(field) {
+                    self.site_list(name, items);
+                }
             }
         }
         if let Some(arguments) = result
