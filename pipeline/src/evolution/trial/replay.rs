@@ -1,6 +1,7 @@
 //! 分支只能读取记录。每个已消费的外部结果至多交付一次。
 //! 业务结果、宿主故障都按调用顺序记录，不能用同名但实参不同的结果填补缺口。
 use super::{Loaded, Value};
+use faux::core::Kind;
 use faux_exec::{check::fits, external, reference::ExternHandler};
 use serde::Deserialize;
 use std::{
@@ -66,7 +67,17 @@ impl Replay {
     ) -> external::TypedHandler<Value> {
         let records = self.0.clone();
         let signatures = external::overloads(&loaded.program);
-        let layouts = loaded.program.config.layouts.clone();
+        let mut layouts = loaded.program.config.layouts.clone();
+        // fits 按实际值递归查表，包括映射键。空容器中没有要复制的资源。
+        // 闭包绑定旧环境，唯一记录的所有权也不能从 JSON 恢复。普通 own 仍可重放。
+        layouts.retain(|ty, _| {
+            !ty.starts_with("$fn:")
+                && !loaded
+                    .linked
+                    .decls
+                    .get(ty)
+                    .is_some_and(|d| d.kind == Kind::UniqueRecord)
+        });
         Arc::new(move |site, args| {
             let entry = site.name;
             let fail = |reason: String| {
@@ -98,37 +109,19 @@ impl Replay {
                 }
                 _ => {}
             }
-            // 内部函数值携带创建版本。即使布局完全相同也不能从记录重建旧环境。
             if args.len() != signature.params.len()
                 || args
                     .iter()
                     .zip(&signature.params)
-                    .any(|(v, t)| !fits(v, t, &layouts) || contains_function(&layouts, t, v))
-                || record.result.as_ref().is_ok_and(|value| {
-                    !fits(value, &signature.result, &layouts)
-                        || contains_function(&layouts, &signature.result, value)
-                })
+                    .any(|(v, t)| !fits(v, t, &layouts))
+                || record
+                    .result
+                    .as_ref()
+                    .is_ok_and(|value| !fits(value, &signature.result, &layouts))
             {
                 return fail(format!("分支外调 {entry} 需要可复制且符合布局的重放值"));
             }
             Some(records.pop_front().unwrap().result)
         })
     }
-}
-
-fn contains_function(
-    layouts: &faux_exec::abi::Names<faux_exec::abi::Layout>,
-    ty: &str,
-    value: &Value,
-) -> bool {
-    crate::evolution::closures::visit(
-        layouts,
-        ty,
-        value,
-        &"",
-        (),
-        &|_, _, _| Some(()),
-        &mut |_, _| std::ops::ControlFlow::Break(()),
-    )
-    .is_break()
 }

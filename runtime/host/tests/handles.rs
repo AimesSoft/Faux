@@ -1109,3 +1109,104 @@ fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbac
         assert_eq!(call(host, step.clone()).unwrap(), 5);
     })
 }
+
+#[test]
+fn trial_records_cannot_duplicate_unique_resources_including_values_and_map_keys() {
+    let base = Release::compile(&[SourceFile {
+        path: "claims.fx".into(),
+        text: r#"module claims : sim
+extern unique struct Pass
+unique struct Claim { n:i32 }
+extern fn issue()->Claim
+extern fn permit()->Pass
+extern fn redeem(items:own Map<i32,[Claim]>)->i32
+extern fn inspect(items:own OrderedMap<Claim,i32>)->i32
+extern fn ordinary(items:own [i32])->i32
+var count:i32=0
+fn read()->i32 { count }
+fn consume<T>(p:own T)->i32 { 1 }
+fn receive()->i32 { count+=1; with c = issue() { count=c.n }; count }
+fn enter()->i32 { count+=1; with p = permit() { count=consume(move p) }; count }
+fn batch(items:own Map<i32,[Claim]>)->i32 { redeem(move items) }
+fn table(items:own OrderedMap<Claim,i32>)->i32 { inspect(move items) }
+fn plain(items:own [i32])->i32 { ordinary(move items) }
+"#
+        .into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let change = base
+        .change(&json!([{"revise":"claims::read","body":"{ count+2 }"}]))
+        .unwrap();
+    let start = |host: &mut Host, replay: Value| {
+        call(
+            host,
+            json!({"trial":{"generation":0,"change":change,"replay":replay}}),
+        )
+        .unwrap()
+    };
+    let job = |id: &Value, name: &str, args: Value| json!({"trial_work":{"id":id,"entry":format!("claims::{name}"),"args":args}});
+    profiles(&base, |host| {
+        let good = start(
+            host,
+            json!([
+                {"entry":"claims::issue","args":[],"result":{"Err":"offline"}},
+                {"entry":"claims::redeem","args":[{"1":[]}],"result":{"Ok":3}},
+                {"entry":"claims::ordinary","args":[[7]],"result":{"Ok":9}}
+            ]),
+        );
+        for (name, entry, args, value) in [
+            ("receive", "issue", json!([]), json!({"n":7})),
+            ("enter", "permit", json!([]), json!({})),
+            ("batch", "redeem", json!([{"1":[{"n":7}]}]), json!(7)),
+            ("table", "inspect", json!([{"{\"n\":7}":1}]), json!(7)),
+        ] {
+            let id = start(
+                host,
+                json!([{"entry":format!("claims::{entry}"),"args":args,"result":{"Ok":value}}]),
+            );
+            let error = call(host, job(&id, name, args));
+            assert!(
+                matches!(&error, Err(Error::Unavailable(why)) if why.contains("可复制")),
+                "{name} {error:?}"
+            );
+            assert_eq!(call(host, json!({"trial_drain":{"id":id}})), error);
+            assert_eq!(call(host, json!({"promote":{"id":id}})), error);
+            assert_eq!(
+                call(host, json!({"trial_status":{"id":id}})).unwrap()["remaining"],
+                1
+            );
+            assert_eq!(
+                call(host, json!({"trial_snapshot":{"id":id}})).unwrap()["resources"]["claims::count"],
+                0
+            );
+            call(host, json!({"release":{"id":id}})).unwrap();
+        }
+        // 故障不交付资源。空数组只含类型信息，普通 own 参数也可重放。
+        assert_eq!(call(host, json!("status")).unwrap()["generation"], 0);
+        assert!(matches!(
+            call(host, job(&good, "receive", json!([]))),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(
+            call(host, job(&good, "batch", json!([{"1":[]}]))).unwrap()["value"],
+            3
+        );
+        assert_eq!(
+            call(host, job(&good, "plain", json!([[7]]))).unwrap()["value"],
+            9
+        );
+        assert_eq!(
+            call(host, json!({"trial_status":{"id":good}})).unwrap()["remaining"],
+            0
+        );
+        assert_eq!(
+            call(host, json!({"promote":{"id":good}})).unwrap()["generation"],
+            1
+        );
+        assert_eq!(
+            call(host, json!({"invoke":{"entry":"claims::read","args":[]}})).unwrap(),
+            2
+        );
+    });
+}
