@@ -111,6 +111,52 @@ fn exec_trace() {
 }
 
 #[test]
+fn snapshot_assignment_validates_full_layout_before_writing_any_column() {
+    let mut world = Fast::default();
+    for (id, scalar) in [(1, Scalar::I32), (2, Scalar::F32)] {
+        world.declare(Kind::Resource(id), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Word)]),
+            extensions: vec![(1, Layout::Scalar(scalar), Value::Word(11))],
+        });
+    }
+    let value = |word| Value::Record([(0, Value::Word(word))].into());
+    let from = world.resource(1, &value(7));
+    let to = world.resource(2, &value(42));
+    let snapshot = world.snapshot(&from).unwrap();
+    let original = world.read(&to).unwrap();
+    world.begin();
+    let before = world.counts().0;
+    assert_eq!(world.write_snapshot(&to, &snapshot), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, before);
+    assert_eq!(world.read(&to).unwrap(), original);
+    world.finish(false);
+}
+
+#[test]
+fn snapshot_assignment_rechecks_reinserted_positions_before_copying_a_page() {
+    let mut world = Fast::default();
+    world.declare(Kind::Resource(0), &Declaration {
+        base: Layout::Array(Box::new(Layout::Word)),
+        extensions: vec![],
+    });
+    let array = world.resource(0, &Value::Array(vec![Value::Word(7)]));
+    let old = world.project(&array, Step::Index(0)).unwrap();
+    let snapshot = world.snapshot(&old).unwrap();
+    world.edit(&array, &Edit::Erase(0)).unwrap();
+    world.edit(&array, &Edit::Insert(0, Value::Word(42))).unwrap();
+    let current = world.project(&array, Step::Index(0)).unwrap();
+    world.begin();
+    let before = world.counts().0;
+    assert_eq!(world.write_snapshot(&old, &snapshot), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, before);
+    assert_eq!(world.read(&current), Ok(Value::Word(42)));
+    world.write_snapshot(&current, &snapshot).unwrap();
+    assert_eq!(world.read(&current), Ok(Value::Word(7)));
+    world.finish(true);
+    assert_eq!(world.read(&current), Ok(Value::Word(42)));
+}
+
+#[test]
 fn merged_snapshot_and_keys() {
     let mut world = Fast::default();
     let decl = Declaration {

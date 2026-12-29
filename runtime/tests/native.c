@@ -122,6 +122,16 @@ static void invalid_input(void) {
     assert(n3_v1_array(world, array, 0, 0, &words, &len) == N3_OK);
     assert(len == 1 && words[0] == 9);
     assert(n3_v1_key(world, map, 1, &word) == N3_OK && word == 13);
+    const uint8_t missing[] = "{\"root\":{\"Resource\":99},\"path\":[]}";
+    const uint8_t source[] = "{\"root\":{\"Resource\":8},\"path\":[]}";
+    const uint8_t destination[] = "{\"root\":{\"Resource\":7},\"path\":[]}";
+    assert(n3_v1_snapshot(world, missing, sizeof(missing) - 1, &snapshot) == N3_INVALID_LOCATION);
+    assert(!snapshot);
+    assert(n3_v1_snapshot(world, source, sizeof(source) - 1, &snapshot) == N3_OK);
+    assert(n3_v1_assign(world, destination, sizeof(destination) - 1, snapshot) == N3_INVALID_LOCATION);
+    assert(n3_v1_words(world, scalar, 0, 0, &words) == N3_OK && words[0] == 42);
+    assert(n3_v1_assign(world, source, sizeof(source) - 1, snapshot) == N3_OK);
+    n3_v1_snapshot_free(snapshot);
     n3_v1_free(world);
 }
 static void typed(void) {

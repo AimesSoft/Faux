@@ -14,6 +14,8 @@ typedef struct N3Snapshot N3Snapshot;
 /* 所有 JSON 输入在长度为零时允许空指针，空输入返回 N3_INVALID_JSON。
    失败时不写输出。 */
 uint32_t n3_v1_snapshot(const N3World *,const uint8_t *place,size_t,N3Snapshot **);
+/* 快照可写回布局相同的有效位置。布局或见证不同则返回 N3_INVALID_LOCATION，
+   原位置不变，快照仍归调用者所有。 */
 uint32_t n3_v1_assign(N3World *, const uint8_t *place,size_t,const N3Snapshot *);
 void n3_v1_snapshot_free(N3Snapshot *);
 typedef struct { uint8_t *data; size_t len; } N3Bytes;

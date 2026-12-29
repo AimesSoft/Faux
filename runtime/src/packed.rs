@@ -966,6 +966,9 @@ impl Packed {
             grid,
         }
     }
+    pub(crate) fn snapshot_shape(&self) -> &AbiShape {
+        &self.shape
+    }
     pub fn snapshot(&self, path: &[(Step, Witness)]) -> Result<Self> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
         Ok(Self {
