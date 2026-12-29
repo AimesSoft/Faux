@@ -53,6 +53,15 @@ def check_dispatch(row, modes):
     for key in modes:
         plan = row[key]
         stats = plan['counts']
+        by_site = Counter()
+        for bridge in stats.get('bridges', []):
+            if not bridge['key']['site'] or bridge['calls'] <= 0:
+                raise ValueError(f'{key} 跨界位置缺失或次数无效')
+            by_site[bridge['key']['direction']] += bridge['calls']
+        expected = Counter({name: stats[name] for name in
+                            ('native_to_vm', 'vm_to_native', 'aot_to_jit', 'jit_to_aot')})
+        if by_site != expected:
+            raise ValueError(f'{key} 调用位置与跨界总数不同 {by_site} {expected}')
         if sum(stats['regions'].values()) != stats['ops']:
             raise ValueError(f'{key} 各区域指令数与总数不符')
         missing = stats['regions'].keys() - plan['bytecode'].keys()

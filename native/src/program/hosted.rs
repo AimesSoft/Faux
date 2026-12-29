@@ -152,6 +152,11 @@ pub(super) struct Lowering {
     /// 区域内调用的目标名；生成代码按下标取本入口的入口槽，会话装载时按选版结果填槽。
     #[serde(default)]
     pub calls: Vec<String>,
+    /// 计数版按调用位置各留一个槽。旧目录中同一目标的不同位置可能共用一槽。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_sites: Vec<Option<(Site, faux_mid::ir::FrameId)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guard_sites: Vec<(Site, faux_mid::ir::FrameId)>,
     /// 与 `calls` 逐项对应的 `Callee` 前提：降级时被调者的签名与是否可能挂起。
     #[serde(default)]
     pub callee_facts: Vec<String>,
@@ -181,6 +186,17 @@ pub(super) struct Lowering {
 }
 
 impl Lowering {
+    fn call_slot(&mut self, program: &Program, callee: &str, site: Option<(&Site, faux_mid::ir::FrameId)>) -> Lowered<usize> {
+        if !faux_vm::count::ENABLED && let Some(i) = self.calls.iter().position(|old| old == callee) {
+            return Ok(i);
+        }
+        let fact = optimized::callee_fact(program, callee).ok_or("被调者没有 Callee 事实")?;
+        let i = self.calls.len();
+        self.calls.push(callee.into());
+        self.callee_facts.push(fact);
+        if faux_vm::count::ENABLED { self.call_sites.push(site.map(|(s, id)| (s.clone(), id))); }
+        Ok(i)
+    }
     /// 会话程序里这些布局的形状是否与编译时一致；不一致时给出第一个变了的布局。
     pub(super) fn layouts_hold(&self, program: &Program) -> Result<(), String> {
         match self.layouts.iter().find(|(id, layout)| program.config.layouts.get(*id).map(shape).as_ref() != Some(layout)) {
@@ -277,7 +293,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], accesses: vec![], array_ops: vec![], spans: vec![], installs: vec![],
-                formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
+                formats: vec![], events: vec![], externs: vec![], calls: vec![], call_sites: vec![], guard_sites: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), frames: vec![], tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -791,14 +807,7 @@ impl<'a> Emitter<'a> {
                         return Err(format!("递归调用 {callee} 不走区域内直接调用"));
                     }
                     self.charge(body, &step.site, 1, 0);
-                    let index = match self.image.calls.iter().position(|old| old == callee) {
-                        Some(index) => index,
-                        None => {
-                            self.image.callee_facts.push(optimized::callee_fact(self.program, callee).ok_or("被调者没有 Callee 事实")?);
-                            self.image.calls.push(callee.clone());
-                            self.image.calls.len() - 1
-                        }
-                    };
+                    let index = self.image.call_slot(self.program, callee, Some((&step.site, self.stack.last().unwrap().1)))?;
                     let input = self.fresh("call_args");
                     let mut total = 0;
                     let mut fill = String::new();
@@ -851,7 +860,7 @@ impl<'a> Emitter<'a> {
                     }).collect::<Lowered<BTreeMap<_, _>>>()?;
                     if self.guarded {
                         let known = self.image.guards.len();
-                        let index = match self.image.guards.iter().position(|(old, _)| old == callee) {
+                        let index = match self.image.guards.iter().position(|(old, _)| !faux_vm::count::ENABLED && old == callee) {
                             Some(index) => index,
                             None => {
                                 self.image.guards.push((callee.clone(), optimized::callee_fact(self.program, callee).ok_or("被调者没有 Callee 事实")?));
@@ -862,6 +871,7 @@ impl<'a> Emitter<'a> {
                         let params = &callee_region.header.signature.params;
                         let lent = self.interpret(&mut patched, params, &bindings, index, &val(&slots, dst)?, nested).is_ok();
                         if lent {
+                            if faux_vm::count::ENABLED { self.image.guard_sites.push((step.site.clone(), self.stack.last().unwrap().1)); }
                             writeln!(body, "if (__builtin_expect(entry->guards[{index}] != 0, 0)) {{\n{patched}}} else {{").unwrap();
                         } else {
                             // 实参借不出去的调用不留检查：被调者没被改过就是这个版本的前提。

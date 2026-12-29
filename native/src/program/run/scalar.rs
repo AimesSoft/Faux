@@ -5,6 +5,7 @@ use super::{
     rt,
 };
 use crate::program::{TABLE_CALL, hosted, scalar};
+use faux_vm::count::{self, Bridge as Profile, Direction};
 
 pub(super) const FAULT: u32 = 44;
 
@@ -15,10 +16,11 @@ pub(super) struct Stub {
     edge: unsafe extern "C" fn(*const Stub) -> u32,
     failure: extern "C" fn(*const rt::RegionContextV2, *const Stub, u64, u32) -> u32,
     bridge: Option<Bridge>,
+    pub(super) profile: Profile,
 }
 
 impl Stub {
-    pub(super) fn new(id: usize, bridge: Option<Bridge>) -> Rc<Self> {
+    pub(super) fn new(id: usize, bridge: Option<Bridge>, profile: Profile) -> Rc<Self> {
         Rc::new(Self {
             data: hosted::Entry {
                 id,
@@ -38,17 +40,29 @@ impl Stub {
             edge: record_edge,
             failure: report_failure,
             bridge,
+            profile,
         })
     }
 
     pub(super) fn slot(self: &Rc<Self>) -> (rt::RegionEntryV2, *const hosted::Entry) {
-        let code: rt::RegionEntryV2 = if let Some(bridge) = &self.bridge {
+        let code = if count::ENABLED && self.bridge.is_some() { profiled } else { self.target() };
+        (code, Rc::as_ptr(self).cast())
+    }
+
+    fn target(&self) -> rt::RegionEntryV2 {
+        if let Some(bridge) = &self.bridge {
             bridge.leaf.unwrap_or(enter)
         } else {
             super::interpreted_entry
-        };
-        (code, Rc::as_ptr(self).cast())
+        }
     }
+}
+
+extern "C" fn profiled(context: *const rt::RegionContextV2, data: *mut c_void) -> u32 {
+    // SAFETY: 仅计数版 Stub::slot 使用此入口，会话在调用期间持有描述符。
+    let stub = unsafe { &*(*data.cast::<hosted::Call>()).entry.cast::<Stub>() };
+    let _span = stub.profile.enter();
+    (stub.target())(context, data)
 }
 
 pub(super) struct Bridge {
@@ -56,7 +70,7 @@ pub(super) struct Bridge {
     leaf: Option<rt::RegionEntryV2>,
     machine: Rc<crate::jit::Machine>,
     jit: faux_vm::count::JitEntry,
-    targets: Vec<Option<(rt::RegionEntryV2, hosted::Entry)>>,
+    targets: Vec<Option<(rt::RegionEntryV2, hosted::Entry, Profile)>>,
 }
 
 impl Bridge {
@@ -130,7 +144,10 @@ impl Bridge {
             }
             targets.resize_with(pc + 1, || None);
             // 复制只读描述符，不持有尚在填表的 entries 的别名。
-            targets[pc] = Some((callee.code, callee.data));
+            let site = &program.regions[name].steps[pc].site;
+            let profile = Profile::link(name, Some(site), target, Direction::JitToAot,
+                Some((callee.lowering.param_words, callee.lowering.result_words)));
+            targets[pc] = Some((callee.code, callee.data, profile));
         }
         // SAFETY: 仅能指向同一编译批次中以 Entry ABI 发射且已物化的入口。
         let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(machine.address(&symbol)?) };
@@ -171,7 +188,7 @@ unsafe extern "C" fn reverse(
     // 这里不跨反向调用持有运行时世界或其两本账的借用。
     unsafe {
         let active = &mut *opaque.cast::<Active<'_>>();
-        let (code, entry) = active.bridge.targets[pc as usize].as_ref().unwrap();
+        let (code, entry, profile) = active.bridge.targets[pc as usize].as_ref().unwrap();
         let [meter, _, params, _] = extra.cast::<[usize; 4]>().read();
         let meter = meter as *mut [u64; 2];
         rt::RegionContextV2::set_meter(active.context, meter.read());
@@ -183,6 +200,7 @@ unsafe extern "C" fn reverse(
             depth: active.caller.depth + 1,
             ..*active.caller
         };
+        let _span = profile.enter();
         faux_vm::count::machine_edge(false);
         active.nested_status = code(active.context, ptr::from_mut(&mut nested).cast());
         meter.write(rt::RegionContextV2::meter(active.context));

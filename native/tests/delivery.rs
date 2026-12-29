@@ -599,6 +599,17 @@ patch extra on rates.price { around(x) { next(x)+9 } }"}]))
                         if i == 0 && expected.is_ok() && faux_vm::count::ENABLED {
                             let edges = (count.native_to_vm, count.aot_to_jit);
                             assert_eq!(edges, [(0, 0), (2, 0), (0, 2)][backend]);
+                            if backend == 0 {
+                                assert!(count.bridges.is_empty());
+                            } else {
+                                let [a, b] = count.bridges.as_slice() else {
+                                    panic!("丢失内联位置 {count:?}");
+                                };
+                                assert_eq!((a.calls, b.calls), (1, 1));
+                                assert_eq!(a.key.site, b.key.site);
+                                assert_ne!(a.key.inlined_at, b.key.inlined_at);
+                                assert_eq!(a.key.words, Some((1, 1)));
+                            }
                         }
                     }
                 }

@@ -262,6 +262,8 @@ impl<'a> OptimizedEmitter<'a> {
                 events: vec![],
                 externs: vec![],
                 calls: vec![],
+                call_sites: vec![],
+                guard_sites: vec![],
                 callee_facts: vec![],
                 guards: vec![],
                 buffers: vec![],
@@ -1554,15 +1556,8 @@ impl OptimizedEmitter<'_> {
                 if self.callees.is_some_and(|callees| !callees.contains(callee)) {
                     return Err(format!("区域调用 {callee} 没有区域入口"));
                 }
-                let call_index = match self.legacy.image.calls.iter().position(|old| old == callee) {
-                    Some(index) => index,
-                    None => {
-                        let fact = callee_fact(self.legacy.program, callee).ok_or("被调者没有 Callee 事实")?;
-                        self.legacy.image.calls.push(callee.clone());
-                        self.legacy.image.callee_facts.push(fact);
-                        self.legacy.image.calls.len() - 1
-                    }
-                };
+                let call_index = self.legacy.image.call_slot(self.legacy.program, callee,
+                    end.at.as_ref().map(|at| (&at.site, at.frame)))?;
                 let region = &self.legacy.program.regions[callee];
                 let mut width = 0;
                 for (_, ty) in &region.header.signature.params {

@@ -9,6 +9,8 @@ pub struct MixedCode {
     target: usize,
     params: Vec<Carry>,
     result: Carry,
+    #[cfg(feature = "count")]
+    vm: [bool; 2],
 }
 
 enum Carry {
@@ -49,6 +51,14 @@ pub struct MixedReturn {
 }
 
 impl MixedCode {
+    /// 同步桩也能进入原生执行形。仅统计真正切换到解释指令的入口。
+    pub fn counted_vm(&self, _metered: bool) -> bool {
+        #[cfg(feature = "count")]
+        { self.vm[usize::from(_metered)] }
+        #[cfg(not(feature = "count"))]
+        { false }
+    }
+
     /// 只接受逐个按单字传入的标量。即使只占一个字，记录和位置也有各自的传法。
     pub fn word_arity(&self) -> Option<usize> {
         self.params.iter().all(|p| matches!(p, Carry::Word(_))).then_some(self.params.len())
@@ -70,6 +80,8 @@ impl MixedSession<'_> {
         }
         Ok(MixedCode {
             target,
+            #[cfg(feature = "count")]
+            vm: std::array::from_fn(|i| self.driver.resolve_call(target, (i != 0).then_some(target)).1.is_none()),
             params: func.types[..func.params].iter().map(|ty| Carry::of(ty, cfg)).collect(),
             result: Carry::of(&Ty::Value(func.result.clone()), cfg),
         })

@@ -1573,19 +1573,45 @@ impl HostedSession {
         let mut guarded = BTreeMap::<String, u64>::new();
         let jit = |name: &str| image.symbols.get(name).is_some_and(|index| library.jit_sites(*index).is_some());
         let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
+        let profile = |caller: &super::hosted::Lowering, site: Option<&(Site, faux_mid::ir::FrameId)>, name: &str| {
+            use faux_vm::count::{Bridge, Direction};
+            use super::hosted::guards::PLACE_WORDS;
+            let direction = if jit(name) { Direction::AotToJit } else { Direction::NativeToVm };
+            let signature = &program.regions[name].header.signature;
+            let words = faux_vm::count::ENABLED.then(|| {
+                let input = signature.params.iter().map(|(_, ty)| match ty {
+                    Ty::Value(id) => widths.words(id),
+                    _ => PLACE_WORDS,
+                }).sum();
+                (input, widths.words(&signature.result))
+            });
+            let mut key = Bridge::link(&caller.target, site.map(|(s, _)| s), name, direction, words);
+            if faux_vm::count::ENABLED && let Some((_, id)) = site {
+                let mut frame = *id;
+                // 从当前内联帧反查到入口。即使旧目录没有完整帧表也能保留原位点。
+                for _ in 0..caller.frames.len() {
+                    let Some(call) = caller.frames.get(frame.0 as usize).and_then(|f| f.caller.as_ref()) else { break };
+                    key.inlined_at(&call.site);
+                    frame = call.frame;
+                }
+            }
+            key
+        };
         for index in 0..entries.len() {
-            let slots = entries[index].lowering.calls.iter().map(|name| {
+            let caller = &entries[index].lowering;
+            let slots = caller.calls.iter().enumerate().map(|(slot, name)| {
                 let native = calls.get(name).copied().filter(|&callee| interpret.is_none() || entries[callee].lowering.inputs.is_none());
                 if let (None, Some(interpret)) = (native, interpret) {
-                    let (code, entry) = match stubs.get(name) {
+                    let (code, entry) = match stubs.get(name).filter(|_| !faux_vm::count::ENABLED) {
                         Some(&slot) => slot,
                         None => {
                             let signature = &program.regions[name].header.signature;
                             let bridge = scalar::Bridge::link(library, image, program, name, &calls, &entries);
-                            let stub = scalar::Stub::new(interpreted.len(), bridge);
+                            let site = caller.call_sites.get(slot).and_then(Option::as_ref);
+                            let stub = scalar::Stub::new(interpreted.len(), bridge, profile(caller, site, name));
                             let slot = stub.slot();
                             interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, signature, &widths));
-                            stubs.insert(name.clone(), slot);
+                            if !faux_vm::count::ENABLED { stubs.insert(name.clone(), slot); }
                             slot
                         }
                     };
@@ -1595,15 +1621,16 @@ impl HostedSession {
                 Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
             }).collect::<Result<Vec<_>, String>>()?;
             // 留了检查的被调者：没改过的走展开的代码，改过的登记进解释函数表。
-            let guards = entries[index].lowering.guards.iter().map(|(name, _)| {
+            let guards = caller.guards.iter().enumerate().map(|(slot, (name, _))| {
                 if !image.shared.as_ref().is_some_and(|shared| shared.patched.contains(name)) { return Ok(0); }
                 let interpret = interpret.ok_or_else(|| format!("区域入口 {} 展开的 {name} 被改过，但会话不能解释执行", entries[index].lowering.target))?;
-                let entry = match guarded.get(name) {
+                let entry = match guarded.get(name).filter(|_| !faux_vm::count::ENABLED) {
                     Some(&entry) => entry,
                     None => {
-                        let stub = scalar::Stub::new(interpreted.len(), None);
+                        let site = caller.guard_sites.get(slot);
+                        let stub = scalar::Stub::new(interpreted.len(), None, profile(caller, site, name));
                         interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, &program.regions[name].header.signature, &widths));
-                        guarded.insert(name.clone(), interpreted.len() as u64);
+                        if !faux_vm::count::ENABLED { guarded.insert(name.clone(), interpreted.len() as u64); }
                         interpreted.len() as u64
                     }
                 };
@@ -1833,6 +1860,9 @@ impl HostedFrame<'_> {
             if matches!(operation, INTERPRET | INTERPRET_PLACES) {
                 let mut texts = TextPool { session, dynamic: dynamic_texts };
                 let target = &session.interpreted[args.index];
+                // 桩也能进入本版的普通原生入口。以本次计量归属解析的目标为准。
+                let _span = (faux_vm::count::ENABLED && (target.jit || target.code.counted_vm(args.install != 0)))
+                    .then(|| target._data.profile.enter());
                 let places = if operation == INTERPRET { Ok(vec![]) } else {
                     unsafe { target.places(world, &session.entries[args.entry].lowering, args.input) }
                 };

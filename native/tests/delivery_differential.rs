@@ -390,6 +390,15 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
             let actual = native(exe, work);
             let counts = faux_vm::count::take();
             if faux_vm::count::ENABLED {
+                use faux_vm::count::Direction::*;
+                for (direction, actual) in [
+                    (NativeToVm, counts.native_to_vm), (VmToNative, counts.vm_to_native),
+                    (AotToJit, counts.aot_to_jit), (JitToAot, counts.jit_to_aot),
+                ] {
+                    let by_site: u64 = counts.bridges.iter().filter(|row| row.key.direction == direction)
+                        .map(|row| row.calls).sum();
+                    assert_eq!(by_site, actual, "{label} {scenario} {direction:?} {:?}", counts.bridges);
+                }
                 let report = exe.report();
                 assert!(counts.regions.keys().all(|name| report.bytecode.contains_key(name)));
                 assert!(counts.jit_regions.keys().all(|name| report.compiled.contains(name)));

@@ -1511,9 +1511,17 @@ impl Driver<'_> {
                 return Ok(SegmentExit::Native(value.value()));
             }
             if let Some(native) = frame.native.take() {
-                if frame.result.is_some() && matches!(native, mixed::NativeState::Enter(_)) {
-                    crate::count::crossing(true);
-                }
+                let crossing = frame.result.is_some() && matches!(native, mixed::NativeState::Enter(_));
+                if crossing { crate::count::crossing(true); }
+                #[cfg(feature = "count")]
+                let _span = crossing.then(|| {
+                    let parent = stack.frames.iter().rev().nth(1)?;
+                    let caller = &self.code.funcs[parent.func];
+                    let site = parent.pc.checked_sub(1).and_then(|pc| caller.sites.get(pc));
+                    Some(crate::count::enter_value(&caller.name, site, &func.name))
+                });
+                #[cfg(feature = "count")]
+                let frame = stack.last_mut().unwrap();
                 let args = match &native {
                     mixed::NativeState::Enter(_) => Some(func.types[..func.params].iter().enumerate().map(|(reg, ty)| {
                         let value = frame.regs.get(reg);

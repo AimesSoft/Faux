@@ -102,10 +102,11 @@ struct Call {
     /// 全部参数的字数。
     width: usize,
     result: Output,
+    bridge: crate::count::Bridge,
 }
 
 impl Call {
-    fn link(code: &Code, func: &Function, op: &Ins, routes: &[[Option<Route>; 2]]) -> Option<Self> {
+    fn link(code: &Code, func: &Function, pc: usize, op: &Ins, routes: &[[Option<Route>; 2]]) -> Option<Self> {
         let (dst, target, layer, args, charge) = match op {
             Ins::Invoke { dst, target, layer, args } => (*dst, *target, *layer, args, false),
             Ins::Enter { dst, target, layer, args } => (*dst, *target, *layer, args, true),
@@ -146,7 +147,14 @@ impl Call {
                 Output::Record(dst, Rc::new(Shape::record(&callee.result, &code.cfg)?)),
             _ => return None,
         };
-        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result })
+        let result_width = match &result {
+            Output::Word(_) => 1,
+            Output::Unit(..) => 0,
+            Output::Record(_, shape) => shape.width(),
+        };
+        let bridge = crate::count::Bridge::link(&func.name, func.sites.get(pc), &callee.name,
+            crate::count::Direction::VmToNative, Some((width, result_width)));
+        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result, bridge })
     }
 }
 
@@ -155,7 +163,7 @@ pub(super) struct Calls(Vec<Vec<Option<Rc<Call>>>>);
 impl Calls {
     pub(super) fn link(code: &Code, routes: &[[Option<Route>; 2]]) -> Self {
         Self(code.funcs.iter().map(|func| {
-            func.ops.iter().map(|op| Call::link(code, func, op, routes).map(Rc::new)).collect()
+            func.ops.iter().enumerate().map(|(pc, op)| Call::link(code, func, pc, op, routes).map(Rc::new)).collect()
         }).collect())
     }
 }
@@ -187,6 +195,7 @@ impl Driver<'_> {
         if !call.layer { self.serial += 1; }
         self.copied += call.width as u64 * 8;
         let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited, owner: if call.owned { Some(call.target) } else { frame.owner } };
+        let _bridge = call.bridge.enter();
         crate::count::crossing(true);
         let previous = crate::count::enter_native(context.driver.count);
         let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
@@ -211,7 +220,7 @@ fn link_checks_both_ends_of_the_word_window() {
     });
     let linked = |dst, target, src| {
         let op = Ins::Invoke { dst, target, args: vec![(0, src)], layer: false };
-        Call::link(&code, &caller, &op, &routes).is_some()
+        Call::link(&code, &caller, 0, &op, &routes).is_some()
     };
     assert!(linked(0, target, 0));
     assert!(!linked(1, target, 0));

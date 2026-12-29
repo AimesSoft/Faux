@@ -257,7 +257,7 @@ struct Linked {
     steps: Vec<StepPlan>,
     callees: OnceCell<Vec<Option<MixedEntry>>>,
     jit: faux_vm::count::JitEntry,
-    machine_edges: Vec<Option<bool>>,
+    machine_edges: Vec<Option<(Option<bool>, faux_vm::count::Bridge)>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
     step_sites: Vec<Site>,
@@ -527,10 +527,19 @@ impl MixedTable<'_> {
     ) -> Result<Linked, String> {
         let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping)?;
         let sites = self.library.jit_sites(index);
-        let machine_edges = plan.steps.iter().map(|step| {
-            let StepPlan::Call { name, .. } = step else { return None; };
-            let to_jit = self.library.jit_sites(*self.image.symbols.get(name)?).is_some();
-            (to_jit != sites.is_some()).then_some(to_jit)
+        let machine_edges = plan.steps.iter().enumerate().map(|(pc, step)| {
+            use faux_vm::count::{Bridge, Direction};
+            let StepPlan::Call { name: callee, .. } = step else { return None; };
+            let destination = self.image.symbols.get(callee).map(|i| self.library.jit_sites(*i).is_some());
+            let direction = match destination {
+                Some(jit) if jit == sites.is_some() => return None,
+                Some(true) => Direction::AotToJit,
+                Some(false) => Direction::JitToAot,
+                None if faux_vm::count::ENABLED => Direction::NativeToVm,
+                None => return None,
+            };
+            let site = &self.program.regions[name].steps[pc].site;
+            Some((destination, Bridge::link(name, Some(site), callee, direction, None)))
         }).collect();
         Ok(Linked {
             entry: self.library.entry(index)?,
@@ -1557,9 +1566,10 @@ unsafe extern "C" fn bridge(
             let entry = linked.callees.get().unwrap()[left as usize]
                 .as_ref()
                 .unwrap();
-            if let Some(to_jit) = linked.machine_edges[left as usize] {
-                faux_vm::count::machine_edge(to_jit);
-            }
+            let _span = linked.machine_edges[left as usize].as_ref().map(|(destination, profile)| {
+                if let Some(to_jit) = destination { faux_vm::count::machine_edge(*to_jit); }
+                profile.enter()
+            });
             let outcome = if *next {
                 call.context.enter_next(entry, args)
             } else {

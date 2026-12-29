@@ -8,6 +8,11 @@
 
 use serde::Serialize;
 
+mod bridge;
+#[cfg(feature = "count")]
+pub(crate) use bridge::enter_value;
+pub use bridge::{Bridge, BridgeKey, BridgeStats, Direction, measure_requests};
+
 /// 当前构建是否包含运行计数器。
 pub const ENABLED: bool = cfg!(feature = "count");
 
@@ -44,6 +49,9 @@ impl JitEntry {
 /// 一次计数的结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {
+    /// 调用点的同步传输。总数仍以实际进入后端的计数为准。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<BridgeStats>,
     /// VM 分派的操作数（与 `Driver` 的分派计数同口径）。
     pub ops: u64,
     /// VM 调进原生入口（含恢复原生续体）的次数。
@@ -104,6 +112,7 @@ mod imp {
     }
 
     pub fn start() {
+        super::bridge::start();
         STATE.with_borrow_mut(|state| {
             *state = State {
                 on: true, owner: Owner::Outside, since: Instant::now(), ops: 0, native_calls: 0, native_to_vm: 0, vm_to_native: 0, aot_to_jit: 0, jit_to_aot: 0,
@@ -122,7 +131,7 @@ mod imp {
                     *regions.entry(name.clone()).or_default() += count;
                 }
             }
-            Stats { ops: state.ops, native_calls: state.native_calls, native_to_vm: state.native_to_vm, vm_to_native: state.vm_to_native, vm_ns: state.vm_ns,
+            Stats { bridges: super::bridge::finish(), ops: state.ops, native_calls: state.native_calls, native_to_vm: state.native_to_vm, vm_to_native: state.vm_to_native, vm_ns: state.vm_ns,
                 aot_to_jit: state.aot_to_jit, jit_to_aot: state.jit_to_aot,
                 native_ns: state.native_ns, regions, jit_regions: std::mem::take(&mut state.jit_regions) }
         })
