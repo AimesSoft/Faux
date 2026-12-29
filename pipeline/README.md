@@ -199,7 +199,7 @@ JSON
 
 ## 检查候选对应
 
-`release preview 版本 编辑文件` 只读。成功时输出 `version`、`change` 和 `impact`。派生失败时输出 `version`、`error` 和 `selectors`。同一个失败报告可从 LSP 的 `faux.preview` 响应 `error.data`、程序内的 `build_change` 或 `revise_definition` 取得。
+`release preview 版本 编辑文件 [模块::定义]` 只读。成功时输出 `version`、`change`、`impact` 和 `candidate`。指定名称时，`candidate` 是候选定义，省略时是候选目录。预检同时检查参考装载。派生失败时输出 `version` 和 `error`，可重绑的位置列于 `selectors`。同一个失败报告可从 LSP 的 `faux.preview` 响应 `error.data`、程序内的 `build_change` 或 `revise_definition` 取得。
 
 `selectors` 列出修订体上依然存在的内部选择器，以及子句和目标的来源、原位置和候选位置。预检从新体中查找同类语法位置，保留整表达式调用的 `$expr` 后缀。单项候选的 `valid` 表示只改这一个补丁组的对应，整个编辑数组能否通过检查。若还有另一处冲突，单项可能全为假，原因在各候选的 `error`。无可列出的对应时数组为空。检查通过也不自动决定作者的意图。
 

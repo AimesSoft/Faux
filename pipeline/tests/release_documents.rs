@@ -101,3 +101,91 @@ fn nested_calls_and_boolean_expressions_run_after_reopening() {
     assert_eq!(run("nested::calls", json!(2)), 46);
     assert_eq!(run("nested::flag", json!(true)), false);
 }
+
+#[test]
+fn offline_and_running_tools_share_the_document_limit_and_candidate_checks() {
+    use std::{fs, process::Command};
+    let path = std::env::temp_dir().join(format!("faux-deep-preview-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    let mut text = String::from("module packets : sim\n");
+    let mut value = json!(52);
+    let mut ty = String::from("i32");
+    for index in 0..134 {
+        let name = format!("Box{index}");
+        text.push_str(&format!("struct {name} {{ payload:{ty} }}\n"));
+        ty = name;
+        value = json!({"payload":value});
+    }
+    text.push_str(&format!("fn echo(value:{ty})->{ty} {{ value }}"));
+    let base = Release::compile(&[SourceFile {
+        path: "gone.fx".into(),
+        text,
+        is_mod: false,
+    }])
+    .unwrap();
+    let bytes = base.encode().unwrap();
+    fs::write(path.join("app"), &bytes).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+            .current_dir(&path)
+            .args(["release"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let read = |args: &[&str]| {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        decode_document::<Value>(&out.stdout).unwrap()
+    };
+    let args = format!("[{value}]");
+    assert_eq!(read(&["reference", "app", "packets::echo", &args]), value);
+    assert_eq!(
+        read(&["observe", "app", "packets::echo", &args])["result"],
+        value
+    );
+    for command in ["observe", "reference"] {
+        for bad in [
+            format!("{args} false"),
+            format!("{}0{}", "[".repeat(257), "]".repeat(257)),
+        ] {
+            assert!(
+                !run(&[command, "app", "packets::echo", &bad])
+                    .status
+                    .success()
+            );
+        }
+    }
+    let edits = json!([{"revise":"packets::echo","body":"{ let saved = value; saved }"}]);
+    fs::write(path.join("edits"), edits.to_string()).unwrap();
+    let expected = base.preview_report(&edits, "packets::echo").unwrap();
+    assert_eq!(
+        read(&["preview", "app", "edits", "packets::echo"]),
+        expected
+    );
+    assert_eq!(
+        read(&["preview", "app", "edits"]),
+        base.preview_report(&edits, "").unwrap()
+    );
+    let missing = read(&["preview", "app", "edits", "packets::absent"]);
+    assert!(missing["error"].is_string());
+    assert_eq!(missing["version"], base.version());
+    let change = expected["change"].to_string();
+    let repeated = change.replacen('{', r#"{"base":"duplicate","#, 1);
+    fs::write(path.join("duplicate"), repeated).unwrap();
+    assert!(
+        !run(&["derive", "app", "discard", "duplicate"])
+            .status
+            .success()
+    );
+    assert!(!path.join("discard").exists());
+    fs::write(path.join("change"), change).unwrap();
+    assert!(run(&["derive", "app", "next", "change"]).status.success());
+    assert_eq!(read(&["reference", "next", "packets::echo", &args]), value);
+    assert_eq!(fs::read_to_string(path.join("app")).unwrap(), bytes);
+    fs::remove_dir_all(path).unwrap();
+}
