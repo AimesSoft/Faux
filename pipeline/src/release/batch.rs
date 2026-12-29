@@ -7,6 +7,11 @@ impl Release {
     /// 独立分发的变更必须绑定同一基础版本。按调用者给出的包序合并，
     /// 对整批重新检查一次，不用本机可用的标准库改写已固定的依赖。
     pub fn derive_batch(&self, changes: &[Change]) -> Check<Self> {
+        self.preview_batch(changes).map(|(_, next)| next)
+    }
+
+    /// 产生可保存、查询或申请采用的有序变更。与 derive_batch 共享整批检查。
+    pub fn preview_batch(&self, changes: &[Change]) -> Check<(Change, Self)> {
         let mut all = Vec::new();
         for change in changes {
             if change.base() != self.version() {
@@ -19,7 +24,9 @@ impl Release {
             document::check_value(change.edits(), 1)?;
             all.extend_from_slice(edits);
         }
-        self.apply_edits(&Value::Array(all))
+        let edits = Value::Array(all);
+        let next = self.apply_edits(&edits)?;
+        Ok((Change { base: self.version.clone(), edits }, next))
     }
 }
 

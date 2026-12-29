@@ -16,6 +16,9 @@ extern fn request_adoption(change: Text) -> i64
 // migration 为与发布工具一致的操作数组。变换函数在工作结算后对最新数据执行。
 extern fn request_migration(change: Text, migration: Text) -> i64
 extern fn adoption_result(request: i64) -> Text
+/// 工作提交后释放该编号的结果。等待中的申请仍会尝试采用，释放后查询返回 Unknown。
 extern fn forget_result(request: i64)
 // 从结构化结果中取 JSON Pointer 指向的值；文本直接返回，其余值返回 JSON。
 extern fn read_property(document: Text, pointer: Text) -> Text
+/// 按数组顺序合并绑定到本工作版本的变更，检查整批依赖和组合。失败时返回含 error 的对象。
+extern fn compose_changes(changes: [Text]) -> Text

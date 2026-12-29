@@ -50,3 +50,13 @@ fn transplant(source: Text, target: Text) -> i32 {
     let body = read_property(definition, "/editableBody")
     apply(revise_definition(target, body))
 }
+
+// 接收独立作者各自绑定到同一版的变更。合并失败时不会申请采用。
+fn apply_batch(changes: [Text]) -> i32 {
+    let combined = compose_changes(changes)
+    if read_property(combined, "/base") != current_program() {
+        last_report = combined
+        return score(1)
+    }
+    apply(combined)
+}

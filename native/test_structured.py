@@ -46,6 +46,10 @@ def check(full, pipeline, receiver, root):
     run(pipeline, "release", "change", "notes.json", "ready", "growth.json")
     prepared = json.loads((root / "ready").read_text())
     assert all("module" in edit for edit in prepared["edits"])
+    tip = [{"add": "module tip : sim\npatch bump on notebook.score { around(n) { next(n) + 3 } }"}]
+    (root / "tip.json").write_text(json.dumps(tip))
+    run(pipeline, "release", "change", "notes.json", "also", "tip.json")
+    wrap, bump = [(root / path).read_text() for path in ("ready", "also")]
 
     for profile in ["interpreter", "jit"]:
         def live(app, commands, reject=False):
@@ -81,6 +85,19 @@ def check(full, pipeline, receiver, root):
         print(profile, "2 -> 6 -> 4 -> 8 -> 13")
 
         score = call("notebook::score", 1)
+        for changes, expected in [([wrap, bump], 10), ([bump, wrap], 7)]:
+            batch = call("notebook::apply_batch", changes)
+            replies = live("notes", [
+                call("notebook::apply_batch", [wrap, wrap]), call("notebook::report"),
+                call("notebook::apply_batch", [wrap, json.dumps(delta)]), call("notebook::report"),
+                batch, call("notebook::status"), score, batch, call("notebook::report"), score,
+            ])
+            for i in (1, 3, 8):
+                assert json.loads(replies[i]["result"])["error"], replies[i]
+            assert [r["generation"] for r in replies] == [0] * 4 + [1] * 6
+            assert [r["result"] for r in replies[4:8]] == [2, "Adopted", expected, expected]
+            assert replies[-1]["result"] == expected
+        print(profile, "batch 10, reversed 7")
         adjust = call("notebook::adjust_use", "bonus::tip", "growth::scale", "/uses/0", 3)
         publish = "notes-" + profile
         chain = live("notes", [

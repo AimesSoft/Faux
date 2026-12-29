@@ -51,6 +51,34 @@ JSON
 
 前两次申请仍分别返回旧评分 2、4。第三次调用读到新评分 7，单独调用 `scale(2)` 仍得 4。单独撤下 `growth` 时评分为 7，状态是 `Conflict`。同时撤下两个包的工作也返回 7，此后评分回到 2。换成 `--profile interpreter` 得到相同结果。测试还从导出的定义重建全量原生程序，对照评分和独立调用。
 
+## 按顺序组合独立变更
+
+两个作者分别为同一份发布物编制变更，给评分乘二和加三。`apply_batch` 把收到的变更文本数组交给 `std.program.compose_changes`。它核对每个基础版本，按数组顺序合并固定的编辑，检查整个组合。成功后，应用仍可查询影响、保存或申请采用。这里一次申请只推进一代。
+
+在上面的工作目录中，分别为两种顺序启动初版。
+
+```sh
+faux_live inspect initial notebook::score > score.json
+python3 - <<'PY'
+import json
+version = json.load(open("score.json"))["version"]
+def change(name, op, value):
+    return json.dumps({"base":version, "edits":[{
+        "patch":name, "target":"notebook::score", "op":op, "value":value
+    }]})
+twice = change("growth::twice", "scale", 2)
+tip = change("bonus::tip", "add", 3)
+for name, changes in [("first", [twice, tip]), ("second", [tip, twice])]:
+    with open(name + ".jsonl", "w") as out:
+        for entry, args in [("apply_batch", [changes]), ("status", []), ("score", [1])]:
+            print(json.dumps({"op":"call", "entry":"notebook::" + entry, "args":args}), file=out)
+PY
+faux_live --profile interpreter run initial first.jsonl
+faux_live --profile jit run initial second.jsonl
+```
+
+两次申请都返回旧评分 2，状态均为 `Adopted`。最前面的子句在最外层，第一种顺序得 `2 × (2 + 3) = 10`，第二种得 `2 × 2 + 3 = 7`。组合失败时 `notebook::report` 保存错误，应用不申请采用。若无需再查询已申请的结果，可调用 `notebook::release_ticket`。提交后该编号返回 `Unknown`，等待子任务的申请仍会在原定边界尝试采用。
+
 ## 接单期间准备新版本
 
 `prepare` 加上 `"background":true` 后，在当前线程检查变更，另开线程装配和选版。新机器码或优化后的解释指令都在准备线程生成。宿主可用 `ready` 查询编译线程是否结束。`finish` 等它结束，在原线程恢复本地共享的常量和寄存器布局，核对链接并返回计划。发布需要另行调用 `adopt`。再次 `prepare` 会丢弃工具里上一份未采用的计划或后台结果。

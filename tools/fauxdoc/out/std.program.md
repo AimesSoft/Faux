@@ -18,6 +18,7 @@
   - [`adoption_result`](#fn-adoption_result)（`extern`）
   - [`forget_result`](#fn-forget_result)（`extern`）
   - [`read_property`](#fn-read_property)（`extern`）
+  - [`compose_changes`](#fn-compose_changes)（`extern`）
 
 <a id="section-fn"></a>
 ## 函数
@@ -193,6 +194,8 @@ extern fn adoption_result(request: i64) -> Text
 <a id="fn-forget_result"></a>
 ### `extern fn` `forget_result`
 
+工作提交后释放该编号的结果。等待中的申请仍会尝试采用，释放后查询返回 Unknown。
+
 ```fx
 extern fn forget_result(request: i64)
 ```
@@ -216,5 +219,22 @@ extern fn read_property(document: Text, pointer: Text) -> Text
 | --- | --- | --- | --- |
 | `document` | 值 | `Text` | — |
 | `pointer` | 值 | `Text` | — |
+
+- 返回：`Text`
+
+<a id="fn-compose_changes"></a>
+### `extern fn` `compose_changes`
+
+按数组顺序合并绑定到本工作版本的变更，检查整批依赖和组合。失败时返回含 error 的对象。
+
+```fx
+extern fn compose_changes(changes: [Text]) -> Text
+```
+
+- 外部声明：`extern`
+
+| 参数 | 传递 | 类型 | 默认值 |
+| --- | --- | --- | --- |
+| `changes` | 值 | `[Text]` | — |
 
 - 返回：`Text`

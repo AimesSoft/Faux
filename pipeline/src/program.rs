@@ -204,6 +204,14 @@ pub fn bind_with_queries(
             ("build_change", [Text(edits)]) => {
                 report(decode(edits).and_then(|e| build(&program, e)))
             }
+            ("compose_changes", [Json::Array(documents)]) => report((|| {
+                let changes = documents
+                    .iter()
+                    .map(|item| decode::<Change>(item.as_str().ok_or("需要变更文本")?))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let (change, _) = program.preview_batch(&changes)?;
+                serde_json::to_value(change).map_err(|e| e.to_string())
+            })()),
             ("revise_definition", [Text(id), Text(body)]) => {
                 report(decode::<Json>(body).and_then(|body| {
                     if !body.is_object() {

@@ -199,3 +199,71 @@ fn trials_inherit_settled_tickets_but_have_their_own_releases_and_new_requests()
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically() {
+    let base = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "notebook.fx".into(),
+        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        is_mod: false,
+    }]))
+    .unwrap();
+    let change = |name: &str, operation: &str, value: i32| {
+        base.change(&json!([{
+            "patch":name, "target":"notebook::score", "op":operation, "value":value
+        }]))
+        .unwrap()
+    };
+    let twice = change("growth::twice", "scale", 2);
+    let tip = change("bonus::tip", "add", 3);
+    let earlier = base.derive(&tip).unwrap();
+    let other = earlier.change(&json!([{"remove":"bonus"}])).unwrap();
+    let cache = std::env::temp_dir().join(format!("faux-order-{}", std::process::id()));
+    for (changes, expected) in [
+        ([twice.clone(), tip.clone()], 10),
+        ([tip.clone(), twice.clone()], 7),
+    ] {
+        let (combined, next) = base.preview_batch(&changes).unwrap();
+        let restored = Release::decode(&base.encode().unwrap()).unwrap();
+        assert_eq!(restored.derive(&combined).unwrap().version(), next.version());
+        let documents = changes.map(|c| serde_json::to_string(&c).unwrap());
+        let exercise = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+            let issue = "notebook::apply_batch";
+            for malformed in [
+                json!([]),
+                json!(["invalid"]),
+                json!([documents[0], documents[0]]),
+                json!([documents[0], serde_json::to_string(&other).unwrap()]),
+            ] {
+                assert_eq!(call(issue, &[malformed]), 2);
+                assert_eq!(call("notebook::version", &[]), base.version());
+                assert_eq!(call("notebook::status", &[]), "Unknown");
+                let text = call("notebook::report", &[]);
+                let report: Value = serde_json::from_str(text.as_str().unwrap()).unwrap();
+                assert!(report["error"].is_string(), "{report}");
+            }
+            assert_eq!(call(issue, &[json!(documents)]), 2);
+            assert_eq!(call("notebook::status", &[]), "Adopted");
+            assert_eq!(call("notebook::version", &[]), next.version());
+            assert_eq!(call("notebook::score", &[json!(1)]), expected);
+            let text = call("notebook::report", &[]);
+            let report: Value = serde_json::from_str(text.as_str().unwrap()).unwrap();
+            assert_eq!(report["base"], base.version());
+            assert_eq!(report["target"], next.version());
+        };
+        let mut reference = base.instantiate().unwrap();
+        exercise(&mut |entry, args| reference.invoke(entry, args).unwrap());
+        assert_eq!(reference.generation(), 1);
+        let build = |release, profile| {
+            Executable::build_program(release, Default::default(), &cache, profile).unwrap()
+        };
+        let mut full = Instance::new(build(next.clone(), Profile::Interpreter)).unwrap();
+        assert_eq!(full.invoke("notebook::score", &[json!(1)]).unwrap(), expected);
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let mut instance = Instance::new(build(base.clone(), profile)).unwrap();
+            exercise(&mut |entry, args| instance.invoke(entry, args).unwrap());
+            assert_eq!(instance.generation(), 1);
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
