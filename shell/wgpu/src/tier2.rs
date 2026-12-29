@@ -215,7 +215,8 @@ pub(crate) fn encode_fix_q32(v: f64) -> Result<i64, String> {
         return Err(format!("fix 输入包含非有限浮点数：{v}"));
     }
     let scaled = (v * ((1u64 << 32) as f64)).round();
-    if scaled < (i64::MIN as f64) || scaled > (i64::MAX as f64) {
+    // i64::MAX 转成 f64 会舍入为 2^63，正端点不能取到。
+    if scaled < (i64::MIN as f64) || scaled >= -(i64::MIN as f64) {
         return Err(format!("fix 输入超出 Q32.32 表示范围：{v}"));
     }
     Ok(scaled as i64)
@@ -261,20 +262,6 @@ impl Tier2Meta {
             unit_enums: self.unit_enums.clone(),
         }
     }
-}
-
-fn find_input_event_layout(meta: &Tier2Meta) -> Result<(&str, &Names<String>), String> {
-    if let Some((name, Layout::Sum(cases))) = meta.layouts.get_key_value("wgpu.input::InputEvent") {
-        return Ok((name.as_str(), cases));
-    }
-    if let Some((name, Layout::Sum(cases))) = meta
-        .layouts
-        .iter()
-        .find(|(k, v)| k.ends_with("::InputEvent") && matches!(v, Layout::Sum(_)))
-    {
-        return Ok((name.as_str(), cases));
-    }
-    Err("当前程序未声明 wgpu.input::InputEvent 布局".into())
 }
 
 fn pack_variant_payload(
@@ -325,13 +312,13 @@ pub fn encode_tier2_input(meta: &Tier2Meta, input: &HostInput) -> Result<Event, 
     if let HostInput::Channel(ev) = input {
         return Ok(Event { layout: "std.channel::ChannelEvent".into(), value: ev.json()? });
     }
-    let (layout_name, cases) = if matches!(input, HostInput::Service(..)) {
-        let Some((name, Layout::Sum(cases))) = meta.layouts.get_key_value("wgpu.input::ServiceEvent") else {
-            return Err("当前程序未声明 wgpu.input::ServiceEvent 布局".into());
-        };
-        (name.as_str(), cases)
+    let layout_name = if matches!(input, HostInput::Service(..)) {
+        "wgpu.input::ServiceEvent"
     } else {
-        find_input_event_layout(meta)?
+        "wgpu.input::InputEvent"
+    };
+    let Some(Layout::Sum(cases)) = meta.layouts.get(layout_name) else {
+        return Err(format!("当前程序未声明 {layout_name} 布局"));
     };
     let (variant, fields) = match input {
         HostInput::Channel(_) => unreachable!(),
@@ -2226,6 +2213,11 @@ system handle in input {
         assert!(encode_tier2_input(tier2_check.meta(), &HostInput::PointerPos(f64::NAN, 1.0)).is_err());
         assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
         assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Tick(f64::NEG_INFINITY)).is_err());
+        assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Tick(2147483648.0)).is_err());
+        let mut other = tier2_check.meta().clone();
+        let event = other.layouts.remove("wgpu.input::InputEvent").unwrap();
+        other.layouts.insert("plugin::InputEvent".into(), event);
+        assert!(encode_tier2_input(&other, &HostInput::Tick(1.0)).is_err());
 
         // 验证 CLI JSON 解析覆盖 10 种变体
         assert_eq!(parse_host_input_json(r#"{"Service":["slot","信箱",7]}"#).unwrap(), HostInput::Service("slot".into(), "信箱".into(), 7));

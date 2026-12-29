@@ -635,7 +635,7 @@ impl SessionHost {
                 for raw in raw_json_inputs {
                     let ev = if let Ok(input @ (HostInput::Channel(_) | HostInput::Service(..))) = parse_host_input_json(raw) {
                         protocol::encode_input(session, &input)
-                    } else { session.input("InputEvent", raw) }
+                    } else { session.input("wgpu.input.InputEvent", raw) }
                         .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
                     decoded.push(ev);
                 }

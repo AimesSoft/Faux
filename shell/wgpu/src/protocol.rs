@@ -87,7 +87,11 @@ pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, Strin
             enum_variant("Resize", vec![Json::Number(w.to_string()), Json::Number(h.to_string())])
         }
     };
-    let event = if matches!(input, HostInput::Service(..)) { "ServiceEvent" } else { "InputEvent" };
+    let event = if matches!(input, HostInput::Service(..)) {
+        "wgpu.input.ServiceEvent"
+    } else {
+        "wgpu.input.InputEvent"
+    };
     session.input_json(event, &json)
 }
 
@@ -1324,6 +1328,7 @@ system handle in input {
             file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
             file("api/input.fx", include_str!("../api/input.fx"), false),
             file("game/input_test.fx", host_sim, false),
+            file("plugin.fx", "module plugin : sim\nenum InputEvent { Skip }\nenum ServiceEvent { Stop }", true),
         ];
         let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         let mut session = Session::new(built.code, NATIVES).expect("session init");
@@ -1332,6 +1337,7 @@ system handle in input {
         assert!(encode_input(&session, &HostInput::PointerPos(f64::NAN, 1.0)).is_err());
         assert!(encode_input(&session, &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
         assert!(encode_input(&session, &HostInput::Tick(f64::NEG_INFINITY)).is_err());
+        assert!(encode_input(&session, &HostInput::Tick(2147483648.0)).is_err());
 
         let tricky_text = "你好\"\\世界";
         let host_inputs = [
