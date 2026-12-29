@@ -142,6 +142,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 把根和记录一起移到新模块时，分别给每个改名的声明写一条 `relocate`。例如根从 `source::data` 移到 `target::store`，类型从 `[source::Point]` 改成 `[target::Sample]`，需同时指定 `["source::data","target::store"]` 和 `["source::Point","target::Sample"]`。数组、可选值、元组和表值按元素类型递归核对。即使表为空，也不能借此更换键类型。
 
+`relocate` 保留对应记录的所有权约定。替换同名模块时，普通记录与 `unique struct` 不能直接互换。若要放弃旧数据，可以对目标根显式使用 `initialize`，原有位置随之失效。
+
 [字段改名](../native/tests/field_migration.rs)要求旧名在目标布局中已删除、新名在源布局中不存在，并且没有同时丢弃该旧字段。对应按迁移前后的布局生效，作用于记录、数组元素、表值、组件和已提交事件。只把组件从一个类型迁到另一个类型时，另存的同型普通值和其中的闭包仍按各自布局处理。字符串键不随字段改名。若字段属于表键的布局，需显式转换或重建对应的根。
 
 泛型状态按[每个具体根](../native/tests/generic_migration.rs)核对模板、实参和关联类型投影结果的来源。对模板、实参类型、接口或选中的实现执行 `inspect`，`stateRoots` 列出相关的具体根。每个根的 `projections` 中，`requiresNoExact` 表示当前选择依赖于没有更具体的实现。换用特化实现可能改变表值类型，即使表是空的也要显式迁移。

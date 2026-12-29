@@ -70,6 +70,121 @@ const ROOT: &str = "storage::data";
 const RECORD: &str = "storage::Point";
 
 #[test]
+fn relocating_a_root_cannot_change_ownership_through_a_same_named_replacement() {
+    let source = |kind: &str, n| {
+        format!(
+            "module source : sim
+             {kind} struct Row {{ n:i32={n} }}
+             enum Batch {{ Empty, Item(Row) }}
+             var record:Row=default
+             var rows:[Row]=[]
+             var table:OrderedMap<Row,i32> = default
+             var choice:Batch=default"
+        )
+    };
+    let roots = [
+        "source::record",
+        "source::rows",
+        "source::table",
+        "source::choice",
+    ];
+    let dir = std::env::temp_dir().join(format!("faux-move-ownership-{}", std::process::id()));
+    for (old, new) in [("", "unique"), ("unique", "")] {
+        let (base, change, next) = versions(
+            vec![],
+            "module host : sim\nfn ready()->bool { true }",
+            &source(old, 7),
+            &source(new, 9),
+        );
+        let revision = Revision::from_release(&next).unwrap();
+        let same_kind = base.edit(&edit(&source(old, 9))).unwrap();
+        for profile in [Profile::Interpreter, Profile::Jit] {
+            let exe =
+                Executable::build_program(base.clone(), Default::default(), &dir, profile).unwrap();
+            let mut live = Instance::new(exe).unwrap();
+            let mut reference = base.instantiate().unwrap();
+            let handle = live.handle(roots[0], &[field("n")]).unwrap();
+            let prior = live.snapshot().resources;
+            for root in roots {
+                let mut migration = Migration::default().relocate(root, root);
+                for other in roots {
+                    if other != root {
+                        migration = migration.initialize(other);
+                    }
+                }
+                let mut plan = live.prepare(next.clone(), migration.clone()).unwrap();
+                let mut other = reference
+                    .prepare_change(&base, &change, &revision, migration)
+                    .unwrap();
+                for outcome in [
+                    live.preview(&mut plan).map(drop),
+                    live.trial(&plan, None).map(drop),
+                    live.adopt(&plan),
+                    reference.preview(&mut other),
+                    reference.trial(&other, None).map(drop),
+                    reference.adopt(&other),
+                ] {
+                    assert!(
+                        matches!(&outcome, Err(Error::Blocked(paths))
+                            if paths[0].contains(root) && paths[0].contains("source::Row")),
+                        "{root}: {outcome:?}"
+                    );
+                }
+                assert_eq!((live.generation(), reference.generation()), (0, 0));
+                assert_eq!(live.snapshot().resources, prior);
+                assert_eq!(live.resolve(&handle).unwrap(), 7);
+            }
+            let keep = roots
+                .into_iter()
+                .fold(Migration::default(), |plan, root| plan.relocate(root, root));
+            live.adopt(live.prepare(same_kind.clone(), keep).unwrap())
+                .unwrap();
+            assert_eq!(live.resolve(&handle).unwrap(), 7);
+            let reset = roots
+                .into_iter()
+                .fold(Migration::default(), Migration::initialize);
+            live.adopt(live.prepare(next.clone(), reset).unwrap())
+                .unwrap();
+            assert_eq!(live.resolve(&handle), Err(Error::Stale));
+            assert_eq!(live.snapshot().resources[roots[0]]["n"], 9);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_new_variant_can_use_the_old_name_of_a_moved_record() {
+    let (base, change, next) = versions(
+        vec![],
+        "module host : sim\nfn ready()->bool { true }",
+        r#"
+module source : sim
+struct Row { n:i32 }
+enum Batch { Empty, Payload(Row) }
+var record:Batch=Batch.Payload(Row{n:7})
+"#,
+        r#"
+module source : sim
+unique struct Row { n:i32 }
+struct Legacy { n:i32 }
+enum Batch { Empty, Payload(Legacy), Issued(Row) }
+var record:Batch=default
+"#,
+    );
+    let revision = Revision::from_release(&next).unwrap();
+    let mut live = base.instantiate().unwrap();
+    let root = "source::record";
+    let migration = Migration::default()
+        .relocate(root, root)
+        .relocate("source::Row", "source::Legacy");
+    let plan = live
+        .prepare_change(&base, &change, &revision, migration)
+        .unwrap();
+    live.adopt(&plan).unwrap();
+    assert_eq!(live.value(root), Some(json!({"Payload":{"n":7}})));
+}
+
+#[test]
 fn moving_record_declarations_keeps_aliases_in_relocated_containers() {
     let (base, change, next) = versions(
         vec![],

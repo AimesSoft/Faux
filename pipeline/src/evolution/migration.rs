@@ -74,6 +74,14 @@ fn value_record(loaded: &Loaded, name: &str) -> bool {
     }) && matches!(loaded.program.config.layouts.get(name), Some(Layout::Record(_)))
 }
 
+fn unique_record(loaded: &Loaded, name: &str) -> bool {
+    loaded
+        .linked
+        .decls
+        .get(name)
+        .is_some_and(|d| d.kind == Kind::UniqueRecord)
+}
+
 impl Migration {
     /// 根与声明的来源在准备时核验。登记则只核验边界时实际留存的键，
     /// 为此保留同名重建的定义集合，无需继续持有旧发布物。
@@ -193,6 +201,68 @@ impl Migration {
         }
     }
 
+    /// 同名记录可以随根迁移而不另列记录映射。跟随仍对应的字段和分支核对所有权，
+    /// 即使集合为空、分支未激活，也不能把旧记录交给同名的唯一类型或反过来。
+    fn check_ownership(
+        &self,
+        old: &Loaded,
+        next: &Loaded,
+        source: &str,
+        target: &str,
+    ) -> Result<(), Error> {
+        let component = old.program.config.components.contains_key(source);
+        let (Some(from), Some(to)) = (
+            Closures::root_layout(old, component, source),
+            Closures::root_layout(next, component, target),
+        ) else {
+            return Ok(());
+        };
+        let mut pending = vec![(from, to)];
+        let mut seen = BTreeSet::new();
+        while let Some((a, b)) = pending.pop() {
+            if !seen.insert((a, b)) {
+                continue;
+            }
+            if unique_record(old, a) != unique_record(next, b) {
+                return Err(blocked(format!(
+                    "迁移 {source} → {target} 时 {a} → {b} 改变了 unique struct 约定"
+                )));
+            }
+            match (
+                &old.program.config.layouts[a],
+                &next.program.config.layouts[b],
+            ) {
+                (Layout::Record(x), Layout::Record(y)) => {
+                    let mapped = self.retained_target(a) == Some(b);
+                    for (name, ty) in y {
+                        let prior = if mapped {
+                            self.field_source(a, name)
+                        } else {
+                            name
+                        };
+                        if let Some(before) = x.get(prior) {
+                            pending.push((before, ty));
+                        }
+                    }
+                }
+                (Layout::Sum(x), Layout::Sum(y)) => {
+                    for (name, ty) in y {
+                        if let Some(before) = x.get(name) {
+                            pending.push((before, ty));
+                        }
+                    }
+                }
+                (Layout::Map(k, v), Layout::Map(key, value)) => {
+                    pending.extend([(k.as_str(), key.as_str()), (v.as_str(), value.as_str())]);
+                }
+                (Layout::Array(x), Layout::Array(y))
+                | (Layout::FixedArray(x, _), Layout::FixedArray(y, _)) => pending.push((x, y)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn validate_fields(&self, old: &Loaded, next: &Loaded) -> Result<(), Error> {
         let before = &old.program.config;
         let after = &next.program.config;
@@ -205,6 +275,9 @@ impl Migration {
                     || !sources.insert(source) || !targets.insert(target))
             {
                 return Err(blocked(format!("记录迁移无效或歧义：{source} → {target}")));
+            }
+            if conversion.is_none() {
+                self.check_ownership(old, next, source, target)?;
             }
         }
         for (layout, fields) in &self.drop_fields {
@@ -913,12 +986,7 @@ fn check_input(old: &Loaded, next: &Loaded, from: &str, input: &str) -> Result<(
         // 预演、分支和采用都从旧状态的副本运行。own 与普通值的执行布局相同，
         // 但不能复制旧唯一值，也不能从普通旧值造出一个唯一实参。
         for (version, ty) in [(old, a), (next, b)] {
-            if version
-                .linked
-                .decls
-                .get(ty)
-                .is_some_and(|d| d.kind == Kind::UniqueRecord)
-            {
+            if unique_record(version, ty) {
                 return Err(format!(
                     "不能从旧布局 {from} 向参数 {input} 复制 unique struct {ty}"
                 ));
