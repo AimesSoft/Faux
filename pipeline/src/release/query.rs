@@ -383,7 +383,19 @@ impl Release {
             .into_iter()
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
-        let mut uses = self.member_uses(name);
+        let mut defaults = BTreeMap::<String, Vec<Value>>::new();
+        let mut omitted = |node: &Node, usage: &Value| {
+            if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op
+                && matches!(&plan.target, PlanTarget::Decl(callee) if callee == id)
+            {
+                for (param, origin) in &plan.slots {
+                    if matches!(origin, faux::core::Origin::DefaultValue) {
+                        defaults.entry(param.clone()).or_default().push(usage.clone());
+                    }
+                }
+            }
+        };
+        let mut uses = self.member_uses(name, &mut omitted);
         // when 的图在每条通知中有执行副本。使用位置必须能直接交给变更接口，
         // 只报告一次声明中实际可编辑的节点，不能返回合成的 $when 或副本。
         let guards = self.patches()
@@ -398,10 +410,8 @@ impl Release {
             json!({"target":key(&edge.target),"after":edge.after,"optional":edge.optional,"bound":bound})
         }).collect::<Vec<_>>();
         let mut sites = Vec::new();
-        let mut defaults = BTreeMap::<String, Vec<Value>>::new();
         let mut anonymous = Vec::new();
-        let member_bodies = fields.iter().filter_map(|(name, field)|
-            Some((field.body_owner()?, name))).collect::<BTreeMap<_,_>>();
+        let member_bodies = fields::member_names(&fields);
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
             let guard = guards.get(target);
@@ -410,25 +420,12 @@ impl Release {
                 let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));
                 let (mut deps, _) = references(node);
                 deps.extend(fields::mentioned(node, &nodes));
-                if (!condition || ordinal == 0) && deps.iter().any(|dep| dep == name) {
-                    let field = member_bodies.get(target);
-                    let mut usage = json!({"owner":field.copied().unwrap_or(owner),"key":node.key,"site":node.site});
+                if (!condition || ordinal == 0) && !member_bodies.contains_key(owner)
+                    && deps.iter().any(|dep| dep == name) {
+                    let mut usage = json!({"owner":owner,"key":node.key,"site":node.site});
                     if condition { usage["kind"] = json!("condition"); }
-                    if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } =
-                        &node.op
-                        && matches!(&plan.target,PlanTarget::Decl(callee) if callee==id)
-                    {
-                        for (param, origin) in &plan.slots {
-                            if matches!(origin, faux::core::Origin::DefaultValue) {
-                                defaults
-                                    .entry(param.clone())
-                                    .or_default()
-                                    .push(usage.clone());
-                            }
-                        }
-                    }
-                    // 字段的求值常量仍参与默认实参统计，词法位置已由 member_uses 列出。
-                    if field.is_none() { uses.push(usage); }
+                    omitted(node, &usage);
+                    uses.push(usage);
                 }
                 if owner == name {
                     if let Op::MakeFn { target } = &node.op
@@ -504,6 +501,9 @@ impl Release {
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,
             "stateRoots":roots,"unknown":unknown});
+        if let Some((_, target)) = self.selectors().find(|(patch, _)| *patch == id) {
+            info["editableTarget"] = fields::editable_target(target, &member_bodies);
+        }
         // 外部实现仍为未知。列出本版所有实际调用形，让工具按布局构造试验记录。
         if unknown.iter().any(|item| item["kind"] == "external") {
             match self.analysis_program() {

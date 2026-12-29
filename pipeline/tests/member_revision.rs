@@ -513,3 +513,64 @@ fn a_fallback_return_leaves_the_fallback_and_retries_the_match_in_both_stages() 
         assert_eq!(value(release, "inventory::frozen", &[]), n);
     }
 }
+
+#[test]
+fn omitted_arguments_and_inline_frames_refer_to_the_editable_member() {
+    let host = format!("{HOST}\nfn level(n:i32, extra:i32=1)->i32 {{n+extra}}");
+    let extra = EXT
+        .replace("x+3", "level(x)")
+        .replace("margin:i32 = 7", "margin:i32 = level(6)");
+    let base = restore(
+        Release::compile(&[SourceFile {
+            path: "inventory.fx".into(),
+            text: host,
+            is_mod: false,
+        }])
+        .unwrap()
+        .edit(&json!([{"add":extra}]))
+        .unwrap(),
+    );
+    let info = base.inspect("inventory::level").unwrap();
+    assert_eq!(info["uses"], info["defaultArguments"]["extra"]["uses"]);
+    let uses = info["uses"].as_array().unwrap();
+    let names = ["inventory::Grade.Beta", "inventory::Item.margin"];
+    assert_eq!(uses.len(), names.len());
+    let edits = uses.iter().zip(names).enumerate().map(|(i,(site,name))| {
+        assert_eq!(site["owner"], name);
+        json!({"patch":format!("bonus::tip{i}"), "target":name,"key":site["key"],"op":"add","value":3})
+    }).collect::<Vec<_>>();
+    let revised = restore(base.edit(&json!(edits)).unwrap());
+    for (i, name) in names.into_iter().enumerate() {
+        let patch = revised.inspect(&format!("bonus::tip{i}")).unwrap();
+        assert_eq!(
+            patch["editableTarget"],
+            json!({"owner":name,"key":uses[i]["key"]})
+        );
+    }
+    let map = revised.inline_map("inventory::show").unwrap();
+    let sites = map["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["sites"].as_array().unwrap())
+        .collect::<Vec<_>>();
+    let site = sites
+        .iter()
+        .find(|s| s["layers"][0]["id"] == "bonus::tip0")
+        .unwrap_or_else(|| panic!("{map}"));
+    assert_eq!(site["owner"], names[0]);
+    assert_eq!(site["origin"], revised.inspect(names[0]).unwrap()["origin"]);
+    assert_eq!(site["location"], uses[0]["site"]);
+    let clause = sites.iter().find(|s| s["owner"] == "bonus::tip0").unwrap();
+    assert_eq!(
+        clause["clause"]["editableTarget"],
+        revised.inspect("bonus::tip0").unwrap()["editableTarget"]
+    );
+    let next = restore(
+        revised
+            .edit(&json!([{"revise":"inventory::level","parameter":"extra","body":"{ 10 }"}]))
+            .unwrap(),
+    );
+    assert_eq!(value(&next, "inventory::sample", &[json!(5)]), 18);
+    assert_eq!(value(&next, "extras::read", &[]), 19);
+}

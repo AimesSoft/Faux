@@ -219,6 +219,23 @@ fn add_at_fallback()->i32 {{
         assert_eq!(call(&mut instance, "inventory::status", &[]), "Adopted");
         assert_eq!(call(&mut instance, "inventory::result", &[]), 909);
         assert_eq!(call(&mut instance, "inventory::level", &[json!(5)]), 6);
+        let map = instance.executable().frames("inventory::show").unwrap();
+        let site = map["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|f| f["sites"].as_array().unwrap())
+            .find(|s| s["layers"][0]["id"] == "more::tip")
+            .unwrap_or_else(|| panic!("{map}"));
+        let release = instance.current_release();
+        let target = &release.inspect("more::tip").unwrap()["editableTarget"];
+        assert_eq!(site["owner"], "inventory::Grade.Beta");
+        assert_eq!(site["owner"], target["owner"]);
+        assert_eq!(site["key"], target["key"]);
+        assert_eq!(
+            site["origin"],
+            release.inspect("inventory::Grade.Beta").unwrap()["origin"]
+        );
         let dest = dir.join(format!("revised-{profile:?}"));
         instance
             .executable()

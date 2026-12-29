@@ -18,7 +18,8 @@ impl Release {
             .functions
             .get(region)
             .ok_or_else(|| format!("优化形没有此区域：{region}"))?;
-        let source = |site: &Site| self.frame_source(&loaded, site);
+        let members = fields::member_names(&self.fields());
+        let source = |site: &Site| self.frame_source(&loaded, &members, site);
         let mut frames = Vec::new();
         for (i, frame) in function.frames.iter().enumerate() {
             let caller = frame
@@ -79,6 +80,7 @@ impl Release {
             result["frames"] = Value::Null;
             return Ok(result);
         }
+        let members = fields::member_names(&self.fields());
         let mut rows = Vec::with_capacity(frames.len());
         for (index, frame) in frames.iter().enumerate() {
             let body = loaded
@@ -87,7 +89,7 @@ impl Release {
                 .get(&frame.region)
                 .ok_or_else(|| format!("展开帧没有对应区域：{}", frame.region))?;
             let caller = frame.caller.as_ref().map(
-                |call| json!({"frame":call.frame.0,"source":self.frame_source(loaded, &call.site)}),
+                |call| json!({"frame":call.frame.0,"source":self.frame_source(loaded, &members, &call.site)}),
             );
             let sites = body
                 .steps
@@ -95,7 +97,7 @@ impl Release {
                 .map(|step| &step.site)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .map(|site| self.frame_source(loaded, site))
+                .map(|site| self.frame_source(loaded, &members, site))
                 .collect::<Vec<_>>();
             rows.push(json!({"index":index,"region":frame.region,"caller":caller,
                 "layer":frame.layer,"owner":frame.owner,"sites":sites}));
@@ -104,7 +106,7 @@ impl Release {
         Ok(result)
     }
 
-    fn frame_source(&self, loaded: &Loaded, site: &Site) -> Value {
+    fn frame_source(&self, loaded: &Loaded, members: &BTreeMap<String, String>, site: &Site) -> Value {
         let Ok((owner, raw, path)) = serde_json::from_str::<(String, String, Value)>(&site.node)
         else {
             return json!({"site":site,"unknown":"synthetic"});
@@ -123,8 +125,10 @@ impl Release {
         let clause = self
             .patches()
             .find(|p| key(&p.id) == owner)
-            .map(|p| json!({"target":p.target,"advice":p.advice}));
+            .map(|p| json!({"target":p.target,"advice":p.advice,
+                "editableTarget":fields::editable_target(&p.target, members)}));
+        let owner = members.get(&owner).unwrap_or(&owner);
         json!({"site":site,"owner":owner,"key":anchor,"path":path,
-                "origin":self.origins.get(&owner),"location":location,"layers":layers,"clause":clause})
+                "origin":self.origins.get(owner),"location":location,"layers":layers,"clause":clause})
     }
 }

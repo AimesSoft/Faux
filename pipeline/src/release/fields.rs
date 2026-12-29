@@ -18,6 +18,18 @@ pub(super) struct Field<'a> {
     pub extension: bool,
 }
 
+// 执行图按默认值或回退树的内部声明定位，编辑接口按拥有它的成员定位。
+pub(super) fn member_names(fields: &BTreeMap<String, Field<'_>>) -> BTreeMap<String, String> {
+    fields.iter().filter_map(|(name, field)| {
+        Some((key(field.body_owner()?), name.clone()))
+    }).collect()
+}
+
+pub(super) fn editable_target(target: &Anchor, names: &BTreeMap<String, String>) -> Value {
+    let owner = key(&target.decl);
+    json!({"owner":names.get(&owner).unwrap_or(&owner),"key":target.key})
+}
+
 impl<'a> Field<'a> {
     pub(super) fn body_owner(&self) -> Option<&'a Id> {
         self.member.fallback_tree.as_ref().map(|tree| &tree.decl)
@@ -287,7 +299,7 @@ impl Release {
 
     // 默认值可能作为求值常量发射，回退树则附着于变体。
     // 对外同时保留可编辑的成员身份，便于从被调用者反查。
-    pub(super) fn member_uses(&self, name: &str) -> Vec<Value> {
+    pub(super) fn member_uses(&self, name: &str, mut visit: impl FnMut(&Node, &Value)) -> Vec<Value> {
         let mut uses = vec![];
         for (owner, field) in self.fields() {
             let nodes = self.member_nodes(&field);
@@ -298,7 +310,9 @@ impl Release {
                     .chain(mentioned(node, &nodes))
                     .any(|dep| dep == name)
                 {
-                    uses.push(json!({"owner":owner,"key":node.key,"site":node.site}));
+                    let usage = json!({"owner":owner,"key":node.key,"site":node.site});
+                    visit(node, &usage);
+                    uses.push(usage);
                 }
             }
         }
@@ -384,7 +398,7 @@ impl Release {
             .iter()
             .flat_map(|m| &m.decls)
             .any(|d| d.kind == faux::core::Kind::Component && owners.contains(&d.id));
-        let mut uses = self.member_uses(name);
+        let mut uses = self.member_uses(name, |_, _| {});
         let member_bodies = fields.values().filter_map(Field::body_owner).collect::<BTreeSet<_>>();
         // 关闭的通知仍可修改，共享条件只有一处词法使用。写入者只统计执行图。
         for scope in self.definitions_by_module().flat_map(faux::lineage::scopes) {
