@@ -245,6 +245,86 @@ function testPrivateNames() {
   }
 }
 
+function testPatchSelectors() {
+  const idx = new WorkspaceIndex();
+  const quote = '/quote.fx', client = '/client.fx', extra = '/extra.fx';
+  const adjust = 'private fn adjust(n:i32)->i32 { #base (n+1) }';
+  idx.updateDocument(quote, [
+    'module quote : sim',
+    adjust,
+    'fn total(n:i32)->i32 { #base adjust(n) }',
+    'fn more(n:i32)->i32 { #other total(n) }',
+  ].join('\n'));
+  const edit = 'patch edit on quote.adjust at expr #base { map(x) { #base weight(x) } }';
+  const premium = 'patch premium on client.edit at call weight { map(v) { weight(v) } }';
+  const local = 'fn weight(n:i32)->i32 { #base n+3 }';
+  const bad = 'fn bad()->i32 { quote.adjust(1) }';
+  const lookup = (file, line, col) => idx.findDefinitions(file, line, col)
+    .map(hit => [hit.symbol.moduleName, hit.symbol.parentName, hit.symbol.name]);
+  for (const imported of ['', 'use quote', 'use quote.*']) {
+    idx.updateDocument(client, [
+      'module client : sim',
+      imported,
+      'private fn weight(n:i32)->i32 { #base n*2 }',
+      edit,
+      bad,
+    ].join('\n'));
+    assert.deepEqual(lookup(client, 3, edit.indexOf('adjust')), [['quote', undefined, 'adjust']]);
+    assert.deepEqual(lookup(client, 4, bad.indexOf('adjust')), []);
+    assert.deepEqual(lookup(client, 3, edit.indexOf('#base')), [['quote', 'adjust', '#base']]);
+    assert.deepEqual(lookup(client, 3, edit.lastIndexOf('#base')), [['client', 'edit', '#base']]);
+    assert.deepEqual(idx.getCompletions(client, 3, edit.indexOf('#') + 1).map(i => i.label), ['base']);
+  }
+  const cross = line => idx.updateDocument(extra, ['module extra : sim', 'use client', local, line].join('\n'));
+  cross(premium);
+  assert.deepEqual(lookup(extra, 3, premium.indexOf('weight')), [['client', undefined, 'weight']]);
+  assert.deepEqual(lookup(extra, 3, premium.lastIndexOf('weight')), [['extra', undefined, 'weight']]);
+  assert.ok(idx.getHover(extra, 3, premium.indexOf('weight')).contents.includes('private fn weight'));
+  const weights = idx.getCompletions(extra, 3, premium.indexOf('weight') + 1).filter(i => i.label === 'weight');
+  assert.equal(weights.length, 1);
+  assert.ok(weights[0].detail.includes('private fn weight'));
+  const nested = 'patch tax on client.edit at expr #base { map(x) { x+3 } }';
+  cross(nested);
+  assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), [['client', 'edit', '#base']]);
+  cross(nested.replace('#base', '#absent'));
+  assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), []);
+  idx.updateDocument('/settings.fx', [
+    'module settings : sim',
+    'private fn ready(n:i32)->bool { n>0 }',
+    'patch activate when #status ready(1) on quote.total { map(x) { x+3 } }',
+  ].join('\n'));
+  const guard = 'patch test on settings.activate at when > call ready { replace(n){false} }';
+  const byAnchor = guard.replace('when > call ready', '#status');
+  for (const line of [guard, byAnchor]) {
+    idx.updateDocument(extra, ['module toggle : sim', 'fn ready(n:i32)->bool { n<0 }', line].join('\n'));
+    if (line === guard) assert.deepEqual(lookup(extra, 2, line.indexOf('ready')), [['settings', undefined, 'ready']]);
+    else assert.deepEqual(lookup(extra, 2, line.indexOf('#status')), [['settings', 'activate', '#status']]);
+  }
+  const alias = 'patch alias_edit on helpers.adjust { map(x) { x+1 } }';
+  idx.updateDocument(quote, 'module store.helpers : sim\n' + adjust);
+  idx.updateDocument(client, 'module client : sim\nuse store.helpers\n' + alias);
+  assert.deepEqual(lookup(client, 2, alias.indexOf('adjust')), []);
+  const full = alias.replace('helpers', 'store.helpers');
+  idx.updateDocument(client, 'module client : sim\nuse store.helpers\n' + full);
+  assert.deepEqual(lookup(client, 2, full.indexOf('adjust')), [['store.helpers', undefined, 'adjust']]);
+
+  // 调用选择器和匹配选择器按目标声明的模块与导入查找。
+  idx.updateDocument('/support.fx', 'module store.helpers : sim\nfn factor(n:i32)->i32 { n+1 }');
+  idx.updateDocument('/alternate.fx', 'module elsewhere.helpers : sim\nfn factor(n:i32)->i32 { n+2 }');
+  idx.updateDocument('/host.fx', [
+    'module hostproof : sim',
+    'use store.helpers',
+    'private enum State { Cold, Hot }',
+    'fn choose()->i32 { match State.Hot { State.Cold=>1, State.Hot=>2 } }',
+    'fn adjust_input(n:i32)->i32 { helpers.factor(n) }',
+  ].join('\n'));
+  const match = 'patch change on hostproof.choose at match State { map(x) { x+1 } }';
+  const call = 'patch twice on hostproof.adjust_input at call helpers.factor { map(x) { x*2 } }';
+  idx.updateDocument(extra, ['module local : sim', 'use elsewhere.helpers', 'enum State { Normal }', match, call].join('\n'));
+  assert.deepEqual(lookup(extra, 3, match.indexOf('State')), [['hostproof', undefined, 'State']]);
+  assert.deepEqual(lookup(extra, 4, call.indexOf('factor')), [['store.helpers', undefined, 'factor']]);
+}
+
 function testOptionalFramework() {
   const index = new WorkspaceIndex();
   const app = '/client.fx', protocol = '/runner.fx', other = '/other.fx';
@@ -812,6 +892,7 @@ async function main() {
   await testIndexerRealFiles();
   console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
   testPrivateNames();
+  testPatchSelectors();
   testOptionalFramework();
   await testIndexerFullFeatures();
   console.log('✓ 全语法特性索引、大纲、跳转定义、悬停、上下文补全与 providers 桥接校验通过');

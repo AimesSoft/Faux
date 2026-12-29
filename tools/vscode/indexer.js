@@ -663,6 +663,30 @@ function parseDocument(filePath, text, standalone = true) {
     return prevTok();
   }
 
+  function collectAnchor(parentName, anchorsOut, allAnchors) {
+    if (!is('#') || tok(1).kind !== 'ident') return false;
+    const hashTok = bump();
+    const nameTok = bump();
+    const isStmtLabel = is(':');
+    const anchorRange = makeRange(hashTok, nameTok);
+    const anchorSym = {
+      name: `#${nameTok.value}`,
+      anchorName: nameTok.value,
+      kind: 'anchor',
+      signature: isStmtLabel ? `#${nameTok.value}:` : `#${nameTok.value}`,
+      doc: extractDoc(docComments, hashTok.line),
+      parentName,
+      moduleName,
+      domain,
+      range: anchorRange,
+      selectionRange: makeRange(nameTok, nameTok),
+      children: [],
+    };
+    anchorsOut.push(anchorSym);
+    allAnchors.push(anchorSym);
+    return true;
+  }
+
   /**
    * 跳过代码块 `{ ... }` 并同时收集其中的 `#anchor` 定义。
    */
@@ -682,28 +706,7 @@ function parseDocument(filePath, text, standalone = true) {
         if (depth === 0) return { startTok: openTok, endTok: closeTok };
         continue;
       }
-      if (is('#') && tok(1).kind === 'ident') {
-        const hashTok = bump();
-        const nameTok = bump();
-        const isStmtLabel = is(':');
-        const anchorRange = makeRange(hashTok, nameTok);
-        const anchorSym = {
-          name: `#${nameTok.value}`,
-          anchorName: nameTok.value,
-          kind: 'anchor',
-          signature: isStmtLabel ? `#${nameTok.value}:` : `#${nameTok.value}`,
-          doc: extractDoc(docComments, hashTok.line),
-          parentName,
-          moduleName,
-          domain,
-          range: anchorRange,
-          selectionRange: makeRange(nameTok, nameTok),
-          children: [],
-        };
-        anchorsOut.push(anchorSym);
-        allAnchors.push(anchorSym);
-        continue;
-      }
+      if (collectAnchor(parentName, anchorsOut, allAnchors)) continue;
       bump();
     }
     return { startTok: openTok, endTok: prevTok() };
@@ -1515,9 +1518,16 @@ function parseDocument(filePath, text, standalone = true) {
       const name = nameTok ? nameTok.value : '<patch>';
       let targetName = null;
       let targetRange = null;
+      const bodyAnchors = [];
+      let selectorStart = null;
       let headerEnd = nameTok || kwTok;
       while (tok().kind !== 'eof' && tok().kind !== 'newline' && !is('{')) {
-        if (eat('on')) {
+        // when 的锚点归补丁所有，at 后的锚点引用属于目标声明。
+        if (!targetName && collectAnchor(name, bodyAnchors, anchors)) {
+          headerEnd = prevTok();
+          continue;
+        }
+        if (!targetName && eat('on')) {
           const tp = parsePath();
           if (tp) {
             targetName = tp.text;
@@ -1526,10 +1536,14 @@ function parseDocument(filePath, text, standalone = true) {
             continue;
           }
         }
+        if (targetName && !selectorStart && is('at')) selectorStart = tok();
         headerEnd = bump();
       }
+      const selectorRange = selectorStart ? {
+        start: { line: selectorStart.line, character: selectorStart.col },
+        end: { line: tok().line, character: tok().col },
+      } : null;
       const signature = compactSlice(text, declStart.offset, headerEnd.endOffset);
-      const bodyAnchors = [];
       let endTok = headerEnd;
       if (is('{')) {
         const blockInfo = parseBlockAndCollectAnchors(name, bodyAnchors, anchors);
@@ -1549,6 +1563,7 @@ function parseDocument(filePath, text, standalone = true) {
         private: isPrivate,
         target: targetName,
         targetRange,
+        selectorRange,
         range: makeRange(declStart, endTok),
         selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
         children: bodyAnchors,
@@ -2114,7 +2129,8 @@ class WorkspaceIndex {
     const full = parts.join('.');
     const alias = this._scope(doc).aliases.get(parts[0]);
     if (alias && parts.length > 1) {
-      return this._findDeclInDocs(doc, this._docsInModule(alias), parts.slice(1).join('.'));
+      // 内部声明可用完整地址修改，导入短名不能代替完整模块名。
+      return this._findDeclInDocs(doc, this._docsInModule(alias), parts.slice(1).join('.'), edit && alias === parts[0]);
     }
 
     // 1. Direct dotted declaration in visible/all docs (e.g. `Color.rgb`, `Array.first`, `Items.key`)
@@ -2160,47 +2176,47 @@ class WorkspaceIndex {
     return [];
   }
 
+  _selectorAt(doc, line, character) {
+    const patch = doc.decls.find(d => positionInRange(line, character, d.selectorRange));
+    if (!patch) return null;
+    const prefix = doc.lines[line].slice(patch.selectorRange.start.character, character);
+    const named = /(?:^at|>)\s*(call|match)\s+(?:[\p{Alphabetic}\p{N}_]+\s*\.\s*)*[\p{Alphabetic}\p{N}_]*$/u.exec(prefix);
+    return {
+      targets: this._resolveQualifiedPath(doc, patch.target.split('.'), true),
+      kind: named?.[1],
+    };
+  }
+
+  _anchors(doc, selector) {
+    if (!selector) return doc.anchors.map(symbol => ({ filePath: doc.filePath, symbol }));
+    return selector.targets.flatMap(({ filePath, symbol }) =>
+      (symbol.children || []).filter(c => c.kind === 'anchor').map(symbol => ({ filePath, symbol })));
+  }
+
   findDefinitions(filePath, line, character) {
     const doc = this.getDocument(filePath);
     if (!doc) return [];
 
     const ctx = getCursorContext(doc, line, character);
     if (!ctx.word) return [];
+    const selector = this._selectorAt(doc, line, character);
 
-    // 1. `#anchor` anchor lookup
+    // 选择器中的锚点只属于目标声明。通知体里的锚点是本层的新定义。
     if (ctx.isAnchor && ctx.anchorName) {
-      const hits = [];
-      const seen = new Set();
-      const push = item => {
-        const key = `${item.filePath}:${item.selectionRange.start.line}:${item.selectionRange.start.character}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          hits.push(item);
-        }
-      };
+      return this._anchors(doc, selector)
+        .filter(({ symbol }) => symbol.anchorName === ctx.anchorName &&
+          (selector || positionInRange(line, character, symbol.range)))
+        .map(({ filePath, symbol }) => ({ filePath, symbol, range: symbol.range, selectionRange: symbol.selectionRange }));
+    }
 
-      // If cursor is on a patch header `patch ... on <target> at [expr] #anchor`, check target's file first
-      const patchDecl = doc.decls.find(d => d.kind === 'patch' && line >= d.range.start.line && line <= d.range.end.line);
-      if (patchDecl && patchDecl.target) {
-        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'), true);
-        for (const td of targetDefs) {
-          const tDoc = this.getDocument(td.filePath);
-          if (!tDoc) continue;
-          for (const a of tDoc.anchors) {
-            if (a.anchorName === ctx.anchorName) {
-              push({ filePath: tDoc.filePath, range: a.range, selectionRange: a.selectionRange, symbol: a });
-            }
-          }
-        }
-      }
-
-      // Current document anchors
-      for (const a of doc.anchors) {
-        if (a.anchorName === ctx.anchorName) {
-          push({ filePath: doc.filePath, range: a.range, selectionRange: a.selectionRange, symbol: a });
-        }
-      }
-      return hits;
+    // call 和 match 从被选中的定义解析，通知体仍使用补丁模块。
+    if (selector?.kind) {
+      return selector.targets.flatMap(({ filePath }) => {
+        const host = this.getDocument(filePath);
+        if (ctx.chain.length === 1 && !this._scope(host).names.has(ctx.word)) return [];
+        return this._resolveQualifiedPath(host, ctx.chain);
+      }).filter(({ symbol }) => selector.kind === 'match' ? symbol.kind === 'enum'
+        : ['fn', 'task', 'action', 'method'].includes(symbol.kind));
     }
 
     // 2. Dotted chain up to cursor segment
@@ -2336,16 +2352,24 @@ class WorkspaceIndex {
   }
 
   getCompletions(filePath, line, character) {
-    const doc = this.getDocument(filePath);
+    let doc = this.getDocument(filePath);
     if (!doc) return [];
 
     const lineText = doc.lines[line] ?? '';
     const before = lineText.slice(0, Math.max(0, Math.min(character, lineText.length)));
+    const selector = this._selectorAt(doc, line, character);
+    if (selector?.kind) {
+      if (selector.targets.length !== 1) return [];
+      doc = this.getDocument(selector.targets[0].filePath);
+    }
 
     const items = [];
     const seen = new Set();
     const scope = this._scope(doc);
     const push = item => {
+      if (selector?.kind && item.kind !== 'module') {
+        if (selector.kind === 'match' ? item.kind !== 'enum' : !['function', 'method'].includes(item.kind)) return;
+      }
       const key = `${item.kind}:${item.label}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -2365,33 +2389,13 @@ class WorkspaceIndex {
     const hashMatch = /#[ \t]*([\p{Alphabetic}\p{N}_]*)$/u.exec(before);
     if (hashMatch) {
       const prefix = hashMatch[1];
-      // If inside a patch header targeting another routine, include its anchors first
-      const patchDecl = doc.decls.find(d => d.kind === 'patch' && line >= d.range.start.line && line <= d.range.end.line);
-      if (patchDecl && patchDecl.target) {
-        const targetDefs = this._resolveQualifiedPath(doc, patchDecl.target.split('.'), true);
-        for (const td of targetDefs) {
-          const tDoc = this.getDocument(td.filePath);
-          if (!tDoc) continue;
-          for (const a of tDoc.anchors) {
-            if (!prefix || a.anchorName.startsWith(prefix)) {
-              push({
-                label: a.anchorName,
-                kind: 'anchor',
-                detail: `锚点 (${a.parentName || tDoc.moduleName})`,
-                documentation: a.doc || `位于 ${path.basename(tDoc.filePath)}:${a.range.start.line + 1}`,
-                insertText: a.anchorName,
-              });
-            }
-          }
-        }
-      }
-      for (const a of doc.anchors) {
+      for (const { filePath, symbol: a } of this._anchors(doc, selector)) {
         if (!prefix || a.anchorName.startsWith(prefix)) {
           push({
             label: a.anchorName,
             kind: 'anchor',
-            detail: `锚点 (${a.parentName || doc.moduleName})`,
-            documentation: a.doc || `当前文件第 ${a.range.start.line + 1} 行`,
+            detail: `锚点 (${a.parentName || a.moduleName})`,
+            documentation: a.doc || `位于 ${path.basename(filePath)}:${a.range.start.line + 1}`,
             insertText: a.anchorName,
           });
         }
@@ -2482,6 +2486,7 @@ class WorkspaceIndex {
       }
 
       // 3c. Local variable or module state receiver (e.g. `channel.`, `metrics.`)
+      if (selector?.kind) return items;
       const localTypes = this._collectLocalTypes(doc, line);
       const curType = this._typeOfChain(doc, localTypes, qualifierParts);
       if (curType) {
@@ -2558,6 +2563,7 @@ class WorkspaceIndex {
       }
     }
     suggestRunner(prefix, false);
+    if (selector?.kind) return items;
 
     // Local variables in scope
     for (const [varName, varType] of this._collectLocalTypes(doc, line)) {
