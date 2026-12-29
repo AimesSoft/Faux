@@ -48,7 +48,7 @@ cargo test --locked --offline --manifest-path compiler/Cargo.toml --no-default-f
 CC=clang python3 examples/evolving/verify_core.py
 ```
 
-[检查脚本](verify_core.py)只在临时目录复制所需源码，略去 `std/game.fx` 和图形外壳。它检查源码与浏览器调用、中间层构形与求值、VM 差分、参考与原生框架、宿主测试以及三种 C 客户端。完整回归中的兼容调度测试会自行提供协议文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
+[检查脚本](verify_core.py)只在临时目录复制所需源码，略去 `std/game.fx` 和图形外壳。它检查源码与浏览器调用、文档的接口链接、发布依赖、中间层构形与求值、VM 差分、参考与原生框架、宿主测试以及三种 C 客户端。完整回归中的兼容调度测试会自行提供协议文件。源码运行器和执行形仍保留组件、系统、帧与事件的兼容实现。
 
 ## 注册消息入口与重建闭包
 

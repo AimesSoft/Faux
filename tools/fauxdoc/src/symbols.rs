@@ -749,6 +749,13 @@ pub struct LinkContext<'a> {
     local_generics: HashSet<String>,
 }
 
+enum Binding {
+    Member(String),
+    Module(String),
+}
+
+const RUNNER: &str = "std.game";
+
 impl<'a> LinkContext<'a> {
     pub fn new(index: &'a SymbolIndex, current_module: &'a str, uses: &'a [Use]) -> Self {
         Self {
@@ -781,18 +788,48 @@ impl<'a> LinkContext<'a> {
         })
     }
 
+    // 与解析器一致，同名点名引入最后一项生效，然后才是本模块和按顺序查找的通配引入。
+    // 文档输入可以省略标准调度库，此时保留对其标记接口的归属，不链接其他同名声明。
+    fn binding(&self, name: &str) -> Option<Binding> {
+        for u in self.uses.iter().rev() {
+            match &u.names {
+                Imported::Some(names) if names.iter().any(|n| n == name) => {
+                    return Some(Binding::Member(u.path.join(".")));
+                }
+                Imported::Itself if u.path.last().is_some_and(|last| last == name) => {
+                    let module = u.path.join(".");
+                    if self.index.modules.contains(&module)
+                        || module == RUNNER && self.lookup_in_module("std", "game").is_none()
+                    {
+                        return Some(Binding::Module(module));
+                    }
+                    return Some(Binding::Member(u.path[..u.path.len() - 1].join(".")));
+                }
+                _ => {}
+            }
+        }
+        if self.lookup_in_module(self.current_module, name).is_some() {
+            return Some(Binding::Member(self.current_module.to_owned()));
+        }
+        for u in self.uses {
+            if !matches!(u.names, Imported::All) { continue; }
+            let module = u.path.join(".");
+            if self.lookup_in_module(&module, name).is_some()
+                || module == RUNNER && !self.index.modules.contains(RUNNER) && self.index.column_roles.contains_key(name)
+            {
+                return Some(Binding::Member(module));
+            }
+        }
+        None
+    }
+
     /// 标准游戏库的标记接口。提供了同名替代包时，还要核对接口对应的运行器签名。
     pub fn game_role(&self, iface: &[String]) -> Option<&'static str> {
-        const GAME: &str = "std.game";
         let (name, prefix) = iface.split_last()?;
         let from_game = match prefix {
-            [] => {
-                self.current_module == GAME
-                    || self.lookup_in_module(self.current_module, name).is_none()
-                        && self.imported(GAME, name)
-            }
-            [alias] => alias == "game" && self.imported("std", "game"),
-            _ => prefix.join(".") == GAME,
+            [] => matches!(self.binding(name), Some(Binding::Member(module)) if module == RUNNER),
+            [alias] => matches!(self.binding(alias), Some(Binding::Module(module)) if module == RUNNER),
+            _ => prefix.join(".") == RUNNER,
         };
         if !from_game {
             return None;
@@ -862,49 +899,26 @@ impl<'a> LinkContext<'a> {
             if name == "Self" || self.local_generics.contains(name) {
                 return None;
             }
-            // 1. 当前模块内声明
-            if let Some(hit) = self.lookup_in_module(self.current_module, name) {
-                return Some(hit);
+            match self.binding(name) {
+                Some(Binding::Member(module)) => return self.lookup_in_module(&module, name),
+                Some(Binding::Module(_)) => return None,
+                None => {}
             }
-            // 2. 显式点名导入：`use a.b.{Name}` 或 `use a.b.Name`
-            for u in self.uses {
-                match &u.names {
-                    Imported::Some(names) if names.iter().any(|n| n == name) => {
-                        let m = u.path.join(".");
-                        if let Some(hit) = self.lookup_in_module(&m, name) {
-                            return Some(hit);
-                        }
-                    }
-                    Imported::Itself if u.path.len() >= 2 && u.path.last().is_some_and(|l| l == name) => {
-                        let m = u.path[..u.path.len() - 1].join(".");
-                        if let Some(hit) = self.lookup_in_module(&m, name) {
-                            return Some(hit);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // 3. 通配导入：`use a.b.*`
-            for u in self.uses {
-                if matches!(u.names, Imported::All) {
-                    let m = u.path.join(".");
-                    if let Some(hit) = self.lookup_in_module(&m, name) {
-                        return Some(hit);
-                    }
-                }
-            }
-            // 4. 自动引入的标准库 `std.core`
+            // 自动引入的标准库 `std.core`
             if let Some(hit) = self.lookup_in_module("std.core", name) {
                 return Some(hit);
             }
-            // 5. 全局唯一符号兜底（避免跨模块歧义）
+            // 全局唯一符号兜底（避免跨模块歧义）
             if let Some(Some(hit)) = self.index.unique_global.get(name) {
                 return Some(hit.clone());
             }
             return None;
         }
 
-        // 多段路径：先尝试作为当前/导入模块内的带点符号名（例如 `SaveSlot.custom` / `Array.len`）
+        if let Some(Binding::Module(module)) = self.binding(&path[0]) {
+            return self.lookup_in_module(&module, &path[1..].join("."));
+        }
+        // 当前/导入模块内的带点符号名（例如 `SaveSlot.custom` / `Array.len`）
         let full = path.join(".");
         if let Some(hit) = self.lookup_in_module(self.current_module, &full) {
             return Some(hit);
@@ -919,20 +933,6 @@ impl<'a> LinkContext<'a> {
         }
         if let Some(hit) = self.lookup_in_module("std.core", &full) {
             return Some(hit);
-        }
-
-        // 尝试按模块别名：`use std.shell` 后使用 `shell.SaveSlot` / `shell.write_save`
-        let head = &path[0];
-        let rest = path[1..].join(".");
-        for u in self.uses {
-            if matches!(u.names, Imported::Itself) && u.path.last() == Some(head) {
-                let mod_name = u.path.join(".");
-                if self.index.modules.contains(&mod_name)
-                    && let Some(hit) = self.lookup_in_module(&mod_name, &rest)
-                {
-                    return Some(hit);
-                }
-            }
         }
 
         // 尝试按完整模块前缀切分：`a.b.Decl` 或 `a.b.Type.method`

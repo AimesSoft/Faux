@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def verify(work):
-    for folder in ("compiler", "exec", "mid", "vm", "runtime", "native", "pipeline",
+    for folder in ("compiler", "exec", "mid", "vm", "runtime", "native", "pipeline", "tools/fauxdoc",
                    "examples/evolving", "bench/stream", "asmlab/portable", "std"):
         skip = ["target", "__pycache__"]
         if folder == "std":
@@ -29,6 +29,7 @@ def verify(work):
                        cwd=work, env=env, check=True)
 
     test("compiler", "--test", "library", "--test", "host_calls")
+    test("tools/fauxdoc", "--", "component_role", "replacing_the_protocol", "links_and_column_labels")
     test("mid", "--test", "build", "--test", "checks", "--test", "eval")
     test("vm", "--lib", "--test", "differential")
     test("pipeline", "--test", "frameworks", "--test", "release_dependencies")

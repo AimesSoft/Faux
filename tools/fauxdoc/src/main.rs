@@ -529,6 +529,38 @@ patch more on inc { map(v) { v } }
         let docs = render_sources(&[("a.fx", game), ("b.fx", local)]).unwrap();
         assert!(docs.pages["a"].contains("[`Hp`](#struct-hp)（组件）"), "{}", docs.pages["a"]);
         assert!(!docs.pages["b"].contains("（组件）"), "{}", docs.pages["b"]);
+        assert!(!docs.pages["a"].contains("b.md#interface-component"));
+        assert!(!docs.pages["b"].contains("a.md#impl-component-for-hp"));
+    }
+
+    #[test]
+    fn links_and_column_labels_follow_the_compilers_choice_of_interface() {
+        let runner = "module std.game : sim\nextern struct Entity\ninterface Component {}";
+        let other = "module api.game : sim\ninterface Component {}";
+        for (imports, local, iface, owner) in [
+            ("use std.game.*\nuse api.game.Component", "", "Component", "api.game"),
+            ("use api.game.*\nuse std.game.*", "", "Component", "api.game"),
+            ("use std.game.*", "interface Component {}", "Component", "client"),
+            ("use std.game.Component", "interface Component {}", "Component", "std.game"),
+            ("use api.game.Component\nuse std.game.{Component}", "", "Component", "std.game"),
+            ("use std.game\nuse api.game", "", "game.Component", "api.game"),
+            ("use api.game\nuse std.game", "", "game.Component", "std.game"),
+        ] {
+            let source = format!("module client : sim\n{imports}\n{local}\nstruct Reading {{ n:i32 }}\nimpl {iface} for Reading {{}}");
+            let inputs = [("runner.fx", runner), ("api.fx", other), ("client.fx", source.as_str())];
+            let files = inputs.map(|(path, text)| faux::SourceFile {
+                path: path.into(), text: text.into(), is_mod: false,
+            });
+            let built = faux::build(&files).unwrap();
+            let (bound, _) = built.resolution.impls.values().next().unwrap();
+            assert_eq!(built.resolution.symbols[bound.0].module, owner, "{source}");
+            let docs = render_sources(&inputs).unwrap();
+            let page = &docs.pages["client"];
+            assert_eq!(page.contains("（组件）"), owner == "std.game", "{source}\n{page}");
+            for (module, page) in &docs.pages {
+                assert_eq!(page.contains("（目标类型："), module == owner, "{source}\n{page}");
+            }
+        }
     }
 
     #[test]
