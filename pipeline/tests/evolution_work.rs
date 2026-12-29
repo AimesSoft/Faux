@@ -1,0 +1,123 @@
+use faux::SourceFile;
+use faux_pipeline::evolution::{Change, Error, Instance, Revision};
+use serde_json::json;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+fn versions() -> (Revision, Revision) {
+    let src = [
+        "module service : sim
+         var counter: i32 = 0
+         fn amount() -> i32 { 1 }
+         fn commit(delta: i32) -> i32 { counter += amount() * delta; counter }
+         extern fn checkpoint()
+         task repeat() { counter += 10 }
+         fn abort() { counter = 7; start repeat(); checkpoint(); counter += 2 }",
+        "module double : sim
+         patch raise on service.amount { replace() { 2 } }",
+    ];
+    let files = std::array::from_fn::<_, 2, _>(|i| SourceFile {
+        text: src[i].into(),
+        path: format!("{i}.fx"),
+        is_mod: i == 1,
+    });
+    let base = Revision::compile(&files[..1]).unwrap();
+    let next = base.derive(&Change::compile(&files).unwrap()).unwrap();
+    (base, next)
+}
+
+#[test]
+fn draining_admits_only_existing_continuations_and_they_keep_the_old_code() {
+    let (p, q) = versions();
+    let mut i = Instance::new(&p).unwrap();
+    let mut other = Instance::new(&p).unwrap();
+    let parent = i.begin("request").unwrap();
+    let child = parent.child("worker").unwrap();
+    assert_eq!(
+        other.resume(&child, "service::commit", &[json!(3)]),
+        Err(Error::Invalid)
+    );
+    let operation = child.submit("service::commit").unwrap();
+    drop(child);
+    drop(parent);
+    assert!(operation.complete(operation.id() + 1).is_none());
+    let plan = i.prepare(&q).unwrap();
+    assert!(
+        plan.blockers()
+            .iter()
+            .any(|s| s.contains("request@0 → worker → service::commit"))
+    );
+    i.drain_and_adopt(&plan, Instant::now() + Duration::from_secs(5), |session| {
+        assert!(matches!(
+            session.invoke("service::commit", &[json!(99)]),
+            Err(Error::Blocked(_))
+        ));
+        assert!(matches!(session.begin("new"), Err(Error::Blocked(_))));
+        let callback = operation.complete(operation.id()).unwrap();
+        assert_eq!(callback.resume(session, &[json!(3)])?, 3);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!operation.pending());
+    assert!(operation.cancel(operation.id()).is_none());
+    assert_eq!(i.invoke("service::commit", &[json!(3)]).unwrap(), 9);
+}
+
+#[test]
+fn cancellation_propagates_discards_managed_writes_and_does_not_commit_delayed_actions() {
+    let (p, q) = versions();
+    let mut i = Instance::new(&p).unwrap();
+    let parent = i.begin("request").unwrap();
+    let child = parent.child("compute").unwrap();
+    let cancel = parent.clone();
+    i.set_extern_handler(Some(Arc::new(move |name, _| {
+        assert_eq!(name, "service::checkpoint");
+        cancel.cancel();
+        Some(Ok(json!({})))
+    })));
+    assert_eq!(
+        i.resume(&child, "service::abort", &[]),
+        Err(Error::Cancelled)
+    );
+    assert!(child.cancelled());
+    assert!(matches!(child.child("too late"), Err(Error::Cancelled)));
+    i.set_extern_handler(None);
+    drop(parent);
+    drop(child);
+    let plan = i.prepare(&q).unwrap();
+    assert!(plan.blockers().is_empty());
+    i.drain_once().unwrap();
+    assert_eq!(i.value("service::counter"), Some(json!(0)));
+    i.adopt(&plan).unwrap();
+}
+
+#[test]
+fn timeout_reopens_admission_and_external_completion_competes_with_cancellation_once() {
+    let (p, q) = versions();
+    let mut i = Instance::new(&p).unwrap();
+    let op = i
+        .begin("file read")
+        .unwrap()
+        .submit("service::commit")
+        .unwrap();
+    let plan = i.prepare(&q).unwrap();
+    assert!(matches!(
+        i.drain_and_adopt(&plan, Instant::now(), |_| panic!()),
+        Err(Error::Blocked(_))
+    ));
+    assert_eq!(i.invoke("service::commit", &[json!(1)]).unwrap(), 1);
+    let race = op.clone();
+    let cancelling = std::thread::spawn(move || race.cancel(race.id()));
+    let complete = op.complete(op.id());
+    let cancelled = cancelling.join().unwrap();
+    assert_ne!(complete.is_some(), cancelled.is_some());
+    if let Some(callback) = complete {
+        assert_eq!(callback.resume(&mut i, &[json!(1)]).unwrap(), 2);
+    } else {
+        assert_eq!(cancelled.unwrap().id, op.id());
+    }
+    i.adopt(&plan).unwrap();
+    assert!(op.complete(op.id()).is_none());
+}

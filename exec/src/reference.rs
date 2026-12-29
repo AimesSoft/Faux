@@ -423,6 +423,7 @@ impl<'a> Session<'a> {
         position: u64,
         meter: &mut FrameMeter,
         visible: &[Event],
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(Option<Task>, Outbox, Option<Value>), ExecutionFault> {
         let mut state = State {
             world: std::mem::take(&mut self.world),
@@ -445,7 +446,7 @@ impl<'a> Session<'a> {
             extern_handler: self.extern_handler.as_ref(),
             outbox: Outbox::default(),
         };
-        let status = driver.execute(&mut state);
+        let status = driver.execute_while(&mut state, cancelled);
         self.world = state.world;
         self.serial = state.serial;
         self.snapshots = driver.snapshots;
@@ -484,7 +485,20 @@ impl<'a> Session<'a> {
         values: &[Value],
         position: u64,
         view: bool,
+        meter: FrameMeter,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.root_cancellable(target, values, position, view, meter, &|| false)
+    }
+
+    /// 取消点在每一步之前。该段的状态、启动动作和出箱只在正常结束时提交。
+    pub fn root_cancellable(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
         mut meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
         let program = &*self.program;
         let region = program.regions.get(target).ok_or("根入口不存在")?;
@@ -511,7 +525,7 @@ impl<'a> Session<'a> {
         let visible = if view { pending.events.clone() } else { vec![] };
         // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
         let waiting = std::mem::take(&mut pending.timers);
-        match pending.run_segment(program, task, position, &mut meter, &visible) {
+        match pending.run_segment(program, task, position, &mut meter, &visible, cancelled) {
             Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
                 pending.output.extend(outbox.output);
@@ -587,7 +601,7 @@ impl<'a> Session<'a> {
                 .map(|(_, event): &(u64, Event)| event.clone())
                 .collect::<Vec<_>>();
             let (sleeping, outbox, _) =
-                match pending.run_segment(program, task, position, &mut meter, &visible) {
+                match pending.run_segment(program, task, position, &mut meter, &visible, &||false) {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),
                 };
@@ -843,7 +857,19 @@ impl Outbox {
 
 impl Driver<'_, '_> {
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
+        self.execute_while(state, &|| false)
+    }
+
+    fn execute_while(&mut self, state: &mut State, cancelled: &dyn Fn() -> bool) -> Result<Status, ExecutionFault> {
         loop {
+            if cancelled() {
+                return Err(ExecutionFault {
+                    kind: Fault::Abandoned,
+                    frame: state.frame,
+                    segment: self.segment,
+                    site: state.task.segments.last().unwrap().point.clone(),
+                });
+            }
             if let Stepped::Stop(status) = self.step(state)? {
                 return Ok(status);
             }

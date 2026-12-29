@@ -11,6 +11,7 @@ pub mod key;
 pub mod live;
 pub mod model;
 pub mod number;
+pub mod operation;
 pub mod reference;
 pub mod resume;
 pub mod snapshot;

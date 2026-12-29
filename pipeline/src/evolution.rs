@@ -2,9 +2,11 @@
 mod activity;
 mod migration;
 mod trial;
+mod work;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
 pub use trial::{Pin, Trial, Watch};
+pub use work::{Continuation, Work};
 
 use crate::{Loaded, Script, load_modules};
 use faux::{
@@ -27,13 +29,15 @@ pub enum Error {
     Fault(ExecutionFault),
     Failed(String),
     Unavailable(String),
+    Cancelled,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Conflict(why) => write!(f, "变更冲突：{why}"),
-            Self::Invalid => f.write_str("采用计划属于另一个实例"),
+            Self::Invalid => f.write_str("操作属于另一个实例"),
+            Self::Cancelled => f.write_str("工作已取消"),
             Self::Stale => f.write_str("采用计划已过期"),
             Self::Blocked(reasons) => write!(f, "无法换版：{}", reasons.join("、")),
             Self::Fault(fault) => write!(f, "{:?} at {}", fault.kind, fault.site),
@@ -223,7 +227,8 @@ pub struct Instance<'p> {
     generation: u64,
     revision: Revision,
     session: Session<'p>,
-    activity: Activity,
+    activity: Arc<Activity>,
+    draining: bool,
     state_revision: u64,
     pins: Vec<std::sync::Weak<Pin>>,
 }
@@ -235,7 +240,8 @@ impl<'p> Instance<'p> {
             generation: 0,
             revision: revision.clone(),
             session: Session::new_shared(revision.loaded.clone()).map_err(Error::Failed)?,
-            activity: Activity::default(),
+            activity: Arc::default(),
+            draining: false,
             state_revision: 0,
             pins: Vec::new(),
         })
@@ -345,7 +351,7 @@ impl<'p> Instance<'p> {
         }
     }
 
-    fn candidate(&self, plan: &Plan<'_>) -> Result<World, Error> {
+    fn check_plan(&self, plan: &Plan<'_>) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.owner, &plan.owner) {
             return Err(Error::Invalid);
         }
@@ -357,6 +363,11 @@ impl<'p> Instance<'p> {
         {
             return Err(Error::Stale);
         }
+        Ok(())
+    }
+
+    fn candidate(&self, plan: &Plan<'_>) -> Result<World, Error> {
+        self.check_plan(plan)?;
         let blockers = self.blockers();
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
@@ -437,6 +448,16 @@ impl<'p> Instance<'p> {
 
     /// 普通根工作只允许按值传入参数。执行入口和结果均使用执行布局。
     pub fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value, Error> {
+        self.accepting()?;
+        self.execute(entry, args, None)
+    }
+
+    fn execute(
+        &mut self,
+        entry: &str,
+        args: &[Value],
+        work: Option<&Work>,
+    ) -> Result<Value, Error> {
         if !self
             .revision
             .loaded
@@ -448,11 +469,21 @@ impl<'p> Instance<'p> {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         let state = self.next_state()?;
+        let observed = std::cell::Cell::new(false);
         let result = self
             .session
-            .root_values(entry, args, 0, false, self.meter())
+            .root_cancellable(entry, args, 0, false, self.meter(), &|| {
+                observed.set(work.is_some_and(Work::cancelled));
+                observed.get()
+            })
             .map_err(Error::Failed)?
-            .map_err(Error::Fault)?
+            .map_err(|fault| {
+                if observed.get() {
+                    Error::Cancelled
+                } else {
+                    Error::Fault(fault)
+                }
+            })?
             .ok_or_else(|| Error::Failed("同步根工作挂起".into()))?;
         self.state_revision = state;
         Ok(result)
