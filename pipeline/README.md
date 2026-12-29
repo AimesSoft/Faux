@@ -227,6 +227,8 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 
 对 `item checkout after optional login` 这样的声明，检查表、登记、取值函数或回调的 `registryChecks`，可以看到每个可选参数的原文路径 `reference`、源节点号 `argument`、查找的 `registry` 和 `entry`，还有本版是否命中 `present`。缺席时这项仍可查。`form/编号` 表示展开前的参数，不能直接用作补丁的执行位置。调度器接管登记时，`owner` 和 `valueOwner` 指向相应的阶段或函数。
 
+指向注册表记录的声明形式也能使用 `extend` 引入的字段。字段内的 `Id<表>` 按字段声明处解析。查询形式的 `fields` 时，`provider` 指出字段来自哪个模块，`registry` 指出编号对应哪张表。即便还没有应用，撤换提供字段的包也需要重交引用它的声明形式。见[扩展字段、可选条目和回调](tests/extended_forms.rs)及[重发后再次编辑登记实参](../native/tests/extended_forms.rs)。
+
 `optional` 后写登记路径。除了条目名或表限定名，还能用贡献模块限定。引入 `use routes.london` 后，`optional london.first` 和 `optional routes.london.first` 都只接受这个模块在对应表中提供的 `first`。指定其他注册表时，即使目标缺席也会报错。要在求值时调用返回编号的函数，直接写 `get()`。登记实参和形参默认值里的 `Items.other?` 也列入 `registryChecks`。改为探测另一个条目时，已有子句需要明确对应。
 
 ## 修订状态初值
