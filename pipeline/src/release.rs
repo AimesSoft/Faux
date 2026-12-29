@@ -590,7 +590,9 @@ impl Release {
         } else {
             self.hosts()
         };
-        let generated = self.relocate_generated(&mut files, &removed, &moved, &targets)?;
+        let generated = self.relocate_generated(
+            &mut files, &removed, &moved, &targets, &mut anchors, &appending,
+        )?;
         let result = Self::checked_with_additions(files, host_count, introductions, &appending)?;
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         result.check_anchors(anchors)?;

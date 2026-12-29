@@ -625,7 +625,8 @@ impl Release {
         include: impl Fn(&Id) -> bool,
         targets: &Targets,
     ) -> Check<()> {
-        self.check_generated_targets(next, include, targets, &Targets::new())
+        let generated = self.batch_generated_targets(next, &include)?;
+        self.check_generated_targets(next, include, targets, &generated)
     }
 
     pub(super) fn check_generated_targets(
