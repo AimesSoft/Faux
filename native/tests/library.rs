@@ -253,12 +253,5 @@ fn only_used_modules_are_added() {
     assert_eq!(all.iter().map(|source| (module(source), source.is_mod)).collect::<Vec<_>>(), [
         ("std.core".into(), false), ("std.bits".into(), false), ("std.text".into(), false), ("plain".into(), false), ("addon".into(), true),
     ]);
-
-    let mut listed = faux::library::MODULES.iter().map(|(name, _)| format!("{name}.fx")).collect::<Vec<_>>();
-    let mut present = fs::read_dir(root().join("std")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".fx")).collect::<Vec<_>>();
-    listed.sort();
-    present.sort();
-    assert_eq!(listed, present, "std/ 里的模块没有都列进 library.rs");
 }
 

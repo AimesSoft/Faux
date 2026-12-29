@@ -9,6 +9,23 @@ fn file(name: &str, body: &str) -> SourceFile {
 }
 
 #[test]
+fn embedded_modules_match_the_selected_standard_library() {
+    let mut listed: Vec<_> = library::MODULES
+        .iter()
+        .map(|(name, _)| format!("{name}.fx"))
+        .collect();
+    let mut present: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../std"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".fx"))
+        .filter(|name| cfg!(feature = "embedded-game") || name != "game.fx")
+        .collect();
+    listed.sort();
+    present.sort();
+    assert_eq!(listed, present, "std/ 中的模块与内嵌列表不一致");
+}
+
+#[test]
 fn an_application_uses_only_the_requested_modules() {
     let sources = library::complete(vec![file("plain", "fn step(x: i32) -> i32 { x + 1 }")]);
     let built = build(&sources).unwrap();
