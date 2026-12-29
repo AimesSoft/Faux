@@ -37,14 +37,12 @@ impl Instance {
             return Err(Error::Blocked(blockers));
         }
         let world = session.export_save().map_err(Error::Failed)?;
-        let mail = self.mail.lock().unwrap();
-        mail.check_quiescent()?;
         Ok(Checkpoint {
             execution_id: self.executable().report().execution_id.clone(),
             generation: self.generation,
             last_io: self.io.as_ref().map_or(0, |io| io.last_id()),
             world,
-            mail: mail.checkpoint(),
+            mail: self.mail.checkpoint()?,
         })
     }
 
@@ -56,7 +54,6 @@ impl Instance {
         if saved.world.dropped_tasks != 0 || !saved.world.timers.is_empty() {
             return Err(Error::Failed("检查点必须来自已排空的实例".into()));
         }
-        saved.mail.check_quiescent()?;
         if saved.last_io < 0 {
             return Err(Error::Failed("检查点 I/O 操作号无效".into()));
         }
@@ -70,7 +67,7 @@ impl Instance {
             return Err(Error::Failed(report.warnings.join("、")));
         }
         instance.generation = saved.generation;
-        *instance.mail.lock().unwrap() = saved.mail;
+        instance.mail.restore(saved.mail)?;
         Ok(instance)
     }
 }

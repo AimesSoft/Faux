@@ -521,7 +521,7 @@ impl<'p> Instance<'p> {
             .map_err(Error::Failed)?;
         self.revision = plan.next.clone();
         self.generation = next_generation;
-        self.mail.lock().unwrap().reset_observation();
+        self.mail.reset_observation();
         self.bind_host();
         self.pins.retain(|item| item.strong_count() != 0);
         Ok(())

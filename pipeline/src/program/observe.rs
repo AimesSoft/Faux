@@ -155,7 +155,7 @@ pub fn observe_field(
     field: &str,
     limit: usize,
 ) -> Result<Value, String> {
-    let mut mail = instance.inbox().lock().unwrap();
+    let mut mail = instance.inbox().mail();
     let mut started =
         mail.monitor
             .request(instance.program().ok_or("没有完整发布物")?, field, limit)?;
@@ -168,12 +168,7 @@ pub fn observe_field(
 /// 与当前工作中的 std.program.inspect_definition 共用同一份现场记录。
 pub fn inspect(instance: &impl LiveProgram, id: &str) -> Result<Value, String> {
     let report = instance.program().ok_or("没有完整发布物")?.inspect(id)?;
-    Ok(instance
-        .inbox()
-        .lock()
-        .unwrap()
-        .monitor
-        .annotate(id, report))
+    Ok(instance.inbox().mail().monitor.annotate(id, report))
 }
 
 // 路径以资源名或实体出生号和组件名开始，再按布局进入记录、容器和变体负载。

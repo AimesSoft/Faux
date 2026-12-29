@@ -54,26 +54,43 @@ pub struct Mail {
     monitor: observe::Monitor,
 }
 
-pub type Inbox = Arc<Mutex<Mail>>;
+/// 由实例独占，回调只共享内部队列。检查点不能写入未结算的请求或观察窗口。
+#[derive(Default)]
+pub struct Inbox(Arc<Mutex<Mail>>);
+
+impl Inbox {
+    fn mail(&self) -> std::sync::MutexGuard<'_, Mail> {
+        self.0.lock().unwrap()
+    }
+
+    pub fn reset_observation(&mut self) {
+        self.mail().monitor = Default::default();
+    }
+
+    pub fn checkpoint(&self) -> Result<Mail, Error> {
+        let mail = self.mail();
+        mail.check_quiescent()?;
+        Ok(Mail {
+            last: mail.last,
+            results: mail.results.clone(),
+            ..Mail::default()
+        })
+    }
+
+    pub fn restore(&mut self, saved: Mail) -> Result<(), Error> {
+        saved.check_quiescent()?;
+        *self.mail() = saved;
+        Ok(())
+    }
+}
 
 impl Mail {
-    pub fn reset_observation(&mut self) {
-        self.monitor = Default::default();
-    }
-
-    pub fn checkpoint(&self) -> Self {
-        Self {
-            last: self.last,
-            results: self.results.clone(),
-            ..Self::default()
-        }
-    }
-
-    pub fn check_quiescent(&self) -> Result<(), Error> {
+    fn check_quiescent(&self) -> Result<(), Error> {
         if !self.pending.is_empty() || !self.deferred.is_empty() || !self.forget.is_empty() {
             return Err(Error::Blocked(vec!["仍有未结算的变更请求".into()]));
         }
-        if self.results.keys().any(|id| *id == 0 || *id > self.last) {
+        if self.last > i64::MAX as u64 || self.results.keys().any(|id| *id == 0 || *id > self.last)
+        {
             return Err(Error::Failed("变更请求序号与检查点不符".into()));
         }
         Ok(())
@@ -97,7 +114,7 @@ pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {
         return None;
     }
     let program = program.clone();
-    let mailbox = mailbox.clone();
+    let mailbox = mailbox.0.clone();
     Some(Arc::new(move |name, args| {
         let op = name.strip_prefix("std.program::")?;
         let value = match (op, args) {
@@ -238,7 +255,7 @@ pub fn settle(
         return;
     }
     let (requests, forget) = {
-        let mut mail = instance.inbox().lock().unwrap();
+        let mut mail = instance.inbox().mail();
         mail.monitor.finish(instance, committed, suspended, root);
         let mut pending = std::mem::take(&mut mail.pending);
         let forget = std::mem::take(&mut mail.forget);
@@ -271,10 +288,10 @@ pub fn settle(
         };
         let value = json!({"id":id,"status":status,"generation":instance.generation(),
                 "version":instance.program().map(Release::version),"error":result.err().map(|e|e.to_string())});
-        instance.inbox().lock().unwrap().results.insert(id, value);
+        instance.inbox().mail().results.insert(id, value);
     }
     if !forget.is_empty() {
-        let mut mail = instance.inbox().lock().unwrap();
+        let mut mail = instance.inbox().mail();
         for id in forget {
             mail.results.remove(&id);
         }

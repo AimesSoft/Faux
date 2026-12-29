@@ -311,7 +311,7 @@ impl Instance {
         candidate.session.host_requests = self.bound.session.take_host_requests();
         self.bound = candidate;
         self.generation = generation;
-        self.mail.lock().unwrap().reset_observation();
+        self.mail.reset_observation();
         Ok(())
     }
 

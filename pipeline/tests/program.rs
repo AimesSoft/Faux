@@ -24,6 +24,41 @@ fn extra() -> SourceFile {
 }
 
 #[test]
+fn an_isolated_observation_can_read_the_graph_and_request_a_change_without_publishing() {
+    let mut files = source();
+    files
+        .iter_mut()
+        .find(|src| src.path.ends_with("notebook.fx"))
+        .unwrap()
+        .text
+        .push_str(
+            r#"
+struct Sample { score:i32 }
+var sample:Sample = default
+fn record() -> Text {
+    sample.score = revise(4)
+    status()
+}
+"#,
+        );
+    let base = Release::compile(&files).unwrap();
+    let observation = base.observe("notebook::record", &[]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&observation).unwrap()["result"],
+        "Pending"
+    );
+    let info = base
+        .inspect_observed("notebook::Sample.score", &observation)
+        .unwrap();
+    let writes = &info["writers"]["observed"]["writes"];
+    assert_eq!(writes.as_array().unwrap().len(), 1);
+    assert_eq!(writes[0]["owner"], "notebook::record");
+    let mut instance = base.instantiate().unwrap();
+    assert_eq!(instance.invoke("notebook::status", &[]).unwrap(), "Unknown");
+    assert_eq!(instance.invoke("notebook::score", &[json!(1)]).unwrap(), 2);
+}
+
+#[test]
 fn the_cli_reads_the_published_graph_without_the_sources_or_a_native_host() {
     let base = Release::compile(&source()).unwrap();
     let dir = std::env::temp_dir().join(format!("faux-reference-program-{}", std::process::id()));

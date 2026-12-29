@@ -35,7 +35,7 @@ const LANGUAGE: &str = "faux.core.1";
 
 #[derive(Clone)]
 pub struct Release {
-    archive: Archive,
+    archive: Arc<Archive>,
     order: Vec<Id>,
     dispatch: Vec<faux::core::Dispatch>,
     version: String,
@@ -159,7 +159,7 @@ impl Release {
         };
         let version = digest(&serde_json::to_vec(&archive).map_err(|e| e.to_string())?);
         let mut release = Self {
-            archive,
+            archive: Arc::new(archive),
             order,
             dispatch: linked.dispatch,
             version,
@@ -170,7 +170,7 @@ impl Release {
     }
 
     pub fn encode(&self) -> Check<String> {
-        serde_json::to_string(&self.archive).map_err(|e| e.to_string())
+        serde_json::to_string(self.archive.as_ref()).map_err(|e| e.to_string())
     }
 
     pub fn decode(text: &str) -> Check<Self> {

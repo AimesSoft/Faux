@@ -206,6 +206,8 @@ impl Release {
         let loaded = self.analysis_program()?;
         let config = &loaded.program.config;
         let mut session = Session::new(&loaded.program)?;
+        // 独立执行只观察本次工作，结束后丢弃它发出的采用请求。
+        session.set_extern_handler(crate::program::bind(self, &Default::default()));
         let meter = FrameMeter {
             budget: config.budget,
             fuel: config.fuel,

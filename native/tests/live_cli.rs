@@ -219,6 +219,17 @@ fn checkpoint_requires_drain_and_restarts_only_the_bound_version() {
         .output()
         .unwrap();
     assert!(!stale.status.success());
+    let mut corrupt: Value =
+        serde_json::from_slice(&fs::read(app.0.join("saved.json")).unwrap()).unwrap();
+    corrupt["mail"]["last"] = json!(u64::MAX);
+    fs::write(app.0.join("corrupt.json"), corrupt.to_string()).unwrap();
+    let invalid = app
+        .tool()
+        .args(["resume", "edited", "corrupt.json"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("变更请求序号"));
     let path = app.0.join("read.jsonl");
     fs::write(
         path,
