@@ -1,6 +1,6 @@
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Fields, Layout, Names},
+    abi::{Fields, Layout},
     number::Number,
     reference::{FrameMeter, Session},
 };
