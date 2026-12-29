@@ -1,0 +1,36 @@
+# 参考执行的 C 宿主
+
+`runtime/include/faux_host.h` 描述 v1 函数表。静态库 `faux-host` 连接完整的 Faux 发布物和参考执行器。它不装载 AOT 镜像，不参与原生性能测量。
+
+在仓库根目录运行以下命令。
+
+```sh
+cargo test --locked --offline --manifest-path runtime/host/Cargo.toml
+CC=clang sh runtime/host/test-c.sh
+```
+
+C 测试用 `release pack` 制作发布物，交给 C11 客户端打开。Rust 集成测试用临时文件和本机 TCP 环回验证实际 I/O、失败值和完成事件。
+
+## 调用
+
+`faux_host_api(1)` 返回进程内有效的函数表。先核对版本和大小。表中的 `open` 接收发布物 JSON，产生一个独立实例。输入均为显式长度的 UTF-8 JSON。输出由库分配，调用方对每个输出调用一次 `release`，出错时也一样。所有调用结束后调用一次 `close`。不导出托管对象的内部地址。
+
+`call` 的命令与返回值如下。名称为完整限定名，实参和结果采用执行布局。
+
+| 请求 | 含义 |
+| --- | --- |
+| `"status"` | 取版本、代次、阻塞者和未结算操作号 |
+| `{"invoke":{"entry":"service::step","args":[2]}}` | 接纳新工作，按当前版本调用，返回值 |
+| `{"begin":{"entry":"service::step"}}` | 绑定当前版本的回调，返回操作号 |
+| `{"complete":{"id":1,"args":[4]}}` | 以原工作续体重入，返回回调的结果 |
+| `{"cancel":{"id":1}}` | 竞争取消，成功时外部效果仍需按操作号对账 |
+| `{"submit":{"entry":"service::delivered","request":{"read":{"path":"data.bin"}}}}` | 提交异步请求，返回操作号 |
+| `{"poll":{"id":2}}` | 未到达时返回 `{"ready":false}`，到达时投递一次并返回 `ready` 和 `result` |
+| `"drain"` | 推进当前版本的延迟队列一次 |
+| `{"inspect":{"name":"service::step"}}` | 查询定义、来源与使用位置 |
+| `{"adopt":{"base":"…","edits":[…]}}` | 提交绑定当前版本的变更，阻塞时不自动重试 |
+| `"export"` | 排空后导出可编辑定义，不导出内存或栈 |
+
+`submit` 的回调签名为 `([i32], Text)`。字节取值 0 到 255，空错误文本表示成功。除读文件外，支持 `{"write":{"path":"data.bin","data":[1,2]}}`、`{"exchange":{"peer":"127.0.0.1:9000","data":[1],"timeout_ms":500}}` 和 `"clock"`。TCP 每次请求建一条连接，发完关闭写端，读到对端关闭，超时用于连接和各次读写。时钟返回 Unix 毫秒的十进制 ASCII 字节。操作在独立线程执行，结果在调用者轮询时交付。完成与取消只能有一个胜者，迟来的重复结算得到过期错误。已经提交到操作系统的请求可能在取消或关闭后完成。
+
+可选的同步回调接收 `{"entry":"service::bonus","args":[1]}`，在返回前调用一次写入器复制结果 JSON。返回非零状态会让当前工作产生宿主故障，已提交给外部服务的动作不回滚。上下文仅借到本次 `call` 结束，写入器和目标仅在本次回调内有效。外部线程可以使用同一实例，正在执行另一项同步工作时重入得到 `FAUX_BLOCKED`。调用方可在工作结束后再请求。
