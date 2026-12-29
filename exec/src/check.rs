@@ -105,7 +105,11 @@ pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
             map.len() == 1
                 && map
                     .iter()
-                    .all(|(k, v)| tags.get(k).is_some_and(|t| fits(v, t, layouts)))
+                    .all(|(k, v)| tags.get(k).is_some_and(|t| {
+                        (closure_environment(layouts, t).is_none()
+                            || v.as_array().is_some_and(|items| items.len() == 1))
+                            && fits(v, t, layouts)
+                    }))
         }),
     }
 }

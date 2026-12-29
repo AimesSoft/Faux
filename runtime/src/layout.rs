@@ -12,6 +12,9 @@ pub enum Layout {
     Set,
     Text,
     Large(Box<Layout>),
+    /// 闭包环境数组里的只读记录，取出整个值后按原类型展开。
+    #[serde(skip)]
+    Captures(BTreeSet<Id>),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scalar {
@@ -56,6 +59,7 @@ pub enum Plan {
     Set,
     Text,
     Large(Rc<AbiShape>),
+    Captures(BTreeSet<Id>),
 }
 impl Layout {
     pub fn compile(&self) -> Rc<AbiShape> {
@@ -67,6 +71,7 @@ impl Layout {
             Text => (1, Plan::Text),
             Set => (1, Plan::Set),
             Large(inner) => (1, Plan::Large(inner.compile())),
+            Captures(ids) => (1, Plan::Captures(ids.clone())),
             Array(inner) => (1, Plan::Array(inner.compile())),
             Map(inner) | OrderedMap(inner) => {
                 (1, Plan::Map(inner.compile(), matches!(self, OrderedMap(_))))

@@ -418,11 +418,46 @@ fn closure_matches(decl: &c::Decl, api: &c::Interface, signature: &c::FunctionTy
             .eq(signature.params.iter().map(|param| (&param.ty, &param.mode)))
 }
 
-fn capture_layout(target: &str, api: &c::Interface, layouts: &mut Names<Layout>) -> Check<String> {
+// 函数值是目标和捕获记录构成的和型。捕获另一个函数时，两份环境可能
+// 直接或间接属于同一个和型。用一个长度为一的动态数组保存这份只读记录，
+// 字布局只含句柄，数据仍跟随闭包值。普通标量捕获保持原来的平铺布局。
+fn indirect_environment(linked: &Linked, api: &c::Interface) -> bool {
+    let mut pending: Vec<_> = api.captures.iter().map(|slot| &slot.ty).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            c::Ty::Fn(_) => return true,
+            c::Ty::Named { id } if seen.insert(id) => {
+                if let Some(decl) = linked.decls.get(&key(id)) {
+                    pending.extend(decl.members.iter().map(|m| &m.ty));
+                }
+            }
+            c::Ty::App { head, .. } if matches!(&**head, c::Ty::Prim { name } if name == "Id") => (),
+            c::Ty::App { head, arg } => {
+                pending.push(head);
+                pending.push(arg);
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
+fn capture_layout(
+    linked: &Linked,
+    target: &str,
+    api: &c::Interface,
+    layouts: &mut Names<Layout>,
+) -> Check<String> {
     let id = format!("$captures:{target}");
     let fields = api.captures.iter().map(|slot| Ok((slot.key.clone(), add_layout(&slot.ty, layouts)?)))
         .collect::<Check<Fields>>()?;
     layouts.insert(id.clone(), Layout::Record(fields));
+    if indirect_environment(linked, api) {
+        let boxed = format!("$environment:{target}");
+        layouts.insert(boxed.clone(), Layout::Array(id));
+        return Ok(boxed);
+    }
     Ok(id)
 }
 
@@ -694,12 +729,25 @@ pub fn transform(
         let decl = &linked.decls[&key(id)];
         let api = closure_api(linked, decl, actuals)?;
         if !closure_matches(decl, &api, signature) { return Err("函数值签名不符".into()); }
+        let boxed = indirect_environment(linked, &api);
+        let captures = if boxed && dump.is_some() {
+            let Some([record]) = captures.as_array().map(Vec::as_slice) else {
+                return Err("函数值捕获环境不符".into());
+            };
+            record
+        } else { captures };
         let captures = captures.as_object().filter(|captures| captures.len() == api.captures.len()).ok_or("函数值捕获记录不符")?;
         let record = api.captures.iter().map(|slot| {
             let value = captures.get(&slot.key).ok_or("函数值缺捕获槽")?;
             Ok((slot.key.clone(), transform(linked, tables, &slot.ty, value, dump)?))
         }).collect::<Check<serde_json::Map<_, _>>>()?;
-        return Ok(if dump.is_some() { json!({"target":id.function_target(actuals),"captures":record}) } else { json!({target:record}) });
+        return Ok(if dump.is_some() {
+            json!({"target":id.function_target(actuals),"captures":record})
+        } else if boxed {
+            json!({target:[record]})
+        } else {
+            json!({target:record})
+        });
     }
     let table = map_parts(ty).map(|(_, key, item)| (key, Some(item))).or_else(|| set_item(ty).map(|key| (key, None)));
     if let Some((key_ty, item)) = table {
@@ -993,7 +1041,7 @@ impl Builder<'_> {
             let decl = &self.linked.decls[&key(id)];
             let api = closure_api(self.linked, decl, actuals)?;
             if closure_matches(decl, &api, signature) {
-                cases.insert(target.clone(), capture_layout(target, &api, &mut self.pool.layouts)?);
+                cases.insert(target.clone(), capture_layout(self.linked, target, &api, &mut self.pool.layouts)?);
             }
         }
         self.pool.layouts.insert(layout.clone(), Layout::Sum(cases.clone()));
@@ -1066,6 +1114,18 @@ impl Builder<'_> {
             if !api.captures.is_empty() {
                 let captures = self.temp(Ty::ReadOnly(captures_layout.clone()));
                 self.emit(id, Op::Case(captures.clone(), place.into(), target.clone()));
+                let captures = if let Layout::Array(record) = &self.pool.layouts[captures_layout] {
+                    // 递归环境必须先整体读回，再对本地记录按具体布局投影。
+                    let record = record.clone();
+                    let item = self.temp(Ty::ReadOnly(record.clone()));
+                    let zero = self.literal(id, "i32", json!(0))?;
+                    self.emit(id, Op::Index(item.clone(), captures, zero));
+                    let value = self.temp(Ty::Value(record.clone()));
+                    self.emit(id, Op::Read(value.clone(), item));
+                    let root = self.temp(Ty::ReadOnly(record));
+                    self.emit(id, Op::ReadOnlyLocal(root.clone(), value));
+                    root
+                } else { captures };
                 for slot in &api.captures {
                     let layout = layout(&slot.ty)?;
                     let field = self.temp(Ty::ReadOnly(layout.clone()));
@@ -1886,8 +1946,22 @@ impl Builder<'_> {
         for (slot, edge) in captures.iter().zip(kids) {
             fields.insert(slot.key.clone(), self.expr(nodes, &edge.child, env)?);
         }
-        let record = self.temp(Ty::Value(case.clone()));
+        let payload = match &self.pool.layouts[case] {
+            Layout::Array(inner) => inner,
+            _ => case,
+        };
+        let record = self.temp(Ty::Value(payload.clone()));
         self.emit(id, Op::PackRecord(record.clone(), fields));
+        let record = if matches!(&self.pool.layouts[case], Layout::Array(_)) {
+            let empty = self.literal(id, case, json!([]))?;
+            let place = self.temp(Ty::Inout(case.clone()));
+            self.emit(id, Op::Local(place.clone(), empty));
+            let zero = self.literal(id, "i32", json!(0))?;
+            self.emit(id, Op::Insert(place.clone(), zero, record));
+            let value = self.temp(Ty::Value(case.clone()));
+            self.emit(id, Op::Read(value.clone(), place));
+            value
+        } else { record };
         let dst = self.temp(Ty::Value(layout));
         self.emit(id, Op::PackSum(dst.clone(), instance, record));
         Ok(dst)

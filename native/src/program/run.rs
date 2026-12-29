@@ -612,6 +612,10 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
         self.ids.borrow().entries.resolve(name).unwrap()
     }
     fn shape(&self, id: &str) -> rt::Layout {
+        if let Some(fields) = faux_exec::abi::closure_environment(self.layouts, id) {
+            let ids = fields.iter().map(|(key, _)| self.field(key)).collect();
+            return rt::Layout::Array(Box::new(rt::Layout::Captures(ids)));
+        }
         match &self.layouts[id] {
             Layout::Record(fields) => rt::Layout::Record(
                 fields
@@ -1011,7 +1015,11 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 ids.variants.identity(*tag).is_some_and(|name| {
                     cases
                         .get(name)
-                        .is_some_and(|item| self.rt_value_fits(item, payload))
+                        .is_some_and(|item| {
+                            (faux_exec::abi::closure_environment(self.layouts, item).is_none()
+                                || matches!(&**payload, R::Array(items) if items.len() == 1))
+                                && self.rt_value_fits(item, payload)
+                        })
                 })
             }
             _ => false,
@@ -1020,6 +1028,9 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
 }
 
 fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> bool {
+    if faux_exec::abi::closure_environment(layouts, id).is_some() {
+        return true;
+    }
     if !seen.insert(id.into()) {
         return false;
     }

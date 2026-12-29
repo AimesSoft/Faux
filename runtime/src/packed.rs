@@ -359,6 +359,7 @@ enum Heap {
     Set(BTreeSet<Key>),
     Text(String),
     Large(Packed),
+    Captures(BTreeMap<Id, Value>),
 }
 #[derive(Clone, Copy)]
 enum Change<'a> {
@@ -501,6 +502,9 @@ impl Grid {
                     (Plan::Set, Value::Set(keys)) => Heap::Set(keys.clone()),
                     (Plan::Text, Value::Text(text)) => Heap::Text(text.clone()),
                     (Plan::Large(ty), value) => Heap::Large(Packed::make(ty, value, clock)),
+                    (Plan::Captures(ids), Value::Record(fields)) if ids.iter().eq(fields.keys()) => {
+                        Heap::Captures(fields.clone())
+                    }
                     _ => panic!("值与布局不符"),
                 };
                 self.set(at, Rc::new(heap));
@@ -544,6 +548,7 @@ impl Grid {
                 ),
                 Heap::Set(keys) => Value::Set(keys.clone()),
                 Heap::Text(text) => Value::Text(text.clone()),
+                Heap::Captures(fields) => Value::Record(fields.clone()),
             },
         }
     }

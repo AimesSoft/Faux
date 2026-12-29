@@ -24,8 +24,8 @@ enum Shape {
     UnitEnum(usize),
     /// 键和值。
     Map(Id, Id),
-    /// 分支按名字排序。
-    Sum(Box<[(String, Id)]>),
+    /// 分支按名字排序，闭包环境分支还要核对捕获记录数。
+    Sum(Box<[(String, Id, bool)]>),
     Snapshot,
     /// 外壳不能构造的值，或会话里没有的布局。
     Never,
@@ -70,7 +70,10 @@ impl Fits {
                     None => Shape::Record(members(fields.iter().collect())),
                 },
                 Layout::Map(key, item) => Shape::Map(id(key), id(item)),
-                Layout::Sum(cases) => Shape::Sum(members(cases.iter().collect())),
+                Layout::Sum(cases) => Shape::Sum(cases.iter().map(|(name, ty)| {
+                    let environment = faux_exec::abi::closure_environment(layouts, ty).is_some();
+                    (name.clone(), id(ty), environment)
+                }).collect()),
             })
             .chain([Shape::Never])
             .collect();
@@ -145,8 +148,12 @@ impl Fits {
                 row.len() == 1
                     && row.iter().all(|(key, cell)| {
                         cases
-                            .binary_search_by(|(name, _)| name.as_str().cmp(key))
-                            .is_ok_and(|at| self.shape(cell, cases[at].1, snapshots))
+                            .binary_search_by(|(name, ..)| name.as_str().cmp(key))
+                            .is_ok_and(|at| {
+                                let (_, ty, environment) = cases[at];
+                                (!environment || cell.as_array().is_some_and(|items| items.len() == 1))
+                                    && self.shape(cell, ty, snapshots)
+                            })
                     })
             }),
         }
@@ -172,6 +179,9 @@ mod tests {
             "list": {"Array": "pair"}, "two": {"FixedArray": ["i32", 2]},
             "map": {"Map": "bool"}, "named": {"Map": ["text", "bool"]}, "paired": {"Map": ["two", "i32"]}, "table": {"RegistryMap": ["kind", "i64"]},
             "sum": {"Sum": {"hit": "pair", "miss": "text"}}, "broken": {"Array": "gone"},
+            "$fn:step": {"Sum":{"wrap":"$environment:wrap","base":"i32"}},
+            "$environment:wrap": {"Array":"$captures:wrap"},
+            "$captures:wrap": {"Record":{"next":"$fn:step"}},
             "grade": {"Record":{"$tag":["Base","Plus"]}}
         }))
         .unwrap();
@@ -183,6 +193,8 @@ mod tests {
             json!([pair]), json!([1, 2]), json!([1, 2, 3]), json!({"1": true}), json!({"01": true}), json!({"dirt": 5}),
             json!({"[1,2]": 5}), json!({"[1, 2]": 5}), json!({"[1]": 5}),
             json!({"hit": pair}), json!({"miss": "x"}), json!({"none": "x"}), json!({"hit": pair, "miss": "x"}),
+            json!({"wrap":[]}), json!({"wrap":[{"next":{"base":2}}]}),
+            json!({"wrap":[{"next":{"base":2}},{"next":{"base":3}}]}),
             json!({"$tag":-1}), json!({"$tag":0}), json!({"$tag":1}), json!({"$tag":2}),
         ];
         for layout in layouts.keys().cloned().chain(["gone".to_owned()]) {

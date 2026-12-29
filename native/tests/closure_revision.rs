@@ -181,3 +181,136 @@ fn undo()->i32 {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn nested_callbacks_keep_their_environments_across_checkpoints_and_republication() {
+    let initial = Release::compile(&faux::library::complete(vec![SourceFile {
+        path: "absent/chain.fx".into(),
+        is_mod: false,
+        text: r#"module chain : sim
+fn inc(x:i32)->i32 { x+1 }
+fn wrap(f:escaping fn(i32)->i32, bias:i32)->escaping fn(i32)->i32 {
+    fn(n:i32){ f(n)+bias }
+}
+fn create()->escaping fn(i32)->i32 { wrap(wrap(inc,2),4) }
+fn apply(f:escaping fn(i32)->i32, n:i32)->i32 { f(n) }
+struct Group { hooks:[escaping fn(i32)->i32] }
+fn select(group:Group)->escaping fn(i32)->i32 {
+    fn(n:i32) { apply(group.hooks[0],n) }
+}
+fn from_group(n:i32)->i32 {
+    let group=Group { hooks:[create()] }
+    apply(select(group),n)
+}
+var stored:[escaping fn(i32)->i32] = []
+fn seed() { stored.push(create()) }
+fn total(n:i32)->i32 { apply(stored[0],n) }
+fn reset() { stored.clear() }
+fn unchanged(n:i32)->i32 { n*10 }
+"#
+        .into(),
+    }]))
+    .unwrap();
+    let owner = initial.inspect("chain::wrap").unwrap()["anonymous"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let next = initial
+        .edit(&json!([{"revise":owner,"body":"{ f(n)*bias }"}]))
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("faux-chain-{}", std::process::id()));
+    let app = root.join("app");
+    let code = root.join("code");
+    Executable::build_program(
+        initial.clone(),
+        Default::default(),
+        &code,
+        Profile::default(),
+    )
+    .unwrap()
+    .export(&app)
+    .unwrap();
+    fs::remove_dir_all(&code).unwrap();
+    for profile in [Profile::Jit, Profile::Interpreter] {
+        let mut instance = Instance::new(Executable::load(&app, profile).unwrap()).unwrap();
+        let report = instance.executable().report();
+        assert!(
+            report.aot.contains(&owner) && report.compiled.is_empty() && report.bytecode.is_empty()
+        );
+        instance.invoke("chain::seed", &[]).unwrap();
+        assert_eq!(instance.invoke("chain::total", &[json!(5)]).unwrap(), 12);
+        assert_eq!(
+            instance.invoke("chain::from_group", &[json!(5)]).unwrap(),
+            12
+        );
+        let saved = serde_json::to_vec(&instance.checkpoint().unwrap()).unwrap();
+        let malformed =
+            |len| {
+                let mut data: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+                let items = data["world"]["resources"][0]["value"]["Array"]["items"][0][1]
+                ["Variant"]["args"][0]["Array"]["items"].as_array_mut().unwrap();
+                assert_eq!(items.len(), 1);
+                items.resize(len, items[0].clone());
+                Instance::restore(
+                    instance.executable().clone(),
+                    serde_json::from_value(data).unwrap(),
+                )
+            };
+        assert!(matches!(malformed(0), Err(Error::Failed(_))));
+        assert!(matches!(malformed(2), Err(Error::Failed(_))));
+        let mut instance = Instance::restore(
+            instance.executable().clone(),
+            serde_json::from_slice(&saved).unwrap(),
+        )
+        .unwrap();
+        let plan = instance.prepare(next.clone(), Default::default()).unwrap();
+        assert!(matches!(instance.adopt(&plan), Err(Error::Blocked(_))));
+        assert_eq!(instance.invoke("chain::total", &[json!(2)]).unwrap(), 9);
+        instance.invoke("chain::reset", &[]).unwrap();
+        let old = instance.invoke("chain::create", &[]).unwrap();
+        assert!(matches!(instance.adopt(&plan), Err(Error::Blocked(_))));
+        assert_eq!(
+            instance
+                .invoke("chain::apply", &[old.clone(), json!(3)])
+                .unwrap(),
+            10
+        );
+        instance
+            .closures()
+            .release(old["$closure"].as_u64().unwrap())
+            .unwrap();
+        instance.adopt(plan).unwrap();
+        assert!(matches!(
+            instance.work("chain::apply", &[old, json!(3)]),
+            Err(Error::Stale)
+        ));
+        let report = instance.executable().report();
+        assert!(report.aot.contains("chain::unchanged"));
+        match profile {
+            Profile::Jit => assert!(report.compiled.contains(&owner) && report.bytecode.is_empty()),
+            Profile::Interpreter => {
+                assert!(report.bytecode.contains_key(&owner) && report.compiled.is_empty())
+            }
+        }
+        let published = root.join(format!("reissued-{profile:?}"));
+        instance.executable().republish(&published, &code).unwrap();
+        let mut full = Instance::new(Executable::load(&published, profile).unwrap()).unwrap();
+        let report = full.executable().report();
+        assert!(
+            report.aot.contains(&owner) && report.compiled.is_empty() && report.bytecode.is_empty()
+        );
+        let mut reference = next.instantiate().unwrap();
+        reference.invoke("chain::seed", &[]).unwrap();
+        full.invoke("chain::seed", &[]).unwrap();
+        instance.invoke("chain::seed", &[]).unwrap();
+        for n in [-4, 0, 5, 9] {
+            let args = [json!(n)];
+            let answer = reference.invoke("chain::total", &args).unwrap();
+            assert_eq!(answer, (n + 1) * 8);
+            assert_eq!(answer, full.invoke("chain::total", &args).unwrap());
+            assert_eq!(answer, instance.invoke("chain::total", &args).unwrap());
+            assert_eq!(answer, instance.invoke("chain::from_group", &args).unwrap());
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

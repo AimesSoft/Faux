@@ -43,6 +43,7 @@ fn source(text: &str, is_mod: bool) -> SourceFile {
 fn a_running_program_checks_the_local_source_of_its_indirect_call_before_rebinding() {
     check_rebinding(
         "local",
+        "BODY",
         "{let handle=f; let cb=handle; #spot cb(n)}",
         "{let handle=g; let cb=handle; #spot cb(n+1)}",
         "/callee/source/op/local/slot",
@@ -55,6 +56,7 @@ fn a_running_program_checks_the_local_source_of_its_indirect_call_before_rebindi
 fn a_running_program_checks_the_tuple_component_of_a_callback_before_rebinding() {
     check_rebinding(
         "tuple",
+        "BODY",
         "{match (f,g) { (cb,_) => #spot cb(n) }}",
         "{match (f,g) { (_,cb) => #spot cb(n+1) }}",
         "/callee/pattern/path/0/0",
@@ -63,7 +65,28 @@ fn a_running_program_checks_the_tuple_component_of_a_callback_before_rebinding()
     );
 }
 
-fn check_rebinding(name: &str, original: &str, revised: &str, path: &str, from: &str, to: &str) {
+#[test]
+fn a_running_program_checks_a_reused_capture_slot_before_rebinding() {
+    check_rebinding(
+        "capture",
+        "{let cb=f; let inner=fn(n:i32) BODY; inner(n)}",
+        "{#spot cb(n)}",
+        "{#spot g(n+1)}",
+        "/callee/captures/0/source/op/local/slot",
+        "f",
+        "g",
+    );
+}
+
+fn check_rebinding(
+    name: &str,
+    container: &str,
+    original: &str,
+    revised: &str,
+    path: &str,
+    from: &str,
+    to: &str,
+) {
     let host = r#"module calls : sim
 use std.program.*
 var ticket:i64=0
@@ -86,13 +109,14 @@ fn choose(edits:Text,version:Text,index:i32,from:Text,to:Text)->i32 {
     update(replace_property(edits,"/0/targets",targets))
 }
 fn status()->Text {read_property(adoption_result(ticket),"/status")}"#
-        .replace("BODY", original)
+        .replace("BODY", &container.replace("BODY", original))
         .replace("SOURCE", path);
     let patch = "module fee : sim\npatch adjust on calls.run at #spot { map(v){v+1} }";
     let base = Release::compile(&[source(&host, false), source(patch, true)]).unwrap();
     let root = std::env::temp_dir().join(format!("faux-rebind-{name}-{}", std::process::id()));
-    let unchanged = json!([{"revise":"calls::run","body":original.replace("cb(n)","cb(n+1)")}]);
-    let modified = json!([{"revise":"calls::run","body":revised,"targets":{}}]);
+    let owner = base.inspect("fee::adjust").unwrap()["editableTarget"]["owner"].clone();
+    let unchanged = json!([{"revise":owner,"body":original.replace("cb(n)","cb(n+1)")}]);
+    let modified = json!([{"revise":owner,"body":revised,"targets":{}}]);
     let mut expected = base.instantiate().unwrap();
     let check = |call: &mut dyn FnMut(&str, &[serde_json::Value]) -> serde_json::Value| {
         assert_eq!(call("calls::update", &[json!(unchanged.to_string())]), 7);

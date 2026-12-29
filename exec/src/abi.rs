@@ -74,6 +74,16 @@ impl Layout {
     }
 }
 
+/// 编译器生成的只读环境，元素按整个记录存取。记录里的函数值可以再次
+/// 捕获该环境，因此编译物理布局时在这里停止，值校验仍按完整布局进行。
+pub fn closure_environment<'a>(layouts: &'a Names<Layout>, id: &str) -> Option<&'a Fields> {
+    let target = id.strip_prefix("$environment:")?;
+    let Layout::Array(item) = layouts.get(id)? else { return None };
+    if item.strip_prefix("$captures:")? != target { return None; }
+    let Layout::Record(fields) = layouts.get(item)? else { return None };
+    Some(fields)
+}
+
 /// 记录的成员表：按声明序排列（本体声明序在前，模组扩展字段按装载序接在后）。
 /// 平铺成字、字段偏移、逐字段比较都按这个顺序；按名查找与 `Names` 相同。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -225,6 +225,10 @@ impl Symbols {
     }
     fn shape(&self, cfg: &Config, ty: &str) -> rt::Layout {
         use rt::Layout as R;
+        if let Some(fields) = faux_exec::abi::closure_environment(&cfg.layouts, ty) {
+            let ids = fields.iter().map(|(key, _)| self.1.fields.resolve(key).unwrap()).collect();
+            return R::Array(Box::new(R::Captures(ids)));
+        }
         match &cfg.layouts[ty] {
             Layout::I32 => R::Scalar(rt::Scalar::I32),
             Layout::I64 => R::Scalar(rt::Scalar::I64),
@@ -325,7 +329,11 @@ impl Symbols {
                 self.1.variants.identity(*tag).is_some_and(|name| {
                     cases
                         .get(name)
-                        .is_some_and(|item| self.value_fits(payload, cfg, item))
+                        .is_some_and(|item| {
+                            (faux_exec::abi::closure_environment(&cfg.layouts, item).is_none()
+                                || matches!(&**payload, R::Array(items) if items.len() == 1))
+                                && self.value_fits(payload, cfg, item)
+                        })
                 })
             }
             _ => false,

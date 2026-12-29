@@ -785,6 +785,9 @@ pub fn decode_rt_value(
         Layout::Array(item_ty) | Layout::FixedArray(item_ty, _) => match encoded {
             EncodedValue::Array { r#gen, items } => {
                 *max_tag = (*max_tag).max(*r#gen);
+                if items.len() != 1 && faux_exec::abi::closure_environment(&cfg.layouts, layout_name).is_some() {
+                    return Err(format!("闭包环境 `{layout_name}` 应当只有一份捕获记录"));
+                }
                 if let Layout::FixedArray(_, expected) = layout
                     && items.len() != *expected
                 {

@@ -1910,6 +1910,7 @@ fn matches_shape(shape: &AbiShape, value: &Value) -> bool {
         }
         (Plan::Set, Value::Set(_)) => true,
         (Plan::Text, Value::Text(_)) => true,
+        (Plan::Captures(ids), Value::Record(fields)) => ids.iter().eq(fields.keys()),
         (Plan::Large(ty), value) => matches_shape(ty, value),
         _ => false,
     }
