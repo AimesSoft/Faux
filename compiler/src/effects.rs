@@ -120,6 +120,23 @@ struct Analysis<'src> {
 /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
 // 条件内逐个记下常量的值。表内已有条目但尚无结果时，引用回到了正在求值的初值。
 fn condition(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> Result<Option<bool>, SymId> {
+    // 常量也有开放的边界和内部节点。只有唯一、无条件、未再织入的
+    // 单表达式替换可以直接代入。其他组合必须读取装载后求出的值。
+    fn initializer<'a>(program: &'a Program, res: &Resolution, file: usize, id: SymId) -> Option<(usize, &'a Expr)> {
+        let symbol = &res.symbols[id.0];
+        if symbol.file != file { return None; }
+        let DeclKind::Const { value, .. } = &program.files[file].1.decls[symbol.decl].kind else { return None; };
+        let mut patches = res.patch_targets.iter().filter_map(|(at, target)| (*target == id).then_some(*at));
+        let Some((file, index)) = patches.next() else { return Some((file, value)); };
+        let DeclKind::Patch(patch) = &program.files[file].1.decls[index].kind else { return None; };
+        if patches.next().is_some() || patch.when.is_some() || !matches!(patch.site, Site::Boundary)
+            || res.patch_targets.values().any(|target| *target == res.decl_syms[&(file, index)]) {
+            return None;
+        }
+        let [Advice::Replace { body, .. }] = patch.advice.as_slice() else { return None; };
+        let [Stmt { kind: StmtKind::Expr(value), .. }] = body.stmts.as_slice() else { return None; };
+        Some((file, value))
+    }
     fn eval(program: &Program, res: &Resolution, file: usize, expr: &Expr,
             results: &mut HashMap<SymId, Option<Option<bool>>>) -> Result<Option<bool>, SymId> {
         Ok(match &expr.kind {
@@ -135,10 +152,7 @@ fn condition(program: &Program, res: &Resolution, file: usize, expr: &Expr) -> R
             },
             _ => {
                 let Some(Target::Sym(id)) = res.refs.get(&(file, expr.id)) else { return Ok(None) };
-                let symbol = &res.symbols[id.0];
-                let DeclKind::Const { value, .. } = &program.files[symbol.file].1.decls[symbol.decl].kind
-                    else { return Ok(None) };
-                if symbol.file != file { return Ok(None); }
+                let Some((file, value)) = initializer(program, res, file, *id) else { return Ok(None); };
                 if let Some(value) = results.get(id) { return value.ok_or(*id); }
                 results.insert(*id, None);
                 let known = eval(program, res, file, value, results)?;

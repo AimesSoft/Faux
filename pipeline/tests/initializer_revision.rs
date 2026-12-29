@@ -434,3 +434,68 @@ patch test when accepted(fn(n:i32) { n<0 }) on bill.total { map(v) { v+1 } }";
     );
     assert_eq!(run(&restored, "bill::total"), 3);
 }
+
+fn reference(texts: &[&str], name: &str) -> i64 {
+    let sources = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| SourceFile {
+            path: format!("{i}.fx"),
+            text: (*text).into(),
+            is_mod: i > 0,
+        })
+        .collect::<Vec<_>>();
+    let mut reference = faux::run::Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
+    match reference.call(name, vec![]).unwrap() {
+        faux::code::Value::Int(value) => value.try_into().unwrap(),
+        other => panic!("expected integer, got {other:?}"),
+    }
+}
+
+#[test]
+fn conditions_use_the_composed_value_of_direct_and_transitive_constants() {
+    for (original, enabled, expected) in [("false", "true", 8), ("true", "false", 3)] {
+        let package = format!(
+            "module sale : sim
+const requested:bool={original}
+const active:bool=requested and true
+patch tweak when active on bill.total {{ map(v) {{ v+5 }} }}"
+        );
+        let switch = format!(
+            "module policy : sim
+patch force on sale.requested {{ replace {{ {enabled} }} }}"
+        );
+        let initial = edited(&base(HOST), json!([{"add":package}]));
+        let modified = edited(&initial, json!([{"add":switch}]));
+        assert_eq!(
+            reference(&[HOST, &package, &switch], "bill.total"),
+            expected
+        );
+        assert_eq!(run(&modified, "bill::total"), expected);
+        let restored = edited(&modified, json!([{"remove":"policy"}]));
+        assert_eq!(run(&initial, "bill::total"), run(&restored, "bill::total"));
+    }
+}
+
+#[test]
+fn a_woven_replacement_and_a_map_leave_the_condition_dependent_on_the_loaded_value() {
+    let sale = "module sale : sim
+const active:bool=false
+patch tweak when active on bill.total { map(v){ v+5 } }";
+    let replace = "module policy : sim
+patch force on sale.active { replace { #flag false } }";
+    let nested = "module override_policy : sim
+patch tweak on policy.force at expr #flag { replace { true } }";
+    let map = "module policy : sim
+patch force on sale.active { map(v) { not v } }";
+    for input in [vec![HOST, sale, replace, nested], vec![HOST, sale, map]] {
+        assert_eq!(reference(&input, "bill.total"), 8);
+        let edits = input[1..].iter().map(|text| json!({"add":text})).collect();
+        let modified = edited(&base(HOST), Value::Array(edits));
+        assert_eq!(
+            modified.inspect("sale::tweak").unwrap()["condition"]["enabled"],
+            Value::Null
+        );
+        assert_eq!(run(&modified, "bill::total"), 8);
+    }
+}
