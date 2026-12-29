@@ -86,3 +86,51 @@ fn cli_only_drives_a_scheduler_when_requested_or_needed() {
     assert!(run("plain.run", &[]).contains("运行到第 60 帧"));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn ordinary_functions_cannot_be_mistaken_for_framework_operations() {
+    let valid = file(
+        "app",
+        "fn query1(x:i32) -> [i32] { [x] }
+         fn total() -> i32 {
+             var n = 0
+             for x in query1(4) { n += x }
+             n
+         }",
+    );
+    let built = build(std::slice::from_ref(&valid)).unwrap();
+    let mut session = Session::new(built.code, &[]).unwrap();
+    assert_eq!(
+        session.call("app.total", vec![]).unwrap(),
+        faux::code::Value::Int(4)
+    );
+    faux::emit_artifacts(&[valid]).unwrap();
+
+    for iter in ["query1(4)", "[2,3]"] {
+        let sources = [
+            file("std.game", "extern fn pairs()"),
+            file(
+                "app",
+                &format!(
+                    "use std.game.pairs
+                     fn query1(x:i32) -> [i32] {{ [x] }}
+                     fn run() {{ for (a,b) in pairs({iter}) {{ let _ = a+b }} }}"
+                ),
+            ),
+        ];
+        let errors = faux::emit_artifacts(&sources).unwrap_err();
+        assert!(errors.join(" ").contains("组件查询"), "{errors:?}");
+    }
+
+    for name in ["inputs", "events", "query1", "transform"] {
+        let sources = [file(
+            "app",
+            &format!(
+                "fn echo(x:i32) -> i32 {{ x }}
+                 fn run() -> i32 {{ let {name} = echo; {name}::<12>(3) }}"
+            ),
+        )];
+        let errors = faux::emit_artifacts(&sources).unwrap_err();
+        assert!(errors.join(" ").contains("显式常量实参"), "{errors:?}");
+    }
+}

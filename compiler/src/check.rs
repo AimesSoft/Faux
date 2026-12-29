@@ -1144,7 +1144,14 @@ impl<'a> Checker<'a> {
                         _ => Item::Leaf(self.bad(pos, "`events` 的参数应当是一个事件类型").0, Access::Value),
                     };
                 }
-                ("pairs", [Arg { value, .. }]) => {
+                ("pairs", [Arg { label: None, value }]) => {
+                    // 只有标准查询提供行游标。普通数组和同名用户函数保留自己的调用语义。
+                    if !matches!(&value.kind, ExprKind::Call { callee, .. }
+                        if self.target(callee) == Some(&Target::Intrinsic)
+                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some()))
+                    {
+                        return Item::Leaf(self.bad(value.pos, "`pairs` 的参数应当是一个组件查询").0, Access::Value);
+                    }
                     let item = self.iterate(value);
                     return Item::Row(vec![item.clone(), item]);
                 }
@@ -1903,8 +1910,10 @@ impl<'a> Checker<'a> {
             },
         };
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
-            && !crate::framework::column_args(callee)
             && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
+            && !matches!(&callee.kind, ExprKind::Field { base, .. }
+                if crate::framework::column_args(callee) &&
+                   self.types.get(&(self.file, base.id)).is_some_and(|ty| self.shallow(ty) == Ty::Entity))
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
         }
