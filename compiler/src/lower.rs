@@ -599,6 +599,7 @@ impl<'a> Lower<'a> {
         let signature = &self.sigs.routines[&sym];
         if !self.res.symbols[sym.0].private && routine.implementation.is_none() && signature.generics.is_empty()
             && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
+            && !self.checked.snapshot_functions.contains(&sym)
         {
             let symbol = &self.res.symbols[sym.0];
             self.out.entries.entry(symbol.module.clone()).or_default().insert(symbol.name.clone(), crate::code::Entry {

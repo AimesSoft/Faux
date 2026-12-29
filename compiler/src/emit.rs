@@ -357,13 +357,14 @@ impl Context<'_> {
                 };
                 decl.api.result = Ty::Named { id };
                 if self.instance_check {
+                    // 实例检查也要看值的嵌套字段，例如含临时快照的任务实参。
                     decl.body = self.initializers(file, fields.iter().filter_map(|field| field.default.as_ref()))?;
-                    return Ok(decl);
                 }
                 for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
                     let ty = self.ty(&signature.ty);
                     let owner = || Id::named(decl.id.pkg.clone(), format!("$default.{}.{}", decl.id.name, field.name));
-                    let initial = field.default.as_ref().map(|expr| self.default(file, expr, &ty, owner())).transpose()?;
+                    let initial = field.default.as_ref().filter(|_| !self.instance_check)
+                        .map(|expr| self.default(file, expr, &ty, owner())).transpose()?;
                     decl.members.push(Member {
                         name: field.name.clone(),
                         was: field.was.clone(),
@@ -1076,6 +1077,10 @@ impl Tree<'_> {
                 let Some(Target::Sym(id) | Target::Method(id)) = target else { unreachable!() };
                 self.val(Op::MakeFn { target: ctx.id(*id) }, ty.unwrap(), pos, &[])
             }
+            // 源码运行器的 todo 只可故障退出。实例检查需要保留这条
+            // 不再返回的路径，但不会把它作为可发布的匹配失败发射。
+            Name(name) if ctx.instance_check && name == "todo" && target == Some(&Target::Intrinsic) =>
+                self.val(Op::Miss, ty.unwrap(), pos, &[]),
             Name(name) if target == Some(&Target::ConstGeneric) => self.val(
                 Op::ConstParam { name: name.clone() }, ty.unwrap(), pos, &[],
             ),

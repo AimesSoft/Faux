@@ -1,4 +1,6 @@
 mod collections;
+mod snapshots;
+pub(crate) use snapshots::checks_snapshots;
 use crate::core::*;
 use crate::instances::{self, Bindings, Proof, Rule};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,14 +22,14 @@ struct Frame<'a> {
 fn key(id: &Id) -> Key { (id.pkg.clone(), id.key_name()) }
 fn name(id: &Id) -> String { format!("{}.{}", id.pkg, id.name) }
 
-// 旧制品的复制使用记录只包含发射时已知的名字。实例化和扩展都可能
-// 改变一个槽的可复制性，故按组合后的成员重新求出不可复制的值类型。
+// 旧制品的使用记录只含发射时已知的名字。按组合后的成员反向追踪
+// 嵌套类型，含有 unique 的不能复制，含临时快照的不能逃出当前执行段。
 #[derive(Default)]
-struct Unique<'a>(BTreeSet<&'a Id>);
+struct ValueTypes<'a>(BTreeSet<&'a Id>);
 
-impl<'a> Unique<'a> {
-    fn read(artifacts: &'a [Artifact]) -> Self {
-        let mut unique = Self::default();
+impl<'a> ValueTypes<'a> {
+    fn read(artifacts: &'a [Artifact], seed: impl Fn(&Decl) -> bool) -> Self {
+        let mut types = Self::default();
         let mut dependents = BTreeMap::<&Id, Vec<&Id>>::new();
         let mut work = vec![];
         let mut add = |owner, members: &'a [Member]| {
@@ -40,10 +42,9 @@ impl<'a> Unique<'a> {
         };
         for module in artifacts {
             for decl in &module.decls {
-                match decl.kind {
-                    Kind::UniqueRecord => work.push(&decl.id),
-                    Kind::Variant | Kind::Record | Kind::Component => add(&decl.id, &decl.members),
-                    _ => (),
+                if seed(decl) { work.push(&decl.id); }
+                if matches!(decl.kind, Kind::Variant | Kind::Record | Kind::Component | Kind::UniqueRecord) {
+                    add(&decl.id, &decl.members);
                 }
             }
             for extension in &module.extensions {
@@ -51,11 +52,11 @@ impl<'a> Unique<'a> {
             }
         }
         while let Some(id) = work.pop() {
-            if unique.0.insert(id) && let Some(users) = dependents.get(id) {
+            if types.0.insert(id) && let Some(users) = dependents.get(id) {
                 work.extend(users);
             }
         }
-        unique
+        types
     }
 
     fn names<'t>(ty: &'t Ty, visit: &mut impl FnMut(&'t Id) -> bool) -> bool {
@@ -73,7 +74,8 @@ impl<'a> Unique<'a> {
 }
 
 struct Loader<'a> {
-    unique: Unique<'a>,
+    unique: ValueTypes<'a>,
+    snapshots: ValueTypes<'a>,
     declarations: BTreeMap<Key, &'a Decl>,
     patches: Vec<&'a Patch>,
     rules: Vec<Rule>,
@@ -100,6 +102,7 @@ pub struct Instances {
     pub closures: Vec<(Id, Vec<Ty>)>,
     pub roots: Vec<(Id, Ty)>,
     pub dispatch: Vec<Dispatch>,
+    pub(crate) snapshot_functions: HashSet<Key>,
 }
 
 pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
@@ -129,13 +132,29 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         (id.clone(), targets)
     }).collect();
     let mut loader = Loader {
-        unique: Unique::read(artifacts),
+        unique: ValueTypes::read(artifacts, |d| d.kind == Kind::UniqueRecord),
+        snapshots: if declarations.values().any(|d| snapshots::handle(d)) {
+            ValueTypes::read(artifacts, snapshots::handle)
+        } else { ValueTypes::default() },
         patches, calls, reaches: BTreeMap::new(),
         roots: BTreeMap::new(), dispatch: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
+    let mut snapshot_functions = HashSet::new();
     for (identity, decl) in declarations {
+        if !loader.snapshots.0.is_empty() && decl.id.derivation().is_none()
+            && matches!(decl.kind, Kind::Function | Kind::Action | Kind::Task | Kind::System)
+            && (loader.snapshots.contains(&decl.api.result)
+                || decl.api.params.iter().any(|s| loader.snapshots.contains(&s.ty)))
+        {
+            snapshot_functions.insert(identity.clone());
+        }
+        if matches!(decl.kind, Kind::Resource | Kind::Constant | Kind::Registry | Kind::Component)
+            && loader.snapshots.contains(&decl.api.result)
+        {
+            return Err(failure(None, format!("不能在 `{}` 中存储临时 WorldSnapshot", name(&decl.id))));
+        }
         if decl.generics.is_empty() && decl.body.is_some() && !methods.contains(&identity) {
             loader.visit(decl, vec![], vec![], None, None)?;
         }
@@ -148,6 +167,7 @@ pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
         loader.nodes(&tree.body.nodes, &Bindings::new(), Some(&tree.decl), Some(&tree.body.root))?;
     }
     Ok(Instances {
+        snapshot_functions,
         closures: loader.closures.into_values().collect(),
         roots: loader.roots.into_values().collect(),
         dispatch: loader.dispatch.into_values().collect(),
@@ -288,6 +308,7 @@ impl<'a> Loader<'a> {
 
     fn nodes(&mut self, nodes: &[Node], bindings: &Bindings, owner: Option<&Id>, result: Option<&str>) -> Result<(), String> {
         let mut collections = collections::Uses::default();
+        let mut scope = snapshots::Scope::default();
         for node in nodes {
             let site = Some(&node.site);
             let ty = self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
@@ -303,6 +324,9 @@ impl<'a> Loader<'a> {
                 return Err(failure(site, "`unique struct` 值不能复制；请借位置或移交所有权".into()));
             }
             collections.record(node, &ty);
+            if !self.snapshots.0.is_empty() {
+                scope.record(self, node, &ty, owner, bindings)?;
+            }
             if let Op::Resource { id, argument: Some(arg) } = &node.op {
                 let actual = self.project(substitute(arg, bindings), site, &mut vec![])?;
                 let template = self.declarations.get(&key(id)).ok_or_else(|| failure(site, "找不到状态根".into()))?;
@@ -346,6 +370,13 @@ impl<'a> Loader<'a> {
                     }
                 };
                 if let Some(callee) = self.declarations.get(&key(&id)).copied() {
+                    if !self.snapshots.0.is_empty() && matches!(node.op, Op::Start { .. } | Op::Schedule { .. }) {
+                        let args = callee.generics.iter().map(|p| p.name().to_owned()).zip(actuals.iter().cloned()).collect();
+                        let output = self.project(substitute(&callee.api.result, &args), site, &mut vec![])?;
+                        if self.snapshots.contains(&output) {
+                            return Err(failure(site, "排队的任务和动作不能返回临时 WorldSnapshot".into()));
+                        }
+                    }
                     let defaults = plan.slots.iter().filter(|(_, origin)| *origin == Origin::DefaultValue)
                         .filter_map(|(key, _)| callee.api.params.iter().find(|slot| &slot.key == key)?.default_root.clone()).collect();
                     self.visit(callee, actuals, defaults, edge, site)?;
@@ -355,6 +386,7 @@ impl<'a> Loader<'a> {
                 if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, Some(&patch.id), Some(&body.root))?; }
             }
         }
+        scope.check(nodes, result)?;
         let lookup = |id: &Id| self.declarations.get(&key(id)).copied();
         collections.check(nodes, result, |id| lookup(id).is_some_and(|d| crate::standard::provides(d, lookup)))
     }

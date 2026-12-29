@@ -693,7 +693,7 @@ fn has_type_parameter(ty: &Ty) -> bool {
     }
 }
 
-fn argument(call: &Expr, source: Source) -> Option<&Expr> {
+pub(crate) fn argument(call: &Expr, source: Source) -> Option<&Expr> {
     let ExprKind::Call { callee, args, .. } = &call.kind else { unreachable!() };
     match source {
         Source::Receiver => {

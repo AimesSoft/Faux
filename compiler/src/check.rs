@@ -84,6 +84,8 @@ pub struct Checked {
     pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
     pub state_args: HashMap<(usize, NodeId), Ty>,
     pub instances: Vec<(SymId, crate::core::Ty)>,
+    /// 含临时快照的签名只能在当前执行段内调用。
+    pub(crate) snapshot_functions: HashSet<SymId>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
@@ -249,7 +251,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
-        instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
+        instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
         effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
@@ -1008,6 +1010,18 @@ impl<'a> Checker<'a> {
         let key = (self.file, peel(call).id);
         if !self.calls.get(&key).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor) {
             return false;
+        }
+        // 入队把参数保留到当前调用返回以后。转交一个借来的回调会让
+        // 其环境（含当前段的快照）从不逃逸的参数中泄出。
+        for slot in &self.calls[&key].slots {
+            if let Some(argument) = effects::argument(peel(call), slot.from)
+                && let Some(Target::Local(id)) = self.target(peel(argument))
+                && self.locals.get(id).is_some_and(|local|
+                    matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
+            {
+                self.error(argument.pos, "不能将不逃逸的函数值交给排队工作，请声明 `escaping` 参数");
+                break;
+            }
         }
         self.calls.get_mut(&key).unwrap().queued = true;
         true

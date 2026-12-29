@@ -71,7 +71,8 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
                 ast::DeclKind::Patch(p) if p.advice.iter().any(|a| matches!(a, ast::Advice::Around { linear: Some(_), .. })))
         });
     let woven_fallback = checked.bindings.iter().any(|b| matches!(resolution.symbols[b.target.0].kind, resolve::SymKind::Fallback(_)));
-    if checked.state_args.is_empty() && (nested_linear || woven_fallback || needs_instances || checked.calls.values().any(|call| {
+    if checked.state_args.is_empty() && !monomorph::checks_snapshots(&program)
+        && (nested_linear || woven_fallback || needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
@@ -213,9 +214,17 @@ fn check_explicit_syntax(
         return Err(report(&program, &checked.diagnostics));
     }
     resolution.refs.extend(checked.store_roots.drain());
-    if !checked.state_args.is_empty() {
+    // 快照生命周期和泛型状态根在类型实例确定后才能复核。源码执行、
+    // 编辑语法图与发射制品都在此处看到相同的实参与织入通知。
+    if !checked.state_args.is_empty() || monomorph::checks_snapshots(&program) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true, None).map_err(|e| vec![e])?;
-        for (id, arg) in program_instances(&artifacts).map_err(|e| vec![e])?.roots {
+        let instances = program_instances(&artifacts).map_err(|e| vec![e])?;
+        for (index, sym) in resolution.symbols.iter().enumerate() {
+            if sym.kind == resolve::SymKind::Routine && instances.snapshot_functions.contains(&(sym.module.clone(), sym.name.clone())) {
+                checked.snapshot_functions.insert(resolve::SymId(index));
+            }
+        }
+        for (id, arg) in instances.roots {
             let index = resolution.symbols.iter().position(|sym| sym.module == id.pkg && sym.name == id.name).unwrap();
             checked.instances.push((resolve::SymId(index), arg));
         }
