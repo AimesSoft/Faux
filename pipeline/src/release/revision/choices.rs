@@ -157,6 +157,25 @@ impl Release {
         Ok((change, next))
     }
 
+    fn candidate_body(
+        &self,
+        file: &File,
+        owner: &Id,
+        parameter: Option<&str>,
+        condition: bool,
+        field: Option<&fields::Field<'_>>,
+    ) -> Check<Option<syntax::EditableBody>> {
+        if let Some(name) = parameter {
+            parameters::body(file, owner, name).map(Some)
+        } else if condition {
+            condition::body(file, owner).map(Some)
+        } else if let Some(field) = field {
+            field.editable_body(file)
+        } else {
+            self.editable_body(file, owner)
+        }
+    }
+
     fn choices(&self, edits: &Value) -> Check<(Vec<Value>, Vec<Alternatives<'_>>)> {
         let fields = self.fields();
         let mut positions = BTreeMap::new();
@@ -176,7 +195,7 @@ impl Release {
                     revisions.push(edit);
                 }
                 Edit::Remove { remove } => {
-                    removal.insert(remove.clone(), (at, false));
+                    removal.insert(remove.clone(), (at, None));
                     removed.insert(remove);
                 }
                 Edit::Retarget(edit) => moves.push(edit),
@@ -188,15 +207,19 @@ impl Release {
         }
         if !removed.is_empty() {
             for entry in self.pinned_edits(edits)?.as_array().ok_or("需要编辑数组")? {
-                let package = match serde_json::from_value::<Edit>(entry.clone())
+                let (package, source) = match serde_json::from_value::<Edit>(entry.clone())
                     .map_err(|e| e.to_string())?
                 {
-                    Edit::Module { module, .. } => module.module.join("."),
-                    Edit::Patch { patch, .. } => qualified(&patch)?.pkg,
+                    Edit::Module { module, .. } => (module.module.join("."), Some(module)),
+                    Edit::Patch { patch, .. } => (qualified(&patch)?.pkg, None),
                     _ => continue,
                 };
                 if let Some((_, replaces)) = removal.get_mut(&package) {
-                    *replaces = true;
+                    if let Some(module) = source {
+                        *replaces = Some(module);
+                    } else {
+                        replaces.get_or_insert_with(|| Box::new(syntax::empty(&package)));
+                    }
                 }
             }
         }
@@ -226,8 +249,15 @@ impl Release {
             {
                 continue;
             }
-            if let Some(&at) = removal.get(&anchor.decl.pkg) {
-                let (item, group) = self.removed_target(edits, at, &removed, &members, id, anchor);
+            if let Some((at, replacement)) = removal.get(&anchor.decl.pkg) {
+                let (item, group) = self.removed_target(
+                    edits,
+                    (*at, replacement.as_deref()),
+                    &removed,
+                    &members,
+                    id,
+                    anchor,
+                );
                 if let Some(group) = group {
                     solved |= item["candidates"]
                         .as_array()
@@ -269,19 +299,10 @@ impl Release {
                 .keys()
                 .filter(|(owner, _, test)| owner == &anchor.decl && *test == condition)
             {
-                let body = match dest {
-                    Some(name) => parameters::body(file, &anchor.decl, name)?,
-                    None if condition => condition::body(file, &anchor.decl)?,
-                    None if let Some(field) = field => {
-                        let Some(body) = field.editable_body(file)? else {
-                            continue;
-                        };
-                        body
-                    }
-                    None => match self.editable_body(file, &anchor.decl)? {
-                        Some(body) => body,
-                        None => continue,
-                    },
+                let Some(body) =
+                    self.candidate_body(file, &anchor.decl, dest.as_deref(), condition, field)?
+                else {
+                    continue;
                 };
                 for (proposed, pos) in alternatives(&body.block, &old.op, whole) {
                     keys.push(Some(proposed.clone()));
@@ -348,7 +369,7 @@ impl Release {
     fn removed_target<'a>(
         &'a self,
         edits: &Value,
-        (edit, reissued): (usize, bool),
+        (edit, reissued): (usize, Option<&File>),
         removed: &BTreeSet<String>,
         members: &BTreeMap<String, String>,
         id: &'a Id,
@@ -363,11 +384,34 @@ impl Release {
             "target":target,"targetOrigin":self.origins.get(&target),"key":original.key,"chain":[],"candidates":[]});
         describe(self, id, &mut item);
         let mut choices = vec![];
-        if reissued {
+        if let Some(file) = reissued {
             choices.push(Some(Destination {
-                owner: Some(target),
+                owner: Some(target.clone()),
                 key: original.key.clone(),
             }));
+            // 新包可能拆开了旧位置。只在新包的同名定义及原求值阶段找候选。
+            // 语法只负责提出键，位置和来源仍以整批编译的结果为准。
+            if original.key != "$entry"
+                && let Some(old) = operation(self, original)
+                && let Ok(Some(body)) = self.candidate_body(
+                    file,
+                    &original.decl,
+                    self.parameter(original),
+                    self.in_condition(original),
+                    self.fields().get(&target),
+                )
+            {
+                let mut seen = BTreeSet::from([original.key.clone()]);
+                for (key, _) in alternatives(&body.block, &old.op, original.key.ends_with("$expr"))
+                {
+                    if seen.insert(key.clone()) {
+                        choices.push(Some(Destination {
+                            owner: Some(target.clone()),
+                            key,
+                        }));
+                    }
+                }
+            }
         }
         let mut current = original;
         let mut seen = BTreeSet::new();

@@ -59,6 +59,72 @@ fn program(rule: &str) -> Release {
 }
 
 #[test]
+fn a_reissued_clause_can_split_the_old_site_without_choosing_a_branch_for_the_program() {
+    let base = program(GROWTH);
+    let cache = std::env::temp_dir().join(format!("faux-split-replace-{}", std::process::id()));
+    let split = GROWTH.replace(
+        "#paid scale(next(n))",
+        "#left scale(next(n))*10 + #right scale(n)",
+    );
+    let module = Release::compile(
+        &[HOST, &split]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| SourceFile {
+                path: format!("absent/{i}.fx"),
+                text: text.into(),
+                is_mod: i > 0,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+    .inspect("growth::*")
+    .unwrap()["moduleEdits"][0]
+        .clone();
+    let edits = json!([{"remove":"growth"},module]);
+    let build = |release, profile| {
+        Instance::new(
+            Executable::build_program(release, Default::default(), &cache, profile).unwrap(),
+        )
+        .unwrap()
+    };
+    for (choice, expected) in [("left", 14203), ("right", 5003)] {
+        let apply = |call: &mut dyn FnMut(&str, &[Value]) -> Value| {
+            let review = call("counter::check", &[json!(edits.to_string())]);
+            let report: Value = serde_json::from_str(review.as_str().unwrap()).unwrap();
+            let at = report["selectors"][0]["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|c| {
+                    c["owner"] == "growth::wrap" && c["key"] == choice && c["valid"] == true
+                })
+                .unwrap();
+            let mut args = [review, json!(at), json!("paid")];
+            assert_eq!(call("counter::move_tip", &args), -3);
+            assert_eq!(call("counter::show", &[]), 1403);
+            args[2] = json!(choice);
+            assert_eq!(call("counter::move_tip", &args), 1403);
+            assert_eq!(call("counter::status", &[]), "Adopted");
+            assert_eq!(call("counter::show", &[]), expected);
+            assert_eq!(call("counter::move_tip", &args), expected);
+            assert_eq!(call("counter::status", &[]), "Stale");
+        };
+        let mut reference = base.instantiate().unwrap();
+        apply(&mut |id, args| reference.invoke(id, args).unwrap());
+        let target = reference.current_release().unwrap();
+        let mut full = build(target.clone(), Profile::default());
+        assert_eq!(full.invoke("counter::show", &[]).unwrap(), expected);
+        for profile in [Profile::Jit, Profile::Interpreter] {
+            let mut app = build(base.clone(), profile);
+            apply(&mut |id, args| app.invoke(id, args).unwrap());
+            assert_eq!(app.current_release().version(), target.version());
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
 fn the_program_confirms_a_reissued_target_by_origin_before_and_after_republishing() {
     let base = program(GROWTH);
     let cache = std::env::temp_dir().join(format!("faux-new-origin-{}", std::process::id()));

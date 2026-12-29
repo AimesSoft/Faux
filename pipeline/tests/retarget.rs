@@ -127,6 +127,105 @@ fn displacing_two_children_together_reports_choices_without_silently_applying_on
 }
 
 #[test]
+fn splitting_a_reissued_clause_offers_each_compatible_call_in_the_new_body() {
+    let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
+    let split = GROWTH.replace(
+        "#paid scale(next(n))",
+        "#left scale(next(n))*10 + #right scale(n)",
+    );
+    let edits = json!([{"remove":"growth"},{"add":split}]);
+    let report = base.preview_report(&edits, "").unwrap_err();
+    let lost = &report["selectors"][0];
+    let options = lost["candidates"].as_array().unwrap();
+    assert_eq!(options[0]["key"], "paid");
+    assert_eq!(options[0]["valid"], false);
+    for (name, expected) in [("left", 142), ("right", 50)] {
+        let mut manual = edits.clone();
+        manual
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"retarget":"bonus::tip","target":"growth::wrap","key":name}));
+        let next = restore(base.edit(&manual).unwrap());
+        assert_eq!(run(&next, "counter::step"), expected);
+        assert_eq!(run(&next, "growth::scale"), 2);
+        let candidate = options
+            .iter()
+            .find(|c| c["key"] == name)
+            .unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(candidate["owner"], "growth::wrap");
+        assert_eq!(candidate["operation"], manual[2]);
+        assert_eq!(candidate["valid"], true);
+        assert_eq!(candidate["change"], json!(base.change(&manual).unwrap()));
+        assert_eq!(candidate["version"], next.version());
+        assert_eq!(candidate["references"], json!(["growth::scale"]));
+        assert_eq!(
+            candidate["targetOrigin"],
+            next.inspect("growth::wrap").unwrap()["origin"]
+        );
+        assert_ne!(candidate["targetOrigin"], lost["targetOrigin"]);
+        let tip = next.inspect("bonus::tip").unwrap();
+        assert_eq!(tip["introducedTarget"]["key"], "paid");
+        assert_eq!(tip["editableTarget"]["key"], name);
+    }
+    assert_eq!(run(&base, "counter::step"), 14);
+}
+
+#[test]
+fn reissued_positions_stay_in_the_original_default_member_or_condition() {
+    for (source, clause, replacement, owner) in [
+        (
+            "module rates : sim
+fn base(n:i32)->i32 {n+1}
+fn charge(n:i32,fee:i32=#cost base(n),tail:i32=#later base(n))->i32 {#body base(n)+fee+tail}",
+            "module bonus : sim\npatch tip on rates.charge at #cost {map(v){v*2}}",
+            "#left base(n) + #right base(3)",
+            "rates::charge",
+        ),
+        (
+            "module rates : sim
+fn base(n:i32)->i32 {n+1}
+struct Line { price:i32=#cost base(4), quantity:i32=#later base(1) }",
+            "module bonus : sim\npatch tip on rates.Line.price at #cost {map(v){v*2}}",
+            "#left base(4) + #right base(3)",
+            "rates::Line.price",
+        ),
+        (
+            "module rates : sim
+fn base(n:i32)->i32 {n+1}
+fn charge(n:i32)->i32 {n}
+patch increase when #cost base(4)>0 on rates.charge {map(v){#body base(v)}}",
+            "module bonus : sim\npatch tip on rates.increase at #cost {map(v){v*2}}",
+            "#left base(4) + #right base(3)",
+            "rates::increase",
+        ),
+    ] {
+        let base = compile(&[source, clause]);
+        let next = source
+            .replace("#cost base(4)", replacement)
+            .replace("#cost base(n)", replacement);
+        let report = base
+            .preview_report(&json!([{"remove":"rates"},{"add":next}]), "")
+            .unwrap_err();
+        let options = report["selectors"][0]["candidates"].as_array().unwrap();
+        let names = options
+            .iter()
+            .filter(|c| c["owner"] == owner && c["valid"] == true)
+            .map(|c| c["key"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["left", "right"], "{report}");
+        for option in options.iter().filter(|c| c["valid"] == true) {
+            let revised = restore(
+                base.derive(&serde_json::from_value(option["change"].clone()).unwrap())
+                    .unwrap(),
+            );
+            let info = revised.inspect("bonus::tip").unwrap();
+            assert_eq!(info["editableTarget"]["owner"], owner);
+            assert_eq!(info["editableTargetOrigin"], option["targetOrigin"]);
+        }
+    }
+}
+
+#[test]
 fn replacing_a_package_requires_review_of_each_reused_target_even_at_the_same_name_and_key() {
     let base = compile(&[COUNTER, GROWTH, BONUS, EXTRA]);
     let newer = GROWTH.replace("n*2", "n*4");
