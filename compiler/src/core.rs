@@ -139,6 +139,11 @@ pub struct FunctionType {
 }
 
 impl FunctionType {
+    /// 格式 1 的函数类型只有普通和 sim 两种效果上限。省略外调位时沿用该上限。
+    pub fn permits_external(&self) -> bool {
+        self.effects.external.unwrap_or(self.effects.read && self.effects.write)
+    }
+
     pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
         Self {
             params: self.params.iter().map(|param| FunctionParam { ty: map(&param.ty), mode: param.mode.clone() }).collect(),
@@ -219,6 +224,17 @@ pub struct Effects {
     pub read: bool,
     pub write: bool,
     pub suspend: bool,
+    /// 外部可观察的操作。旧制品不含这一位，按它所在的声明、函数类型或引入位置解释。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<bool>,
+}
+
+impl Effects {
+    pub fn permits(&self, actual: &Self) -> bool {
+        (!actual.read || self.read) && (!actual.write || self.write)
+            && (!actual.suspend || self.suspend)
+            && (actual.external != Some(true) || self.external != Some(false))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +556,13 @@ pub struct Decl {
     pub stage: Option<Id>,
     pub after: Vec<Id>,
     pub nosuspend: bool,
+}
+
+impl Decl {
+    /// 没有契约的外部声明不能承诺纯计算。普通函数的实际效果仍由装载器沿调用图闭合。
+    pub fn external_effect(&self) -> bool {
+        self.effects.external.unwrap_or(self.kind == Kind::Function && self.body.is_none())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

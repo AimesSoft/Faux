@@ -434,8 +434,9 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
         if import.uses.contains(&Usage::Copy) && decl.kind == Kind::UniqueRecord {
             error("当前类型不可复制，模组需要复制整个值".into());
         }
-        if (decl.effects.read && !import.allowed.read) || (decl.effects.write && !import.allowed.write)
-            || (decl.effects.suspend && !import.allowed.suspend) { error("效果超出引入上限".into()); }
+        if !import.allowed.permits(&decl.effects) || (decl.external_effect() && import.allowed.external == Some(false)) {
+            error("效果超出引入上限".into());
+        }
         for member in &import.members {
             match decl.members.iter().find(|current| current.name == member.name) {
                 None => error(format!("成员 `{}` 不存在", member.name)),

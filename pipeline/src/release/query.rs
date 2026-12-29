@@ -386,7 +386,16 @@ impl Release {
             .unwrap();
         let file = &self.syntax()[at].1;
         let default_arguments = self.default_arguments(file, id, &mut defaults, &mut sites)?;
-        let revision = digest(&serde_json::to_vec(definition).map_err(|e| e.to_string())?);
+        // 与发布版本一样，后补的外调摘要不改变格式 1 既有修订号。
+        let mut original;
+        let revision_input = if definition["effects"].get("external").is_some() {
+            original = definition.clone();
+            original["effects"].as_object_mut().unwrap().remove("external");
+            &original
+        } else {
+            definition
+        };
+        let revision = digest(&serde_json::to_vec(revision_input).map_err(|e| e.to_string())?);
         Ok(
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id)?,

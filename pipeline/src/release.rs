@@ -55,6 +55,26 @@ struct Archive {
     introductions: Introductions,
 }
 
+// 外调效果由存档中已有的源码契约和绑定唯一导出。格式 1 的版本摘要保持
+// 首次发布时的输入，避免重开旧包时使已有变更和签名 AOT 目录失效。
+fn external_bits(modules: &mut [Artifact]) -> impl Iterator<Item = &mut Option<bool>> {
+    modules.iter_mut().flat_map(|m| {
+        m.decls.iter_mut().map(|d| &mut d.effects.external)
+            .chain(m.imports.iter_mut().map(|i| &mut i.allowed.external))
+    })
+}
+
+impl Archive {
+    fn version(&mut self) -> Check<String> {
+        let saved = external_bits(&mut self.modules).map(Option::take).collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(self);
+        for (bit, value) in external_bits(&mut self.modules).zip(saved) {
+            *bit = value;
+        }
+        Ok(digest(&bytes.map_err(|e| e.to_string())?))
+    }
+}
+
 /// 精确绑定基础发布物的变更。可跨实例保存和传递，不包含运行状态。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,7 +178,7 @@ impl Release {
         }
         let linked = link_modules(modules.clone(), hosts, None)?;
         let order = linked.patches.into_iter().map(|p| p.id).collect();
-        let archive = Archive {
+        let mut archive = Archive {
             format: FORMAT.into(),
             language: LANGUAGE.into(),
             hosts,
@@ -166,7 +186,7 @@ impl Release {
             modules,
             introductions,
         };
-        let version = digest(&serde_json::to_vec(&archive).map_err(|e| e.to_string())?);
+        let version = archive.version()?;
         let mut release = Self {
             archive: Arc::new(archive),
             order,
@@ -184,11 +204,22 @@ impl Release {
     }
 
     pub fn decode(text: &str) -> Check<Self> {
-        let archive: Archive = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut archive: Archive = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if archive.format != FORMAT || archive.language != LANGUAGE {
             return Err("发布格式或语言版本不匹配".into());
         }
         let result = Self::checked(archive.files, archive.hosts, archive.introductions)?;
+        // 只有整份旧图都没有该位时才补入复核所得的事实，部分缺失和篡改仍由全图比较拒绝。
+        if external_bits(&mut archive.modules).all(|bit| bit.is_none()) {
+            for (stored, checked) in archive.modules.iter_mut().zip(result.modules()) {
+                for (d, current) in stored.decls.iter_mut().zip(&checked.decls) {
+                    d.effects.external = current.effects.external;
+                }
+                for (i, current) in stored.imports.iter_mut().zip(&checked.imports) {
+                    i.allowed.external = current.allowed.external;
+                }
+            }
+        }
         if result.modules() != archive.modules {
             return Err("发布物的类型图与语法和绑定不一致".into());
         }

@@ -105,11 +105,9 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
     let mut seen = BTreeSet::new();
     items.into_iter().all(|id| seen.insert(id))
 }
-fn permits(cap: &Effects, actual: &Effects) -> bool {
-    (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
-}
-fn bits(effects: &Effects) -> [bool; 3] {
-    [effects.read, effects.write, effects.suspend]
+const EFFECT_COUNT: usize = 4;
+fn bits(effects: &Effects) -> [bool; EFFECT_COUNT] {
+    [effects.read, effects.write, effects.suspend, effects.external == Some(true)]
 }
 /// 织入后多出来的效果位：声明值里没有、实际闭合出来的。
 fn added(declared: &Effects, actual: &Effects) -> Effects {
@@ -117,6 +115,7 @@ fn added(declared: &Effects, actual: &Effects) -> Effects {
         read: actual.read && !declared.read,
         write: actual.write && !declared.write,
         suspend: actual.suspend && !declared.suspend,
+        external: (actual.external == Some(true) && declared.external != Some(true)).then_some(true),
     }
 }
 /// 效果变化的来源补丁。
@@ -124,15 +123,15 @@ fn added(declared: &Effects, actual: &Effects) -> Effects {
 /// 声明值 `Decl::effects` 是编译器在未织入的程序上算出来的，所以织入后多出来的效果位
 /// 一定来自模组：要么模组补丁体的函数体自己带这个效果，要么补丁体把带这个效果的被调者
 /// 接进了调用图，要么模组给和型加的 `else` 回退体带这个效果。从函数出发沿效果图的边
-/// 走到带该效果位的节点，这条路径上经过的补丁（或扩展）就是来源；三个效果位各算一遍
+/// 走到带该效果位的节点，这条路径上经过的补丁（或扩展）就是来源；各个效果位分别计算
 /// 再并起来。
 struct EffectSources {
-    sources: Names<[BTreeSet<String>; 3]>,
+    sources: Names<[BTreeSet<String>; EFFECT_COUNT]>,
 }
 impl EffectSources {
     fn new(graph: &Names<Vec<String>>, local: &Names<Effects>, origins: &BTreeMap<String, String>) -> Self {
         // reach：从该节点出发能不能走到一个自身函数体带第 b 位的节点。
-        let mut reach: Names<[bool; 3]> = graph.keys().map(|id| (id.clone(), [false; 3])).collect();
+        let mut reach: Names<[bool; EFFECT_COUNT]> = graph.keys().map(|id| (id.clone(), [false; EFFECT_COUNT])).collect();
         loop {
             let mut changed = false;
             for (id, edges) in graph {
@@ -151,8 +150,8 @@ impl EffectSources {
             }
         }
         // sources：从该节点出发到第 b 位来源的路径上经过的补丁名。
-        let empty = || [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
-        let mut sources: Names<[BTreeSet<String>; 3]> = graph.keys().map(|id| (id.clone(), empty())).collect();
+        let empty = || std::array::from_fn(|_| BTreeSet::new());
+        let mut sources: Names<[BTreeSet<String>; EFFECT_COUNT]> = graph.keys().map(|id| (id.clone(), empty())).collect();
         loop {
             let mut changed = false;
             for (id, edges) in graph {
@@ -397,7 +396,8 @@ pub fn link_modules(
                 .get(&id)
                 .ok_or_else(|| format!("引入目标不存在：{id}"))?;
             if target.kind != import.kind
-                || !permits(&import.allowed, &target.effects)
+                || !import.allowed.permits(&target.effects)
+                || (target.external_effect() && import.allowed.external == Some(false))
                 || !import.members.iter().all(|m| {
                     target
                         .members
@@ -502,14 +502,23 @@ enum PlaceRoot {
     Parameter,
     Elsewhere,
 }
+// 参数的默认表达式在调用者中求值。每个根有独立的调用图节点，
+// 显式实参不连到这里，排队调用仍要计入当场求值的默认实参。
+fn default_key(owner: &str, root: &str) -> String {
+    format!("$default({owner}@{root})")
+}
+
+struct EffectPart<'a> {
+    id: String,
+    params: &'a [Slot],
+    nodes: Vec<&'a Node>,
+    layers: Vec<String>,
+}
+
 impl Linked {
-    pub fn verify_effects(&mut self, artifacts: &[Artifact]) -> Check<()> {
-        let mut graph = Names::new();
-        let mut effects = Names::new();
-        // 真正碰到世界的写：写调用者交来的可写形参不算，把世界里的位置交给可写形参才算。
-        let mut world_writes = Names::new();
-        let mut yields = Names::new();
-        let mut callbacks = BTreeSet::new();
+    fn effect_parts(&self) -> Check<Vec<EffectPart<'_>>> {
+        let mut parts = Vec::new();
+        let mut positions = BTreeMap::new();
         for (id, body, params) in self
             .decls
             .iter()
@@ -519,25 +528,66 @@ impl Linked {
                 member.fallback_tree.as_ref().map(|tree| (key(&tree.decl), Some(&tree.body), &[][..]))
             }))
         {
+            let mut nodes: Vec<_> = body.into_iter().flat_map(|body| &body.nodes).collect();
+            let defaults = self.decls.get(&id).map_or(&[][..], |decl| &decl.default_nodes);
+            if !unique(nodes.iter().copied().chain(defaults).map(|node| node.key.clone())) {
+                return Err("节点身份重复".into());
+            }
+            if !defaults.is_empty() {
+                let index = defaults.iter().map(|n| (n.key.as_str(), n)).collect::<NamesRef<'_>>();
+                for root in params.iter().filter_map(|p| p.default_root.as_deref()) {
+                    let mut pending = vec![root];
+                    let mut visited = BTreeSet::new();
+                    let mut tree = vec![];
+                    while let Some(k) = pending.pop() {
+                        if !visited.insert(k) { continue; }
+                        let node = *index.get(k).ok_or_else(|| format!("默认实参缺少节点 {id}@{k}"))?;
+                        pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+                        tree.push(node);
+                        positions.insert((id.clone(), node.key.clone()), parts.len());
+                    }
+                    parts.push(EffectPart { id: default_key(&id, root), params, nodes: tree, layers: vec![] });
+                }
+                // 旧制品中未分配给形参的节点继续按原声明检查。
+                nodes.extend(defaults.iter().filter(|n| !positions.contains_key(&(id.clone(), n.key.clone()))));
+            }
+            positions.insert((id.clone(), "$entry".into()), parts.len());
+            parts.push(EffectPart { id, params, nodes, layers: vec![] });
+        }
+        for patch in &self.patches {
+            let owner = key(&patch.target.decl);
+            let part = positions.get(&(owner.clone(), patch.target.key.clone()))
+                .or_else(|| positions.get(&(owner, "$entry".into()))).ok_or("补丁目标缺失")?;
+            parts[*part].layers.push(key(&patch.id));
+        }
+        Ok(parts)
+    }
+
+    pub fn verify_effects(&mut self, artifacts: &[Artifact]) -> Check<()> {
+        let mut graph = Names::new();
+        let mut effects = Names::new();
+        // 真正碰到世界的写：写调用者交来的可写形参不算，把世界里的位置交给可写形参才算。
+        let mut world_writes = Names::new();
+        let mut yields = Names::new();
+        let mut callbacks = BTreeSet::new();
+        let mut pure_callbacks = BTreeSet::new();
+        for EffectPart { id, params, nodes, layers } in self.effect_parts()? {
             let mut touches_world = false;
             let mut fx = Effects {
                 read: false,
                 write: false,
                 suspend: false,
+                external: self.decls.get(&id).and_then(|d| {
+                    if d.kind == Kind::Function && d.body.is_none() {
+                        Some(d.external_effect())
+                    } else {
+                        d.effects.external.filter(|&flag| !flag)
+                    }
+                }),
             };
             let mut edges = vec![];
             {
-                let defaults = self
-                    .decls
-                    .get(&id)
-                    .map(|decl| decl.default_nodes.as_slice())
-                    .unwrap_or(&[]);
-                let nodes = defaults
-                    .iter()
-                    .chain(body.into_iter().flat_map(|tree| &tree.nodes));
-                if !unique(nodes.clone().map(|n| n.key.clone())) {
-                    return Err("节点身份重复".into());
-                }
+                let nodes = nodes.iter().copied();
                 let positions = nodes
                     .clone()
                     .map(|node| (node.key.as_str(), node))
@@ -612,9 +662,14 @@ impl Linked {
                             // 实参节点持有交出去的位置；没有单独实参节点的调用自己就是实参节点。
                             let inline = matches!(node.op, Op::Arguments { .. })
                                 || !node.edges.iter().any(|edge| positions.get(edge.child.as_str()).is_some_and(|child| matches!(child.op, Op::Arguments { .. })));
+                            let mut defaults = vec![];
                             for callee in edges[first..].iter().filter(|_| inline) {
                                 let params = self.decls.get(callee).into_iter().flat_map(|decl| &decl.api.params);
                                 for (param, (_, origin)) in params.zip(&plan.slots) {
+                                    if *origin == Origin::DefaultValue {
+                                        let root = param.default_root.as_ref().ok_or("缺少默认实参")?;
+                                        defaults.push(default_key(callee, root));
+                                    }
                                     if param.mode != Mode::Inout { continue; }
                                     lend(match origin {
                                         Origin::Receiver => node.edges.first(),
@@ -627,9 +682,13 @@ impl Linked {
                             if matches!(node.op, Op::Arguments { .. }) {
                                 edges.truncate(first);
                             }
+                            edges.extend(defaults);
                         }
                         Op::MakeFn { target } | Op::MakeFnInstance { target, .. } => {
                             callbacks.insert(key(target));
+                            if let Ty::Fn(signature) = &node.ty && !signature.permits_external() {
+                                pure_callbacks.insert(key(target));
+                            }
                         }
                         Op::CallFn => {
                             let callee = node.edges.first().and_then(|edge| positions.get(edge.child.as_str())).ok_or("函数值调用缺目标")?;
@@ -641,6 +700,7 @@ impl Linked {
                             }
                             touches_world |= function.effects.write;
                             fx.suspend |= function.effects.suspend;
+                            if function.permits_external() { fx.external = Some(true); }
                         }
                         Op::MatchOn { .. } => {
                             if let Some(subject) = node.edges.first().and_then(|edge| positions.get(edge.child.as_str()))
@@ -685,12 +745,7 @@ impl Linked {
                     }
                 }
             }
-            edges.extend(
-                self.patches
-                    .iter()
-                    .filter(|p| key(&p.target.decl) == id)
-                    .map(|p| key(&p.id)),
-            );
+            edges.extend(layers);
             graph.insert(id.clone(), edges);
             world_writes.insert(id.clone(), touches_world);
             effects.insert(id, fx);
@@ -713,6 +768,7 @@ impl Linked {
                     fx.read |= callee.read;
                     fx.write |= callee.write;
                     fx.suspend |= callee.suspend;
+                    if callee.external == Some(true) { fx.external = Some(true); }
                 }
             }
             if prev == effects && !spread {
@@ -779,10 +835,13 @@ impl Linked {
                 }
                 return Err(format!("让出到达不可挂起入口：{id} → 未知间接调用"));
             }
-            if d.id.derivation().is_some() && d.kind == Kind::Function && !permits(&d.effects, fx) {
+            if pure_callbacks.contains(id) && fx.external == Some(true) {
+                return Err(format!("普通函数值超出外调效果上限：{id}"));
+            }
+            if d.id.derivation().is_some() && d.kind == Kind::Function && !d.effects.permits(fx) {
                 return Err(format!("派生函数超出效果上限：{id}"));
             }
-            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write && world_writes[id]) {
+            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write && world_writes[id] || fx.external == Some(true)) {
                 return Err(format!("数据阶段有世界效果：{id}"));
             }
             if self.domains[&d.id.pkg] != Domain::Sim
@@ -807,7 +866,7 @@ impl Linked {
                 let target = key(&import.target);
                 let mut actual = effects[&target].clone();
                 actual.write &= world_writes[&target];
-                if !permits(&import.allowed, &actual) {
+                if !import.allowed.permits(&actual) {
                     return Err("织入后超出引入效果".into());
                 }
             }

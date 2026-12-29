@@ -153,7 +153,7 @@ pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
             Type::Function { params, result, sim, escaping } => Ty::Fn(FunctionType {
                 params: params.iter().map(|(passing, ty)| FunctionParam { ty: core_type(res, ty), mode: mode(*passing) }).collect(),
                 result: Box::new(core_type(res, result)),
-                effects: Effects { read: *sim, write: *sim, suspend: false },
+                effects: Effects { read: *sim, write: *sim, suspend: false, external: None },
                 escaping: *escaping,
             }),
             Type::Unit => unit(),
@@ -297,6 +297,7 @@ impl Context<'_> {
                 read: effect.reads_world,
                 write: effect.writes_world,
                 suspend: effect.suspends,
+                external: (source.external || effect.external).then_some(effect.external),
             },
             stage: self.res.phases.get(&(file, source.pos)).map(|sym| self.id(*sym)),
             after: vec![],
@@ -1199,7 +1200,7 @@ impl Tree<'_> {
                 let declaration = Decl {
                     id: target.clone(), kind: Kind::Function, api, was: Option::None,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
-                    effects: Effects { read: *sim, write: *sim, suspend: false },
+                    effects: Effects { read: *sim, write: *sim, suspend: false, external: Some(*sim) },
                     transient: false, nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
                     members: vec![], initial: Option::None, stage: Option::None, after: vec![],
                 };
@@ -2037,6 +2038,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                 Op::MakeFn { target } => {
                     let Ty::Fn(signature) = &node.ty else { unreachable!() };
                     let allowed = function_values.entry(target.clone()).or_insert_with(|| signature.effects.clone());
+                    if !signature.permits_external() { allowed.external = Some(false); }
                     allowed.read &= signature.effects.read;
                     allowed.write &= signature.effects.write;
                     allowed.suspend &= signature.effects.suspend;
@@ -2108,6 +2110,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                     read: world && matches!(artifact.domain, Domain::View | Domain::Sim),
                     write: world && artifact.domain == Domain::Sim,
                     suspend: restriction.is_none(),
+                    external: (!world).then_some(false),
                 },
             });
             imports.len() - 1
@@ -2117,6 +2120,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             import.allowed.read &= allowed.read;
             import.allowed.write &= allowed.write;
             import.allowed.suspend &= allowed.suspend;
+            if allowed.external == Some(false) { import.allowed.external = Some(false); }
         }
         if let Some(usage) = usage {
             if usage == Usage::Call {
@@ -2279,6 +2283,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         read: false,
                         write: false,
                         suspend: false,
+                        external: None,
                     },
                     stage: None,
                     after: vec![],
@@ -2564,6 +2569,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
                     write: artifact.domain == Domain::Sim,
                     suspend: true,
+                    external: None,
                 },
             })
         }
@@ -2607,7 +2613,7 @@ fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
         id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
-        initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
+        initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false, external: None },
         stage: None, after: vec![], transient: false, nosuspend: false,
     }
 }

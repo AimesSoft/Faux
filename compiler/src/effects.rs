@@ -14,6 +14,7 @@ pub struct Effect {
     pub reads_world: bool,
     pub writes_world: bool,
     pub suspends: bool,
+    pub external: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +71,7 @@ impl Summary {
         self.world.reads_world |= other.world.reads_world;
         self.world.writes_world |= other.world.writes_world;
         self.world.suspends |= other.world.suspends;
+        self.world.external |= other.world.external;
         if let Some(args) = &edge.args {
             for &param in &other.writes {
                 if let Some(&location) = args.get(&param) {
@@ -186,6 +188,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         synchronous.push((Key::Decl(sym()), file, decl.pos, "这个函数或表现域系统"));
                     }
                     let node = graph.entry(Key::Decl(sym())).or_default();
+                    // 外部调用和会话状态是独立的效果。无 pure 契约的宿主操作不能借普通函数值隐藏。
+                    node.direct.world.external = routine.body.is_none() &&
+                        !res.claims.get(&sym().0).is_some_and(|claim| claim.pure);
                     for param in &routine.params {
                         if matches!(param.mode, Mode::Ref | Mode::Inout) {
                             let local = analysis.binder(file, &param.binder);
@@ -381,7 +386,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             if effect.suspends {
                 let pos = analysis.expressions[&(file, node)].pos;
                 synchronous.push((Key::Decl(*id), file, pos, "具名函数超出函数值的效果上限，回调"));
-            } else if !sim && (effect.reads_world || effect.writes_world) {
+            } else if !sim && (effect.reads_world || effect.writes_world || effect.external) {
                 let pos = analysis.expressions[&(file, node)].pos;
                 function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
             }
@@ -423,14 +428,14 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     checked.diagnostics.extend(claim_diagnostics);
     for (key, file, pos) in pure_lambdas {
         let effect = summaries[&key].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "纯匿名函数不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "纯匿名函数不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
     for (key, file, pos) in fallback_roots {
         let effect = summaries[&key].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "变体回退不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "变体回退不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
     for (key, file, pos) in guards {
@@ -440,8 +445,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
     for (id, file, pos) in consts {
         let effect = summaries[&Key::Decl(id)].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "常量的初值不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "常量的初值不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
 }
@@ -568,6 +573,7 @@ impl<'src> Analysis<'src> {
                 } else if let Some(Ty::Function { params, sim, .. }) = self.checked.types.get(&(file, callee.id)) {
                     part.direct.world.reads_world |= *sim;
                     part.direct.world.writes_world |= *sim;
+                    part.direct.world.external |= *sim;
                     if *sim && let Some(roots) = accesses { roots.record(None); }
                     for (arg, (mode, _)) in args.iter().zip(params) {
                         if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {

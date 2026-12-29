@@ -418,6 +418,7 @@ fn closure_matches(decl: &c::Decl, api: &c::Interface, signature: &c::FunctionTy
     decl.kind == c::Kind::Function && decl.body.is_some()
         && api.result == *signature.result && !decl.effects.suspend
         && (!decl.effects.read || signature.effects.read) && (!decl.effects.write || signature.effects.write)
+        && (!decl.external_effect() || signature.permits_external())
         && api.params.iter().map(|slot| (&slot.ty, &slot.mode))
             .eq(signature.params.iter().map(|param| (&param.ty, &param.mode)))
 }

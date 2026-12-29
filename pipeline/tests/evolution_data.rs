@@ -129,6 +129,33 @@ fn a_faux_migration_has_isolated_effects_and_failure_preserves_the_complete_inst
 }
 
 #[test]
+fn conversion_never_enters_a_service_through_a_layer_or_a_pure_callback() {
+    let (base, next) = pair(COUNTER, r#"
+        module converter : sim
+        extern fn clock()->i32
+        extern fn trusted(n:i32)->i32 pure
+        fn step(n:i32)->i32 pure { n*2 }
+        fn wrapped(n:i32)->i32 pure { step(n) }
+        patch trace on wrapped at call step { around(n) { next(n)+clock() } }
+        fn apply(n:i32,cb:fn(i32)->i32)->i32 pure { cb(n) }
+        fn indirect(n:i32)->i32 pure { apply(n, fn(x:i32) { trusted(x) }) }
+    "#);
+    let name = "storage::total";
+    let mut instance = Instance::new(&base).unwrap();
+    for entry in ["converter::wrapped", "converter::indirect"] {
+        let plan = instance.prepare_with(&next, Migration::default().convert(name, name, entry)).unwrap();
+        let error = instance.adopt(&plan).unwrap_err();
+        assert!(matches!(&error, Error::Blocked(paths) if paths.iter().any(|p| p.contains("迁移禁止执行"))), "{error:?}");
+        assert_eq!(instance.generation(), 0);
+        assert_eq!(instance.value(name), Some(json!(4)));
+        assert!(instance.revision().same_program(&base));
+    }
+    let safe = instance.prepare_with(&next, Migration::default().convert(name, name, "converter::step")).unwrap();
+    instance.adopt(&safe).unwrap();
+    assert_eq!(instance.value(name), Some(json!(8)));
+}
+
+#[test]
 fn only_an_explicit_preview_depends_on_the_observed_state_revision() {
     let (p, q) = pair(COUNTER, CONVERSION);
     let mut i = Instance::new(&p).unwrap();

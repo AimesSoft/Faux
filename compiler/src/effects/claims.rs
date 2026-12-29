@@ -101,7 +101,7 @@ pub(super) fn check(
             }
             let fragment = &graph[&key];
             let effect = fragment.direct.world;
-            effectful |= effect.reads_world || effect.writes_world || effect.suspends;
+            effectful |= effect.reads_world || effect.writes_world || effect.suspends || effect.external;
             if let Some(access) = accesses.get(&key) {
                 states.extend(access.roots.iter().copied());
                 unknown |= access.unknown;
@@ -111,7 +111,6 @@ pub(super) fn check(
             {
                 let external = res.claims.get(&id.0);
                 if !external.is_some_and(|c| c.pure) {
-                    effectful = true;
                     if let Some(roots) = external.and_then(|c| c.touches.as_ref()) {
                         states.extend(roots.iter().map(|root| root.0));
                     } else {

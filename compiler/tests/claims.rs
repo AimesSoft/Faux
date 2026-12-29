@@ -250,3 +250,44 @@ fn column_contracts_follow_bound_access_even_with_an_ordinary_entity_in_scope() 
         reject(&files(&function(omit)), why);
     }
 }
+
+#[test]
+fn services_do_not_become_pure_when_called_through_a_function_value() {
+    let common = "
+        extern fn clock()->i32
+        extern fn stable()->i32 pure
+        fn read()->i32 { clock() }
+        fn indirect(cb:fn()->i32)->i32 pure { cb() }
+        fn allowed(cb:sim fn()->i32)->i32 { cb() }";
+    for (bad, why) in [
+        ("fn run()->i32 pure { indirect(read) }", "效果上限"),
+        (
+            "fn run()->i32 pure { indirect(fn() { clock() }) }",
+            "纯匿名函数",
+        ),
+        ("fn run()->i32 pure { allowed(read) }", "pure"),
+        (
+            "fn run()->i32 pure { let f = fn() { read() }; f() }",
+            "纯匿名函数",
+        ),
+    ] {
+        reject(&[file("client", &format!("{common}\n{bad}"))], why);
+    }
+    let files = [file(
+        "client",
+        &format!(
+            "{common}
+        fn ok()->i32 pure {{ indirect(fn() {{ stable() }}) }}
+        fn run()->i32 {{ allowed(read) }}"
+        ),
+    )];
+    let modules = emit_artifacts(&files).unwrap();
+    let declaration = |name: &str| modules[0].decls.iter().find(|d| d.id.name == name).unwrap();
+    for name in ["clock", "read", "allowed", "run"] {
+        assert!(declaration(name).external_effect(), "{name}");
+    }
+    assert!(!declaration("read").effects.read && !declaration("read").effects.write);
+    for name in ["stable", "indirect", "ok"] {
+        assert!(!declaration(name).external_effect(), "{name}");
+    }
+}
