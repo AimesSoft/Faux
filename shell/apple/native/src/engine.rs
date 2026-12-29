@@ -216,6 +216,10 @@ impl Module {
             .map_err(|e| format!("开局故障：{e:?}"))?;
         Ok(Game {
             module: self,
+            codec: faux_vm::extern_json::JsonExtern::new(
+                &self.loaded.program,
+                session.runtime_ids(),
+            ),
             session,
             fault: None,
             retry_inputs: vec![],
@@ -228,6 +232,7 @@ impl Module {
 pub struct Game<'a> {
     pub module: &'a Module,
     pub session: AotSession<'a>,
+    codec: faux_vm::extern_json::JsonExtern,
     pub fault: Option<Failure>,
     retry_inputs: Vec<Event>,
     pub view_errors: Vec<Failure>,
@@ -315,7 +320,7 @@ impl Game<'_> {
             "message":message, "file":info.file, "line":info.line, "col":info.col})
     }
 
-    pub fn reports(&self) -> Vec<Value> {
+    pub fn reports(&self) -> Result<Vec<Value>, String> {
         let mut output: Vec<_> = self
             .session
             .overlay
@@ -323,19 +328,9 @@ impl Game<'_> {
             .map(faux_vm::Overlay::value)
             .collect();
         for request in &self.session.host_requests {
-            let args = request
-                .args
-                .iter()
-                .map(|arg| match arg {
-                    faux_runtime::Value::Word(bits) if request.call == "stream.report::publish" => {
-                        json!(*bits as i32)
-                    }
-                    other => json!(other),
-                })
-                .collect::<Vec<_>>();
-            output.push(json!({"call":request.call,"args":args}));
+            output.push(json!(self.codec.request(request)?));
         }
-        output
+        Ok(output)
     }
 
     pub fn snapshot(&self) -> Result<Value, String> {
@@ -362,7 +357,7 @@ impl Game<'_> {
             "frame":self.session.frame(), "fault":self.fault.as_ref().map(|f| self.describe(f)),
             "viewErrors":self.view_errors.iter().map(|f| self.describe(f)).collect::<Vec<_>>(),
             "resources":fields(&snapshot.resources)?, "registries":loaded.dump_registries()?,
-            "entities":entities, "events":events, "log":self.session.log, "overlay":self.reports(),
+            "entities":entities, "events":events, "log":self.session.log, "overlay":self.reports()?,
         }))
     }
 }

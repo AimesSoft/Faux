@@ -35,7 +35,7 @@ fn check(game: &Game<'_>, oracle: &Session<'_>) -> Result<(), String> {
     }
     if session.output != oracle.output
         || session.log != oracle.log
-        || game.reports() != oracle.overlay
+        || game.reports()? != oracle.overlay
         || session.host_requests.len() != oracle.host_requests.len()
     {
         return Err("输出、存档日志或表现请求不同".into());

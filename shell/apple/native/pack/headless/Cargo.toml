@@ -12,7 +12,6 @@ path = "../../src/lib.rs"
 faux = { path = "../../../../../compiler" }
 faux-exec = { path = "../../../../../exec" }
 faux-native = { path = "../../../../../native" }
-faux-runtime = { path = "../../../../../runtime" }
 faux-pipeline = { path = "../../../../../pipeline" }
 faux-vm = { path = "../../../../../vm", features = ["count"] }
 serde_json = "1"

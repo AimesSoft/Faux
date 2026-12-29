@@ -240,7 +240,6 @@ dependencies = [
  "faux-exec",
  "faux-native",
  "faux-pipeline",
- "faux-runtime",
  "faux-vm",
  "faux-wgpu",
  "serde_json",
