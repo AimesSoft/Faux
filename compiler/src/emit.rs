@@ -2940,6 +2940,23 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             }
         }
     }
+    if !checked.bindings.is_empty() {
+        // 在发射制品和直接执行源码时使用同一个组合次序。关闭的前驱也参与排序。
+        let symbols = crate::lower::patch_declarations(res, checked).iter().map(|b| b.patch).collect::<Vec<_>>();
+        let positions = crate::lower::ordered(symbols.len(), &res.order_edges(&symbols))
+            .map_err(|_| "补丁先后约束成环")?;
+        let ranks = positions.iter().enumerate().map(|(i, &index)| {
+            let owner = &res.symbols[symbols[index].0];
+            ((owner.module.as_str(), owner.decl), i)
+        }).collect::<BTreeMap<_, _>>();
+        let mut active = artifacts.iter().flat_map(|a| &a.patches)
+            .filter(|p| !dormant.contains(&p.id)).collect::<Vec<_>>();
+        active.sort_by_key(|patch| {
+            let (decl, ordinal) = order[&patch.id];
+            (ranks[&(patch.id.pkg.as_str(), decl)], ordinal)
+        });
+        crate::check_ownership(artifacts.iter().flat_map(|a| &a.decls), active)?;
+    }
     crate::check_linear(artifacts.iter().flat_map(|a| &a.patches)
         .filter(|p| !dormant.contains(&p.id)), &binding_layers)?;
     if checked.bindings.iter().any(|b| matches!(res.symbols[b.target.0].kind, crate::resolve::SymKind::Fallback(_))) {

@@ -10,7 +10,6 @@ pub mod resume;
 mod stage;
 mod runner;
 mod composition;
-mod ownership;
 mod relocate;
 use faux::core::{Artifact, Body, Kind, Node};
 use faux_exec::{

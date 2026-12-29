@@ -290,8 +290,6 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                     disjoint(&body.nodes, node, positions)?;
                 }
             }
-            for param in patch.api.params.iter().filter(|param| param.mode == Mode::Own) { crate::ownership::check(patch, body, param)?; }
-            crate::ownership::check_locals(patch, body)?;
         }
         if patch.target.key == "$entry" { continue; }
         let host = linked.decls.get(&key(&patch.target.decl));
@@ -334,5 +332,6 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             case(linked, pattern, &crate::stage::node(nodes, &subject.child)?.ty)?;
         }
     }
+    faux::check_ownership(linked.decls.values(), &linked.patches)?;
     faux::check_linear(&linked.patches, &bindings)
 }

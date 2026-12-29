@@ -36,6 +36,8 @@ pub use fallback::check_fallback_exits;
 mod forms;
 mod framework;
 mod linear;
+mod ownership;
+pub use ownership::check_ownership;
 pub use linear::check_linear;
 mod downstream;
 mod monomorph;
@@ -70,9 +72,11 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
             b.binds || matches!(&program.files[owner.file].1.decls[owner.decl].kind,
                 ast::DeclKind::Patch(p) if p.advice.iter().any(|a| matches!(a, ast::Advice::Around { linear: Some(_), .. })))
         });
+    let woven_ownership = !checked.bindings.is_empty() && (checked.has_transfers
+        || checked.bindings.iter().any(|b| b.params.iter().any(|(_,mode)| *mode == ast::Mode::Own)));
     let woven_fallback = checked.bindings.iter().any(|b| matches!(resolution.symbols[b.target.0].kind, resolve::SymKind::Fallback(_)));
     if checked.state_args.is_empty() && !monomorph::checks_snapshots(&program)
-        && (nested_linear || woven_fallback || needs_instances || checked.calls.values().any(|call| {
+        && (nested_linear || woven_ownership || woven_fallback || needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))

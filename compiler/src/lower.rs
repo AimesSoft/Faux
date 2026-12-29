@@ -168,7 +168,7 @@ pub(crate) fn patch_declarations<'a>(res: &Resolution, checked: &'a Checked) -> 
 }
 
 /// 按约束排序：`edges` 里的 (a, b) 表示 a 在 b 前面；没有约束的保持原来的先后。
-fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
+pub(crate) fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
     let mut placed = vec![false; count];
     let mut order = vec![];
     while order.len() < count {

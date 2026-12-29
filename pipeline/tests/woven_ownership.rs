@@ -56,3 +56,169 @@ fn replacements_can_transfer_fresh_expressions_or_local_values_without_moving_th
         compare(&[&host, &patch, second], 1512);
     }
 }
+
+const FORWARD: &str = "module fees : sim
+fn inc(n:i32)->i32 { n+1 }
+patch adjust on jobs.apply { around(item){ #pass next(move item) } }";
+
+fn reject(texts: &[&str]) {
+    let files = sources(texts);
+    for message in [
+        faux::build(&files).err().unwrap_or_default().join("\n"),
+        Release::compile(&files).err().unwrap_or_default(),
+    ] {
+        assert!(message.contains("移交"), "{texts:?} {message}");
+    }
+}
+
+#[test]
+fn an_open_notice_cannot_repeat_a_downstream_transfer_or_observe_it_afterwards() {
+    for site in ["", "at body", "at #pass"] {
+        for code in [
+            "next()+next()",
+            "let prior=next(); prior+host.item",
+            "loop { next() }; 0",
+        ] {
+            let child = format!(
+                "module more : sim
+              patch twice on fees.adjust {site} {{ around {{ {code} }} }}"
+            );
+            reject(&[HOST, FORWARD, &child]);
+        }
+        let child = format!(
+            "module more : sim
+              patch twice on fees.adjust {site} {{ around {{ let copy=host.item; next()+copy }} }}"
+        );
+        compare(&[HOST, FORWARD, &child], 3);
+    }
+    reject(&[
+        HOST,
+        &FORWARD.replace("next(move item)", "next(move item)+host.n"),
+    ]);
+    let tail = FORWARD.replace("next(move item)", "next(move item)+#late inc(1)");
+    reject(&[
+        HOST,
+        &tail,
+        "module more : sim
+            patch read on fees.adjust at #late { around(value){ next(value)+host.item } }",
+    ]);
+    let once = "module more : sim
+           patch forward on fees.adjust at #pass { around { #inner next()+1 } }";
+    let third = "module last : sim
+           patch repeat on more.forward at #inner { around { next()+next() } }";
+    reject(&[HOST, FORWARD, once, third]);
+    compare(
+        &[
+            HOST,
+            FORWARD,
+            once,
+            &third.replace("repeat on", "repeat when false on"),
+        ],
+        3,
+    );
+}
+
+#[test]
+fn call_arguments_are_moved_before_the_call_window_but_not_before_the_expression() {
+    reject(&[
+        HOST,
+        "module more : sim
+        patch change on jobs.run at #charge { around(value){ next(move value)+host.x } }",
+    ]);
+    reject(&[
+        HOST,
+        "module more : sim
+        patch change on jobs.run at expr #charge { around { next()+next() } }",
+    ]);
+    compare(
+        &[
+            HOST,
+            "module more : sim
+        patch change on jobs.run at expr #charge { around { host.x+next() } }",
+        ],
+        3,
+    );
+    compare(
+        &[
+            HOST,
+            "module more : sim
+        patch change on jobs.run at #charge { around(value){ next(move value)+next(move 3) } }",
+        ],
+        6,
+    );
+}
+
+#[test]
+fn independent_edits_and_their_explicit_order_recheck_the_final_ownership_flow() {
+    let once = "module more : sim
+           patch forward on fees.adjust at #pass { around { #inner next()+1 } }";
+    let layer = "module later : sim
+           patch repeat on more.forward at #inner { around { next()+next() } }";
+    let fixed = FORWARD.replace("next(move item)", "next(move 4)");
+    compare(&[HOST, &fixed, once, layer], 11);
+    let mut parts = faux::emit_artifacts(&sources(&[HOST, FORWARD, once])).unwrap();
+    parts.push(
+        faux::emit_artifacts(&sources(&[HOST, &fixed, once, layer]))
+            .unwrap()
+            .pop()
+            .unwrap(),
+    );
+    let error = faux_pipeline::link::link(parts, None).err().unwrap();
+    assert!(error.contains("移交"), "{error}");
+    let base = Release::compile(&sources(&[HOST, &fixed, once, layer])).unwrap();
+    let error = base
+        .edit(&json!([{"revise":"fees::adjust","body":"{ #pass next(move item) }"}]))
+        .err()
+        .unwrap();
+    assert!(error.contains("移交"), "{error}");
+    assert_eq!(
+        base.instantiate()
+            .unwrap()
+            .invoke("jobs::run", &[json!(1)])
+            .unwrap(),
+        11
+    );
+    let replacement = "module ignore : sim
+        patch no on fees.adjust { replace { 7 } }";
+    let repeat = "module call : sim
+        patch twice on fees.adjust { around { next()+next() } }";
+    compare(&[HOST, FORWARD, repeat, replacement], 14);
+    let ordered = replacement.replace("replace", "order before call.twice\n replace");
+    compare(&[HOST, FORWARD, repeat, &ordered], 7);
+}
+
+#[test]
+fn aliases_and_added_match_arms_cannot_recover_an_already_moved_slot() {
+    let alias = FORWARD.replace(
+        "#pass next(move item)",
+        "alias prior=item; #pass next(move item)",
+    );
+    reject(&[
+        HOST,
+        &alias,
+        "module more : sim
+        patch peek on fees.adjust at #pass { around { next()+host.prior } }",
+    ]);
+    compare(
+        &[
+            HOST,
+            &alias,
+            "module more : sim
+        patch peek on fees.adjust at #pass { around { host.prior+next() } }",
+        ],
+        3,
+    );
+    let jobs = "module jobs : sim
+        enum Price { Free, Paid(i32) }
+        fn apply(n:own i32)->Price { Price.Paid(n) }
+        fn run(n:i32)->i32 {
+            let x=n
+            match apply(move x) { Price.Free=>0, Price.Paid(value)=>value }
+        }";
+    let add = "module more : sim
+        use jobs.*
+        extend Price { Other else Price.Free }
+        patch fee on jobs.run at match Price { case Price.Other { host.x } }";
+    reject(&[jobs, add]);
+    compare(&[jobs, &add.replace("host.x", "host.n")], 1);
+}

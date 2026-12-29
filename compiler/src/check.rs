@@ -78,6 +78,7 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub(crate) has_transfers: bool,
     /// 显式读写或构造的扩展字段。初始化表达式可能会在发射时折叠成值。
     pub(crate) extension_fields: HashSet<(usize, SymId, Name)>,
     pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
@@ -125,6 +126,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         calls: HashMap::new(),
         locals: HashMap::new(),
         moved: HashSet::new(),
+        has_transfers: false,
         shared: vec![],
         origins: HashMap::new(),
         owned_collections: HashSet::new(),
@@ -253,7 +255,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+    let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
         extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
@@ -339,6 +341,7 @@ struct Checker<'a> {
     literals: HashMap<(usize, NodeId), (Pos, String)>,
     /// 已经用 `move` 交出去的变量。
     moved: HashSet<LocalId>,
+    has_transfers: bool,
     shared: Vec<(Vec<String>, Pos)>,
     origins: HashMap<LocalId, Vec<Vec<String>>>,
     owned_collections: HashSet<LocalId>,
@@ -2345,6 +2348,7 @@ impl<'a> Checker<'a> {
         if local.depth < self.loops.len() {
             self.error(pos, "循环里不能交出循环外面的值");
         }
+        self.has_transfers = true;
         self.moved.insert(id);
         // 取得别名时记录的是最终根，移交后字段别名和再取的别名也不能使用。
         if !self.aliases.is_empty() {
