@@ -1412,31 +1412,35 @@ fn saving_specialized_names_keeps_qualifiers_inside_their_arguments() {
     assert_eq!(restored.export_save().unwrap(), before);
 }
 
-#[test]
-fn generic_resources_roundtrip_between_source_and_execution_layouts() {
-    let sources = [faux::SourceFile {
+fn source_and_vm(text: &str) -> (faux::run::Session, Code) {
+    let sources = faux::library::complete(vec![faux::SourceFile {
         path: "usage.fx".into(),
-        text: r#"module org.usage : sim
-struct Job {}
-var calls<T>:i32=0
-fn record() { calls<Job>+=3; calls<bool>+=5 }
-"#
-        .into(),
+        text: text.into(),
         is_mod: false,
-    }];
-    let mut source = faux::run::Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
-    source.call("org.usage.record", vec![]).unwrap();
-    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
-
+    }]);
+    let source = faux::run::Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
     let loaded = faux_pipeline::load_program(
         faux::emit_artifacts(&sources).unwrap(),
-        1,
+        sources.len(),
         Default::default(),
         None,
         &Default::default(),
     )
     .unwrap();
-    let code = compile(&loaded.program).unwrap();
+    (source, compile(&loaded.program).unwrap())
+}
+
+#[test]
+fn generic_resources_roundtrip_between_source_and_execution_layouts() {
+    let (mut source, code) = source_and_vm(
+        r#"module org.usage : sim
+struct Job {}
+var calls<T>:i32=0
+fn record() { calls<Job>+=3; calls<bool>+=5 }
+"#,
+    );
+    source.call("org.usage.record", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
     let mut session = code.simulation();
     assert!(session.import_save(&saved).unwrap().warnings.is_empty());
     assert_eq!(session.resources()["org.usage::calls<org.usage.Job>"], 3);
@@ -1450,4 +1454,89 @@ fn record() { calls<Job>+=3; calls<bool>+=5 }
     let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
     assert_eq!(state["resources"]["calls<org.usage.Job>"], 6);
     assert_eq!(state["resources"]["calls<bool>"], 10);
+}
+
+#[test]
+fn empty_record_enum_arguments_keep_their_type_and_arity() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+struct Token {}
+enum Choice { Skip, Taken(Token) }
+var selected: Choice = Choice.Skip
+fn mark() { selected = Choice.Taken(Token {}) }
+"#,
+    );
+    let mut session = code.simulation();
+    let empty = session.export_save().unwrap();
+    source.call("boxes.mark", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    assert_eq!(session.export_save().unwrap().resources, saved.resources);
+    session.import_save(&empty).unwrap();
+    session
+        .step::<true>(&["boxes::mark".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let marked = session.export_save().unwrap();
+    let transferred = serde_json::from_value(json!(marked)).unwrap();
+    assert!(source.import_save(&transferred).unwrap().warnings.is_empty());
+    assert_eq!(marked.resources, saved.resources);
+
+    let mut invalid = marked.clone();
+    let EncodedValue::Variant { args, .. } = &mut invalid.resources[0].value else {
+        panic!()
+    };
+    let [EncodedValue::Record { name, .. }] = args.as_mut_slice() else {
+        panic!()
+    };
+    assert_eq!(name, "boxes.Token");
+    *name = "other.Token".into();
+    session.import_save(&empty).unwrap();
+    assert!(session.import_save(&invalid).is_err());
+    assert_eq!(session.export_save().unwrap(), empty);
+
+    // 旧执行形曾把显式空记录写为零参，重读后应恢复声明指定的记录名。
+    let mut legacy = marked.clone();
+    let EncodedValue::Variant { args, .. } = &mut legacy.resources[0].value else {
+        panic!()
+    };
+    args.clear();
+    session.import_save(&legacy).unwrap();
+    assert_eq!(session.export_save().unwrap().resources, marked.resources);
+}
+
+#[test]
+fn sets_and_maps_with_empty_values_do_not_silently_replace_each_other() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+struct Token {}
+var tagged: Map<i32, Token> = Map()
+var known: Set<i32> = Set()
+fn mark() { tagged[1] = Token {}; known.insert(2) }
+"#,
+    );
+    source.call("boxes.mark", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let marked = session.export_save().unwrap();
+    let good = serde_json::from_value(json!(marked)).unwrap();
+    assert!(source.import_save(&good).unwrap().warnings.is_empty());
+    let empty_set = EncodedValue::Set {
+        r#gen: 1,
+        items: vec![],
+    };
+    let empty_map = EncodedValue::Map {
+        r#gen: 2,
+        entries: vec![],
+    };
+    for (name, value) in [("boxes.tagged", empty_set), ("boxes.known", empty_map)] {
+        let mut invalid = marked.clone();
+        let root = invalid.resources.iter_mut().find(|r| r.name == name).unwrap();
+        root.value = value;
+        let source_save = serde_json::from_value(json!(invalid)).unwrap();
+        assert!(source.import_save(&source_save).is_err(), "{name}");
+        assert!(session.import_save(&invalid).is_err(), "{name}");
+        assert_eq!(session.export_save().unwrap(), marked);
+    }
 }

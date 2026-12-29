@@ -662,7 +662,10 @@ pub fn encode_rt_value(
                 };
             }
 
-            let args = if payload_ty == "unit" || is_empty_record_layout(cfg, payload_ty) {
+            // 闭包的空环境不占参数，显式传入的空记录仍是有名的一项。
+            let args = if payload_ty == "unit"
+                || (layout_name.starts_with("$fn:") && is_empty_record_layout(cfg, payload_ty))
+            {
                 vec![]
             } else if is_tuple_layout(payload_ty) {
                 match encode_rt_value(cfg, runtime_ids, payload_ty, payload, meta)? {
@@ -804,8 +807,8 @@ pub fn decode_rt_value(
             }
             _ => Err(format!("`{layout_name}` 期望数组")),
         },
-        Layout::Map(key_ty, item_ty) => match encoded {
-            EncodedValue::Map { r#gen, entries } => {
+        Layout::Map(key_ty, item_ty) => match (is_set_layout(layout_name, item_ty, cfg), encoded) {
+            (false, EncodedValue::Map { r#gen, entries }) => {
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for (k, v) in entries {
@@ -834,9 +837,7 @@ pub fn decode_rt_value(
                 }
                 Ok(rt::Value::Map(map))
             }
-            EncodedValue::Set { r#gen, items }
-                if item_ty == "unit" || is_empty_record_layout(cfg, item_ty) =>
-            {
+            (true, EncodedValue::Set { r#gen, items }) => {
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for item in items {
@@ -856,7 +857,8 @@ pub fn decode_rt_value(
                 }
                 Ok(rt::Value::Map(map))
             }
-            _ => Err(format!("`{layout_name}` 期望映射或集合")),
+            (true, _) => Err(format!("`{layout_name}` 期望集合")),
+            (false, _) => Err(format!("`{layout_name}` 期望映射")),
         },
         Layout::Record(fields) => {
             // 1. unit
@@ -1067,7 +1069,10 @@ pub fn decode_rt_value(
                 .resolve(variant)
                 .ok_or_else(|| format!("运行时缺少枚举变体 `{variant}` 编号"))?;
 
-            let payload = if payload_ty == "unit" || is_empty_record_layout(cfg, payload_ty) {
+            // 旧版 v1 也用零项表示有名空记录。新存档有实参时仍须核对记录名。
+            let payload = if payload_ty == "unit"
+                || (args.is_empty() && is_empty_record_layout(cfg, payload_ty))
+            {
                 if !args.is_empty() {
                     return Err(format!(
                         "枚举变体 `{}.{variant}` 参数数量不匹配：需要 0 项，实际 {} 项",
