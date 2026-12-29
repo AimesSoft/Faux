@@ -1,0 +1,157 @@
+//! 只读预检失败时列出可显式指定的对应位置。每次只改一组选择器，
+//! 在原始版本上重新检查整批编辑。报告不能代替变更或自动选择位置。
+use super::*;
+use ast::{Expr, ExprKind};
+
+fn resembles(op: &Op, expr: &Expr) -> bool {
+    match op {
+        Op::Apply { .. } | Op::Start { .. } | Op::Schedule { .. } | Op::CallFn => {
+            matches!(&expr.kind,ExprKind::Call{callee,..} if !matches!(&callee.kind,ExprKind::Name(n) if n=="next"))
+        }
+        Op::Next { .. } => {
+            matches!(&expr.kind,ExprKind::Call{callee,..} if matches!(&callee.kind,ExprKind::Name(n) if n=="next"))
+        }
+        Op::MatchOn { .. } => matches!(expr.kind, ExprKind::Match { .. }),
+        Op::Binary { .. } => matches!(expr.kind, ExprKind::Binary { .. }),
+        Op::Lit { .. } => matches!(
+            expr.kind,
+            ExprKind::Int(_)
+                | ExprKind::Decimal(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Str(_)
+                | ExprKind::None
+        ),
+        Op::Branch => matches!(expr.kind, ExprKind::If { .. }),
+        _ => true,
+    }
+}
+
+fn alternatives(body: &Block, op: &Op, whole: bool) -> Vec<(String, Pos)> {
+    let mut result = Vec::new();
+    let mut labels = BTreeMap::new();
+    faux::walk::scope(
+        body,
+        &mut |stmt| {
+            if let Some(name) = &stmt.label {
+                result.push((name.clone(), stmt.pos));
+            }
+        },
+        &mut |_| {},
+    );
+    faux::walk::scope(body, &mut |_| {}, &mut |expr| {
+        if let ExprKind::Labeled { label, inner } = &expr.kind {
+            labels.insert(inner.id, label);
+            return;
+        }
+        if !resembles(op, expr) {
+            return;
+        }
+        let mut key = labels
+            .get(&expr.id)
+            .map_or_else(|| format!("e{}", expr.id.0), |s| s.to_string());
+        if whole {
+            key.push_str("$expr");
+        }
+        result.push((key, expr.pos));
+    });
+    result
+}
+
+impl Release {
+    /// 有冲突时带回实际来源和重绑目标。简易接口 preview 仍只返回错误文字。
+    pub fn preview_with_conflicts(&self, edits: &Value) -> Result<(Change, Self), Value> {
+        self.preview(edits).map_err(|error| {
+            let selectors = self.choices(edits).unwrap_or_default();
+            json!({"error":error,"version":self.version(),"selectors":selectors})
+        })
+    }
+
+    fn choices(&self, edits: &Value) -> Check<Vec<Value>> {
+        let mut positions = BTreeMap::new();
+        let mut revisions = Vec::new();
+        let mut removed = BTreeSet::new();
+        for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
+            match serde_json::from_value::<Edit>(value.clone()).map_err(|e| e.to_string())? {
+                Edit::Revise(edit) => {
+                    positions.insert(batch::target(&edit.revise)?, at);
+                    revisions.push(edit);
+                }
+                Edit::Remove { remove } => {
+                    removed.insert(remove);
+                }
+                _ => (),
+            }
+        }
+        if revisions.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut files = self
+            .syntax()
+            .iter()
+            .filter(|(_, file)| !removed.contains(&file.module.join(".")))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.revise(&mut files, &removed, revisions)?;
+        let mut selectors = vec![];
+        for (id, anchor) in self.selectors() {
+            let Some(&at) = positions.get(&anchor.decl) else {
+                continue;
+            };
+            // 同一补丁的多个操作共用一个选择器。
+            if removed.contains(&id.pkg) || anchor.key == "$entry" || clause(&id.name).1 != 0 {
+                continue;
+            }
+            let Some((_, file)) = files
+                .iter()
+                .find(|(_, file)| file.module.join(".") == anchor.decl.pkg)
+            else {
+                continue;
+            };
+            let Some(body) = syntax::editable_body(file, &anchor.decl)? else {
+                continue;
+            };
+            let Some(old) = operation(self, anchor) else {
+                continue;
+            };
+            let whole = anchor.key.ends_with("$expr");
+            let mut candidates = vec![];
+            for (proposed, pos) in alternatives(&body.block, &old.op, whole) {
+                let mut batch = edits.clone();
+                let targets = &mut batch[at]["targets"];
+                for (related, _) in self
+                    .selectors()
+                    .filter(|(peer, _)| peer.pkg == id.pkg && clause(&peer.name).0 == id.name)
+                {
+                    if related == id || targets.get(key(related)).is_some() {
+                        targets[key(related)] = json!(proposed);
+                    }
+                }
+                let mut item = json!({"key":proposed,"position":pos,"targets":targets});
+                match self.edit(&batch) {
+                    Ok(next) => {
+                        item["valid"] = json!(true);
+                        let selected = Anchor {
+                            decl: anchor.decl.clone(),
+                            key: proposed,
+                        };
+                        if let Some(node) = operation(&next, &selected) {
+                            item["node"] = json!(node);
+                            item["references"] = json!(query::references(node).0);
+                        }
+                    }
+                    Err(reason) => {
+                        item["valid"] = json!(false);
+                        item["error"] = json!(reason);
+                    }
+                }
+                candidates.push(item);
+            }
+            selectors.push(
+                json!({"edit":at,"clause":key(id),"origin":self.origins[&key(id)],
+                "target":key(&anchor.decl),"targetOrigin":self.origins[&key(&anchor.decl)],
+                "key":anchor.key,"node":old,"candidates":candidates}),
+            );
+        }
+        Ok(selectors)
+    }
+}

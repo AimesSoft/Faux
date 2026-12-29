@@ -6,7 +6,7 @@ use ast::{Advice, Block, DeclKind, Expr, ExprKind, File, NodeId, Stmt, StmtKind,
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditableBody {
-    block: Block,
+    pub(super) block: Block,
     #[serde(default)]
     state_args: Vec<(NodeId, Type)>,
 }
@@ -153,14 +153,15 @@ pub(super) fn root(file: &File, id: &Id) -> Id {
 }
 
 fn lambda<'a>(block: &'a Block, id: &Id) -> Option<&'a Block> {
-    let node = id
-        .derivation()?
-        .node
-        .strip_prefix('e')?
-        .parse::<u32>()
-        .ok()?;
+    let derived = id.derivation()?;
+    let block = if derived.owner.derivation().is_some() {
+        lambda(block, &derived.owner)?
+    } else {
+        block
+    };
+    let node = derived.node.strip_prefix('e')?.parse::<u32>().ok()?;
     let mut found = None;
-    faux::walk::block(block, &mut |_| {}, &mut |expr| {
+    faux::walk::scope(block, &mut |_| {}, &mut |expr| {
         if expr.id.0 == node
             && let ExprKind::Lambda { body, .. } = &expr.kind
         {

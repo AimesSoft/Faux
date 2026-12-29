@@ -52,6 +52,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let names = names.iter().map(String::as_str).collect::<Vec<_>>();
             write(out, open(base)?.remove(&names)?.encode()?)
         }
+        [cmd, base, file] if cmd == "preview" => {
+            let release = open(base)?;
+            let result = match release.preview_with_conflicts(&json(file)?) {
+                Ok((change, next)) => {
+                    serde_json::json!({"version":release.version(),"change":change,"impact":release.impact(&next)})
+                }
+                Err(conflict) => conflict,
+            };
+            println!("{result}");
+            Ok(())
+        }
         [cmd, base, out, file] if cmd == "change" => {
             let change = open(base)?.change(&json(file)?)?;
             write(
@@ -111,6 +122,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 const USAGE: &str = "用法：faux-pipeline release pack 输出 源文件… [--mods 扩展…]
   append|remove 版本 输出 扩展文件或模块名…
+  preview 版本 编辑.json
   change|edit 版本 输出 编辑.json
   derive 版本 输出 变更.json
   inspect 版本 [模块::定义]

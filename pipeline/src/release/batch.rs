@@ -156,14 +156,14 @@ pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(I
         before,
     } in patches
     {
-        let named = named(files, &target, &anchor);
+        let site = site(files, &target, &anchor);
         let file = &mut files
             .iter_mut()
             .rev()
             .find(|(_, file)| file.module.join(".") == id.pkg)
             .unwrap()
             .1;
-        let decl = declaration(file, &id, &target, &anchor, &op, value, named)?;
+        let decl = declaration(file, &id, &target, &op, value, site)?;
         if before {
             let at = offsets.entry(id.pkg.clone()).or_default();
             file.decls.insert(*at, decl);
@@ -212,23 +212,15 @@ pub(super) fn apply(files: &mut [Syntax], patches: Vec<Pending>) -> Check<Vec<(I
     Ok(anchors)
 }
 
-fn declaration(
-    file: &mut ast::File,
-    id: &Id,
-    target: &Id,
-    anchor: &str,
-    op: &str,
-    value: Value,
-    named: bool,
-) -> Check<ast::Decl> {
-    use ast::{Advice, BinOp, Block, Decl, DeclKind, Expr, ExprKind, NodeId, Site, Stmt, StmtKind};
-    let site = if anchor == "$entry" {
+pub(super) fn site(files: &[Syntax], target: &Id, anchor: &str) -> ast::Site {
+    use ast::{NodeId, Site};
+    if anchor == "$entry" {
         Site::Boundary
     } else {
         let (label, whole) = anchor
             .strip_suffix("$expr")
             .map_or((anchor, false), |s| (s, true));
-        if !named
+        if !named(files, target, anchor)
             && let Some(index) = label
                 .strip_prefix('e')
                 .and_then(|s| s.split('$').next()?.parse().ok())
@@ -243,7 +235,18 @@ fn declaration(
                 whole,
             }
         }
-    };
+    }
+}
+
+fn declaration(
+    file: &mut ast::File,
+    id: &Id,
+    target: &Id,
+    op: &str,
+    value: Value,
+    site: ast::Site,
+) -> Check<ast::Decl> {
+    use ast::{Advice, BinOp, Block, Decl, DeclKind, Expr, ExprKind, NodeId, Stmt, StmtKind};
     let offset = file.nodes;
     file.nodes = offset.checked_add(6).ok_or("变更节点过多")?;
     let pos = Pos {

@@ -221,3 +221,86 @@ fn tick() { row.n += 1 }",
     );
     client.finish();
 }
+
+#[test]
+fn ambiguous_revision_returns_checked_rebindings_for_the_exact_base_without_choosing() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "absent/counter.fx".into(),
+        text: r#"module counter : sim
+use std.program.*
+fn step(n:i32)->i32 { n+1 }
+fn preview(edits:Text)->Text { build_change(edits) }"#
+            .into(),
+        is_mod: false,
+    }]);
+    let base=Release::compile(&files).unwrap().edit(&json!([
+        {"add":"module growth : sim\nfn scale(n:i32)->i32 { n*2 }\npatch wrap on counter.step { around(n) { scale(next(n)) } }"},
+        {"add":"module bonus : sim\npatch tip on growth.wrap at call scale { around(x) { next(x) * 3 } }"}
+    ])).unwrap();
+    let mut client = Client::connect(&base, "rebind");
+    let version = base.version();
+    for marked in [true, false] {
+        let body = if marked {
+            "{ let first = #left scale(next(n)); first + #right scale(n) }"
+        } else {
+            "{ let first = scale(next(n)); first + scale(n) }"
+        };
+        let mut edits = json!([{"revise":"growth::wrap","body":body}]);
+        let response = client.command("faux.preview", json!([{"version":version,"edits":edits}]));
+        assert_eq!(response["error"]["code"], -32803);
+        let data = &response["error"]["data"];
+        assert_eq!(data["version"], version);
+        assert!(data["error"].as_str().unwrap().contains("2 处"));
+        assert!(data.get("change").is_none());
+        let from_program = base
+            .instantiate()
+            .unwrap()
+            .invoke("counter::preview", &[json!(edits.to_string())])
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(from_program.as_str().unwrap()).unwrap(),
+            *data
+        );
+        let root = client.path.parent().unwrap();
+        fs::write(root.join("edits"), edits.to_string()).unwrap();
+        let tool = Command::new(env!("CARGO_BIN_EXE_faux-pipeline"))
+            .current_dir(root)
+            .args(["release", "preview", "当前.release", "edits"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&tool.stdout).unwrap(),
+            *data
+        );
+        let report = &data["selectors"][0];
+        assert_eq!(report["target"], "growth::wrap");
+        assert_eq!(report["clause"], "bonus::tip");
+        assert_eq!(
+            report["origin"],
+            base.inspect("bonus::tip").unwrap()["origin"]
+        );
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2, "{report}");
+        for (i, expected) in [14, 10].into_iter().enumerate() {
+            let choice = &candidates[i];
+            assert_eq!(choice["valid"], true, "{choice}");
+            assert_eq!(choice["references"], json!(["growth::scale"]));
+            if marked {
+                assert_eq!(choice["key"], ["left", "right"][i]);
+            } else {
+                assert!(choice["key"].as_str().unwrap().starts_with('e'));
+            }
+            edits[0]["targets"] = choice["targets"].clone();
+            let ready = client.command("faux.preview", json!([{"version":version,"edits":edits}]));
+            let change: Change = serde_json::from_value(ready["result"]["change"].clone()).unwrap();
+            let next = base.derive(&change).unwrap();
+            assert_eq!(step(&next), expected);
+        }
+        assert_eq!(step(&base), 12);
+        assert_eq!(
+            fs::read_to_string(&client.path).unwrap(),
+            base.encode().unwrap()
+        );
+    }
+    client.finish();
+}

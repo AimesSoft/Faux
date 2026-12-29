@@ -35,7 +35,7 @@ impl Release {
             .position(|module| module.pkg == owner.pkg)?;
         let body = syntax::body(&self.syntax()[index].1, owner)?;
         let mut result = None;
-        faux::walk::block(body, &mut |_| {}, &mut |expr| {
+        faux::walk::scope(body, &mut |_| {}, &mut |expr| {
             let value = match &expr.kind {
                 ExprKind::Labeled { label, inner } if node.named && label == &node.key => {
                     inner.as_ref()

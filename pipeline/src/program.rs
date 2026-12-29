@@ -108,7 +108,10 @@ fn report(result: Result<Json, String>) -> Json {
 }
 
 fn build(program: &Release, edits: Json) -> Result<Json, String> {
-    serde_json::to_value(program.change(&edits)?).map_err(|e| e.to_string())
+    match program.preview_with_conflicts(&edits) {
+        Ok((change, _)) => serde_json::to_value(change).map_err(|e| e.to_string()),
+        Err(conflict) => Ok(conflict),
+    }
 }
 
 pub fn bind(program: &Release, mailbox: &Inbox) -> Option<ExternHandler> {

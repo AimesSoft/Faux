@@ -68,7 +68,9 @@ fn execute(path: &str, params: &Value) -> Result<Value, Value> {
             } else {
                 ""
             };
-            let (change, next) = release.preview(&query["edits"]).map_err(failed)?;
+            let (change, next) = release
+                .preview_with_conflicts(&query["edits"])
+                .map_err(|data| json!({"code":-32803,"message":data["error"],"data":data}))?;
             Revision::from_release(&next).map_err(|e| failed(e.to_string()))?;
             let candidate = next.inspect(name).map_err(failed)?;
             Ok(

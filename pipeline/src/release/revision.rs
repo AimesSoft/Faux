@@ -3,6 +3,7 @@
 use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
 
+mod choices;
 mod closures;
 mod members;
 mod sources;
@@ -226,6 +227,17 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
     Ok(())
 }
 
+fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
+    let nodes = release.nodes(&patch.decl);
+    let node = nodes.iter().copied().find(|n| n.key == patch.key)?;
+    // 整个调用的外层是一个合成块，真正的目标仍在其内部。
+    if matches!(node.op, Op::Block) && node.key.ends_with("$expr") {
+        let edge = node.edges.first()?;
+        return nodes.into_iter().find(|child| child.key == edge.child);
+    }
+    Some(node)
+}
+
 impl Release {
     pub(super) fn revise(
         &self,
@@ -334,6 +346,8 @@ impl Release {
         }
         closures::prune(files, &mut introductions);
         for (id, anchor) in &targets {
+            let (_, old) = self.selectors().find(|(p, _)| *p == id).unwrap();
+            let site = batch::site(files, &old.decl, anchor);
             let file = &mut files
                 .iter_mut()
                 .find(|(_, f)| f.module.join(".") == id.pkg)
@@ -348,13 +362,7 @@ impl Release {
                     _ => None,
                 })
                 .ok_or_else(|| format!("子句来源丢失：{}", key(id)))?;
-            let (label, whole) = anchor
-                .strip_suffix("$expr")
-                .map_or((anchor.as_str(), false), |s| (s, true));
-            patch.site = Site::Anchor {
-                name: label.into(),
-                whole,
-            };
+            patch.site = site;
         }
         Ok((introductions, targets))
     }
@@ -376,16 +384,6 @@ impl Release {
             let expected = targets.get(id).unwrap_or(&old.key);
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
-                fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
-                    let nodes = release.nodes(&patch.decl);
-                    let node = nodes.iter().copied().find(|n| n.key == patch.key)?;
-                    // 整个调用的外层是一个合成块，真正的目标仍在其内部。
-                    if matches!(node.op, Op::Block) && node.key.ends_with("$expr") {
-                        let edge = node.edges.first()?;
-                        return nodes.into_iter().find(|child| child.key == edge.child);
-                    }
-                    Some(node)
-                }
                 let old_node = operation(self, old);
                 let new_node = operation(next, now);
                 old_node.zip(new_node).is_some_and(|(a, b)| {

@@ -743,3 +743,36 @@ fn step(n:i32)->i32 {
             .contains("引入记录")
     );
 }
+
+#[test]
+fn each_rebinding_is_checked_for_captures_and_the_same_phase_of_evaluation() {
+    let layer = GROWTH.replace("scale(next(n))", "let z = n + 2; scale(next(n))");
+    let tip = BONUS.replace("next(x) + 3", "next(x) + host.z");
+    let base = release(&[COUNTER, &layer, &tip]);
+    let mut edits = json!([{"revise":"growth::wrap","body":"{ let a = #early scale(n); let z = n + 2; a + #late scale(next(n)) }"}]);
+    let report = base.preview_with_conflicts(&edits).err().unwrap();
+    let options = report["selectors"][0]["candidates"].as_array().unwrap();
+    assert_eq!(options.len(), 2, "{report}");
+    assert_eq!(options[0]["valid"], false);
+    assert!(options[0]["error"].as_str().unwrap().contains("z"));
+    assert_eq!(options[1]["valid"], true);
+    edits[0]["targets"] = options[1]["targets"].clone();
+    assert_eq!(call(&restore(base.edit(&edits).unwrap())), 9);
+
+    let host = release(&["module counter : sim
+fn bump(n:i32)->i32 { n + 1 }
+fn step(n:i32)->i32 { #old bump(n) }"]);
+    let patched = host.edit(&json!([{"patch":"hook::instead","target":"counter::step","key":"old$expr","op":"replace","value":9}])).unwrap();
+    let mut update =
+        json!([{"revise":"counter::step","body":"{ #fresh bump(n) + #extra bump(n*3) }"}]);
+    let report = patched.preview_with_conflicts(&update).err().unwrap();
+    let options = report["selectors"][0]["candidates"].as_array().unwrap();
+    assert_eq!(options.len(), 2, "{report}");
+    for (i, expected) in [13, 11].into_iter().enumerate() {
+        assert_eq!(options[i]["valid"], true);
+        assert_eq!(options[i]["key"], ["fresh$expr", "extra$expr"][i]);
+        assert_eq!(options[i]["references"], json!(["counter::bump"]));
+        update[0]["targets"] = options[i]["targets"].clone();
+        assert_eq!(call(&restore(patched.edit(&update).unwrap())), expected);
+    }
+}
