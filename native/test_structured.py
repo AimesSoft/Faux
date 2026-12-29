@@ -108,6 +108,22 @@ def check(full, pipeline, receiver, root):
         ])
         assert [r["result"] for r in chain[:6]] == [2, 4, 7, 4, 7, "Conflict"], chain
         assert chain[2]["sample"]["version"] == chain[5]["version"]
+
+        # 从发布目录只移交定义，不带原平台的库。接收端没有源码前端和外部工具。
+        definitions = root / ("definitions-" + profile)
+        definitions.mkdir()
+        (definitions / "release.json").write_bytes((root / publish / "release.json").read_bytes())
+        run(receiver, "report", definitions, deployed=True, reject=True)
+        tip = json.loads(run(receiver, "inspect", definitions, "bonus::tip", deployed=True))
+        assert tip["origin"]["module"] == "bonus"
+        archive = "archive-" + profile + ".json"
+        receipt = json.loads(run(receiver, "archive", definitions, archive, deployed=True))
+        assert receipt["version"] == chain[-1]["version"]
+        rebuilt = "rebuilt-" + profile
+        run(full, "--cache", "cache", "import", rebuilt, archive)
+        check = live(rebuilt, [{"op": "report"}, score])
+        assert check[1]["version"] == receipt["version"] and check[1]["result"] == 7
+        assert not check[0]["result"]["compiled"] and not check[0]["result"]["bytecode"]
         # 第三位作者重开，按已引入的子句身份打补丁，再同时撤回相互依赖的扩展。
         revise = [{"patch": "third::more", "target": "bonus::tip",
                    "key": "$entry", "op": "add", "value": 5}]
@@ -118,6 +134,9 @@ def check(full, pipeline, receiver, root):
         assert after[1]["result"]["origin"]["module"] == "bonus"
         assert [after[i]["result"] for i in [0, 4, 5, 6, 7]] == [7, 12, 4, 12, 2], after
         assert after[7]["version"] == prepared["base"]
+        rebuilt_results = live(rebuilt, [{"op": "prepare", "change": revise}, {"op": "adopt"}, score])
+        assert rebuilt_results[-1]["result"] == 12
+        assert rebuilt_results[-1]["version"] == after[4]["version"]
         print(profile, "2 -> 4 -> 7 -> 12 -> 2")
 
 
