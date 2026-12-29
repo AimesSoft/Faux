@@ -772,3 +772,50 @@ patch faster on add { around(n) { next(n*store.scale) } }
         },
     );
 }
+
+#[test]
+fn all_root_mappings_are_checked_before_any_pure_converter_runs() {
+    profiles(
+        "root-check",
+        "module goods : sim\nvar first:i32=4\nvar last:i32=5",
+        r#"
+module change : sim
+use goods.*
+fn trap(n:i32)->i32 { 1/(n-4) }
+fn impure(n:i32)->i32 { last += 1; n }
+fn scale(n:i32)->i32 { n*10 }
+"#,
+        |i, base, next| {
+            let mut reference = base.instantiate().unwrap();
+            let candidate = faux_pipeline::evolution::Revision::from_release(next).unwrap();
+            let first = "goods::first";
+            let last = "goods::last";
+            let handle = i.handle(first, &[]).unwrap();
+            let other = reference.handle(first, &[]).unwrap();
+            let draft = Migration::default().convert(first, first, "change::trap");
+            for table in [
+                draft.clone().convert(last, last, "change::impure"),
+                draft.clone().relocate(first, last),
+            ] {
+                let plan = i.prepare(next.clone(), table.clone()).unwrap();
+                let old = reference.prepare_with(&candidate, table).unwrap();
+                faux_vm::count::start();
+                let outcome = i.adopt(plan);
+                let stats = faux_vm::count::take();
+                assert!(matches!(outcome, Err(Error::Blocked(_))), "{outcome:?}");
+                assert_eq!((stats.native_calls, stats.ops), (0, 0));
+                assert!(matches!(reference.adopt(&old), Err(Error::Blocked(_))));
+                assert_eq!(i.generation(), 0);
+                assert_eq!(i.resolve(&handle).unwrap(), 4);
+                assert_eq!(reference.resolve(&other).unwrap(), 4);
+            }
+            let table = draft.convert(last, last, "change::scale");
+            let plan = i.prepare(next.clone(), table.clone()).unwrap();
+            let old = reference.prepare_with(&candidate, table).unwrap();
+            assert!(matches!(i.adopt(plan),Err(Error::Failed(s)) if s.contains("DivideZero")));
+            assert!(
+                matches!(reference.adopt(&old),Err(Error::Failed(s)) if s.contains("DivideZero"))
+            );
+        },
+    );
+}

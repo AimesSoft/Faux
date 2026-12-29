@@ -302,6 +302,8 @@ impl Migration {
         }
         let mut output = Names::new();
         let mut consumed = self.discard.clone();
+        // 先检查所有目标和来源。字典序靠前的转换故障不能掩盖另一个根的阻塞原因。
+        let mut conversions = Vec::new();
         for (target, (ty, initial)) in &after.resources {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -325,7 +327,8 @@ impl Migration {
                                 "迁移函数 {entry} 的输入不合旧布局 {old_ty}"
                             )));
                         }
-                        run(entry, value)?
+                        conversions.push((target, ty, entry, value));
+                        continue;
                     } else {
                         self.transfer(old, next, old_ty, ty, value, source)?
                     }
@@ -340,6 +343,16 @@ impl Migration {
         }
         if let Some(name) = resources.keys().find(|key| !consumed.contains(*key)) {
             return Err(blocked(format!("删除 {name} 需要迁往新根或明确丢弃")));
+        }
+        for (target, ty, entry, old_value) in conversions {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let value = run(entry, old_value)?;
+            if !fits(&value, ty, &after.layouts) {
+                return Err(Error::Failed(format!("新状态 {target} 的值不合布局 {ty}")));
+            }
+            output.insert(target.clone(), value);
         }
         Ok(output)
     }
