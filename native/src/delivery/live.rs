@@ -1,14 +1,16 @@
 //! 一个活实例独占发布边界。版本可以共享，队列、活动引用与状态归实例所有。
 mod program;
 mod trial;
-pub use trial::{Pin, Trial, Watch};
+mod work;
 use super::{Executable, ExternHandler, Loaded, Release, Report};
 use crate::aot::AotSession;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
 use faux_pipeline::evolution::{Activity, Error, Hold, Lease, Migration};
 use faux_vm::{Failure, MixedSnapshot};
 use serde_json::Value;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
+pub use trial::{Pin, Trial, Watch};
+pub use work::{Continuation, Work};
 
 /// 两字段不可拆开或替换。先析构会话，再释放其代码。对外只给出与 self 同寿命的借用。
 struct Bound {
@@ -33,7 +35,7 @@ impl Bound {
 
 /// 准备时不复制世界。仅显式预演依赖当时的状态修订。
 pub struct Plan {
-    owner: Rc<()>,
+    owner: Arc<()>,
     generation: u64,
     base: String,
     observed: Option<u64>,
@@ -52,11 +54,12 @@ impl Plan {
 }
 
 pub struct Instance {
-    owner: Rc<()>,
+    owner: Arc<()>,
     generation: u64,
     revision: u64,
     bound: Bound,
-    activity: Activity,
+    activity: Arc<Activity>,
+    draining: bool,
     handler: Option<ExternHandler>,
     mail: program::Inbox,
     pins: Vec<std::rc::Weak<Pin>>,
@@ -82,11 +85,12 @@ impl Instance {
         Ok(Self {
             mail,
             pins: vec![],
-            owner: Rc::new(()),
+            owner: Arc::new(()),
             generation: 0,
             revision: 0,
             bound: Bound::new(executable, handler)?,
-            activity: Activity::default(),
+            activity: Arc::default(),
+            draining: false,
             handler: None,
         })
     }
@@ -149,8 +153,8 @@ impl Instance {
         })
     }
 
-    fn stage(&self, plan: &Plan) -> Result<Bound, Error> {
-        if !Rc::ptr_eq(&plan.owner, &self.owner) {
+    fn check_plan(&self, plan: &Plan) -> Result<(), Error> {
+        if !Arc::ptr_eq(&plan.owner, &self.owner) {
             return Err(Error::Invalid);
         }
         if self.generation != plan.generation
@@ -159,6 +163,11 @@ impl Instance {
         {
             return Err(Error::Stale);
         }
+        Ok(())
+    }
+
+    fn stage(&self, plan: &Plan) -> Result<Bound, Error> {
+        self.check_plan(plan)?;
         let blockers = self.blockers();
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
@@ -221,16 +230,54 @@ impl Instance {
     }
 
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
+        self.accepting()?;
+        self.execute(name, args, None)
+    }
+
+    fn execute(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        work: Option<Work>,
+    ) -> Result<Option<Value>, Error> {
         let next = self
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
+        // 取消点包括每次外部进入和事务提交。已发出的外部操作仍需宿主对账。
+        let restore = work.as_ref().map(|work| {
+            let previous = program::bind(self.current_release(), &self.mail, self.handler.clone());
+            let callback = previous.clone();
+            let scope = work.clone();
+            self.bound
+                .session
+                .set_extern_handler(Some(Arc::new(move |name, args| {
+                    if scope.cancelled() {
+                        Some(Err(Error::Cancelled.to_string()))
+                    } else {
+                        callback.as_ref().and_then(|f| f(name, args))
+                    }
+                })));
+            previous
+        });
+        let cancelled = || work.as_ref().is_some_and(Work::cancelled);
         let result = self
             .bound
             .session
-            .invoke(name, args, self.meter())
-            .map_err(Error::Failed)
+            .invoke_guarded(name, args, self.meter(), cancelled)
+            .map_err(|reason| {
+                if cancelled() {
+                    Error::Cancelled
+                } else {
+                    Error::Failed(reason)
+                }
+            })
             .and_then(|r| r.map_err(fault));
+        if let Some(handler) = restore {
+            self.bound.session.set_extern_handler(handler);
+        }
+        // 结算自更新意图前先释放已消费的回调，仍有父任务时租约会继续阻塞。
+        drop(work);
         if result.is_ok() {
             self.revision = next;
         }
@@ -249,12 +296,20 @@ impl Instance {
     }
 
     pub fn drain_once(&mut self) -> Result<u64, String> {
-        let next = self.revision.checked_add(1).ok_or("状态修订耗尽")?;
+        self.advance().map_err(|error| error.to_string())
+    }
+
+    fn advance(&mut self) -> Result<u64, Error> {
+        let next = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Failed("状态修订耗尽".into()))?;
         let count = self
             .bound
             .session
             .step(&[], vec![], self.meter())
-            .and_then(|r| r.map_err(|e| fault(e).to_string()));
+            .map_err(Error::Failed)
+            .and_then(|r| r.map_err(fault));
         if count.is_ok() {
             self.revision = next;
         }

@@ -1,0 +1,73 @@
+//! 串行接纳与换版边界。工作可交给其他线程等待，实际执行留在原实例。
+use super::{Error, Instance, Loaded, Plan, Value};
+use faux_pipeline::evolution::{self, WorkHost};
+use std::{sync::Arc, time::Instant};
+
+pub type Work = evolution::Work<Arc<Loaded>>;
+pub type Continuation = evolution::Continuation<Arc<Loaded>>;
+
+impl WorkHost<Arc<Loaded>> for Instance {
+    fn resume_work(&mut self, work: Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
+        work.check(&self.owner, self.generation)?;
+        if self.bound.suspending.contains(entry) {
+            return Err(Error::Failed(format!("{entry} 可能挂起，请使用异步入口")));
+        }
+        self.execute(entry, args, Some(work))?
+            .ok_or_else(|| Error::Failed("同步工作挂起".into()))
+    }
+}
+
+impl Instance {
+    pub(super) fn accepting(&self) -> Result<(), Error> {
+        if self.draining {
+            return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
+        }
+        Ok(())
+    }
+
+    pub fn begin(&self, name: &str) -> Result<Work, Error> {
+        self.accepting()?;
+        Ok(Work::bind(
+            self.owner.clone(),
+            self.generation,
+            self.executable().loaded.clone(),
+            self.activity.clone(),
+            name,
+        ))
+    }
+
+    /// 在同一旧工作中进行一次同步重入。持有者释放全部子任务及回调后才可换版。
+    pub fn resume(&mut self, work: &Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
+        self.resume_work(work.clone(), entry, args)
+    }
+
+    /// progress 投递已接纳的回调或处理取消。带截止时间的等待由宿主控制。
+    pub fn drain_and_adopt(
+        &mut self,
+        plan: &Plan,
+        deadline: Instant,
+        mut progress: impl FnMut(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.accepting()?;
+        self.check_plan(plan)?;
+        self.draining = true;
+        let result = (|| loop {
+            self.check_plan(plan)?;
+            let blockers = self.blockers();
+            if Instant::now() >= deadline {
+                let mut reasons = vec!["排空超时".to_owned()];
+                reasons.extend(blockers);
+                return Err(Error::Blocked(reasons));
+            }
+            if blockers.is_empty() {
+                return self.adopt(plan);
+            }
+            if !self.bound.session.scheduler.blockers().is_empty() {
+                self.advance()?;
+            }
+            progress(self)?;
+        })();
+        self.draining = false;
+        result
+    }
+}

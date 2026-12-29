@@ -701,13 +701,20 @@ impl<'a> AotSession<'a> {
     }
 
     /// 以一次普通工作调用任意值签名，返回 None 表示工作已挂起。
-    pub fn invoke(&mut self, entry: &str, args: &[serde_json::Value], mut meter: FrameMeter)
+    pub fn invoke(&mut self, entry: &str, args: &[serde_json::Value], meter: FrameMeter)
+        -> Result<Result<Option<serde_json::Value>, Failure>, String>
+    {
+        self.invoke_guarded(entry, args, meter, || false)
+    }
+
+    pub(crate) fn invoke_guarded(&mut self, entry: &str, args: &[serde_json::Value],
+        mut meter: FrameMeter, cancelled: impl FnOnce() -> bool)
         -> Result<Result<Option<serde_json::Value>, Failure>, String>
     {
         self.ensure_entry(entry)?;
         let linked = &self.entries[entry];
         let frame = self.scheduler.frame();
-        let result = self.scheduler.work(linked, args, &mut meter)?;
+        let result = self.scheduler.work(linked, args, &mut meter, cancelled)?;
         Ok(result.map(|(value, effects)| {
             // 同步根不建立新帧，尚未交给宿主的请求依序累积。
             self.commit_effects(effects, frame, false);

@@ -1,5 +1,6 @@
 //! 接单时选取版本，子工作和外部操作持有同一引用链。托管写入按每次同步进入分别提交。
 use super::{Activity, Error, Hold, Instance, Lease, Plan, Revision};
+use crate::Loaded;
 use faux::core::Kind;
 use faux_exec::operation::Operation;
 use serde_json::Value;
@@ -12,20 +13,59 @@ use std::{
 };
 
 #[derive(Clone)]
-pub struct Work(Arc<Scope>);
+pub struct Work<V = Revision>(Arc<Scope<V>>);
 
-struct Scope {
+struct Scope<V> {
     owner: Arc<()>,
     generation: u64,
-    revision: Revision,
+    revision: V,
     activity: Arc<Activity>,
     lease: Lease,
-    parent: Option<Work>,
+    parent: Option<Work<V>>,
     cancelled: AtomicBool,
 }
 
-impl Work {
-    pub fn revision(&self) -> &Revision {
+impl AsRef<Loaded> for Revision {
+    fn as_ref(&self) -> &Loaded {
+        self.loaded()
+    }
+}
+
+impl<V: Clone + AsRef<Loaded>> Work<V> {
+    /// 两种执行器均以实例私有的 owner 与发布代次标识工作，跨线程只传递不可变执行形。
+    pub fn bind(
+        owner: Arc<()>,
+        generation: u64,
+        revision: V,
+        activity: Arc<Activity>,
+        name: &str,
+    ) -> Self {
+        let lease = activity.hold(Hold::Task, format!("{name}@{generation}"));
+        Work(Arc::new(Scope {
+            owner,
+            generation,
+            revision,
+            activity,
+            lease,
+            parent: None,
+            cancelled: AtomicBool::new(false),
+        }))
+    }
+
+    pub fn check(&self, owner: &Arc<()>, generation: u64) -> Result<(), Error> {
+        if !Arc::ptr_eq(&self.0.owner, owner) {
+            return Err(Error::Invalid);
+        }
+        if self.generation() != generation {
+            return Err(Error::Stale);
+        }
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    pub fn revision(&self) -> &V {
         &self.0.revision
     }
     pub fn generation(&self) -> u64 {
@@ -68,8 +108,13 @@ impl Work {
     }
 
     /// 回调绑定在提交操作的工作上。结算胜者取走续体，之后可以在串行边界内重入。
-    pub fn submit(&self, callback: &str) -> Result<Operation<Continuation>, Error> {
-        let loaded = self.revision().loaded();
+    pub fn submit(&self, callback: &str) -> Result<Operation<Continuation<V>>, Error> {
+        Operation::new(self.continuation(callback)?).map_err(Error::Failed)
+    }
+
+    /// 宿主协议也可把续体装进包含 I/O 结果的操作记录。
+    pub fn continuation(&self, callback: &str) -> Result<Continuation<V>, Error> {
+        let loaded = self.revision().as_ref();
         let sig = loaded
             .program
             .regions
@@ -90,22 +135,33 @@ impl Work {
         {
             return Err(Error::Failed(format!("回调 {callback} 需要按值传参")));
         }
-        Operation::new(Continuation {
+        Ok(Continuation {
             work: self.extend(Hold::Callback, callback)?,
             callback: callback.to_owned(),
         })
-        .map_err(Error::Failed)
     }
 }
 
-pub struct Continuation {
-    work: Work,
+pub struct Continuation<V = Revision> {
+    work: Work<V>,
     callback: String,
 }
 
-impl Continuation {
-    pub fn resume(self, instance: &mut Instance<'_>, values: &[Value]) -> Result<Value, Error> {
-        instance.resume(&self.work, &self.callback, values)
+/// 续体持有旧工作。投递到对应实例时仍须校验实例身份与代次。
+pub trait WorkHost<V> {
+    fn resume_work(&mut self, work: Work<V>, entry: &str, values: &[Value])
+    -> Result<Value, Error>;
+}
+
+impl<V> Continuation<V> {
+    pub fn resume(self, instance: &mut impl WorkHost<V>, values: &[Value]) -> Result<Value, Error> {
+        instance.resume_work(self.work, &self.callback, values)
+    }
+}
+
+impl WorkHost<Revision> for Instance<'_> {
+    fn resume_work(&mut self, work: Work, entry: &str, values: &[Value]) -> Result<Value, Error> {
+        self.resume(&work, entry, values)
     }
 }
 
@@ -113,17 +169,13 @@ impl Instance<'_> {
     /// 逻辑入口在接纳新工作时按当前版本解析。
     pub fn begin(&self, name: &str) -> Result<Work, Error> {
         self.accepting()?;
-        Ok(Work(Arc::new(Scope {
-            owner: self.owner.clone(),
-            generation: self.generation,
-            revision: self.revision.clone(),
-            activity: self.activity.clone(),
-            lease: self
-                .activity
-                .hold(Hold::Task, format!("{}@{}", name, self.generation)),
-            parent: None,
-            cancelled: AtomicBool::new(false),
-        })))
+        Ok(Work::bind(
+            self.owner.clone(),
+            self.generation,
+            self.revision.clone(),
+            self.activity.clone(),
+            name,
+        ))
     }
 
     pub(super) fn accepting(&self) -> Result<(), Error> {
@@ -134,15 +186,7 @@ impl Instance<'_> {
     }
 
     pub fn resume(&mut self, work: &Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
-        if !Arc::ptr_eq(&work.0.owner, &self.owner) {
-            return Err(Error::Invalid);
-        }
-        if work.generation() != self.generation {
-            return Err(Error::Stale);
-        }
-        if work.cancelled() {
-            return Err(Error::Cancelled);
-        }
+        work.check(&self.owner, self.generation)?;
         self.execute(entry, args, Some(work))
     }
 

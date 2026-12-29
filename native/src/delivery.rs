@@ -1,6 +1,6 @@
 //! 两种交付策略共用静态候选、事实校验与调用表。平台只决定缺口的实现。
 mod live;
-pub use live::{Instance, Pin, Plan, Trial, Watch};
+pub use live::{Continuation, Instance, Pin, Plan, Trial, Watch, Work};
 mod package;
 use crate::{
     aot::{AotSession, compile_image, infer_domains, interpreter_code},

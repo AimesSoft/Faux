@@ -7,7 +7,7 @@ mod work;
 pub use activity::{Activity, Hold, Lease};
 pub use migration::Migration;
 pub use trial::{Pin, Trial, Watch};
-pub use work::{Continuation, Work};
+pub use work::{Continuation, Work, WorkHost};
 
 use crate::{Loaded, Script, load_modules};
 use faux::{

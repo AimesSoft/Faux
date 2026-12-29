@@ -125,8 +125,9 @@ impl<'code> MixedScheduler<'code> {
         entry: &MixedEntry,
         args: &[serde_json::Value],
         meter: &mut FrameMeter,
+        cancelled: impl FnOnce() -> bool,
     ) -> WorkResult {
-        self.root(entry, Some(args), meter)
+        self.root(entry, Some(args), meter, cancelled)
     }
 
     fn root(
@@ -134,6 +135,7 @@ impl<'code> MixedScheduler<'code> {
         entry: &MixedEntry,
         args: Option<&[serde_json::Value]>,
         meter: &mut FrameMeter,
+        cancelled: impl FnOnce() -> bool,
     ) -> WorkResult {
         let active = self
             .timers
@@ -148,11 +150,19 @@ impl<'code> MixedScheduler<'code> {
             Some(values) => frame.enter_values(entry, values, None),
             None => frame.enter_root(entry),
         }?;
+        // 取消发生在提交点之前，丢弃 MixedFrame 会撤销世界、外调出箱和排队增量。
+        if cancelled() {
+            return Err("工作已取消".into());
+        }
         let result = match outcome {
             Ok(outcome) => outcome,
             Err(failure) => return Ok(Err(failure)),
         };
         let launches = frame.take_launches();
+        let pending = self.queued.len()
+            + launches.len()
+            + usize::from(matches!(result, MixedOutcome::Suspended(_)));
+        frame.set_save_context(Vec::new(), pending);
         let effects = frame.commit()?;
         for launch in launches {
             if let Some(due) = launch.due {
@@ -203,7 +213,9 @@ impl<'code> MixedScheduler<'code> {
         if self.frame != 0 {
             return Err("开局根必须先于模拟帧".into());
         }
-        Ok(self.root(entry, None, meter)?.map(|(_, effects)| effects))
+        Ok(self
+            .root(entry, None, meter, || false)?
+            .map(|(_, effects)| effects))
     }
 
     pub fn present(

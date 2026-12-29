@@ -122,7 +122,7 @@ impl Instance {
     }
 
     pub fn promote(&mut self, trial: &Trial) -> Result<(), Error> {
-        if !Rc::ptr_eq(&self.owner, &trial.publish.owner) {
+        if !Arc::ptr_eq(&self.owner, &trial.publish.owner) {
             return Err(Error::Invalid);
         }
         if trial.instance.generation() != 0 {
