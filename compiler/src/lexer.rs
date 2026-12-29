@@ -2,6 +2,7 @@
 //! 花括号内部恢复为有意义，所以写在实参里的块仍然按行分语句。
 
 use std::fmt;
+use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -62,24 +63,38 @@ const WORD_ALIASES: &[(&str, &str)] =
     &[("faux", "false"), ("vrai", "true"), ("zzz", "yield"), ("∅", "none"), ("🩹", "patch"), ("…", "todo")];
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
-    Lexer { chars: source.chars().collect(), at: 0, pos: Pos { line: 1, col: 1 }, nest: vec![] }.run()
+    Lexer::new(source).run(None)
+}
+
+pub(crate) fn lex_with_ranges(source: &str) -> Result<(Vec<Token>, Vec<Range<usize>>), Error> {
+    let mut ranges = vec![];
+    let tokens = Lexer::new(source).run(Some(&mut ranges))?;
+    Ok((tokens, ranges))
 }
 
 struct Lexer {
     chars: Vec<char>,
     at: usize,
+    byte: usize,
     pos: Pos,
     /// 当前所在的括号层。最内层是圆括号或方括号时，换行不产生记号。
     nest: Vec<char>,
 }
 
 impl Lexer {
-    fn run(mut self) -> Result<Vec<Token>, Error> {
+    fn new(source: &str) -> Self {
+        Self { chars: source.chars().collect(), at: 0, byte: 0, pos: Pos { line: 1, col: 1 }, nest: vec![] }
+    }
+
+    fn run(mut self, mut ranges: Option<&mut Vec<Range<usize>>>) -> Result<Vec<Token>, Error> {
         let mut out: Vec<Token> = vec![];
         loop {
             self.skip_blank();
+            // 别名和字符串转义会改变记号的长度，区间取自原文。
+            let start = self.byte;
             let pos = self.pos;
             let Some(c) = self.peek() else {
+                if let Some(ranges) = ranges { ranges.push(start..start); }
                 out.push(Token { tok: Tok::Eof, pos });
                 return Ok(out);
             };
@@ -106,6 +121,7 @@ impl Lexer {
             } else {
                 self.symbol(pos)?
             };
+            if let Some(ranges) = &mut ranges { ranges.push(start..self.byte); }
             out.push(Token { tok, pos });
         }
     }
@@ -125,6 +141,7 @@ impl Lexer {
     fn bump(&mut self) -> char {
         let c = self.chars[self.at];
         self.at += 1;
+        self.byte += c.len_utf8();
         if c == '\n' {
             self.pos = Pos { line: self.pos.line + 1, col: 1 };
         } else {

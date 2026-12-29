@@ -1,5 +1,8 @@
 //! Faux 的编译器和解释器。
 
+use std::collections::BTreeMap;
+use std::ops::Range;
+
 pub mod ast;
 pub mod core;
 pub mod emit;
@@ -136,6 +139,60 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
 
 #[cfg(faux_structured_only)]
 const NO_SOURCE: &str = "此运行器没有文本前端，请提供完整发布物或结构化编辑";
+
+/// 一份原文对应的 UTF-8 字节区间，左闭右开，不含外围的空白、注释和分隔符。
+/// 顺序和节点号对应刚解析的文件，展开表单或修改原文后需要重新定位。
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceRanges {
+    pub uses: Vec<Range<usize>>,
+    pub forms: Vec<Range<usize>>,
+    pub applications: Vec<Range<usize>>,
+    /// impl 和其中的方法各占一项，与 File.decls 一一对应。
+    pub decls: Vec<Range<usize>>,
+    /// 单项括号不产生节点，内部表达式的区间也不含这对括号。
+    pub nodes: BTreeMap<ast::NodeId, Range<usize>>,
+    /// 以绑定节点为键，含参数类型和默认值。
+    pub params: BTreeMap<ast::NodeId, Range<usize>>,
+    /// 以声明下标为键，按原文次序记录字段、变体或接口方法。
+    pub members: BTreeMap<usize, Vec<Range<usize>>>,
+    /// 常量和状态的初值，含 default，不含等号。
+    pub initializers: BTreeMap<usize, Range<usize>>,
+    /// 补丁的子句，不含 order。
+    pub advice: BTreeMap<usize, Vec<Range<usize>>>,
+    /// 含 when。省略时指向补丁名后的空区间。
+    pub patch_conditions: BTreeMap<usize, Range<usize>>,
+    /// 不含 on 和 at。
+    pub patch_targets: BTreeMap<usize, Range<usize>>,
+    /// 含 at。省略时指向目标后的空区间。
+    pub patch_sites: BTreeMap<usize, Range<usize>>,
+}
+
+#[cfg(faux_structured_only)]
+pub fn parse_with_ranges(_: &str) -> Result<(ast::File, SourceRanges), String> {
+    Err(NO_SOURCE.into())
+}
+
+/// 解析单个源码文件，并在别名替换、字符串解码等处理前定位原文。
+#[cfg(not(faux_structured_only))]
+pub fn parse_with_ranges(text: &str) -> Result<(ast::File, SourceRanges), String> {
+    let at = |pos: ast::Pos, message: String| format!("{}:{}: {message}", pos.line, pos.col);
+    let (tokens, spans) = lexer::lex_with_ranges(text).map_err(|e| at(e.pos, e.message))?;
+    parser::parse_with_ranges(tokens, spans).map_err(|e| at(e.pos, e.message))
+}
+
+#[cfg(faux_structured_only)]
+pub fn token_ranges(_: &str) -> Result<Vec<Range<usize>>, String> {
+    Err(NO_SOURCE.into())
+}
+
+/// 原文中记号的区间，包含参与语法分析的换行，略过空白、注释和文件结尾。
+#[cfg(not(faux_structured_only))]
+pub fn token_ranges(text: &str) -> Result<Vec<Range<usize>>, String> {
+    let (_, mut spans) = lexer::lex_with_ranges(text)
+        .map_err(|e| format!("{}:{}: {}", e.pos.line, e.pos.col, e.message))?;
+    spans.pop();
+    Ok(spans)
+}
 
 #[cfg(faux_structured_only)]
 pub fn parse_sources(_: &[SourceFile]) -> Result<Vec<(String, ast::File)>, Vec<String>> {
