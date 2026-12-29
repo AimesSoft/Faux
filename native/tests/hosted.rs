@@ -7,6 +7,69 @@ use faux_native::program::{Image, lower_all_native_hosted, run::{Library, Sessio
 use std::{fs, path::PathBuf, process::Command};
 
 #[test]
+fn sealed_roots_do_not_receive_or_replace_committed_frame_inputs() {
+    use faux::SourceFile;
+    use faux_exec::reference::Event;
+    use serde_json::json;
+
+    let sources = [
+        support::runner(),
+        SourceFile { path: "sensor.fx".into(), is_mod: false, text: "module sensor : sim
+            use std.game.*
+            phase ingest
+            struct Reading { value: i32 }
+            var seen: i32 = 0
+            system capture in ingest {
+                seen = 0
+                for row in inputs::<Reading>() { seen += row.value }
+            }".into() },
+        SourceFile { path: "report.fx".into(), is_mod: false, text: "module report : view
+            use std.game.*
+            use sensor.*
+            extern fn display(value: i32)
+            system show in ingest {
+                for row in inputs::<Reading>() { display(row.value) }
+            }
+            system broken in ingest { display(1 / seen) }".into() },
+    ];
+    let script = serde_json::from_value(json!({"frames":1})).unwrap();
+    let program = faux_pipeline::load_modules(faux::emit_artifacts(&sources).unwrap(), sources.len(), &script).unwrap().program;
+    let roots = ["sensor::capture", "report::show", "report::broken"].map(String::from);
+    let steps = [roots[0].clone(), roots[0].clone()];
+    let inputs = [Event { layout: "sensor::Reading".into(), value: json!({"value":17}) }];
+    for hosted in [true, false] {
+        let image = if hosted {
+            lower_all_native_hosted(&program, &roots, &roots).unwrap()
+        } else {
+            faux_native::program::lower_all_native(&program, &roots).unwrap()
+        };
+        let (library, dir) = compile(&image, "input");
+        let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+        let prepared = native.prepare_inputs(&inputs);
+        for predecode in [true, false] {
+            if predecode {
+                native.step_prepared(&steps, &prepared, 2048, 2048).unwrap();
+            } else {
+                native.step_borrowed(&steps, &inputs, 2048, 2048).unwrap();
+            }
+            assert_eq!(native.resource("sensor::seen"), 17);
+            native.root(&roots[0], 2048, 2048).unwrap();
+            assert_eq!(native.resource("sensor::seen"), 0);
+            assert!(native.root(&roots[2], 2048, 2048).is_err());
+            let failures = native.views(&roots[1..], 2048, 2048);
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0].segment, 3);
+            let requests = native.take_host_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].args, [faux_runtime::Value::Word(17)]);
+        }
+        drop(native);
+        drop(library);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn hosted_inner_fault_rolls_back_inline_write() {
     let program: Program = r#"{"session":"native.hosted","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"counter":["i32",0],"empty":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
 region child {"signature":{"params":[],"result":"unit"},"slots":{"place":{"Inout":"unit"},"result":{"Value":"unit"}},"owner":null,"lower":null}

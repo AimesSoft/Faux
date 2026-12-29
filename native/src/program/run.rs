@@ -4158,7 +4158,7 @@ impl<'a, E: Entries> Session<'a, E> {
     ) -> Result<(), ExecutionFault> {
         self.step_inputs(systems, Cow::Owned(inputs), None, budget, fuel)
     }
-    /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
+    /// 本帧提交后，视图仍可读取输入。已有长寿命事件表的宿主可直接借出切片。
     pub fn step_borrowed(
         &mut self,
         systems: &[String],
@@ -4213,7 +4213,13 @@ impl<'a, E: Entries> Session<'a, E> {
         Ok(())
     }
     pub fn root(&mut self, target: &str, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
-        self.attempt(&[target.into()], budget, fuel, false)
+        // 独立调用没有帧输入。无论成功或失败，都给视图保留最近提交的原值和预解码字列。
+        let inputs = std::mem::take(&mut self.context.frame_inputs);
+        let columns = self.context.input_columns.take();
+        let result = self.attempt(&[target.into()], budget, fuel, false);
+        self.context.frame_inputs = inputs;
+        self.context.input_columns = columns;
+        result
     }
     pub fn views(&mut self, targets: &[String], budget: u64, fuel: u64) -> Vec<ExecutionFault> {
         if targets.is_empty() {
@@ -4323,6 +4329,7 @@ impl<'a, E: Entries> Session<'a, E> {
             segment += 1;
         }
         if advance {
+            self.last_segments = segment;
             self.events = published.iter().map(|(_, event)| event.clone()).collect();
             self.overlay.clear();
             self.host_requests.clear();
@@ -4339,7 +4346,6 @@ impl<'a, E: Entries> Session<'a, E> {
         self.host_requests.extend(host_requests);
         self.context.world.finish(false);
         self.frame += u64::from(advance);
-        self.last_segments = segment;
         Ok(())
     }
 }
