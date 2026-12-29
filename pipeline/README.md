@@ -196,6 +196,15 @@ JSON
 
 输出为 4。`editableTarget` 是当前位置。`introducedSelector`、`introducedTarget` 和 `introducedTargetOrigin` 分别是原选择器语法、原位置和原目标来源。旧格式若未记录换位前的执行键且选择器已变，`introducedTarget` 返回 `null`。同一补丁的多条通知共用一个选择器，指定其中任意一条都会移动整组。通知保留自己的来源、顺序约束和体内的子句。编译时重新核对捕获、参数和 `next`，撤下的模块不能留有其他引用。见[跨声明换位与反例](tests/retarget.rs)和[程序内申请与重新发布](../native/tests/retarget.rs)。
 
+要先查看撤下模块后有哪些子句失去目标，可只提交撤销操作做预检。
+
+```sh
+printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
+"$tool" release preview "$out/pab" "$out/drop"
+```
+
+在冲突报告中，`selectors` 内 `kind` 为 `removed` 的项列出失去目标的子句，`chain` 给出被撤下的目标链。工具沿这条链找到尚存的目标，列出这个位置。原子句作用于调用时，还会列出同一体内相同求值阶段的调用。这里得到 `service::decode` 的 `$entry`。普通函数没有更上层的目标时，候选为空。可以自己给出其他 `retarget`。每项的 `operation` 可以追加到原编辑数组，整批检查通过的项另带绑定基础版本的 `change`。多个子句同时失去目标时，查看 `combinations`。仅预检不会采用任何变更。
+
 `body` 也可直接接受 `inspect` 返回的 `editableBody` 对象。这包含块的语法树和按表达式编号索引的状态类型实参。可以修改树中的值，或从其他程序取出一个块移植到此处。块内编号必须唯一，装入时会分配新的文件内编号。块内自由名字在目标声明的环境中解析，原实例的变量值和资源不会随块转移。常量和标量调整的表达式以块表示。外部声明和没有独立语法块的派生声明的 `editableBody` 为空。
 
 ## 修订顶层登记值
