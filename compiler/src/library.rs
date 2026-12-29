@@ -10,7 +10,7 @@ macro_rules! modules {
     };
 }
 modules! {
-    "core" "program"
+    "core" "program" "io"
     #[cfg(feature = "embedded-game")] "game"
     "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
     "voxel" "worldgen" "names" "motion" "color" "canvas" "rig" "cloth" "machine" "toys" "assets" "channel" "shell" "tide"

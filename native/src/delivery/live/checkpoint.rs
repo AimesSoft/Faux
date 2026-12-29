@@ -9,6 +9,8 @@ use std::{path::Path, rc::Rc};
 pub struct Checkpoint {
     execution_id: String,
     generation: u64,
+    #[serde(default)]
+    last_io: i64,
     world: SaveData,
     mail: Mail,
 }
@@ -40,6 +42,7 @@ impl Instance {
         Ok(Checkpoint {
             execution_id: self.executable().report().execution_id.clone(),
             generation: self.generation,
+            last_io: self.io.as_ref().map_or(0, |io| io.last_id()),
             world,
             mail: mail.checkpoint(),
         })
@@ -54,7 +57,10 @@ impl Instance {
             return Err(Error::Failed("检查点必须来自已排空的实例".into()));
         }
         saved.mail.check_quiescent()?;
-        let mut instance = Self::shared(executable)?;
+        if saved.last_io < 0 {
+            return Err(Error::Failed("检查点 I/O 操作号无效".into()));
+        }
+        let mut instance = Self::shared_at(executable, saved.last_io)?;
         let report = instance
             .bound
             .session

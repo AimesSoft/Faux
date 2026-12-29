@@ -13,7 +13,8 @@ pub use checkpoint::Checkpoint;
 pub use data::Handle;
 use faux_exec::reference::{ExecutionFault, FrameMeter};
 use faux_pipeline::evolution::{Activity, Error, Hold, Lease, Migration};
-use faux_vm::{Failure, MixedSnapshot};
+use faux_runtime::host::io_service::Service;
+use faux_vm::{Failure, MixedSnapshot, extern_json::JsonExtern};
 use serde_json::Value;
 use std::{rc::Rc, sync::Arc};
 pub use trial::{Pin, Trial, Watch};
@@ -70,6 +71,7 @@ pub struct Instance {
     handles: data::Handles,
     handler: Option<ExternHandler>,
     mail: program::Inbox,
+    io: Option<Arc<Service<Lease>>>,
     pins: Vec<std::rc::Weak<Pin>>,
 }
 
@@ -88,20 +90,31 @@ impl Instance {
     }
 
     pub fn shared(executable: Rc<Executable>) -> Result<Self, Error> {
+        Self::shared_at(executable, 0)
+    }
+
+    fn shared_at(executable: Rc<Executable>, last_id: i64) -> Result<Self, Error> {
         let mail = program::Inbox::default();
-        let handler = program::bind(executable.release(), &mail, None);
-        Ok(Self {
+        let activity = Arc::new(Activity::default());
+        let leases = activity.clone();
+        let io = Some(Arc::new(Service::new(last_id, move |name| {
+            leases.hold(Hold::Resource, name)
+        })));
+        let mut instance = Self {
+            io,
             mail,
             pins: vec![],
             owner: Arc::new(()),
             generation: 0,
             revision: 0,
-            bound: Bound::new(executable, handler)?,
-            activity: Arc::default(),
+            bound: Bound::new(executable, None)?,
+            activity,
             draining: false,
             handles: data::Handles::default(),
             handler: None,
-        })
+        };
+        instance.set_extern_handler(None);
+        Ok(instance)
     }
 
     pub fn executable(&self) -> &Rc<Executable> {
@@ -122,8 +135,34 @@ impl Instance {
     pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds {
         self.bound.session.runtime_ids()
     }
+    fn bind_host(&self, target: &Bound, host: Option<ExternHandler>) -> Option<ExternHandler> {
+        let exe = &target.executable;
+        let release = exe.release();
+        let host = if let Some(io) = &self.io
+            && release.modules().iter().any(|m| m.pkg == "std.io")
+        {
+            let io = io.clone();
+            let codec = Arc::new(JsonExtern::new(
+                &exe.loaded().program,
+                target.session.runtime_ids(),
+            ));
+            let dispatch = codec.handler(Arc::new(move |name, args| io.invoke(name, args)));
+            let handler: ExternHandler = Arc::new(move |name, args| {
+                if name.starts_with("std.io::") {
+                    dispatch(name, args)
+                } else {
+                    host.as_ref().and_then(|f| f(name, args))
+                }
+            });
+            Some(handler)
+        } else {
+            host
+        };
+        program::bind(release, &self.mail, host)
+    }
+
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        let bound = program::bind(self.current_release(), &self.mail, handler.clone());
+        let bound = self.bind_host(&self.bound, handler.clone());
         self.bound.session.set_extern_handler(bound);
         self.handler = handler;
     }
@@ -149,7 +188,11 @@ impl Instance {
     pub(super) fn preparation_blockers(&self, migration: &Migration) -> Vec<String> {
         let mut blockers = self.blockers();
         let state = self.snapshot();
-        blockers.extend(migration.stored_blockers(self.loaded(), &state.resources, &state.entities));
+        blockers.extend(migration.stored_blockers(
+            self.loaded(),
+            &state.resources,
+            &state.entities,
+        ));
         blockers
     }
 
@@ -198,23 +241,21 @@ impl Instance {
         if !blockers.is_empty() {
             return Err(Error::Blocked(blockers));
         }
-        let roots =
-            migration.migrate_with(old, next, &state.resources, |entry, value| {
-                // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
-                let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
-                isolated
-                    .invoke(entry, std::slice::from_ref(value), self.meter())
-                    .map_err(Error::Failed)?
-                    .map_err(|fault| {
-                        Error::Failed(format!(
-                            "迁移 {entry} 在 {} 故障：{:?}",
-                            fault.site, fault.kind
-                        ))
-                    })?
-                    .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
-            })?;
-        let handler = program::bind(plan.candidate.release(), &self.mail, self.handler.clone());
-        let mut bound = Bound::new(plan.candidate.clone(), handler)?;
+        let roots = migration.migrate_with(old, next, &state.resources, |entry, value| {
+            // 执行候选的真实入口。隔离会话没有宿主回调，也不接管旧世界和邮箱。
+            let mut isolated = plan.candidate.session(None).map_err(Error::Failed)?;
+            isolated
+                .invoke(entry, std::slice::from_ref(value), self.meter())
+                .map_err(Error::Failed)?
+                .map_err(|fault| {
+                    Error::Failed(format!(
+                        "迁移 {entry} 在 {} 故障：{:?}",
+                        fault.site, fault.kind
+                    ))
+                })?
+                .ok_or_else(|| Error::Failed(format!("迁移 {entry} 挂起")))
+        })?;
+        let mut bound = Bound::new(plan.candidate.clone(), None)?;
         let mut error = None;
         bound
             .session
@@ -233,6 +274,8 @@ impl Instance {
                 },
             )
             .map_err(|reason| error.unwrap_or_else(|| Error::Blocked(vec![reason])))?;
+        let handler = self.bind_host(&bound, self.handler.clone());
+        bound.session.set_extern_handler(handler);
         Ok(bound)
     }
 
@@ -322,7 +365,12 @@ impl Instance {
         if result.is_ok() {
             self.revision = next;
         }
-        self.settle(result.is_ok(), matches!(result, Ok(None)), false, Some((name,args)));
+        self.settle(
+            result.is_ok(),
+            matches!(result, Ok(None)),
+            false,
+            Some((name, args)),
+        );
         result
     }
 

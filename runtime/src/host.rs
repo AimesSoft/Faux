@@ -1,4 +1,5 @@
 //! 有明确完成事件的基础宿主请求。工作线程只持有复制的数据，不持有实例或其内部地址。
+pub mod io_service;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

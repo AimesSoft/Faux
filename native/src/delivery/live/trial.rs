@@ -97,6 +97,8 @@ impl Instance {
         let bound = self.stage(plan)?;
         let mut instance = Self::shared(plan.candidate.clone())?;
         instance.bound = bound;
+        // 包括 std.io 的所有真实外调都须交给模拟器。
+        instance.io = None;
         let missing = Arc::new(Mutex::new(None));
         let log = missing.clone();
         instance.set_extern_handler(Some(Arc::new(move |name, args| {

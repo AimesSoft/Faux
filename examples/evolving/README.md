@@ -16,3 +16,32 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 [服务](service.fx) 在本机的一条长连接上接收三行消息。已接纳的请求持有旧版回调，采用会报告阻塞。宿主处理完这条消息后重试成功。留在套接字里的消息分别由下一版处理。[第一份扩展](rule.fx) 增加解析规则，[第二份扩展](correction.fx) 只改这条规则里的一次调用。累计值依次为 1、3、8。
 
 [面板](panel.fx) 使用带稳定标识的组件，点击携带显示代次和目标标识。[检查器](inspector.fx) 给现有状态增加默认宽度。组件在显式重建时出现。[紧凑布局](compact.fx) 移除正在拖动的组件，重建会取消拖动并保留仍存在的输入框和选中项。原位置上的新组件不接受旧点击。示例在内存中检查布局和事件，不需要窗口系统。
+
+## 程序发起的 I/O
+
+[io.fx](io.fx) 使用 [std.io](../../std/io.fx) 提交文件、TCP 和时钟操作。使用以下命令可交互查询一次时钟。
+
+```sh
+work=$(mktemp -d)
+cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
+tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/io.fx
+"$tool" run "$work/app"
+```
+
+在同一进程中逐行输入以下操作。
+
+```jsonl
+{"op":"call","entry":"client::time"}
+{"op":"call","entry":"client::pending"}
+{"op":"call","entry":"client::result","args":[1]}
+```
+
+初次提交返回 `{"Ok":1}`。若结果为 `{"Pending":1}`，稍后用同一编号再次领取。成功时得到十进制 Unix 毫秒数的 ASCII 字节，失败时返回 `Error` 和原因。已领取的编号再次查询为 `Unknown`。未结算的编号可用 `client::pending` 查到，阻止换版与检查点。检查点保留已分配的最大编号。
+
+`client::save` 和 `client::load` 使用路径和字节数组。字节用 0 至 255 的 i32 表示。`client::send` 接收 IP 地址和端口，向对方写入 PING，关闭写侧后读至连接结束。连接和每次读写分别设超时。`client::cancel` 与完成竞争，完成先到便直接返回结果，取消先到则返回 `Cancelled`。操作系统可能仍会完成已发出的请求。托管工作失败后，可通过待领取编号核对外部结果。试验分支只能使用模拟或重放。
+
+```sh
+cargo test --locked --offline --manifest-path native/Cargo.toml --test live_io
+cargo test --locked --offline --manifest-path runtime/host/Cargo.toml --test external
+```
