@@ -250,3 +250,17 @@ import Faux
 #print axioms Faux.Mid.killedWith_mono
 #print axioms Faux.Mid.killed_false_of_conservative
 #print axioms Faux.Core.heap_perform_eq
+
+-- 持续演化的零参计数器子集。
+#print axioms Faux.Evolution.derive_closed
+#print axioms Faux.Evolution.added_scoped
+#print axioms Faux.Evolution.enter_freezes
+#print axioms Faux.Evolution.write_fault
+#print axioms Faux.Evolution.no_result
+#print axioms Faux.Evolution.prepared_origin
+#print axioms Faux.Evolution.rejected_unchanged
+#print axioms Faux.Evolution.failed_migration
+#print axioms Faux.Evolution.fixed_during_work
+#print axioms Faux.Evolution.keeps_latest_value
+#print axioms Faux.Evolution.stale_cannot_publish
+#print axioms Faux.Evolution.old_plan_after_adoption
