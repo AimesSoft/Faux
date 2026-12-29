@@ -2329,7 +2329,7 @@ pub struct Registration {
 #[derive(Default)]
 pub struct ReleaseBindings {
     pub conditions: PatchConditions,
-    /// 只有省去恒假子句的模块才另存完整的类型图，供重绑、查询和再次编辑。
+    /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
     pub registrations: BTreeMap<Id, Registration>,
 }
@@ -2518,6 +2518,8 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     let mut order = BTreeMap::new();
     let mut disabled = HashSet::new();
     let mut dormant = std::collections::BTreeSet::new();
+    let mut folded = BTreeMap::new();
+    let mut folded_closures = std::collections::BTreeSet::new();
     let mut binding_layers = std::collections::BTreeSet::new();
     for binding in &checked.bindings {
         let sym = binding.patch;
@@ -2535,7 +2537,14 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
             disabled.insert(sym);
             if bindings.is_none() { continue; }
         }
-        let when = patch.when.as_ref().filter(|_| enabled.is_none());
+        let when = patch.when.as_ref().filter(|_| enabled.is_none() || bindings.is_some());
+        if let Some(when) = when && enabled.is_some() {
+            crate::walk::expr(when, &mut |_| {}, &mut |expr| {
+                if let Some(id) = res.lambda_ids.get(&(file, expr.id)) {
+                    folded_closures.insert(id.clone());
+                }
+            });
+        }
         if let Some(when) = when && instance_check {
             let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
             artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
@@ -2625,6 +2634,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                     }
                     _ => (Advice::Computed { op }, Some(tree.expr(amount, false)?)),
                 };
+                if enabled.is_some() && when.is_some() { folded.insert(id.clone(), tree.nodes.len()); }
                 let guard = when.map(|test| tree.expr(test, false)).transpose()?;
                 condition = guard.map(|index| tree.nodes[index].key.clone());
                 let body = root.or(guard).map(|index| Body {
@@ -2705,6 +2715,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
                 let root = tree.source_block(block, &tree.result.clone())?;
                 if let Some(when) = when {
+                    if enabled.is_some() { folded.insert(id.clone(), tree.nodes.len()); }
                     let test = tree.expr(when, false)?;
                     condition = Some(tree.nodes[test].key.clone());
                 }
@@ -2722,7 +2733,7 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                 Advice::Replace => DownstreamCounts::exact(0),
                 _ => DownstreamCounts::exact(1),
             };
-            if condition.is_some() {
+            if condition.is_some() && enabled.is_none() {
                 downstream_counts.min = downstream_counts.min.min(1);
                 downstream_counts.max = downstream_counts.max.map(|n| n.max(1));
             }
@@ -2802,23 +2813,31 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
     crate::check_linear(artifacts.iter().flat_map(|a| &a.patches)
         .filter(|p| !dormant.contains(&p.id)), &binding_layers)?;
     if instance_check { return Ok(artifacts); }
-    if !dormant.is_empty() && let Some(bindings) = bindings {
+    if (!dormant.is_empty() || !folded.is_empty()) && let Some(bindings) = bindings {
         // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入
         // 当前图的执行入口或引入契约。语法图是重开时的唯一来源。
         let shapes = artifacts.iter().flat_map(|a| &a.decls)
             .map(|d| ((d.id.pkg.clone(), d.id.key_name()), d)).collect();
         for artifact in &artifacts {
-            if !artifact.patches.iter().any(|patch| dormant.contains(&patch.id)) { continue; }
+            if !artifact.patches.iter().any(|patch| dormant.contains(&patch.id) || folded.contains_key(&patch.id)) { continue; }
             let mut complete = artifact.clone();
             complete.imports.extend(imports(artifact, &shapes)?);
             bindings.unpruned.insert(artifact.pkg.clone(), complete);
         }
         for artifact in &mut artifacts {
             artifact.patches.retain(|patch| !dormant.contains(&patch.id));
+            // 条件节点总是追加在通知体之后，不影响原来节点的编号。
+            for patch in &mut artifact.patches {
+                if let Some(&length) = folded.get(&patch.id) {
+                    patch.when = None;
+                    if length == 0 { patch.body = None; }
+                    else if let Some(body) = &mut patch.body { body.nodes.truncate(length); }
+                }
+            }
             artifact.decls.retain(|decl| {
                 let mut owner = &decl.id;
                 while let Some(parent) = owner.derivation() { owner = &parent.owner; }
-                !dormant.contains(owner)
+                !dormant.contains(owner) && !folded_closures.contains(&decl.id)
             });
         }
     }

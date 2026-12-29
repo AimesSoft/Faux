@@ -215,3 +215,45 @@ fn a_group_cannot_redirect_its_condition_to_one_private_copy_or_a_different_oper
         .op = faux::core::Op::Block;
     assert!(faux_pipeline::load(bad, &script).is_err());
 }
+
+#[test]
+fn a_folded_condition_keeps_a_typed_site_for_an_edit_without_source_text() {
+    let named = PAIR
+        .replace("fn enabled(n:i32)->bool { n>1 }", "const active:bool=false")
+        .replace("#status enabled(1)", "active");
+    let input = files(&[HOST, &named]);
+    let base = Release::compile(&input).unwrap();
+    let original = base.inspect("sale::pair").unwrap();
+    assert_eq!(original["active"], false);
+    let info = base.inspect("sale::active").unwrap();
+    let uses = info["uses"].as_array().unwrap();
+    assert_eq!(uses.len(), 1);
+    let site = &uses[0];
+    assert_eq!(site["owner"], "sale::pair");
+    assert_eq!(site["kind"], "condition");
+    assert_ne!(site["key"], "$when");
+    assert!(
+        original["condition"]["sites"]
+            .as_array()
+            .unwrap()
+            .contains(&site["key"])
+    );
+    assert!(base.modules().iter().all(|m| m.patches.is_empty()));
+    let edited=base.edit(&json!([{"patch":"more::start","target":site["owner"],"key":site["key"],"op":"replace","value":true}])).unwrap();
+    let edited = Release::decode(&edited.encode().unwrap()).unwrap();
+    assert_eq!(
+        edited
+            .instantiate()
+            .unwrap()
+            .invoke("bill::read", &[])
+            .unwrap(),
+        1616
+    );
+    let peer = edited.inspect("sale::pair@2").unwrap();
+    assert_eq!(peer["layers"][0]["id"], "more::start");
+    assert_eq!(peer["layers"][0]["owner"], "sale::pair");
+    let back = edited.remove(&["more"]).unwrap();
+    assert_eq!(back.version(), base.version());
+    assert_eq!(back.inspect("sale::pair").unwrap(), original);
+    assert_eq!(back.modules(), faux::emit_artifacts(&input).unwrap());
+}

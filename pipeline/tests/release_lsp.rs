@@ -304,3 +304,124 @@ fn preview(edits:Text)->Text { build_change(edits) }"#
     }
     client.finish();
 }
+
+#[test]
+fn the_first_guard_use_selected_by_the_program_is_the_editable_lexical_site_in_the_editor() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "missing/quote.fx".into(),
+        is_mod: false,
+        text: r#"module counter : sim
+use std.program.*
+fn step(n:i32)->i32 { n+1 }
+fn inspect(id:Text)->Text { inspect_definition(id) }
+fn build(edits:Text)->Text { build_change(edits) }
+fn impact(change:Text)->Text { analyze_change(change) }
+fn propose(id:Text,amount:i32)->Text {
+    let info=inspect_definition(id)
+    let site=read_property(info,"/uses/0")
+    patch_integer("more::add",read_property(site,"/owner"),read_property(site,"/key"),"add",amount)
+}
+fn adopt(change:Text)->i32 { request_adoption(change); step(1) }"#
+            .into(),
+    }]);
+    let release = Release::compile(&files).unwrap();
+    let a = release
+        .edit(&json!([{"add":"module sale : sim
+fn rate(n:i32)->i32 {n}
+patch pair when #spot rate(1)==2 on counter.step {map(v){v*2},map(v){v+3}}"}]))
+        .unwrap();
+    let mut client = Client::connect(&a, "lexical-use");
+    let mut instance = Release::decode(&a.encode().unwrap())
+        .unwrap()
+        .instantiate()
+        .unwrap();
+    let inspect = |text: Value| serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap();
+    let id = "sale::rate";
+    let node = inspect(instance.invoke("counter::inspect", &[json!(id)]).unwrap());
+    let editor = client.command("faux.inspect", json!([{"version":a.version(),"name":id}]));
+    assert_eq!(editor["result"], node);
+    let uses = node["uses"].as_array().unwrap();
+    assert_eq!(uses.len(), 1, "{uses:?}");
+    assert_eq!(uses[0]["owner"], "sale::pair");
+    assert_eq!(uses[0]["key"], "spot");
+    assert_eq!(uses[0]["kind"], "condition");
+    let proposed = inspect(
+        instance
+            .invoke("counter::propose", &[json!(id), json!(1)])
+            .unwrap(),
+    );
+    let steps = [
+        (
+            json!([{"patch":"more::add","target":"sale::pair","key":"spot","op":"add","value":1}]),
+            2,
+            10,
+        ),
+        (
+            json!([{"patch":"later::again","target":"more::add","key":"$entry","op":"add","value":1}]),
+            10,
+            2,
+        ),
+        (json!([{"remove":"later"}]), 2, 10),
+        (json!([{"remove":"more"}]), 10, 2),
+    ];
+    for (index, (edits, before, after)) in steps.into_iter().enumerate() {
+        let current = instance.current_release().unwrap().clone();
+        fs::write(&client.path, current.encode().unwrap()).unwrap();
+        if index == 2 {
+            let bad = json!([{"remove":"more"}]);
+            let why = inspect(
+                instance
+                    .invoke("counter::build", &[json!(bad.to_string())])
+                    .unwrap(),
+            );
+            let rejected = client.command(
+                "faux.preview",
+                json!([{"version":current.version(),"edits":bad}]),
+            );
+            assert_eq!(rejected["error"]["data"], why);
+            assert!(why.get("error").is_some());
+        }
+        let from_code = inspect(
+            instance
+                .invoke("counter::build", &[json!(edits.to_string())])
+                .unwrap(),
+        );
+        if index == 0 {
+            assert_eq!(from_code, proposed);
+        }
+        let response = client.command(
+            "faux.preview",
+            json!([{"version":current.version(),"edits":edits}]),
+        );
+        assert_eq!(response["result"]["change"], from_code, "{response}");
+        let changed = json!(from_code.to_string());
+        let impact = inspect(
+            instance
+                .invoke("counter::impact", std::slice::from_ref(&changed))
+                .unwrap(),
+        );
+        assert_eq!(response["result"]["impact"], impact);
+        for affected in ["sale::pair", "sale::pair@2", "counter::step"] {
+            assert!(
+                impact["affected"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(affected)),
+                "{impact}"
+            );
+        }
+        assert_eq!(
+            instance.invoke("counter::adopt", &[changed]).unwrap(),
+            before
+        );
+        let next = instance.current_release().unwrap();
+        assert_eq!(response["result"]["candidate"]["version"], next.version());
+        assert_eq!(
+            instance.invoke("counter::step", &[json!(1)]).unwrap(),
+            after
+        );
+        assert_eq!(instance.invoke("sale::rate", &[json!(1)]).unwrap(), 1);
+    }
+    assert_eq!(instance.current_release().unwrap().version(), a.version());
+    client.finish();
+}

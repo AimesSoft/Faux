@@ -30,7 +30,10 @@ pub(super) fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
 
 impl Release {
     /// 以图上的条件子树区分声明共用的 when 和各通知自己的体。
-    pub(super) fn in_condition(&self, anchor: &Anchor) -> bool {
+    pub(in crate::release) fn in_condition(&self, anchor: &Anchor) -> bool {
+        if !self.conditions.contains_key(&anchor.decl) {
+            return false;
+        }
         self.patches()
             .find(|p| p.id == anchor.decl)
             .is_some_and(|patch| {

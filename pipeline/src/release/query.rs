@@ -297,6 +297,15 @@ impl Release {
                 .entry(key(&patch.id))
                 .or_default()
                 .insert(key(&patch.target.decl));
+            if self.in_condition(&patch.target) {
+                let owner = &patch.target.decl;
+                for peer in self.conditions.keys().filter(|id| {
+                    *id != owner && id.pkg == owner.pkg && revision::clause(&id.name).0 == owner.name
+                }) {
+                    at(&key(peer), &key(&patch.id), "layer", &patch.target.key, None);
+                    users.entry(key(&patch.id)).or_default().insert(key(peer));
+                }
+            }
         }
         for d in self.modules().iter().flat_map(|m| &m.decls) {
             if d.kind == Kind::Function && d.body.is_none() {
@@ -372,11 +381,12 @@ impl Release {
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
         let mut uses = self.member_uses(name);
-        for (owner, c) in self.conditions.iter() {
-            if c.references.contains(id) {
-                uses.push(json!({"owner":key(owner),"key":"$when","kind":"condition"}));
-            }
-        }
+        // when 的图在每条通知中有执行副本。使用位置必须能直接交给变更接口，
+        // 只报告一次声明中实际可编辑的节点，不能返回合成的 $when 或副本。
+        let guards = self.patches()
+            .filter(|p| p.when.is_some())
+            .map(|p| Ok((&p.id, crate::link::guard_nodes(p)?)))
+            .collect::<Check<BTreeMap<_, _>>>()?;
         for (owner, edge) in self.order_edges().filter(|(_, edge)| &edge.target == id) {
             uses.push(json!({"owner":key(owner),"kind":"order","after":edge.after,"key":"$order"}));
         }
@@ -389,11 +399,15 @@ impl Release {
         let mut anonymous = Vec::new();
         for (owner, (target, _)) in &definitions {
             let nodes = self.nodes(target);
+            let guard = guards.get(target);
+            let (name_of_patch, ordinal) = revision::clause(&target.name);
             for node in &nodes {
+                let condition = guard.is_some_and(|sites| sites.contains(node.key.as_str()));
                 let (mut deps, _) = references(node);
                 deps.extend(fields::mentioned(node, &nodes));
-                if deps.iter().any(|dep| dep == name) {
-                    let usage = json!({"owner":owner,"key":node.key,"site":node.site});
+                if (!condition || ordinal == 0) && deps.iter().any(|dep| dep == name) {
+                    let mut usage = json!({"owner":owner,"key":node.key,"site":node.site});
+                    if condition { usage["kind"] = json!("condition"); }
                     if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } =
                         &node.op
                         && matches!(&plan.target,PlanTarget::Decl(callee) if callee==id)
@@ -417,6 +431,10 @@ impl Release {
                     }
                     let mut item = json!(node);
                     item["references"] = json!(deps);
+                    if condition {
+                        item["condition"] = json!(true);
+                        item["owner"] = json!(format!("{}::{name_of_patch}", target.pkg));
+                    }
                     sites.push(item);
                 }
             }
@@ -439,12 +457,17 @@ impl Release {
             }))
             .collect::<Vec<_>>();
         let mut layers = Vec::new();
+        let (shared, ordinal) = revision::clause(&id.name);
         for patch_id in &self.order {
             let patch = self.patches().find(|p| &p.id == patch_id).unwrap();
             if &patch.target.decl == id {
                 layers.push(
                     json!({"id":key(&patch.id),"key":patch.target.key,"advice":patch.advice}),
                 );
+            } else if ordinal > 0 && patch.target.decl.pkg == id.pkg && patch.target.decl.name == shared
+                && guards.get(id).is_some_and(|sites| sites.contains(patch.target.key.as_str())) {
+                layers.push(json!({"id":key(&patch.id),"key":patch.target.key,"advice":patch.advice,
+                    "owner":key(&patch.target.decl),"condition":true}));
             }
         }
         let (_, unknown) = self.dependencies();
