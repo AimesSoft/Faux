@@ -533,6 +533,13 @@ impl Release {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
         let (mut added, patches) = added.split();
+        // 文件编辑与程序内增补使用同一份工程修订作为引入上下文。
+        // 插件撤销后即使 P 回到了先前的版本，也不会将新声明当成旧来源。
+        if let Some(revision) = self.project_revision() {
+            for (path, _) in &mut added {
+                *path = format!("project/{revision}/{path}");
+            }
+        }
         if layout.is_none() && added.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
             return Err("缺少变更".into());
         }

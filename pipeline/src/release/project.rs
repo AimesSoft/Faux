@@ -292,23 +292,25 @@ impl Release {
         let mut result = vec![];
         let mut ids = BTreeMap::new();
         let mut positions = vec![];
-        for (i, (path, syntax)) in next.syntax().iter().enumerate() {
+        let prefix = format!("project/{}/", previous.revision);
+        for (i, (logical, syntax)) in next.syntax().iter().enumerate() {
+            let path = logical.strip_prefix(&prefix).unwrap_or(logical);
             let pkg = &next.modules()[i].pkg;
             let mut file = if let Some(file) = inputs.remove(pkg) {
                 file
             } else if let Some(text) = dependencies::embedded(pkg)
-                && path == &format!("std/{}.fx", &pkg[4..])
+                && path == format!("std/{}.fx", &pkg[4..])
                 && !self.modules().iter().any(|m| &m.pkg == pkg)
             {
                 SourceFile {
-                    path: path.clone(),
+                    path: path.to_owned(),
                     text: text.into(),
                     is_mod: true,
                 }
             } else {
                 reconstructed.insert(pkg.clone());
                 SourceFile {
-                    path: path.clone(),
+                    path: path.to_owned(),
                     text: render::file(syntax).map_err(|e| format!("{path}:{e}"))?,
                     is_mod: true,
                 }
