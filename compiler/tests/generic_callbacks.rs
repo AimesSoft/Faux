@@ -162,3 +162,22 @@ fn a_blanket_method_can_retain_self_even_when_the_receiver_is_a_function() {
     let same = patch.replace("host.f", "ready");
     run(&[source(&named, false), source(&same, true)], 7);
 }
+
+#[test]
+fn a_reference_to_a_stored_function_does_not_borrow_a_callback_parameter() {
+    let text = "module callbacks : sim
+        fn maker<T>(context:[T])->escaping fn(ref T)->[T] { fn(x:ref T){ [x] } }
+        fn named()->i32 { 7 }
+        var values:[fn()->i32]=[named]
+        var retained:[fn()->i32]=[]
+        fn receive(f:fn()->i32) {
+            let keep:escaping fn(ref fn()->i32)->[fn()->i32]=maker(retained)
+            retained=keep(&values[0])
+        }
+        fn entry()->i32 { let x=27; receive(fn(){x}); retained[0]() }";
+    run(&[source(text, false)], 7);
+    rejected(
+        &[source(&text.replace("&values[0]", "&f"), false)],
+        "只能调用",
+    );
+}

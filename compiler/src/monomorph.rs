@@ -342,10 +342,12 @@ impl<'a> Loader<'a> {
                     .ok_or_else(|| failure(site, format!("函数值目标 `{}` 不存在", name(target))))?;
                 // fn(x:T){[x]} 可以保留 x。若 T 被推为 fn()，将它作为 fn(fn())
                 // 交给调用方，就会凭空承诺不保留回调。只允许原声明已有此承诺。
+                // 位置参数只能接收位置，不能直接接收借用回调。
                 if let Ty::Fn(signature) = &ty {
-                    let borrowed = |ty: &Ty| matches!(ty, Ty::Fn(f) if !f.escaping);
+                    let borrowed = |mode: &Mode, ty: &Ty|
+                        *mode == Mode::Val && matches!(ty, Ty::Fn(f) if !f.escaping);
                     if signature.params.iter().zip(&callee.api.params)
-                        .any(|(actual, declared)| borrowed(&actual.ty) && !borrowed(&declared.ty))
+                        .any(|(input, slot)| borrowed(&input.mode, &input.ty) && !borrowed(&slot.mode, &slot.ty))
                     {
                         return Err(failure(site, "函数值的普通形参不能特化为不逃逸回调，请使用 `escaping`".into()));
                     }
