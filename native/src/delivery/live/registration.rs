@@ -21,7 +21,7 @@ impl Instance {
             self.loaded(),
             Some(self.current_release()),
         )?;
-        self.execute(name, args, None, false)?
+        self.execute(name, args, None, false, None)?
             .ok_or_else(|| Error::Failed("同步入口挂起".into()))
     }
 }

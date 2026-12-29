@@ -4,7 +4,7 @@ use faux_vm::{
     MixedSession,
     save::{LoadReport, SaveData, SavedTimer},
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 // 根调用可能与已挂起工作交错，按接纳顺序保存在同一队列。
 enum Queued {
@@ -24,6 +24,7 @@ pub struct MixedScheduler<'code> {
     frame: u64,
     timers: Vec<(u64, MixedLaunch)>,
     queued: Vec<Queued>,
+    children: BTreeMap<i64, MixedContinuation>,
 }
 
 type WorkResult = Result<Result<(Option<serde_json::Value>, Vec<MixedEffect>), Failure>, String>;
@@ -32,6 +33,7 @@ type FrameResult = Result<Result<(u64, Vec<MixedEffect>), Failure>, String>;
 fn publish<'a>(
     frame: &mut MixedFrame<'_, '_>,
     current_frame: u64,
+    children: usize,
     outcome: Result<MixedOutcome, Failure>,
     ready: &mut VecDeque<Ready<'a>>,
     sleeping: &mut Vec<Queued>,
@@ -54,7 +56,10 @@ fn publish<'a>(
             ready.push_back(Ready::Launch(launch));
         }
     }
-    frame.set_save_context(active_timers.clone(), sleeping.len() + ready.len());
+    frame.set_save_context(
+        active_timers.clone(),
+        children + sleeping.len() + ready.len(),
+    );
     Ok(())
 }
 
@@ -65,6 +70,7 @@ impl<'code> MixedScheduler<'code> {
             frame: 0,
             timers: Vec::new(),
             queued: Vec::new(),
+            children: BTreeMap::new(),
         }
     }
 
@@ -84,6 +90,19 @@ impl<'code> MixedScheduler<'code> {
         self.queued.len()
     }
 
+    pub(crate) fn has_queued_work(&self) -> bool {
+        !self.queued.is_empty() || !self.timers.is_empty()
+    }
+
+    pub(crate) fn cancel_child(&mut self, id: i64) {
+        if let Some(cont) = self.children.remove(&id) {
+            let pending = !self.children.is_empty() || !self.queued.is_empty();
+            self.session
+                .discard_continuation(cont, pending)
+                .expect("子任务续体只取自本会话的已提交段");
+        }
+    }
+
     pub fn blockers(&self) -> Vec<String> {
         let describe = |launch: &MixedLaunch| {
             format!(
@@ -99,11 +118,18 @@ impl<'code> MixedScheduler<'code> {
             .map(|(i, item)| match item {
                 Queued::Resume(cont) => format!(
                     "工作 {} → 挂起续体 {i} → {}",
-                    self.frame, self.session.continuation_path(cont).unwrap()
+                    self.frame,
+                    self.session.continuation_path(cont).unwrap()
                 ),
                 Queued::Start(task) => describe(task),
             })
             .collect();
+        paths.extend(self.children.iter().map(|(id, cont)| {
+            format!(
+                "挂起的子任务 {id}：{}",
+                self.session.continuation_path(cont).unwrap()
+            )
+        }));
         paths.extend(self.timers.iter().map(|(_, task)| describe(task)));
         paths
     }
@@ -128,9 +154,10 @@ impl<'code> MixedScheduler<'code> {
         entry: &MixedEntry,
         args: &[serde_json::Value],
         meter: &mut FrameMeter,
+        child: Option<i64>,
         cancelled: impl FnOnce() -> bool,
     ) -> WorkResult {
-        self.root(entry, Some(args), meter, cancelled)
+        self.root(entry, Some(args), meter, child, cancelled)
     }
 
     fn root(
@@ -138,6 +165,7 @@ impl<'code> MixedScheduler<'code> {
         entry: &MixedEntry,
         args: Option<&[serde_json::Value]>,
         meter: &mut FrameMeter,
+        child: Option<i64>,
         cancelled: impl FnOnce() -> bool,
     ) -> WorkResult {
         let active = self
@@ -145,13 +173,16 @@ impl<'code> MixedScheduler<'code> {
             .iter()
             .filter_map(|(due, launch)| self.session.encode_timer(*due, launch).ok())
             .collect();
-        self.session.set_save_context(active, self.task_count());
+        let resume = child.and_then(|id| self.children.get(&id));
+        let pending = self.task_count() + self.children.len() - usize::from(resume.is_some());
+        self.session.set_save_context(active, pending);
         let mut frame = self
             .session
             .begin_segment(self.frame, 0, vec![], meter, Some(vec![]))?;
-        let outcome = match args {
-            Some(values) => frame.enter_values(entry, values, None),
-            None => frame.enter_root(entry),
+        let outcome = match (resume, args) {
+            (Some(cont), _) => frame.resume(cont),
+            (None, Some(values)) => frame.enter_values(entry, values, None),
+            (None, None) => frame.enter_root(entry),
         }?;
         // 取消发生在提交点之前，丢弃 MixedFrame 会撤销世界、外调出箱和排队增量。
         if cancelled() {
@@ -162,9 +193,8 @@ impl<'code> MixedScheduler<'code> {
             Err(failure) => return Ok(Err(failure)),
         };
         let launches = frame.take_launches();
-        let pending = self.queued.len()
-            + launches.len()
-            + usize::from(matches!(result, MixedOutcome::Suspended(_)));
+        let pending =
+            pending + launches.len() + usize::from(matches!(result, MixedOutcome::Suspended(_)));
         frame.set_save_context(Vec::new(), pending);
         let effects = frame.commit()?;
         for launch in launches {
@@ -174,10 +204,21 @@ impl<'code> MixedScheduler<'code> {
                 self.queued.push(Queued::Start(launch));
             }
         }
+        // 仅在事务提交后替换或移除原栈，故障由调用者选择重试或取消。
         let value = match result {
-            MixedOutcome::Returned(v) => Some(v),
+            MixedOutcome::Returned(v) => {
+                if let Some(id) = child {
+                    self.children.remove(&id);
+                }
+                Some(v)
+            }
             MixedOutcome::Suspended(cont) => {
-                self.queued.push(Queued::Resume(cont));
+                match child {
+                    Some(id) => {
+                        self.children.insert(id, cont);
+                    }
+                    None => self.queued.push(Queued::Resume(cont)),
+                }
                 None
             }
         };
@@ -186,7 +227,7 @@ impl<'code> MixedScheduler<'code> {
 
     /// v1 可编码定时动作，其他排队或挂起工作必须先排空。
     pub fn export_save(&self) -> Result<SaveData, String> {
-        faux_vm::save::require_drained(self.task_count())?;
+        faux_vm::save::require_drained(self.task_count() + self.children.len())?;
         let mut encoded_timers = Vec::with_capacity(self.timers.len());
         for (due, launch) in &self.timers {
             encoded_timers.push(self.session.encode_timer(*due, launch)?);
@@ -196,6 +237,7 @@ impl<'code> MixedScheduler<'code> {
 
     /// 原子读档（R-6）：先由 `MixedSession` 校验并恢复世界，再重建定时器队列并清空挂起状态。
     pub fn import_save(&mut self, save: &SaveData) -> Result<LoadReport, String> {
+        faux_vm::save::require_drained(self.children.len())?;
         let (report, valid_timers) = self.session.import_save(save)?;
         let mut restored_timers = Vec::with_capacity(valid_timers.len());
         for timer in &valid_timers {
@@ -217,7 +259,7 @@ impl<'code> MixedScheduler<'code> {
             return Err("开局根必须先于模拟帧".into());
         }
         Ok(self
-            .root(entry, None, meter, || false)?
+            .root(entry, None, meter, None, || false)?
             .map(|(_, effects)| effects))
     }
 
@@ -290,7 +332,7 @@ impl<'code> MixedScheduler<'code> {
         }
         let initial_dropped = self.queued.len();
         self.session
-            .set_save_context(active_timers.clone(), initial_dropped);
+            .set_save_context(active_timers.clone(), initial_dropped + self.children.len());
 
         let mut frame = self.session.begin(current_frame, inputs, meter)?;
         let mut ready: VecDeque<_> = self
@@ -310,6 +352,7 @@ impl<'code> MixedScheduler<'code> {
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
+                self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,
@@ -327,6 +370,7 @@ impl<'code> MixedScheduler<'code> {
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
+                self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,
@@ -349,6 +393,7 @@ impl<'code> MixedScheduler<'code> {
             if let Err(failure) = publish(
                 &mut frame,
                 current_frame,
+                self.children.len(),
                 outcome,
                 &mut ready,
                 &mut sleeping,

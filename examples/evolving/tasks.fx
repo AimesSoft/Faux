@@ -22,3 +22,15 @@ fn revise() -> Child {
     submitted
 }
 fn status() -> Text { read_property(adoption_result(update), "/status") }
+
+// 每段单独提交。取消后保留已经记入的 1，恢复时才使用保存的参数。
+fn paused(n: i32) -> i32 {
+    var held = n
+    add(1)
+    yield
+    held += 2
+    yield
+    add(held)
+}
+fn relay(n: i32) -> i32 { paused(n) + 10 }
+fn submit_slow() -> Child { start_child("batches::relay", "[3]") }

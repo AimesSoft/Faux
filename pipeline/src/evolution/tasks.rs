@@ -1,12 +1,12 @@
-//! 普通包提交结构化子任务。每个子任务在自己的同步事务里进入，子孙完成后才可领取。
+//! 普通包提交结构化子任务。每个运行段单独提交，子孙完成后才可领取。
 //! 队列只持有按值复制的实参和实例工作，绝不把机器栈或运行时地址交给另一任务。
-use super::{Error, Work, WorkHost};
+use super::{Error, Work};
 use crate::Loaded;
 use faux_exec::{abi::Ty, reference::ExternHandler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -69,7 +69,13 @@ struct State<V> {
     active: Option<i64>,
     segment: Option<Arc<()>>,
     nodes: BTreeMap<i64, Node<V>>,
+    ready: VecDeque<i64>,
+    queue_turn: bool,
     actions: Vec<Action>,
+    // 只有整步成功才能用新队列的归属替换旧队列。子项可跨越父项的多次挂起。
+    suspended: BTreeMap<usize, Arc<()>>,
+    staged: BTreeMap<usize, Arc<()>>,
+    first: usize,
 }
 
 pub struct Tasks<V>(Arc<Mutex<State<V>>>);
@@ -87,16 +93,20 @@ impl<V> Default for Tasks<V> {
             active: None,
             segment: None,
             nodes: BTreeMap::new(),
+            ready: VecDeque::new(),
+            queue_turn: false,
             actions: vec![],
+            suspended: BTreeMap::new(),
+            staged: BTreeMap::new(),
+            first: 0,
         })))
     }
 }
 
 fn check(loaded: &Loaded, entry: &str, text: &str) -> Result<Call, String> {
     let region = loaded
-        .value_entry(entry, false)
+        .value_entry(entry, true)
         .ok_or_else(|| format!("未知子任务入口 {entry}"))?;
-    loaded.check_synchronous(entry)?;
     super::registration::message_layouts(loaded, entry, &region.header.signature, |_, _| {})
         .map_err(|why| why.to_string())?;
     let args: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -188,18 +198,58 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
     }
 
     /// 一个调度步可同时推进多个旧工作，各段启动的子树独立结束。
-    pub fn segment_children(&self) -> Children {
-        let group = self.0.lock().unwrap().segment.take();
-        Children(group.as_ref().map(Arc::downgrade).unwrap_or_default())
+    pub fn segment_children(&self, old: Option<usize>, next: Option<usize>) -> Children {
+        let mut state = self.0.lock().unwrap();
+        let current = state.segment.take();
+        let group = old
+            .and_then(|index| state.suspended.get(&index).cloned())
+            .or(current)
+            .or_else(|| next.map(|_| Arc::new(())));
+        let first = state.first;
+        state.first = state.actions.len();
+        let Some(group) = group else {
+            return Children::default();
+        };
+        for action in &mut state.actions[first..] {
+            if let Action::Start(_, _, origin) = action {
+                *origin = group.clone();
+            }
+        }
+        if let Some(index) = next {
+            state.staged.insert(index, group.clone());
+        }
+        Children(Arc::downgrade(&group))
+    }
+
+    pub fn commit_step(&self, success: bool, parent: impl FnOnce() -> Work<V>) {
+        {
+            let mut state = self.0.lock().unwrap();
+            state.first = 0;
+            let staged = std::mem::take(&mut state.staged);
+            if success {
+                state.suspended = staged;
+            }
+        }
+        self.commit(success, None, parent);
     }
 
     /// 工作失败时丢弃提交、取消和领取，已分配的标识不再使用。
-    pub fn commit(&self, success: bool, parent: impl FnOnce() -> Work<V>) -> Children {
+    pub fn commit(
+        &self,
+        success: bool,
+        queue: Option<usize>,
+        parent: impl FnOnce() -> Work<V>,
+    ) -> Children {
         let mut state = self.0.lock().unwrap();
         let actions = std::mem::take(&mut state.actions);
-        let group = state.segment.take();
+        let mut group = state.segment.take();
         if !success {
             return Children::default();
+        }
+        if let Some(index) = queue {
+            state
+                .suspended
+                .insert(index, group.get_or_insert_with(|| Arc::new(())).clone());
         }
         let root = std::cell::LazyCell::new(parent);
         for action in actions {
@@ -224,6 +274,7 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                             outcome: None,
                         },
                     );
+                    state.ready.push_back(id);
                 }
                 Action::Cancel(id) => {
                     if let Some(node) = state.nodes.get(&id) {
@@ -242,31 +293,52 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
         !self.0.lock().unwrap().nodes.is_empty()
     }
 
-    /// 在实例线程上执行一个待进入的子任务。执行时释放任务表的锁，允许普通嵌套提交。
-    pub fn advance(&self, host: &mut impl WorkHost<V>) -> bool {
+    /// 一次运行一段。新提交的子项排在本段续体前面，和普通队列轮流推进。
+    /// 恢复栈归执行器持有，不能当成新的宿主调用从头执行。
+    pub fn advance(
+        &self,
+        queued: bool,
+        run: impl FnOnce(i64, Work<V>, &str, &[Value]) -> Result<Option<Value>, Error>,
+    ) -> bool {
         let (id, work, call) = {
             let mut state = self.0.lock().unwrap();
-            let Some((&id, node)) = state.nodes.iter_mut().find(|(_, n)| n.call.is_some()) else {
+            if std::mem::take(&mut state.queue_turn) && queued {
+                return false;
+            }
+            let Some(id) = state.ready.pop_front() else {
                 return false;
             };
+            let node = state.nodes.get_mut(&id).unwrap();
             let work = node.work.clone();
             let call = node.call.take().unwrap();
             state.segment = Some(node.group.clone());
             state.active = Some(id);
             (id, work, call)
         };
-        let outcome = match host.resume_work(work, &call.entry, &call.args) {
-            Ok(value) => Outcome::Done(value.to_string()),
-            Err(Error::Cancelled) => Outcome::Cancelled,
-            Err(error) => Outcome::Failed(error.to_string()),
-        };
+        let result = run(id, work, &call.entry, &call.args);
         let mut state = self.0.lock().unwrap();
         state.active = None;
         state.segment = None;
-        state.nodes.get_mut(&id).unwrap().outcome = Some(outcome);
+        let node = state.nodes.get_mut(&id).unwrap();
+        match result {
+            Ok(None) => {
+                node.call = Some(call);
+                state.ready.push_back(id);
+                state.queue_turn = true;
+                return true;
+            }
+            // 子孙可能已在两次恢复之间失败。父项正常返回不能抹掉这个失败。
+            Ok(Some(value)) => {
+                node.outcome
+                    .get_or_insert_with(|| Outcome::Done(value.to_string()));
+            }
+            Err(Error::Cancelled) => node.outcome = Some(Outcome::Cancelled),
+            Err(error) => node.outcome = Some(Outcome::Failed(error.to_string())),
+        }
         let mut current = Some(id);
         while let Some(id) = current {
-            if state.nodes[&id].children != 0 {
+            let node = &state.nodes[&id];
+            if node.children != 0 || node.call.is_some() {
                 break;
             }
             let node = state.nodes.remove(&id).unwrap();
@@ -280,19 +352,20 @@ impl<V: AsRef<Loaded> + Clone + Send + Sync + 'static> Tasks<V> {
                 let parent = state.nodes.get_mut(&p).unwrap();
                 parent.children -= 1;
                 if !matches!(result, Outcome::Done(_))
-                    && matches!(parent.outcome, Some(Outcome::Done(_)))
+                    && matches!(parent.outcome, None | Some(Outcome::Done(_)))
                 {
                     parent.outcome = Some(result.clone());
                 }
             }
             state.saved.results.insert(id, result);
         }
+        state.queue_turn = !state.ready.is_empty();
         true
     }
 
     pub fn snapshot(&self) -> Result<TaskSnapshot, Error> {
         let s = self.0.lock().unwrap();
-        if !s.nodes.is_empty() || !s.actions.is_empty() {
+        if !s.nodes.is_empty() || !s.actions.is_empty() || !s.suspended.is_empty() {
             return Err(Error::Blocked(vec!["子任务尚未排空".into()]));
         }
         Ok(s.saved.clone())

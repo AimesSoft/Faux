@@ -41,7 +41,7 @@ struct Request {
     change: String,
     migration: Option<String>,
     #[serde(skip)]
-    waiting: Waiting,
+    waiting: Children,
     #[serde(skip)]
     generation: u64,
 }
@@ -251,38 +251,19 @@ fn request(instance: &mut impl LiveProgram, request: Request) -> Result<(), Erro
     instance.publish(&change, next, migration)
 }
 
-#[derive(Clone, Default)]
-struct Waiting {
-    queue: Option<usize>,
-    children: Children,
-}
-
-/// 只在成功提交一个调度步后更新旧队列中请求的归属。队列序号是本步内的
-/// 对应关系，不能作为跨步工作身份，也不能写入检查点。
+/// 一步中不同排队工作发出的变更分别等待自己的子树与恢复栈。
 #[derive(Default)]
 pub struct Segments {
-    resumed: Vec<Waiting>,
     recorded: usize,
 }
 
 impl Segments {
-    pub fn finish(
-        &mut self,
-        inbox: &Inbox,
-        old: Option<usize>,
-        queue: Option<usize>,
-        children: Children,
-    ) {
+    pub fn finish(&mut self, inbox: &Inbox, children: Children) {
         let mut mail = inbox.mail();
-        let waiting = Waiting { queue, children };
         for item in &mut mail.pending[self.recorded..] {
-            item.waiting = waiting.clone();
+            item.waiting = children.clone();
         }
         self.recorded = mail.pending.len();
-        if let Some(index) = old {
-            debug_assert_eq!(index, self.resumed.len());
-            self.resumed.push(waiting);
-        }
     }
 }
 
@@ -290,11 +271,10 @@ pub enum Progress<'a> {
     Root {
         entry: &'a str,
         args: &'a [Json],
-        queue: Option<usize>,
+        suspended: bool,
         children: Children,
     },
     Step {
-        segments: Segments,
         suspended: bool,
     },
 }
@@ -308,8 +288,11 @@ pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progre
         let mut mail = instance.inbox().mail();
         let (root, suspended) = match &progress {
             Progress::Root {
-                entry, args, queue, ..
-            } => (Some((*entry, *args)), queue.is_some()),
+                entry,
+                args,
+                suspended,
+                ..
+            } => (Some((*entry, *args)), *suspended),
             Progress::Step { suspended, .. } => (None, *suspended),
         };
         mail.monitor.finish(instance, committed, suspended, root);
@@ -318,24 +301,9 @@ pub fn settle(instance: &mut impl LiveProgram, committed: bool, progress: Progre
         if !committed {
             return;
         }
-        match progress {
-            Progress::Root {
-                queue, children, ..
-            } => {
-                for item in &mut pending {
-                    item.waiting = Waiting {
-                        queue,
-                        children: children.clone(),
-                    };
-                }
-            }
-            Progress::Step { segments, .. } => {
-                for item in &mut mail.deferred {
-                    if let Some(index) = item.waiting.queue {
-                        // 进入排队段之前，上一段提交的结构化子树已排空。
-                        item.waiting = segments.resumed[index].clone();
-                    }
-                }
+        if let Progress::Root { children, .. } = progress {
+            for item in &mut pending {
+                item.waiting = children.clone();
             }
         }
         for item in &mut pending {
@@ -353,7 +321,7 @@ impl Mail {
         let mut ready = Vec::new();
         let mut waiting = Vec::new();
         for item in std::mem::take(&mut self.deferred) {
-            if item.waiting.queue.is_some() || item.waiting.children.pending() {
+            if item.waiting.pending() {
                 waiting.push(item);
             } else {
                 ready.push(item);

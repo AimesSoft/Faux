@@ -14,7 +14,7 @@ impl WorkHost<Arc<Loaded>> for Instance {
                 .check_synchronous(entry)
                 .map_err(Error::Failed)?;
         }
-        self.execute(entry, args, Some(work), false)?
+        self.execute(entry, args, Some(work), false, None)?
             .ok_or_else(|| Error::Failed("同步工作挂起".into()))
     }
 }

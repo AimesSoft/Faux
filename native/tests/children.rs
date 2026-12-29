@@ -175,7 +175,7 @@ fn child_trees_commit_independently_and_hold_the_callers_version_until_completio
         );
         for (target, args) in [
             ("add", "[false]"),
-            ("wait", "[]"),
+            ("wait", "[0]"),
             ("make", "[4]"),
             ("consume", "[[]]"),
             ("absent", "[]"),
@@ -424,6 +424,197 @@ fn delayed_host_requests_do_not_survive_a_new_generation_of_the_same_release() {
         }
         assert_eq!(r.invoke("status", &[]).unwrap(), "Stale");
         assert_eq!(r.invoke("add", &[json!(5)]).unwrap(), 5);
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn suspended_values_survive_next_and_each_child_has_a_separate_resumption() {
+    let cache = std::env::temp_dir().join(format!("faux-task-layers-{}", std::process::id()));
+    let base = release();
+    let edited = base
+        .edit(&json!([{"add":"module adjustment : sim
+patch delta on batches.paused { around(n) { next(n+1) + 7 } }"}]))
+        .unwrap();
+    // 参考执行、改后全量 AOT、原始 AOT 加两种增量。两个孩子同时持有局部变量。
+    let mut all = runners(&edited, &cache);
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let exe =
+            Executable::build_program(base.clone(), Default::default(), &cache, profile).unwrap();
+        let changed = exe.prepare(edited.clone()).unwrap();
+        let report = changed.report();
+        assert!(report.aot.contains("batches::relay"));
+        assert_eq!(report.bytecode.is_empty(), profile == Profile::Jit);
+        assert_eq!(report.compiled.is_empty(), profile == Profile::Interpreter);
+        all.push(Runner::Native(Instance::new(changed).unwrap()));
+    }
+    for (mode, mut r) in all.into_iter().enumerate() {
+        for id in 1..=2 {
+            assert_eq!(r.invoke("submit_slow", &[]).unwrap(), json!({"Ok":id}));
+        }
+        faux_vm::count::start();
+        r.step();
+        r.step();
+        let counts = faux_vm::count::take();
+        if faux_vm::count::ENABLED && mode != 0 {
+            assert_eq!(counts.ops > 0, mode == 3, "{counts:?}");
+            assert!(counts.native_calls > 0);
+            if mode == 3 {
+                assert!(counts.native_to_vm > 0, "{counts:?}");
+            }
+            if mode == 4 {
+                assert!(counts.aot_to_jit > 0, "{counts:?}");
+            }
+        }
+        assert_eq!(r.invoke("value", &[]).unwrap(), 2);
+        let blockers = r.blocking();
+        for id in [1, 2] {
+            assert!(
+                blockers
+                    .iter()
+                    .any(|s| s.contains(&format!("子任务 {id}："))
+                        && s.contains("batches::relay")
+                        && s.contains("batches::paused")),
+                "{blockers:?}"
+            );
+        }
+        if let Runner::Native(instance) = &mut r {
+            let plan = instance.prepare(base.clone(), Default::default()).unwrap();
+            assert!(matches!(instance.adopt(plan), Err(Error::Blocked(_))));
+            assert!(matches!(instance.checkpoint(), Err(Error::Blocked(_))));
+        }
+        assert!(matches!(
+            r.invoke("abort_cancel", &[json!(1), json!(0)]),
+            Err(Error::Fault(_))
+        ));
+        assert_eq!(r.invoke("cancel", &[json!(2)]).unwrap(), true);
+        r.step();
+        r.step();
+        assert_eq!(
+            r.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Pending":1})
+        );
+        assert_eq!(
+            r.invoke("result", &[json!(2)]).unwrap(),
+            json!({"Cancelled":2})
+        );
+        assert_eq!(r.invoke("value", &[]).unwrap(), 2);
+        r.step();
+        assert_eq!(r.invoke("value", &[]).unwrap(), 8);
+        assert_eq!(
+            r.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Done":"25"})
+        );
+        assert!(r.blocking().is_empty());
+        if let Runner::Native(instance) = &mut r {
+            instance.checkpoint().unwrap();
+            let plan = instance.prepare(base.clone(), Default::default()).unwrap();
+            instance.adopt(plan).unwrap();
+            assert_eq!(instance.invoke("batches::value", &[]).unwrap(), 8);
+        }
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn adoption_from_either_segment_waits_for_the_entire_work_tree() {
+    let cache = std::env::temp_dir().join(format!("faux-resume-groups-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":r#"module scopes : sim
+use batches.*
+task later() { submit_slow(); yield; revise_only() }
+task requester() { revise_only(); yield; add(2) }
+task wait_for_me() { launch("scopes::requester", "[]"); yield; yield; add(3) }
+"#}]))
+        .unwrap();
+    for mut r in runners(&base, &cache) {
+        // 根的第二段申请时，第一段启动的子项仍在运行。
+        assert!(r.work("scopes::later").is_none());
+        for (total, status) in [
+            (1, "Unknown"),
+            (1, "Pending"),
+            (1, "Pending"),
+            (6, "Adopted"),
+        ] {
+            r.step();
+            assert_eq!(r.invoke("value", &[]).unwrap(), total);
+            assert_eq!(r.invoke("status", &[]).unwrap(), status);
+        }
+        assert_eq!(
+            r.invoke("result", &[json!(1)]).unwrap(),
+            json!({"Done":"16"})
+        );
+        assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 11);
+        assert!(r.blocking().is_empty());
+    }
+    for mut r in runners(&base, &cache) {
+        // 反向顺序，子项先申请并返回。父项仍挂起，自更新不能提前得到 Blocked。
+        assert!(r.work("scopes::wait_for_me").is_none());
+        for (total, status) in [
+            (0, "Pending"),
+            (0, "Pending"),
+            (2, "Pending"),
+            (5, "Adopted"),
+        ] {
+            r.step();
+            assert_eq!(r.invoke("value", &[]).unwrap(), total);
+            assert_eq!(r.invoke("status", &[]).unwrap(), status);
+        }
+        assert_eq!(r.invoke("add", &[json!(1)]).unwrap(), 10);
+        assert!(r.blocking().is_empty());
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn a_child_fault_on_resume_rolls_back_just_that_segment_and_survives_parent_return() {
+    let cache = std::env::temp_dir().join(format!("faux-resume-failure-{}", std::process::id()));
+    let base = release()
+        .edit(&json!([{"add":r#"module nested : sim
+use batches.*
+fn delayed_fault(n:i32) -> i32 {
+    add(1)
+    yield
+    revise_only()
+    submit()
+    add(100) / n
+}
+task parent() {
+    launch("nested::delayed_fault", "[0]")
+    yield
+    yield
+    add(2)
+}
+"#}]))
+        .unwrap();
+    for mut r in runners(&base, &cache) {
+        assert_eq!(
+            r.invoke("launch", &[json!("nested::parent"), json!("[]")])
+                .unwrap(),
+            json!({"Ok":1})
+        );
+        for total in [0, 1, 1, 1] {
+            r.step();
+            assert_eq!(r.invoke("value", &[]).unwrap(), total);
+            assert_eq!(
+                r.invoke("result", &[json!(1)]).unwrap(),
+                json!({"Pending":1})
+            );
+        }
+        let fault = r.invoke("result", &[json!(2)]).unwrap();
+        assert!(
+            fault["Failed"].as_str().unwrap().contains("DivideZero"),
+            "{fault}"
+        );
+        assert_eq!(r.invoke("status", &[]).unwrap(), "Unknown");
+        assert_eq!(
+            r.invoke("result", &[json!(3)]).unwrap(),
+            json!({"Unknown":3})
+        );
+        r.step();
+        assert_eq!(r.invoke("result", &[json!(1)]).unwrap(), fault);
+        assert!(r.blocking().is_empty());
+        assert_eq!(r.invoke("value", &[]).unwrap(), 3);
     }
     std::fs::remove_dir_all(cache).unwrap();
 }

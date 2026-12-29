@@ -437,7 +437,7 @@ impl Instance {
 
     pub fn work(&mut self, name: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         self.admit()?;
-        self.execute(name, args, None, true)
+        self.execute(name, args, None, true, None)
     }
 
     fn execute(
@@ -446,6 +446,7 @@ impl Instance {
         args: &[Value],
         work: Option<Work>,
         allow_task: bool,
+        child: Option<i64>,
     ) -> Result<Option<Value>, Error> {
         if self.loaded().value_entry(name, allow_task).is_none() {
             return Err(Error::Failed(format!("无效的根入口 {name}")));
@@ -479,7 +480,7 @@ impl Instance {
         let mut result = self
             .bound
             .session
-            .invoke_guarded(name, &decoded, self.meter(), cancelled)
+            .invoke_guarded(name, &decoded, self.meter(), child, cancelled)
             .map_err(|reason| {
                 if cancelled() {
                     Error::Cancelled
@@ -497,7 +498,9 @@ impl Instance {
         if result.is_ok() {
             self.bind_requests(prior)?;
         }
-        let children = self.tasks.commit(result.is_ok(), || {
+        let suspended = matches!(result, Ok(None));
+        let queue = (suspended && child.is_none()).then(|| self.bound.session.task_count() - 1);
+        let children = self.tasks.commit(result.is_ok(), queue, || {
             work.clone().unwrap_or_else(|| self.task_root(name))
         });
         // 结算自更新意图前先释放已消费的回调，仍有父任务时租约会继续阻塞。
@@ -505,14 +508,13 @@ impl Instance {
         if result.is_ok() {
             self.revision = next;
         }
-        let queue = matches!(result, Ok(None)).then(|| self.bound.session.task_count() - 1);
         faux_pipeline::program::settle(
             self,
             result.is_ok(),
             faux_pipeline::program::Progress::Root {
                 entry: name,
                 args,
-                queue,
+                suspended,
                 children,
             },
         );
@@ -525,7 +527,7 @@ impl Instance {
         if self.bound.suspending.contains(name) {
             self.loaded().check_synchronous(name)?;
         }
-        self.execute(name, args, None, false)
+        self.execute(name, args, None, false, None)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "工作挂起".into())
     }
@@ -545,7 +547,16 @@ impl Instance {
     }
 
     pub fn advance(&mut self) -> Result<u64, Error> {
-        if self.tasks.clone().advance(self) {
+        let queued = self.bound.session.scheduler.has_queued_work();
+        if self.tasks.clone().advance(queued, |id, work, entry, args| {
+            let result = work
+                .check(&self.owner, self.generation)
+                .and_then(|()| self.execute(entry, args, Some(work), true, Some(id)));
+            if result.is_err() {
+                self.bound.session.scheduler.cancel_child(id);
+            }
+            result
+        }) {
             faux_pipeline::program::finish_deferred(self);
             return Ok(1);
         }
@@ -560,7 +571,7 @@ impl Instance {
             .bound
             .session
             .step_with_progress(&[], vec![], self.meter(), |old, next| {
-                segments.finish(&self.mail, old, next, self.tasks.segment_children());
+                segments.finish(&self.mail, self.tasks.segment_children(old, next));
             })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(fault));
@@ -571,15 +582,13 @@ impl Instance {
             self.bind_requests(start)?;
             self.revision = next;
         }
-        self.tasks.commit(count.is_ok(), || self.task_root("queue"));
+        self.tasks
+            .commit_step(count.is_ok(), || self.task_root("queue"));
         let suspended = self.bound.session.task_count() > 0;
         faux_pipeline::program::settle(
             self,
             count.is_ok(),
-            faux_pipeline::program::Progress::Step {
-                segments,
-                suspended,
-            },
+            faux_pipeline::program::Progress::Step { suspended },
         );
         count
     }

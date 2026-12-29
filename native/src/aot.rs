@@ -701,17 +701,17 @@ impl<'a> AotSession<'a> {
     pub fn invoke(&mut self, entry: &str, args: &[serde_json::Value], meter: FrameMeter)
         -> Result<Result<Option<serde_json::Value>, Failure>, String>
     {
-        self.invoke_guarded(entry, args, meter, || false)
+        self.invoke_guarded(entry, args, meter, None, || false)
     }
 
     pub(crate) fn invoke_guarded(&mut self, entry: &str, args: &[serde_json::Value],
-        mut meter: FrameMeter, cancelled: impl FnOnce() -> bool)
+        mut meter: FrameMeter, child: Option<i64>, cancelled: impl FnOnce() -> bool)
         -> Result<Result<Option<serde_json::Value>, Failure>, String>
     {
         self.ensure_entry(entry)?;
         let linked = &self.entries[entry];
         let frame = self.scheduler.frame();
-        let result = self.scheduler.work(linked, args, &mut meter, cancelled)?;
+        let result = self.scheduler.work(linked, args, &mut meter, child, cancelled)?;
         Ok(result.map(|(value, effects)| {
             // 同步根不建立新帧，尚未交给宿主的请求依序累积。
             self.commit_effects(effects, frame, false);

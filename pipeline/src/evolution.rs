@@ -629,14 +629,14 @@ impl<'p> Instance<'p> {
                 .check_synchronous(entry)
                 .map_err(Error::Failed)?;
         }
-        self.run_work(entry, args, work, false)?
+        self.run_work(entry, args, work, false, None)?
             .ok_or_else(|| Error::Failed("同步根工作挂起".into()))
     }
 
     /// 异步根也在接纳时选版。挂起后返回 None，旧版恢复栈由 drain_once 推进。
     pub fn work(&mut self, entry: &str, args: &[Value]) -> Result<Option<Value>, Error> {
         self.admit()?;
-        self.run_work(entry, args, None, true)
+        self.run_work(entry, args, None, true, None)
     }
 
     fn run_work(
@@ -645,8 +645,14 @@ impl<'p> Instance<'p> {
         args: &[Value],
         work: Option<Work>,
         allow_task: bool,
+        child: Option<i64>,
     ) -> Result<Option<Value>, Error> {
-        if self.revision.loaded.value_entry(entry, allow_task).is_none() {
+        if self
+            .revision
+            .loaded
+            .value_entry(entry, allow_task)
+            .is_none()
+        {
             return Err(Error::Failed(format!("无效的根入口 {entry}")));
         }
         let state = self.next_state()?;
@@ -658,22 +664,29 @@ impl<'p> Instance<'p> {
         }
         let observed = std::cell::Cell::new(false);
         let prior = self.session.host_requests.len();
-        let mut result = self
-            .session
-            .root_cancellable(entry, &decoded, 0, false, self.meter(), &|| {
-                observed.set(work.as_ref().is_some_and(Work::cancelled));
-                observed.get()
+        let cancelled = || {
+            observed.set(work.as_ref().is_some_and(Work::cancelled));
+            observed.get()
+        };
+        let mut result = match child {
+            Some(id) => self
+                .session
+                .child_segment(id, entry, &decoded, self.meter(), &cancelled),
+            None => {
+                self.session
+                    .root_cancellable(entry, &decoded, 0, false, self.meter(), &cancelled)
+            }
+        }
+        .map_err(Error::Failed)
+        .and_then(|r| {
+            r.map_err(|fault| {
+                if observed.get() {
+                    Error::Cancelled
+                } else {
+                    Error::Fault(fault)
+                }
             })
-            .map_err(Error::Failed)
-            .and_then(|r| {
-                r.map_err(|fault| {
-                    if observed.get() {
-                        Error::Cancelled
-                    } else {
-                        Error::Fault(fault)
-                    }
-                })
-            });
+        });
         if let Ok(Some(value)) = &mut result {
             self.closures
                 .returned(self.revision.loaded(), entry, value)?;
@@ -681,7 +694,9 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.bind_requests(prior)?;
         }
-        let children = self.tasks.commit(result.is_ok(), || {
+        let suspended = matches!(result, Ok(None));
+        let queue = (suspended && child.is_none()).then(|| self.session.task_count() - 1);
+        let children = self.tasks.commit(result.is_ok(), queue, || {
             work.clone().unwrap_or_else(|| self.task_root(entry))
         });
         // 先释放已消费的回调。还有父任务或其他引用时采用仍会被阻塞。
@@ -689,14 +704,13 @@ impl<'p> Instance<'p> {
         if result.is_ok() {
             self.state_revision = state;
         }
-        let queue = matches!(result, Ok(None)).then(|| self.session.task_count() - 1);
         crate::program::settle(
             self,
             result.is_ok(),
             crate::program::Progress::Root {
                 entry,
                 args,
-                queue,
+                suspended,
                 children,
             },
         );
@@ -721,7 +735,16 @@ impl<'p> Instance<'p> {
 
     /// 只推进当前版本的一次子任务或延迟工作，不启动框架系统。
     pub fn drain_once(&mut self) -> Result<(), Error> {
-        if self.tasks.clone().advance(self) {
+        let queued = self.session.task_count() != 0 || !self.session.timers().is_empty();
+        if self.tasks.clone().advance(queued, |id, work, entry, args| {
+            let result = work
+                .check(&self.owner, self.generation)
+                .and_then(|()| self.run_work(entry, args, Some(work), true, Some(id)));
+            if result.is_err() {
+                self.session.cancel_child(id);
+            }
+            result
+        }) {
             crate::program::finish_deferred(self);
             return Ok(());
         }
@@ -732,7 +755,7 @@ impl<'p> Instance<'p> {
         let result = self
             .session
             .step_with_progress(&[], Vec::new(), self.meter(), |old, next| {
-                segments.finish(&self.mail, old, next, self.tasks.segment_children());
+                segments.finish(&self.mail, self.tasks.segment_children(old, next));
             })
             .map_err(Error::Failed)
             .and_then(|r| r.map_err(Error::Fault));
@@ -744,15 +767,12 @@ impl<'p> Instance<'p> {
             self.state_revision = state;
         }
         self.tasks
-            .commit(result.is_ok(), || self.task_root("queue"));
+            .commit_step(result.is_ok(), || self.task_root("queue"));
         let suspended = self.session.task_count() > 0;
         crate::program::settle(
             self,
             result.is_ok(),
-            crate::program::Progress::Step {
-                segments,
-                suspended,
-            },
+            crate::program::Progress::Step { suspended },
         );
         result.map(drop)
     }
