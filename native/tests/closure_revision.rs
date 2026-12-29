@@ -98,3 +98,86 @@ fn editing_the_captured_function_rechecks_the_lease_and_only_changes_future_work
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_same_callback_and_named_child_remain_editable_after_undo_and_republication() {
+    let text = RULES
+        .replace("{ x+n }", "{ #amount (x+n) }")
+        .replace("{ x*n }", "{ #amount (x*n+n) }");
+    let code = format!(
+        "{}\n{}",
+        text,
+        r#"
+fn undo()->i32 {
+    let target=read_property(inspect_definition("rules::make"),"/anonymous/0")
+    let original=read_property(inspect_definition(target),"/introducedBody")
+    ticket=request_adoption(revise_definition(target,original))
+    total(4)
+}"#
+    );
+    let base = Release::compile(&[SourceFile {
+        path: "absent/repeated.fx".into(),
+        text: code,
+        is_mod: false,
+    }])
+    .unwrap();
+    let owner = base.inspect("rules::make").unwrap()["anonymous"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let old = base.inspect(&owner).unwrap();
+    let current = base
+        .edit(&json!([{"patch":"fee::apply","target":owner,"key":"amount","op":"add","value":3}]))
+        .unwrap();
+    let original = current.inspect("fee::apply").unwrap();
+    // 同一标签换成另一种运算仍需为子句明确指定对应。
+    assert!(
+        current
+            .edit(&json!([{"revise":owner,"body":"{ #amount (x*n) }"}]))
+            .is_err()
+    );
+    let root = std::env::temp_dir().join(format!("faux-reopen-closure-{}", std::process::id()));
+    let cache = root.join("code");
+    let app = root.join("base");
+    Executable::build_program(current, Default::default(), &cache, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    for profile in [Profile::Interpreter, Profile::Jit] {
+        let mut path = app.clone();
+        for (round, (entry, before, after)) in [
+            ("rules::install", 12, 27),
+            ("rules::undo", 27, 12),
+            ("rules::install", 12, 27),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut instance = Instance::new(Executable::load(&path, profile).unwrap()).unwrap();
+            let initial = instance.executable().report();
+            assert!(initial.compiled.is_empty() && initial.bytecode.is_empty());
+            assert_eq!(
+                instance.invoke("rules::total", &[json!(4)]).unwrap(),
+                before
+            );
+            assert_eq!(instance.invoke(entry, &[]).unwrap(), before);
+            assert_eq!(instance.invoke("rules::status", &[]).unwrap(), "Adopted");
+            assert_eq!(instance.invoke("rules::total", &[json!(4)]).unwrap(), after);
+            let release = instance.current_release();
+            let actual = release.inspect(&owner).unwrap();
+            assert_eq!(actual["origin"], old["origin"]);
+            assert_eq!(actual["introducedBody"], old["editableBody"]);
+            let child = release.inspect("fee::apply").unwrap();
+            assert_eq!(child["origin"], original["origin"]);
+            assert_eq!(child["editableTarget"], original["editableTarget"]);
+            let dest = root.join(format!("reissued-{profile:?}-{round}"));
+            instance.executable().republish(&dest, &cache).unwrap();
+            let mut full = Instance::new(Executable::load(&dest, profile).unwrap()).unwrap();
+            assert_eq!(full.current_release().version(), release.version());
+            assert_eq!(full.invoke("rules::total", &[json!(4)]).unwrap(), after);
+            path = dest;
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

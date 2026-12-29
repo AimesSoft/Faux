@@ -912,3 +912,102 @@ patch fee on counter.step at #fixed {map(v){v+5}}",
     let next = restore(base.edit(&many).unwrap());
     assert_eq!(call(&next), 38);
 }
+
+#[test]
+fn repeated_revisions_and_withdrawals_keep_live_references_and_drop_retired_history() {
+    let base = release(&["module counter : sim
+fn step(n:i32)->i32 { let f = fn(x:i32){#seed (x+n)}; f(2) }"]);
+    let parent = derived(&base, "counter::step");
+    let owner = parent["id"].as_str().unwrap();
+    let tip = json!([{"patch":"extra::tip","target":owner,"key":"seed","op":"add","value":4}]);
+    let mut current = restore(base.edit(&tip).unwrap());
+    let live = current.inspect("extra::tip").unwrap();
+    let descend = json!([{"revise":owner,
+        "body":"{ let g = fn(y:i32){ #square (y*y) }; #inner g(x+n) }",
+        "targets":{"extra::tip":"inner"}}]);
+    let undo =
+        json!({"revise":owner,"body":parent["editableBody"],"targets":{"extra::tip":"seed"}});
+    let mut dead = None;
+    let mut peak = 0;
+    let mut sizes = vec![];
+    for round in 0..32 {
+        let extended = restore(current.edit(&descend).unwrap());
+        let child = derived(&extended, owner);
+        let nested = child["id"].as_str().unwrap();
+        if let Some(retired) = dead.as_deref() {
+            assert_ne!(retired, nested);
+            assert!(extended.inspect(retired).is_err());
+            assert!(
+                extended
+                    .edit(&json!([{"revise":retired,"body":"{y*4}"}]))
+                    .is_err()
+            );
+        }
+        let edit = extended
+            .change(&json!([
+                {"patch":"second::offset","target":nested,"key":"square","op":"add","value":1},
+                {"revise":nested,"body":"{ #square (y*2) }"}
+            ]))
+            .unwrap();
+        let edited = restore(extended.derive(&edit).unwrap());
+        assert_eq!(call(&edited), 11);
+        assert_eq!(edited.inspect(nested).unwrap()["origin"], child["origin"]);
+        assert_eq!(
+            edited.inspect("extra::tip").unwrap()["origin"],
+            live["origin"]
+        );
+        assert!(edited.edit(&json!([undo])).is_err());
+        let bytes = edited.encode().unwrap();
+        peak = peak.max(bytes.len());
+        let archived: Value = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(
+            archived["introductions"]["counter"]["closures"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        current = restore(edited.edit(&json!([undo,{"remove":"second"}])).unwrap());
+        assert_eq!(call(&current), 7);
+        assert!(current.derive(&edit).is_err());
+        assert!(current.inspect(nested).is_err());
+        assert!(current.inspect("second::offset").is_err());
+        let retained = current.inspect("extra::tip").unwrap();
+        assert_eq!(retained["origin"], live["origin"]);
+        assert_eq!(retained["editableTarget"], live["editableTarget"]);
+        let callback = derived(&current, "counter::step");
+        assert_eq!(callback["origin"], parent["origin"]);
+        assert_eq!(callback["introducedBody"], parent["editableBody"]);
+        let bytes = current.encode().unwrap();
+        let raw: Value = serde_json::from_str(&bytes).unwrap();
+        let saved = raw["introductions"].as_object().unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved["counter"]["closures"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            saved["counter"]["closures"][0]["retained"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        sizes.push(bytes.len());
+        if [0, 7, 15, 31].contains(&round) {
+            eprintln!(
+                "round={} raw={} peak={} high_water={}",
+                round + 1,
+                bytes.len(),
+                peak,
+                raw["files"][0][1]["nodes"]
+            );
+        }
+        dead = Some(nested.to_owned());
+    }
+    // 节点编号可变长，不能为每轮积累一份旧体或选择器。
+    assert!(
+        sizes.iter().max().unwrap() - sizes.iter().min().unwrap() < 1024,
+        "{sizes:?}"
+    );
+    let clean = restore(current.remove(&["extra"]).unwrap());
+    assert_eq!(call(&clean), 3);
+    assert_eq!(call(&restore(clean.edit(&tip).unwrap())), 7);
+}
