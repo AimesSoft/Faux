@@ -134,6 +134,18 @@ impl Migration {
         Ok(output)
     }
 
+    /// 保留身份的映射。显式转换产生新对象，旧句柄不能再次指向这个新对象。
+    pub fn retained_target<'a>(&'a self, root: &'a str) -> Option<&'a str> {
+        if self.discard.contains(root) || self.initialize.contains(root) {
+            return None;
+        }
+        match self.transforms.iter().find(|(source, _, _)| source == root) {
+            Some((_, target, None)) => Some(target),
+            Some((_, _, Some(_))) => None,
+            None => Some(root),
+        }
+    }
+
     pub(super) fn replaced(&self) -> BTreeSet<String> {
         self.initialize
             .iter()

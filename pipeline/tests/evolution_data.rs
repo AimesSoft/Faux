@@ -329,3 +329,41 @@ fn same_root_text_with_a_replaced_transitive_dependency_requires_a_mapping() {
         .validate_origins(&old, &next)
         .unwrap();
 }
+
+#[test]
+fn relocated_root_keeps_nested_handles_but_a_new_homonym_does_not() {
+    use faux_pipeline::release::Release;
+    let source = SourceFile {
+        path: "base.fx".into(),
+        text: "module storage : sim\nstruct Point { value:i32 }".into(),
+        is_mod: false,
+    };
+    let base = Release::compile(&[source]).unwrap();
+    let field = Projection::Field("value".into());
+    let original = "module first : sim\nuse storage.*\nvar point:Point=Point { value:4 }";
+    let first = base.edit(&json!([{"add":original}])).unwrap();
+    let change = first.change(&json!([
+        {"remove":"first"},
+        {"add":"module second : sim\nuse storage.*\nvar point:Point=default\nfn add(){point.value+=1}"}
+    ])).unwrap();
+    let second = first.derive(&change).unwrap();
+    let a = Revision::from_release(&first).unwrap();
+    let b = Revision::from_release(&second).unwrap();
+    let mut instance = Instance::new(&a).unwrap();
+    let old = instance.handle("first::point", &[field]).unwrap();
+    let migration = Migration::default().relocate("first::point", "second::point");
+    let plan = instance
+        .prepare_change(&first, &change, &b, migration)
+        .unwrap();
+    instance.adopt(&plan).unwrap();
+    instance.call("second::add").unwrap();
+    assert_eq!(instance.resolve(&old).unwrap(), 5);
+    let change = second.change(&json!([{"add":original}])).unwrap();
+    let third = Revision::from_release(&second.derive(&change).unwrap()).unwrap();
+    let plan = instance
+        .prepare_change(&second, &change, &third, Migration::default())
+        .unwrap();
+    instance.adopt(&plan).unwrap();
+    assert_eq!(instance.value("first::point"), Some(json!({"value":4})));
+    assert_eq!(instance.resolve(&old).unwrap(), 5);
+}

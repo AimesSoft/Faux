@@ -277,8 +277,26 @@ impl<'p> Instance<'p> {
     }
 
     pub fn handle(&mut self, name: &str, path: &[Projection]) -> Result<Handle, Error> {
+        self.track(Root::Resource(name.into()), name, path)
+    }
+
+    pub fn component_handle(
+        &mut self,
+        entity: u64,
+        name: &str,
+        path: &[Projection],
+    ) -> Result<Handle, Error> {
+        let root = self
+            .session
+            .world
+            .component(entity, name)
+            .map_err(|_| Error::Failed(format!("未知组件 {entity}.{name}")))?;
+        self.track(root, name, path)
+    }
+
+    fn track(&mut self, root: Root, name: &str, path: &[Projection]) -> Result<Handle, Error> {
         let mut place = Place {
-            root: Root::Resource(name.into()),
+            root,
             path: Vec::new(),
         };
         let world = &mut self.session.world;
@@ -307,13 +325,20 @@ impl<'p> Instance<'p> {
             root: handle.place.root.clone(),
             path: Vec::new(),
         };
-        if !world
+        if world
             .cell(&root)
             .is_ok_and(|cell| cell.stamp() == handle.root_stamp)
         {
-            return Err(Error::Stale);
+            return world.read(&handle.place).map_err(|_| Error::Stale);
         }
-        world.read(&handle.place).map_err(|_| Error::Stale)
+        // 名字可以显式迁移。仅同一根见证允许重定位，全部子路径仍需逐步核对。
+        let mut place = handle.place.clone();
+        place.root = world
+            .roots()
+            .find(|(_, cell)| cell.stamp() == handle.root_stamp)
+            .map(|(root, _)| root.clone())
+            .ok_or(Error::Stale)?;
+        world.read(&place).map_err(|_| Error::Stale)
     }
 
     pub fn prepare<'r>(&self, next: &'r Revision) -> Result<Plan<'r>, Error> {
@@ -410,13 +435,19 @@ impl<'p> Instance<'p> {
                 )?;
             }
         }
+        let sources = old
+            .program
+            .config
+            .resources
+            .keys()
+            .filter_map(|source| {
+                migration
+                    .retained_target(source)
+                    .map(|target| (target.to_owned(), source.clone()))
+            })
+            .collect();
         world
-            .migrated(
-                &next.program.config,
-                &values,
-                &components,
-                &migration.replaced(),
-            )
+            .migrated(&next.program.config, &values, &components, &sources)
             .map_err(Error::Failed)
     }
 

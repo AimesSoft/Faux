@@ -238,13 +238,13 @@ impl World {
         world
     }
     /// 仅在静止边界构造候选。先固定对象身份，再为每个根建立新布局。
-    /// 调用者已按声明身份匹配成员，显式重建的资源必须列在 replaced 中。
+    /// 调用者已按声明身份匹配成员。sources 从保留身份的目标名映到旧根名。
     pub fn migrated(
         &self,
         config: &Config,
         resources: &Names<Value>,
         components: &BTreeMap<u64, Names<Value>>,
-        replaced: &BTreeSet<Id>,
+        sources: &Names<Id>,
     ) -> Result<Self, String> {
         if !resources.keys().eq(config.resources.keys()) || !components.keys().eq(self.entities.iter()) {
             return Err("迁移后的根集合不一致".into());
@@ -255,11 +255,19 @@ impl World {
             entities: self.entities.clone(),
             born: self.born,
         };
-        let mut fill = |root: Root, ty: &str, value: &Value, preserve: bool| -> Result<(), String> {
+        let mut used = BTreeSet::new();
+        let mut fill = |root: Root, ty: &str, value: &Value, source: Option<Root>| -> Result<(), String> {
             if !crate::check::fits(value, ty, &config.layouts) {
                 return Err(format!("迁移值不合布局：{root:?} → {ty}"));
             }
-            let old = self.roots.get(&root).filter(|_| preserve);
+            let old = if let Some(source) = source {
+                if !used.insert(source.clone()) {
+                    return Err(format!("根 {source:?} 已经迁移"));
+                }
+                Some(self.roots.get(&source).ok_or_else(|| format!("根 {source:?} 不存在"))?)
+            } else {
+                None
+            };
             let cell = if let Some(old) = old && old.value() == *value {
                 old.clone()
             } else {
@@ -271,14 +279,15 @@ impl World {
             Ok(())
         };
         for (name, value) in resources {
-            fill(Root::Resource(name.clone()), &config.resources[name].0, value, !replaced.contains(name))?;
+            let source = sources.get(name).cloned().map(Root::Resource);
+            fill(Root::Resource(name.clone()), &config.resources[name].0, value, source)?;
         }
         for root in self.roots.keys() {
             match root {
                 Root::Component(id, name, _) => {
                     let layout = config.components.get(name).ok_or_else(|| format!("缺少布局 {name}"))?;
                     let value = components[id].get(name).ok_or_else(||format!("缺少对象 {id}.{name}"))?;
-                    fill(root.clone(), layout, value, true)?;
+                    fill(root.clone(), layout, value, Some(root.clone()))?;
                 }
                 Root::Local(..) => return Err("活跃局部位置不可迁移".into()),
                 Root::Resource(_) => {}
