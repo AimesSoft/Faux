@@ -118,17 +118,31 @@ pub(super) fn extract(file: &File, body: &Block) -> EditableBody {
     }
 }
 
-pub(super) fn editable_body(file: &File, id: &Id) -> Option<EditableBody> {
+pub(super) fn application<'a>(file: &'a File, id: &Id) -> Option<&'a ast::Application> {
+    file.applications
+        .iter()
+        .find_map(|(_, app)| (app.routine.name.join(".") == id.name).then_some(app))
+}
+
+pub(super) fn body<'a>(file: &'a File, id: &Id) -> Option<&'a Block> {
     if id.derivation().is_some() {
         return None;
     }
     let (name, number) = revision::clause(&id.name);
-    let body = file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Routine(routine) if routine.name.join(".") == id.name => routine.body.as_ref(),
-        DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
-        _ => None,
-    })?;
-    Some(extract(file, body))
+    file.decls
+        .iter()
+        .find_map(|decl| match &decl.kind {
+            DeclKind::Routine(routine) if routine.name.join(".") == id.name => {
+                routine.body.as_ref()
+            }
+            DeclKind::Patch(patch) if patch.name == name => patch.advice.get(number)?.body(),
+            _ => None,
+        })
+        .or_else(|| application(file, id)?.routine.body.as_ref())
+}
+
+pub(super) fn editable_body(file: &File, id: &Id) -> Option<EditableBody> {
+    Some(extract(file, body(file, id)?))
 }
 
 impl Input {

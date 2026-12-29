@@ -476,3 +476,19 @@ fn identical_new_closures_remember_which_external_declaration_they_bound() {
         assert_eq!(result["result"], expected);
     }
 }
+
+#[test]
+fn a_whole_call_selector_does_not_hide_a_changed_callee_behind_the_expression_block() {
+    let base = release(&["module prices : sim
+fn full(n:i32)->i32 { n+3 }
+fn half(n:i32)->i32 { n/2 }
+fn charge(n:i32)->i32 { #amount full(n) }"]);
+    let patched=restore(base.edit(&json!([{"patch":"adj::tax","target":"prices::charge","key":"amount$expr","op":"add","value":1}])).unwrap());
+    let mut change = json!([{"revise":"prices::charge","body":"{ #amount half(n) }"}]);
+    assert!(patched.edit(&change).err().unwrap().contains("对应未确认"));
+    change[0]["targets"] = json!({"adj::tax":"amount$expr"});
+    let next = restore(patched.edit(&change).unwrap());
+    let answer =
+        serde_json::to_value(next.observe("prices::charge", &[json!(10)]).unwrap()).unwrap();
+    assert_eq!(answer["result"], 6);
+}

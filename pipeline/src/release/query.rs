@@ -1,6 +1,8 @@
 use super::*;
 use faux::core::{Kind, PlanTarget, Ty};
 
+mod registry;
+
 pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
     let mut output = BTreeSet::new();
     let mut unknown = None;
@@ -47,6 +49,13 @@ pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
         | Op::Resource { id: target, .. }
         | Op::Component { id: target }
         | Op::RegistryGet { id: target }
+        | Op::Register {
+            registry: target, ..
+        }
+        | Op::RegisterValue { registry: target }
+        | Op::OpenCursor {
+            source: faux::core::CursorSource::Registry { id: target },
+        }
         | Op::EntryId {
             registry: target, ..
         }
@@ -185,8 +194,23 @@ impl Release {
                 if let Some(kind) = open {
                     unknown.push(json!({"owner":name,"key":node.key,"kind":kind}));
                 }
+                // 登记使构造该值的声明成为注册表的依赖。间接调用仍保留未知标记。
+                let output = match &node.op {
+                    Op::Register { registry, .. } | Op::RegisterValue { registry } => {
+                        Some(key(registry))
+                    }
+                    _ => None,
+                };
+                if let Some(registry) = &output {
+                    users
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(registry.clone());
+                }
                 for dep in deps {
-                    users.entry(dep).or_default().insert(name.clone());
+                    if output.as_ref() != Some(&dep) {
+                        users.entry(dep).or_default().insert(name.clone());
+                    }
                 }
             }
         }
@@ -307,6 +331,8 @@ impl Release {
             json!({"id":name,"version":self.version(),"definition":definition,"revision":revision,
             "origin":self.origins[name],"members":members,"editableBody":syntax::editable_body(file,id),
             "introducedBody":syntax::editable_body(introduced,id),
+            "declarationForm":syntax::application(file,id).map(|app|&app.form),
+            "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"uses":uses,"layers":layers,"dispatch":dispatch,"unknown":unknown}),
         )
     }

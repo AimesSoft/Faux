@@ -73,6 +73,11 @@ fn signature(file: &File) -> Check<Vec<u8>> {
         body.id = ast::NodeId(0);
         body.pos = Pos { line: 0, col: 0 };
     };
+    for (_, app) in &mut template.applications {
+        if let Some(body) = app.routine.body.as_mut() {
+            erase(body);
+        }
+    }
     for decl in &mut template.decls {
         match &mut decl.kind {
             DeclKind::Routine(routine) => {
@@ -170,6 +175,12 @@ fn replace(file: &mut File, id: &Id, edit: &BodyEdit) -> Check<()> {
                 patch.advice.get_mut(number).and_then(advice_body)
             }
             _ => None,
+        })
+        .or_else(|| {
+            file.applications
+                .iter_mut()
+                .find(|(_, app)| app.routine.name.join(".") == id.name)
+                .and_then(|(_, app)| app.routine.body.as_mut())
         })
         .ok_or_else(|| format!("没有可修订的函数或子句体：{}", edit.revise))?;
     if same_body(previous, &body, &file.state_args)? {
@@ -322,16 +333,31 @@ impl Release {
             let expected = targets.get(&old.id).unwrap_or(&old.target.key);
             // 同名锚点不保证仍在调用原来的函数，显式对应之外还要核对操作与类型。
             let same_operation = || {
-                let old_node = self
-                    .nodes(&old.target.decl)
-                    .into_iter()
-                    .find(|node| node.key == old.target.key);
-                let new_node = next
-                    .nodes(&now.target.decl)
-                    .into_iter()
-                    .find(|node| node.key == now.target.key);
+                fn operation<'a>(release: &'a Release, patch: &Patch) -> Option<&'a Node> {
+                    let nodes = release.nodes(&patch.target.decl);
+                    let node = nodes.iter().copied().find(|n| n.key == patch.target.key)?;
+                    // 整个调用的外层是一个合成块，真正的目标仍在其内部。
+                    if matches!(node.op, Op::Block) && node.key.ends_with("$expr") {
+                        let edge = node.edges.first()?;
+                        return nodes.into_iter().find(|child| child.key == edge.child);
+                    }
+                    Some(node)
+                }
+                let old_node = operation(self, old);
+                let new_node = operation(next, now);
                 old_node.zip(new_node).is_some_and(|(a, b)| {
-                    a.op == b.op && a.ty == b.ty && a.access == b.access && a.tick == b.tick
+                    let same_target = match (
+                        self.registry_lookup(&old.target.decl, a),
+                        next.registry_lookup(&now.target.decl, b),
+                    ) {
+                        // 同一可选条目的有无可以变化，改查另一个条目需要显式对应。
+                        (Some((left, lkey, _)), Some((right, rkey, _))) => {
+                            left == right && lkey == rkey
+                        }
+                        (None, None) => a.op == b.op,
+                        _ => false,
+                    };
+                    same_target && a.ty == b.ty && a.access == b.access && a.tick == b.tick
                 })
             };
             if now.target.decl != old.target.decl
