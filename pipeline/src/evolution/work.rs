@@ -38,6 +38,7 @@ impl Loaded {
     pub fn value_entry(&self, entry: &str, allow_task: bool) -> Option<&faux_exec::ir::Region> {
         let decl = self.linked.decls.get(entry)?;
         if !(decl.kind == Kind::Function || (allow_task && decl.kind == Kind::Task))
+            || decl.private
             || !decl.api.captures.is_empty()
             || decl.id.derivation().is_some()
         {
