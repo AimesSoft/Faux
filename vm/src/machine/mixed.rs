@@ -699,6 +699,8 @@ pub enum MixedEffect {
 pub struct MixedSession<'a> {
     driver: Driver<'a>,
     identity: Rc<()>,
+    // 读档可复用程序和入口，但须使先前世界的所有位置见证失效。
+    location_world: std::sync::Arc<()>,
     roots: Vec<Option<Route>>,
     view_roots: Vec<Option<Route>>,
     view_calls: Option<Routes>,
@@ -730,7 +732,7 @@ impl Code {
         driver.publish_events = true;
         let identity = Rc::new(());
         driver.mixed_identity = Some(identity.clone());
-        MixedSession { driver, identity, roots: Vec::new(), view_roots: Vec::new(), view_calls: None, tasks: Vec::new(), kickoff_events: Vec::new() }
+        MixedSession { driver, identity, location_world: Default::default(), roots: Vec::new(), view_roots: Vec::new(), view_calls: None, tasks: Vec::new(), kickoff_events: Vec::new() }
     }
 
     /// 冻结模拟域的 `Call` 入口。缺席的区域执行 VM；显式原生绑定必须解析成功。
@@ -938,6 +940,7 @@ impl<'code> MixedSession<'code> {
             decoded.resources,
             decoded.entities,
         )?;
+        self.location_world = Default::default();
         self.driver
             .hot
             .refresh_after_restore(self.driver.code, &self.driver.world);
@@ -963,6 +966,7 @@ impl<'code> MixedSession<'code> {
     ) -> Result<(), String> {
         let driver = &mut self.driver;
         driver.world.inherit(&old.driver.world, &old.driver.code.cfg, &driver.code.cfg, state, &mut convert)?;
+        self.location_world = Default::default();
         self.kickoff_events = old.kickoff_events.iter().map(|event| {
             let ty = &event.layout;
             let value = convert(ty, ty, &event.value, &format!("根调用事件 {ty}"))?;

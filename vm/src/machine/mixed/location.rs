@@ -1,14 +1,29 @@
-//! 宿主活动位置只保存当前会话的位置见证，读取时总是向当前物理世界复核。
+//! 宿主可跨线程传递的逻辑位置。会话地址、运行时键和组件列只留在原线程。
 use super::MixedSession;
 use faux_exec::{abi::Layout, model::Projection};
-use faux_runtime::{Place, Root, Step};
+use faux_runtime::{Place, Root, Step, Witness};
 use serde_json::Value;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct MixedLocation {
-    session: Rc<()>,
-    place: Place,
-    layout: String,
+    world: Arc<()>,
+    entity: Option<u64>,
+    name: String,
+    path: Vec<Projection>,
+    root: Root,
+    witnesses: Vec<Witness>,
+}
+
+impl MixedLocation {
+    pub fn entity(&self) -> Option<u64> {
+        self.entity
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn path(&self) -> &[Projection] {
+        &self.path
+    }
 }
 
 impl MixedSession<'_> {
@@ -19,6 +34,23 @@ impl MixedSession<'_> {
         name: &str,
         path: &[Projection],
     ) -> Option<MixedLocation> {
+        let (place, _) = self.project_location(entity, name, path)?;
+        Some(MixedLocation {
+            world: self.location_world.clone(),
+            entity,
+            name: name.to_owned(),
+            path: path.to_vec(),
+            root: place.root,
+            witnesses: place.path.into_iter().map(|(_, stamp)| stamp).collect(),
+        })
+    }
+
+    fn project_location(
+        &self,
+        entity: Option<u64>,
+        name: &str,
+        path: &[Projection],
+    ) -> Option<(Place, &str)> {
         let cfg = &self.driver.code.cfg;
         let world = &self.driver.world;
         let ids = world.runtime_ids();
@@ -58,19 +90,30 @@ impl MixedSession<'_> {
             place = world.native_read().project(&place, step).ok()?;
             layout = child;
         }
-        Some(MixedLocation {
-            session: self.identity.clone(),
-            place,
-            layout: layout.clone(),
-        })
+        Some((place, layout))
+    }
+
+    fn checked_location(&self, location: &MixedLocation) -> Option<(Place, &str)> {
+        if !Arc::ptr_eq(&self.location_world, &location.world) {
+            return None;
+        }
+        let (place, layout) =
+            self.project_location(location.entity, &location.name, &location.path)?;
+        if place.root != location.root || place.path.iter().map(|(_, w)| w).ne(&location.witnesses)
+        {
+            return None;
+        }
+        Some((place, layout))
+    }
+
+    pub fn valid_location(&self, location: &MixedLocation) -> bool {
+        self.checked_location(location).is_some()
     }
 
     pub fn read_location(&self, location: &MixedLocation) -> Option<Value> {
-        if !Rc::ptr_eq(&self.identity, &location.session) {
-            return None;
-        }
+        let (place, layout) = self.checked_location(location)?;
         let world = &self.driver.world;
-        let value = world.native_read().read(&location.place).ok()?;
-        Some(world.unpack_value(&value, &self.driver.code.cfg, &location.layout))
+        let value = world.native_read().read(&place).ok()?;
+        Some(world.unpack_value(&value, &self.driver.code.cfg, layout))
     }
 }

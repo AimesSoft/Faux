@@ -1246,3 +1246,25 @@ fn saved_records_load_in_any_field_order() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(restored.resources()["game::state"], sim.resources()["game::state"]);
 }
+
+#[test]
+fn restoring_a_world_retires_prior_location_witnesses_only_on_success() {
+    use faux_exec::model::Projection;
+
+    let code = compile(&rich_program()).unwrap();
+    let mut session = code.mixed_session();
+    session.set_save_meta(rich_meta());
+    let saved = session.export_save(0, &[]).unwrap();
+    let path = [Projection::Field("arr".into()), Projection::Index(1)];
+    let position = session.location(None, "game::state", &path).unwrap();
+    let held = std::thread::spawn(move || position).join().unwrap();
+    let mut malformed = saved.clone();
+    malformed.version = SAVE_FORMAT_VERSION + 1;
+    assert!(session.import_save(&malformed).is_err());
+    assert_eq!(session.read_location(&held), Some(json!(20)));
+    session.import_save(&saved).unwrap();
+    assert!(!session.valid_location(&held));
+    assert_eq!(session.read_location(&held), None);
+    let current = session.location(None, "game::state", &path).unwrap();
+    assert_eq!(session.read_location(&current), Some(json!(20)));
+}

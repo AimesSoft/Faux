@@ -6,6 +6,8 @@
 
 `faux-live` 可以运行、检查、预演和采用变更，导出新发布物，或从排空后的检查点恢复。见[程序自己发起更新](../examples/evolving/self_edit.md)、[按已安装组件迁移与回滚](../examples/evolving/sensors.md)和[迁移操作表](../pipeline/README.md#给活动实例迁移数据)。
 
+`Instance::handle` 和 `component_handle` 返回可在线程间传递的逻辑句柄。让原实例用 `resolve` 读取，每次都复核根和路径。非原实例返回 `Invalid`，位置已经失效则返回 `Stale`。同一对象的兼容换版可以重绑句柄。若宿主工作期间需要固定布局，先用 `borrow_handle(&handle, origin)` 获取租约。最后一份租约释放前，换版与检查点都会报告借用者及当前路径。租约不锁定业务写入，也不提供裸地址。见[跨线程取消、借用与重绑测试](tests/live_data.rs)。
+
 ## 构建和验证
 
 在仓库根目录运行。下面的脚本共用 Cargo 目标目录。已设置 `CARGO_TARGET_DIR` 时沿用该目录。

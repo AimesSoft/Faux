@@ -663,3 +663,112 @@ fn step() -> i32 {
         },
     );
 }
+
+#[test]
+fn cancelled_children_release_callbacks_but_a_worker_borrow_pins_the_checked_location() {
+    profiles(
+        "workers",
+        r#"
+module cache : sim
+struct Counts { entries:OrderedMap<Text,i32> }
+var store:Counts = default
+fn seed() { store.entries["α"]=10 }
+fn add(n:i32)->i32 { store.entries["α"] += n; store.entries["α"] }
+fn reset() { store.entries.remove("α"); seed() }
+"#,
+        r#"
+module update : sim
+use cache.*
+extend Counts { scale:i32=2 }
+patch faster on add { around(n) { next(n*store.scale) } }
+"#,
+        |i, base, next| {
+            use faux_pipeline::evolution::{Instance as Reference, Revision};
+            use std::sync::mpsc;
+            let a = Revision::from_release(base).unwrap();
+            let b = Revision::from_release(next).unwrap();
+            let mut r = Reference::new(&a).unwrap();
+            let other = Instance::shared(i.executable().clone()).unwrap();
+            i.invoke("cache::seed", &[]).unwrap();
+            r.call("cache::seed").unwrap();
+            let path = [field("entries"), Projection::Key("α".into())];
+            let handle = i.handle("cache::store", &path).unwrap();
+            let alias = r.handle("cache::store", &path).unwrap();
+            assert!(matches!(
+                other.borrow_handle(&handle, "owner"),
+                Err(Error::Invalid)
+            ));
+            let parent = i.begin("request").unwrap();
+            let child = parent.child("read").unwrap();
+            let callback = child.submit("cache::add").unwrap();
+            let reference_parent = r.begin("request").unwrap();
+            let reference_callback = reference_parent
+                .child("read")
+                .unwrap()
+                .submit("cache::add")
+                .unwrap();
+            let lease = i.borrow_handle(&handle, "worker").unwrap();
+            let copy = lease.clone();
+            let reference_lease = r.borrow_handle(&alias, "worker").unwrap();
+            let (dispatch, receive) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            let (released, ready) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let reply = callback.complete(callback.id()).unwrap();
+                let reference_reply = reference_callback
+                    .complete(reference_callback.id())
+                    .unwrap();
+                dispatch.send((reply, reference_reply)).unwrap();
+                wait.recv().unwrap();
+                drop(copy);
+                drop(reference_lease);
+                released.send(()).unwrap();
+                wait.recv().unwrap();
+                (handle, alias)
+            });
+            let (reply, reference_reply) = receive.recv().unwrap();
+            parent.cancel();
+            reference_parent.cancel();
+            drop(parent);
+            drop(child);
+            drop(reference_parent);
+            drop(lease);
+            assert_eq!(reply.resume(i, &[json!(5)]), Err(Error::Cancelled));
+            assert_eq!(
+                reference_reply.resume(&mut r, &[json!(5)]),
+                Err(Error::Cancelled)
+            );
+            let plan = i.prepare(next.clone(), Migration::default()).unwrap();
+            let other_plan = r.prepare(&b).unwrap();
+            assert_eq!(i.blockers(), r.blockers());
+            assert_eq!(
+                plan.blockers(),
+                &["Borrow → worker → cache::store.entries[\"α\"]"]
+            );
+            assert!(matches!(i.adopt(&plan), Err(Error::Blocked(_))));
+            assert!(matches!(r.adopt(&other_plan), Err(Error::Blocked(_))));
+            assert!(matches!(i.checkpoint(), Err(Error::Blocked(_))));
+            release.send(()).unwrap();
+            ready.recv().unwrap();
+            // 工作线程仍持有唯一的句柄。借用已经结束，原实例可以重绑句柄并采用。
+            i.adopt(plan).unwrap();
+            r.adopt(&other_plan).unwrap();
+            release.send(()).unwrap();
+            let (handle, alias) = worker.join().unwrap();
+            assert_eq!(i.resolve(&handle).unwrap(), 10);
+            assert_eq!(i.resolve(&handle), r.resolve(&alias));
+            assert_eq!(i.invoke("cache::add", &[json!(3)]).unwrap(), 16);
+            assert_eq!(r.invoke("cache::add", &[json!(3)]).unwrap(), 16);
+            assert_eq!(i.resolve(&handle).unwrap(), 16);
+            assert_eq!(i.resolve(&handle), r.resolve(&alias));
+            i.invoke("cache::reset", &[]).unwrap();
+            r.call("cache::reset").unwrap();
+            assert!(matches!(
+                i.borrow_handle(&handle, "late"),
+                Err(Error::Stale)
+            ));
+            assert!(matches!(r.borrow_handle(&alias, "late"), Err(Error::Stale)));
+            assert!(i.blockers().is_empty() && r.blockers().is_empty());
+        },
+    );
+}

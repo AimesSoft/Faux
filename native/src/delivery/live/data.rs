@@ -1,29 +1,20 @@
-//! 宿主句柄跟踪逻辑身份，实际访问由当前物理世界验证。旧见证在换版时只重绑一次。
-use super::{Bound, Error, Instance, Migration};
+//! 只传递逻辑位置。宿主在线程间转交句柄，读取和换版仍在原实例的串行边界验证。
+use super::{Bound, Error, Instance, Lease, Migration};
 use faux_exec::model::Projection;
 use faux_vm::MixedLocation;
 use serde_json::Value;
-use std::{
-    cell::RefCell,
-    rc::{Rc, Weak},
-    sync::Arc,
-};
+use std::sync::{Arc, Mutex, Weak};
+
+type Binding = Mutex<Option<MixedLocation>>;
 
 #[derive(Clone)]
 pub struct Handle {
     owner: Arc<()>,
-    binding: Rc<RefCell<Binding>>,
-}
-
-pub(super) struct Binding {
-    entity: Option<u64>,
-    name: String,
-    path: Vec<Projection>,
-    location: Option<MixedLocation>,
+    binding: Arc<Binding>,
 }
 
 #[derive(Default)]
-pub(super) struct Handles(Vec<Weak<RefCell<Binding>>>);
+pub(super) struct Handles(Vec<Weak<Binding>>);
 
 impl Handles {
     /// 仅在迁移和代次检查全部成功后调用。无效见证永不因同名字段或同下标重建而复活。
@@ -34,19 +25,18 @@ impl Handles {
             let Some(cell) = weak.upgrade() else {
                 return false;
             };
-            let mut binding = cell.borrow_mut();
-            let Some(prior) = binding.location.take() else {
+            let mut binding = cell.lock().unwrap();
+            let Some(prior) = binding.take() else {
                 return false;
             };
-            if old.read_location(&prior).is_none() {
+            if !old.valid_location(&prior) {
                 return false;
             }
-            let Some(target) = migration.retained_target(&binding.name) else {
+            let Some(target) = migration.retained_target(prior.name()) else {
                 return false;
             };
-            binding.name = target.to_owned();
-            binding.location = next.location(binding.entity, &binding.name, &binding.path);
-            binding.location.is_some()
+            *binding = next.location(prior.entity(), target, prior.path());
+            binding.is_some()
         });
     }
 }
@@ -78,31 +68,58 @@ impl Instance {
             .session()
             .location(entity, name, path)
             .ok_or_else(|| Error::Failed(format!("无效的位置 {entity:?} → {name}.{path:?}")))?;
-        let binding = Rc::new(RefCell::new(Binding {
-            entity,
-            name: name.into(),
-            path: path.to_vec(),
-            location: Some(location),
-        }));
+        let binding = Arc::new(Mutex::new(Some(location)));
         self.handles.0.retain(|item| item.strong_count() != 0);
-        self.handles.0.push(Rc::downgrade(&binding));
+        self.handles.0.push(Arc::downgrade(&binding));
         Ok(Handle {
             owner: self.owner.clone(),
             binding,
         })
     }
 
-    pub fn resolve(&self, handle: &Handle) -> Result<Value, Error> {
+    fn with_location<T>(
+        &self,
+        handle: &Handle,
+        access: impl FnOnce(&MixedLocation) -> Option<T>,
+    ) -> Result<T, Error> {
         if !Arc::ptr_eq(&self.owner, &handle.owner) {
             return Err(Error::Invalid);
         }
-        let binding = handle.binding.borrow();
-        let location = binding.location.as_ref().ok_or(Error::Stale)?;
-        self.bound
-            .session
-            .scheduler
-            .session()
-            .read_location(location)
-            .ok_or(Error::Stale)
+        let binding = handle.binding.lock().unwrap();
+        binding.as_ref().and_then(access).ok_or(Error::Stale)
+    }
+
+    pub fn resolve(&self, handle: &Handle) -> Result<Value, Error> {
+        self.with_location(handle, |location| {
+            self.bound
+                .session
+                .scheduler
+                .session()
+                .read_location(location)
+        })
+    }
+
+    /// 借用前复核身份。所有租约副本释放以前不允许换版或导出检查点。
+    pub fn borrow_handle(
+        &self,
+        handle: &Handle,
+        origin: impl Into<String>,
+    ) -> Result<Lease, Error> {
+        let origin = origin.into();
+        self.with_location(handle, |location| {
+            if !self
+                .bound
+                .session
+                .scheduler
+                .session()
+                .valid_location(location)
+            {
+                return None;
+            }
+            Some(
+                self.activity
+                    .borrow(origin, location.entity(), location.name(), location.path()),
+            )
+        })
     }
 }

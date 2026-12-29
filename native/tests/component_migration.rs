@@ -133,6 +133,12 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
         assert_eq!(live.resolve(&value), Err(Error::Stale));
         assert_eq!(reference.resolve(&prior), Err(Error::Stale));
         assert_eq!(live.resolve(&callback), Err(Error::Stale));
+        {
+            let lease = live.borrow_handle(&alias, "stream").unwrap();
+            let other = reference.borrow_handle(&old_alias, "stream").unwrap();
+            assert_eq!(lease.origin(), format!("stream → {first}.{label}.rank"));
+            assert_eq!(lease.origin(), other.origin());
+        }
         for (birth, n) in [(first, 2), (second, 5)] {
             let live_value = live.component_handle(birth, reading, &[]).unwrap();
             let old_value = reference.component_handle(birth, reading, &[]).unwrap();
