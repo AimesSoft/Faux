@@ -105,3 +105,88 @@ fn queued_clauses_replay_the_fully_evaluated_call_across_both_delivery_modes() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn queued_callback_lifetimes_survive_release_changes_and_reopening() {
+    use faux_pipeline::evolution::Error;
+    let source = "module jobs : sim
+        var seen:i32 = 0
+        fn read()->i32 { seen }
+        fn fixed()->i32 { 7 }
+        task record(cb:fn()->i32) { yield; seen=10*seen+cb() }
+        action note(cb:fn()->i32) { seen=10*seen+cb() }
+        fn submit(cb:fn()->i32) { start record(fixed) }
+        fn submit_delayed(cb:escaping fn()->i32) { schedule(note(fixed),frames:1) }
+        fn enqueue(n:i32) { submit(fn(){n}); submit_delayed(fn(){n+1}) }";
+    let rules = "module observer : sim
+        patch keep on jobs.submit at call record { around(ready) { next(ready) } }
+        patch replace_input on jobs.submit_delayed at call note { around(ready) { next(host.cb) } }";
+    let base = Release::compile(&[SourceFile {
+        path: "jobs.fx".into(),
+        text: source.into(),
+        is_mod: false,
+    }])
+    .unwrap();
+    let changed = base.edit(&json!([{"add":rules}])).unwrap();
+    let changed = Release::decode(&changed.encode().unwrap()).unwrap();
+    let bad = json!([{"revise":"observer::keep","body":"{ next(host.cb) }"}]);
+    let message = changed.edit(&bad).err().unwrap();
+    assert!(
+        message.contains("不逃逸") && message.contains("排队"),
+        "{message}"
+    );
+
+    let dir = std::env::temp_dir().join(format!("faux-queue-callback-{}", std::process::id()));
+    let cache = dir.join("cache");
+    let app = dir.join("app");
+    Executable::build_program(base.clone(), Default::default(), &cache, Profile::default())
+        .unwrap()
+        .export(&app)
+        .unwrap();
+    let mut reference = changed.instantiate().unwrap();
+    reference.invoke("jobs::enqueue", &[json!(2)]).unwrap();
+    let expected = [0, 1, 2].map(|i| {
+        if i > 0 {
+            reference.drain_once().unwrap();
+        }
+        reference.invoke("jobs::read", &[]).unwrap()
+    });
+    assert_eq!(expected[0], 0);
+    assert_eq!(expected[2], 37);
+    for profile in [None, Some(Profile::Interpreter), Some(Profile::Jit)] {
+        let exe = if let Some(profile) = profile {
+            let old = Executable::load(&app, profile).unwrap();
+            let delta = old.prepare(changed.clone()).unwrap();
+            assert!(delta.report().aot.contains("jobs::record"));
+            assert!(delta.report().aot.contains("jobs::note"));
+            delta
+        } else {
+            Executable::build_program(
+                changed.clone(),
+                Default::default(),
+                &cache,
+                Profile::default(),
+            )
+            .unwrap()
+        };
+        let mut live = Instance::new(exe).unwrap();
+        faux_vm::count::start();
+        live.invoke("jobs::enqueue", &[json!(2)]).unwrap();
+        let stats = faux_vm::count::take();
+        if faux_vm::count::ENABLED {
+            assert_eq!(stats.ops > 0, profile == Some(Profile::Interpreter));
+            assert_eq!(!stats.jit_regions.is_empty(), profile == Some(Profile::Jit));
+        }
+        let rollback = live.prepare(base.clone(), Default::default()).unwrap();
+        for (i, value) in expected.iter().enumerate() {
+            if i > 0 {
+                assert!(matches!(live.adopt(&rollback), Err(Error::Blocked(_))));
+                live.drain_once().unwrap();
+            }
+            assert_eq!(&live.invoke("jobs::read", &[]).unwrap(), value);
+        }
+        live.adopt(rollback).unwrap();
+        assert_eq!(live.invoke("jobs::read", &[]).unwrap(), 37);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
