@@ -383,12 +383,7 @@ impl Loaded {
     }
 
     fn visible_registries(&self) -> impl Iterator<Item = (&String, &stage::Rows)> {
-        self.tables.iter().filter(|(id, _)| {
-            let decl = &self.linked.decls[*id];
-            let faux::core::Ty::Named { id: entry } = &decl.api.result else { return true };
-            let Some(record) = self.linked.decls.get(&key(entry)) else { return true };
-            !faux::library::scheduled_registry(decl, record)
-        })
+        self.tables.iter().filter(|(id, _)| !self.linked.scheduled_registries.contains(*id))
     }
 
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。

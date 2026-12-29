@@ -60,10 +60,11 @@ pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
 // 同一个调度协议要能从未降级的语法和已发布的类型图两端识别。
 enum Slot<'a> { Order(&'a str), Phase, Run }
 
-fn schema(registry: &str, entry: &str, has: impl Fn(&str, Slot<'_>) -> bool) -> bool {
-    match (registry, entry) {
-        ("Phases", "Phase") => (),
-        ("Systems", "System") if has("run", Slot::Run) && has("phase", Slot::Phase) => (),
+fn schema(registry: &str, entry: &str, fields: usize, has: impl Fn(&str, Slot<'_>) -> bool) -> bool {
+    // 调度降级会消耗整条登记，不能丢弃框架自己声明的字段。
+    match (registry, entry, fields) {
+        ("Phases", "Phase", 2) => (),
+        ("Systems", "System", 4) if has("run", Slot::Run) && has("phase", Slot::Phase) => (),
         _ => return false,
     }
     has("after", Slot::Order(registry)) && has("before", Slot::Order(registry))
@@ -82,30 +83,49 @@ pub fn scheduler_registry(file: &File, index: usize) -> bool {
     if !module.is_empty() && module != file.module { return false; }
     if module.is_empty() && !bindings::local_name(file, entry) { return false; }
     let Some(fields) = file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Record { name, fields, .. } if name == entry => Some(fields),
+        DeclKind::Record { name, fields, flavor: Record::Struct } if name == entry => Some(fields),
         _ => None,
     }) else { return false };
-    schema(name, entry, |key, slot| fields.iter().any(|field| field.name == key && match slot {
+    schema(name, entry, fields.len(), |key, slot| fields.iter().any(|field| field.name == key && match slot {
         Slot::Order(registry) => matches!(&field.ty, Type::Array(ty) if registry_id(file, ty, registry)),
-        Slot::Phase => registry_id(file, &field.ty, "Phases"),
-        Slot::Run => matches!(&field.ty, Type::Function { params, sim: true, result, .. }
+        Slot::Phase => registry_id(file, &field.ty, "Phases") && file.decls.iter().enumerate().any(|(i, decl)|
+            matches!(&decl.kind, DeclKind::Registry { name, .. } if name == "Phases") && scheduler_registry(file, i)),
+        Slot::Run => matches!(&field.ty, Type::Function { params, sim: true, result, escaping: false }
             if params.is_empty() && matches!(result.as_ref(), Type::Tuple(items) if items.is_empty())),
     }))
 }
 
+/// 系统的阶段编号也必须指向调度器自己的表。
+pub fn scheduled_registries<'a>(
+    lookup: impl Fn(&crate::core::Id) -> Option<&'a crate::core::Decl>,
+) -> Vec<&'a crate::core::Id> {
+    use crate::core::{Id, Ty};
+    let mut tables = Vec::new();
+    for name in ["Phases", "Systems"] {
+        let id = Id::named("std.game".into(), name.into());
+        let Some(table) = lookup(&id) else { break };
+        let Ty::Named { id: entry } = &table.api.result else { break };
+        let Some(record) = lookup(entry) else { break };
+        if !scheduled_registry(table, record) { break; }
+        tables.push(&table.id);
+    }
+    tables
+}
+
 /// 已发布的表仅在条目类型满足运行器的调度协议时被折叠，普通同名表仍可读写和导出。
 pub fn scheduled_registry(table: &crate::core::Decl, entry: &crate::core::Decl) -> bool {
-    use crate::core::Ty;
-    if !crate::library::scheduler_registry(&table.id.pkg, &table.id.name) || entry.id.pkg != table.id.pkg ||
+    use crate::core::{Kind, Ty};
+    if table.kind != Kind::Registry || entry.kind != Kind::Record ||
+        !crate::library::scheduler_registry(&table.id.pkg, &table.id.name) || entry.id.pkg != table.id.pkg ||
         !matches!(&table.api.result, Ty::Named { id } if id == &entry.id) { return false; }
     let is_id = |ty: &Ty, registry: &str| matches!(ty, Ty::App { head, arg }
         if matches!(head.as_ref(), Ty::Prim { name } if name == "Id")
         && matches!(arg.as_ref(), Ty::Named { id } if id.pkg == table.id.pkg && id.name == registry));
-    schema(&table.id.name, &entry.id.name, |key, slot| entry.members.iter().any(|field| field.name == key && match slot {
+    schema(&table.id.name, &entry.id.name, entry.members.len(), |key, slot| entry.members.iter().any(|field| field.name == key && match slot {
         Slot::Order(registry) => matches!(&field.ty, Ty::App { head, arg }
             if matches!(head.as_ref(), Ty::Prim { name } if name == "array") && is_id(arg, registry)),
         Slot::Phase => is_id(&field.ty, "Phases"),
-        Slot::Run => matches!(&field.ty, Ty::Fn(f) if f.params.is_empty() && f.effects.write &&
+        Slot::Run => matches!(&field.ty, Ty::Fn(f) if f.params.is_empty() && f.effects.write && !f.escaping &&
             matches!(f.result.as_ref(), Ty::Prim { name } if name == "unit")),
     }))
 }

@@ -127,6 +127,79 @@ fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
 }
 
 #[test]
+fn a_framework_can_keep_its_own_fields_and_choose_when_to_run_a_callback() {
+    use faux::{SourceFile, build, code::Value, run::Session};
+    use faux_pipeline::{ExecutionLimits, release::Release};
+    use serde_json::json;
+
+    for callback in ["sim fn()", "escaping sim fn()"] {
+        let sources = [SourceFile {
+            path: "queue.fx".into(),
+            text: "module std.game : sim
+                struct Phase { before:[Id<Phases>], after:[Id<Phases>], cost:i32 }
+                registry Phases: Phase
+                struct System { run:Callback, phase:Id<Phases>, before:[Id<Systems>], after:[Id<Systems>] }
+                registry Systems: System
+                define Phases.tick = Phase { before:[], after:[], cost:9 }
+                var total:i32 = 0
+                fn update() { total += Phases[Phases.tick].cost }
+                define Systems.show = System { before:[], after:[], phase:Phases.tick, run:update }
+                fn read()->i32 { Systems[Systems.show].run(); total }"
+                .replace("Callback", callback),
+            is_mod: false,
+        }];
+        let built = build(&sources).unwrap();
+        assert!(built.code.systems.is_empty());
+        let mut source = Session::new(built.code, &[]).unwrap();
+        assert_eq!(source.call("std.game.read", vec![]).unwrap(), Value::Int(9));
+        let release =
+            Release::decode(&Release::compile(&sources).unwrap().encode().unwrap()).unwrap();
+        let loaded = release.load_program(ExecutionLimits::default()).unwrap();
+        assert!(loaded.systems().is_empty());
+        let tables = loaded.dump_registries().unwrap();
+        assert_eq!(tables["Phases"]["tick"]["cost"], 9);
+        assert_eq!(tables["Systems"]["show"]["phase"], "tick");
+        let mut instance = release.instantiate().unwrap();
+        assert_eq!(instance.invoke("std.game::read", &[]).unwrap(), json!(9));
+        assert_eq!(instance.invoke("std.game::read", &[]).unwrap(), json!(18));
+    }
+}
+
+#[test]
+fn an_extension_cannot_turn_an_ordinary_registry_into_a_scheduler_table() {
+    use faux::{SourceFile, build, run::Session};
+    use faux_pipeline::{ExecutionLimits, release::Release};
+    use serde_json::{Value, json};
+
+    let base = SourceFile {
+        path: "queue.fx".into(),
+        text: "module std.game : sim
+            struct Phase { after:[Id<Phases>] }
+            registry Phases: Phase
+            define Phases.tick = Phase { after:[] }"
+            .into(),
+        is_mod: false,
+    };
+    let extra = SourceFile {
+        path: "order.fx".into(),
+        text: "module order : sim
+            use std.game.*
+            extend Phase { before:[Id<Phases>] = [] }"
+            .into(),
+        is_mod: true,
+    };
+    let original = Release::compile(std::slice::from_ref(&base)).unwrap();
+    let updated = original.append(std::slice::from_ref(&extra)).unwrap();
+    let source = Session::new(build(&[base, extra]).unwrap().code, &[]).unwrap();
+    let snapshot: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    let expected = json!({"Phases":{"tick":{"before":[],"after":[]}}});
+    assert_eq!(snapshot["registries"], expected);
+    let release = Release::decode(&updated.encode().unwrap()).unwrap();
+    let loaded = release.load_program(ExecutionLimits::default()).unwrap();
+    assert_eq!(Value::Object(loaded.dump_registries().unwrap()), expected);
+}
+
+#[test]
 fn service_preserves_one_connection_across_two_releases() {
     examples::service().unwrap();
 }

@@ -39,6 +39,8 @@ pub struct Linked {
     pub(crate) pending_literals: Names<serde_json::Value>,
     pub(crate) root_templates: Names<RootTemplate>,
     pub(crate) entry_sources: EntrySources,
+    /// 在声明所属模块中识别。后加的字段不能把普通记录变为调度器协议。
+    pub(crate) scheduled_registries: BTreeSet<String>,
     pub(crate) rules: Vec<faux::instances::Rule>,
     pub(crate) closures: Names<(Id, Vec<Ty>)>,
     pub order: Vec<String>,
@@ -343,6 +345,8 @@ pub fn link_modules(
     }
     let mut rules = vec![];
     let mut rule_ids = vec![];
+    let scheduled_registries = faux::library::scheduled_registries(|id| decls.get(&key(id)))
+        .into_iter().map(key).collect();
     for decl in decls.values() {
         let Some(implementation) = &decl.implementation else { continue; };
         let interface_id = key(&implementation.iface);
@@ -520,6 +524,7 @@ pub fn link_modules(
         pending_literals: Names::new(),
         root_templates: Names::new(),
         entry_sources: Names::new(),
+        scheduled_registries,
         rules,
         dispatch: instances.dispatch,
         closures: instances.closures.into_iter()
