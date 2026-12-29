@@ -191,7 +191,9 @@ fn component_relocations_keep_aliases_conversions_renew_installations_and_discar
             .unwrap();
         // 丢弃组件不能回收已交给宿主的闭包。释放后可重试同一计划。
         let pinned = |paths: &[String]| {
-            paths.iter().any(|p| p.contains("Closure") && p.contains(tag))
+            paths
+                .iter()
+                .any(|p| p.contains("Closure") && p.contains(tag))
         };
         assert!(matches!(live.preview(&mut plan), Err(Error::Blocked(paths)) if pinned(&paths)));
         assert!(matches!(reference.adopt(&prepared), Err(Error::Blocked(paths)) if pinned(&paths)));
@@ -293,13 +295,22 @@ fn cancellation_during_conversion_or_immediately_before_publication_keeps_live_o
         );
     }
     let handle = reference.component_handle(ids[0], reading, &[]).unwrap();
-    let stop = |after: u64| {
+    let stop = |checks_before_cancel: u64| {
         let checks = std::cell::Cell::new(0u64);
-        move || checks.replace(checks.get() + 1) >= roots + after
+        move || checks.replace(checks.get() + 1) >= checks_before_cancel
     };
-    for after in [0, ROWS / 2, ROWS] {
+    // 前半段只核对组件与根，后半段按每个实际安装各调用一次转换。
+    let prepared = ROWS + roots;
+    let points = [
+        (0, 0),
+        (ROWS / 2, 0),
+        (prepared, 0),
+        (prepared + ROWS / 2, ROWS / 2),
+        (prepared + ROWS, ROWS),
+    ];
+    for (at, _) in points {
         assert_eq!(
-            reference.adopt_cancellable(&plan, stop(after)),
+            reference.adopt_cancellable(&plan, stop(at)),
             Err(Error::Cancelled)
         );
         assert_eq!(reference.generation(), 0);
@@ -337,9 +348,9 @@ fn cancellation_during_conversion_or_immediately_before_publication_keeps_live_o
         ));
         drop(lease);
         let mut half = 0;
-        for after in [0, ROWS / 2, ROWS] {
+        for (at, after) in points {
             faux_vm::count::start();
-            let result = instance.adopt_cancellable(&plan, stop(after));
+            let result = instance.adopt_cancellable(&plan, stop(at));
             let stats = faux_vm::count::take();
             assert_eq!(result, Err(Error::Cancelled));
             assert_eq!(instance.generation(), 0);

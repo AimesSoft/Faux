@@ -819,3 +819,56 @@ fn scale(n:i32)->i32 { n*10 }
         },
     );
 }
+
+#[test]
+fn the_last_live_component_can_block_an_earlier_root_conversion() {
+    profiles(
+        "component-check",
+        r#"
+module goods : sim
+use std.game.*
+struct Item { n:i32 }
+impl Component for Item {}
+var first:i32=4
+fn create() { spawn(Item { n:1 }) }
+fn trap(n:i32)->i32 { 1/(n-4) }
+"#,
+        "module change : sim\nuse goods.*\nextend Item { price:i32=3 }",
+        |i, base, next| {
+            let mut reference = base.instantiate().unwrap();
+            let a = faux_pipeline::evolution::Revision::from_release(base).unwrap();
+            let b = faux_pipeline::evolution::Revision::from_release(next).unwrap();
+            for _ in 0..2 {
+                i.invoke("goods::create", &[]).unwrap();
+                reference.call("goods::create").unwrap();
+            }
+            i.adopt(i.prepare(next.clone(), Migration::default()).unwrap())
+                .unwrap();
+            reference.adopt(&reference.prepare(&b).unwrap()).unwrap();
+            let rollback =
+                Migration::default().convert("goods::first", "goods::first", "goods::trap");
+            let old = reference.prepare_rollback(&a, rollback.clone()).unwrap();
+            let plan = i.prepare(base.clone(), rollback.clone()).unwrap();
+            faux_vm::count::start();
+            let result = i.adopt(plan);
+            let stats = faux_vm::count::take();
+            assert!(
+                matches!(result,Err(Error::Blocked(ref reasons)) if reasons[0].contains(".price")),
+                "{result:?}"
+            );
+            assert_eq!((stats.native_calls, stats.ops), (0, 0));
+            assert!(
+                matches!(reference.adopt(&old),Err(Error::Blocked(reasons)) if reasons[0].contains(".price"))
+            );
+            let table = rollback.discard_field("goods::Item", "price");
+            let plan = i.prepare(base.clone(), table.clone()).unwrap();
+            let old = reference.prepare_rollback(&a, table).unwrap();
+            assert!(matches!(i.adopt(plan),Err(Error::Failed(s)) if s.contains("DivideZero")));
+            assert!(
+                matches!(reference.adopt(&old),Err(Error::Failed(s)) if s.contains("DivideZero"))
+            );
+            assert_eq!(reference.generation(), 1);
+            assert_eq!(i.generation(), 1);
+        },
+    );
+}

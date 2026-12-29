@@ -117,7 +117,7 @@ impl Migration {
         self.migrate_state_cancellable(old, next, resources, entities, &|| false, run)
     }
 
-    /// 取消点设在每个根和每个实体之前。纯函数调用本身受候选版本的预算约束。
+    /// 每个根、每个实体和每次纯转换前都检查取消。转换本身受候选版本的预算约束。
     pub fn migrate_state_cancellable(
         &self,
         old: &Loaded,
@@ -181,14 +181,10 @@ impl Migration {
                 sources.insert(target.clone(), source.clone());
             }
         }
-        let resources =
-            resource_plan.migrate_resources(old, next, resources, cancelled, &mut run)?;
-        for source in before.resources.keys() {
-            if let Some(target) = resource_plan.retained_target(source) {
-                sources.insert(target.to_owned(), source.clone());
-            }
-        }
+        // 先填充无需执行 Faux 的字段，并检查实际存在的变体和容器。
+        // 任意活对象的阻塞都要先于转换故障报告，只保留待转换旧值的借用。
         let mut migrated = BTreeMap::new();
+        let mut conversions = Vec::new();
         for (&birth, parts) in entities {
             if cancelled() {
                 return Err(Error::Cancelled);
@@ -205,27 +201,44 @@ impl Migration {
                     .get(source)
                     .ok_or_else(|| Error::Failed(format!("未知旧组件 {path}")))?;
                 let to = &after.components[target];
-                let item = if let Some((entry, input)) = entry {
+                if let Some((entry, input)) = entry {
                     if !fits(value, from, &before.layouts) || !fits(value, input, &after.layouts) {
                         return Err(Error::Failed(format!("旧组件 {path} 不合布局 {from}")));
                     }
                     self.ensure_no_closure(old, from, value, &path)?;
-                    let item = run(entry, value).map_err(|error| match error {
-                        Error::Failed(why) => Error::Failed(format!("{path} → {why}")),
-                        other => other,
-                    })?;
-                    if !fits(&item, to, &after.layouts) {
-                        return Err(Error::Failed(format!(
-                            "新组件 {birth}.{target} 不合布局 {to}"
-                        )));
-                    }
-                    item
-                } else {
-                    self.transfer(old, next, from, to, value, &path)?
-                };
+                    conversions.push((birth, source, target, entry, value));
+                    continue;
+                }
+                let item = self.transfer(old, next, from, to, value, &path)?;
                 output.insert(target.clone(), item);
             }
             migrated.insert(birth, output);
+        }
+        let resources =
+            resource_plan.migrate_resources(old, next, resources, cancelled, &mut run)?;
+        for source in before.resources.keys() {
+            if let Some(target) = resource_plan.retained_target(source) {
+                sources.insert(target.to_owned(), source.clone());
+            }
+        }
+        for (birth, source, target, entry, value) in conversions {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let item = run(entry, value).map_err(|error| match error {
+                Error::Failed(why) => Error::Failed(format!("{birth}.{source} → {why}")),
+                other => other,
+            })?;
+            let to = &after.components[target];
+            if !fits(&item, to, &after.layouts) {
+                return Err(Error::Failed(format!(
+                    "新组件 {birth}.{target} 不合布局 {to}"
+                )));
+            }
+            migrated
+                .get_mut(&birth)
+                .unwrap()
+                .insert(target.clone(), item);
         }
         Ok(MigratedState {
             resources,
