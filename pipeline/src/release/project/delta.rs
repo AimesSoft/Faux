@@ -1,6 +1,6 @@
 //! 将完整草稿对应到当前模块。先得到一批日常修订、撤销、重交和重绑，
 //! 再统一解析依赖、类型和组合，不在文件之间产生可采用的中间版。
-use super::{Input, equivalent};
+use super::{Added, Input, arranged, equivalent};
 use crate::release::{Release, syntax};
 use faux::{
     SourceFile,
@@ -36,7 +36,7 @@ fn preserve_sites(
     let mut originals = BTreeMap::new();
     let text;
     if let Some(at) = previous {
-        text = base.original(at, &sources[at])?;
+        text = arranged(&base.original(at, &sources[at])?, &base.added_functions(at))?;
         for (a, b) in base.syntax()[at].1.decls.iter().zip(&text.0.decls) {
             if let (Patch(logical), Patch(physical)) = (&a.kind, &b.kind) {
                 originals.insert(&physical.name, (logical, physical));
@@ -103,7 +103,7 @@ fn read<'a>(
         let file = if let Some(&index) = previous.filter(|&&i| old_files[i].text == source.text) {
             Cow::Borrowed(&base.syntax()[index].1)
         } else {
-            Cow::Owned(source.parsed.0.clone())
+            Cow::Owned(source.raw.0.clone())
         };
         let name = file.module.join(".");
         if let Some(first) = modules.insert(name.clone(), path) {
@@ -193,6 +193,8 @@ pub(super) fn derive_inputs(
     let mut order = vec![];
     let mut layout = hosts != base.hosts();
     let mut fresh = BTreeSet::new();
+    let mut functions = BTreeMap::new();
+    let mut views = Vec::with_capacity(files.len());
     for (source, mut file) in files.iter().zip(incoming) {
         let name = file.module.join(".");
         let previous = old.remove(name.as_str());
@@ -200,7 +202,7 @@ pub(super) fn derive_inputs(
         order.push(name.clone());
         let reintroduced = removed.contains(name.as_str());
         if reintroduced {
-            file = Cow::Owned(source.parsed.0.clone());
+            file = Cow::Owned(source.raw.0.clone());
         }
         let prior = fresh.len();
         if let Cow::Owned(parsed) = &mut file {
@@ -217,16 +219,31 @@ pub(super) fn derive_inputs(
         {
             // 作者改写的物理号可能正好等于归档的旧逻辑号。这种修改仍需检查。
             if fresh.len() == prior {
-                if matches!(file, Cow::Borrowed(_)) || equivalent(&base.syntax()[i].1, &file) {
+                if matches!(file, Cow::Borrowed(_)) {
+                    views.push(source.clone().arrange(base.added_functions(i))?);
                     continue;
                 }
-                if let Some(revisions) = bodies::edits(base, i, &file)? {
-                    edits.extend(revisions);
-                    continue;
+                if let Some(draft) = bodies::align(base, i, &file)? {
+                    let same = equivalent(&base.syntax()[i].1, &draft.file);
+                    let revisions = if same {
+                        Some(vec![])
+                    } else {
+                        bodies::edits(base, i, &draft.file)?
+                    };
+                    if let Some(revisions) = revisions {
+                        edits.extend(revisions);
+                        views.push(source.clone().arrange(draft.added)?);
+                        if !draft.functions.is_empty() {
+                            layout = true;
+                            functions.insert(name, draft.functions);
+                        }
+                        continue;
+                    }
                 }
             }
             edits.push(json!({"remove":name}));
         }
+        views.push(source.clone().arrange(Added::new())?);
         // compose 在附带工程时把基础修订记入引入路径。只用定义和
         // 单独提供的源码清单进行核对时，也要按同一规则确定新来源。
         let path = if base.project_revision().is_some() {
@@ -251,8 +268,9 @@ pub(super) fn derive_inputs(
     let layout = layout.then_some(Draft {
         order: &order,
         hosts,
-        files,
+        files: views,
         fresh,
+        functions,
     });
     let apply = |batch: &Value| {
         let pinned = base.pinned_edits(batch)?;

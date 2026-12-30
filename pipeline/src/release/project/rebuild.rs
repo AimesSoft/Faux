@@ -182,9 +182,13 @@ impl Release {
             let path = doc.index["sourcePath"].as_str().ok_or("缺少模块引入路径")?;
             let ids =
                 serde_json::from_value(doc.index["nodes"].clone()).map_err(|e| e.to_string())?;
-            let file = doc
-                .layout
-                .restore(&parsed.0, &ids)
+            let added = source
+                .introductions
+                .get(&parsed.0.module.join("."))
+                .map(|intro| intro.functions())
+                .unwrap_or_default();
+            let file = arranged(&parsed, &added)
+                .and_then(|view| doc.layout.restore(&view.0, &ids))
                 .map_err(|e| format!("{}:{e}", doc.path))?;
             files.push((path.to_owned(), file));
             doc.parsed = Ok(parsed).into();

@@ -1,6 +1,6 @@
 //! 仅把本次修订覆盖的语法写回原文件。区间一律从本次重读的原文取得。
 //! 修订过的块和重新解析的文件可以使用不同的节点号，按树结构配对。
-use super::{equivalent, render};
+use super::{Parsed, arranged, equivalent, render};
 use faux::SourceRanges;
 use faux::ast::{Decl, DeclKind, Expr, ExprKind, File, NodeId, Path};
 use serde::{Serialize, de::DeserializeOwned};
@@ -18,8 +18,8 @@ fn revise(path: &str, source: &str, old: &File, new: &File) -> Check<String> {
     if equivalent(old, new) {
         return Ok(source.to_owned());
     }
-    write(source, &parsed, new)
-        .map(|(text, _)| text)
+    write(source, &parsed, new, &[])
+        .map(|(text, ..)| text)
         .map_err(|why| format!("{path}:{why}"))
 }
 
@@ -27,7 +27,8 @@ pub(super) fn write(
     source: &str,
     (old, ranges): &(File, SourceRanges),
     new: &File,
-) -> Check<(String, (File, SourceRanges))> {
+    added: &[(usize, String)],
+) -> Check<(String, Parsed, Parsed)> {
     let mut plan = Plan {
         source,
         old,
@@ -38,7 +39,8 @@ pub(super) fn write(
     };
     plan.collect()?;
     let result = splice(source, &mut plan.edits)?;
-    let reparsed = faux::parse_with_ranges(&result)?;
+    let raw = Parsed::new(faux::parse_with_ranges(&result)?);
+    let reparsed = arranged(&raw, added)?;
     if !equivalent(&reparsed.0, new) {
         let locations = plan
             .edits
@@ -53,7 +55,7 @@ pub(super) fn write(
         };
         return Err(format!("{location} 写回后重新解析的定义与候选不符"));
     }
-    Ok((result, reparsed))
+    Ok((result, raw, reparsed))
 }
 
 struct Edit {

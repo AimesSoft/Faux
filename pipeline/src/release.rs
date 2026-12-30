@@ -552,7 +552,9 @@ impl Release {
         if let Some(pkg) = missing.first() {
             return Err(format!("撤销目标不存在：{pkg}"));
         }
-        let (mut added, patches, appending) = added.split(self, &removed)?;
+        let (mut added, patches, mut appending) = added.split(self, &removed)?;
+        let functions = layout.map(|draft| &draft.functions);
+        appending.extend(functions.into_iter().flat_map(|items| items.keys().cloned()));
         let introduced = added.iter().map(|(_, file)| file.module.join(".")).collect::<BTreeSet<_>>();
         if let Some(snapshot) = &self.archive.project {
             for (path, _) in &mut added {
@@ -563,6 +565,11 @@ impl Release {
             return Err("缺少变更".into());
         }
         let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves, &appending)?;
+        for (pkg, items) in functions.into_iter().flatten() {
+            let (_, file) = files.iter_mut().find(|(_, file)| file.module.join(".") == *pkg)
+                .ok_or_else(|| format!("找不到要追加函数的模块：{pkg}"))?;
+            for item in items { item.append(file)?; }
+        }
         for (at, pkg) in hosts {
             let replacement = added
                 .iter()

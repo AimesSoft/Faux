@@ -223,7 +223,7 @@ pub(super) fn index(
 pub(super) fn legacy_snapshot(release: &Release) -> Check<Arc<Snapshot>> {
     let mut legacy = release.snapshot()?.clone();
     for (at, doc) in legacy.constructing()?.iter_mut().enumerate() {
-        let parsed = doc.parse()?;
+        let parsed = super::arranged(&doc.parse()?, &release.added_functions(at))?;
         let (file, ranges) = parsed.as_ref();
         let ids = serde_json::from_value(doc.index["nodes"].clone()).map_err(|e| e.to_string())?;
         let mut old = build_index(release, at, file, ranges, &ids, true)?;

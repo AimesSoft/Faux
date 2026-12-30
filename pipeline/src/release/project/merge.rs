@@ -1,6 +1,6 @@
 //! 三方比较只生成候选文件。声明、使用位置和版本仍由工程派生流程核对。
 use crate::link::key;
-use crate::release::{Release, revision};
+use crate::release::{Release, batch, revision};
 use faux::SourceFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -185,6 +185,7 @@ fn check_side(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(),
     }
 
     check_patches(base, other, edits, &reordered)?;
+    check_functions(base, other, edits)?;
     if base.origins == other.origins {
         return Ok(());
     }
@@ -299,6 +300,64 @@ fn check_patches(
             return Err(format!(
                 "{} 合并冲突：子句 {name} 的来源已变，请确认删除",
                 file.path
+            ));
+        }
+    }
+    Ok(())
+}
+
+// 追加的函数也有各自的引入身份，不能由所在模块的来源代替。两侧分别追加同名
+// 函数时，文本可以恰好相同。对它的修改和新引用只能属于草稿原来看到的那一个。
+fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(), String> {
+    let replaced: BTreeSet<_> = [base, edits]
+        .iter()
+        .flat_map(|side| {
+            (0..side.release.modules().len()).flat_map(|at| {
+                let pkg = &side.release.modules()[at].pkg;
+                let functions = side.release.added_functions(at).into_iter();
+                functions.map(move |(_, name)| format!("{pkg}::{name}"))
+            })
+        })
+        .filter(|name| {
+            let target = other.release.definition_origin(name);
+            target != base.release.definition_origin(name)
+                && target != edits.release.definition_origin(name)
+        })
+        .collect();
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    // 匿名函数单独成为定义，仍归写下它的函数。
+    let root = |name: &str| match batch::target(name) {
+        Ok(mut id) => {
+            while let Some(parent) = id.derivation() {
+                id = (*parent.owner).clone();
+            }
+            key(&id)
+        }
+        Err(_) => name.to_owned(),
+    };
+    let path = |name: &str| {
+        let pkg = name.split_once("::").map_or(name, |(pkg, _)| pkg);
+        let file = edits.files.get(pkg).or_else(|| base.files.get(pkg));
+        file.map_or(pkg, |file| file.path.as_str()).to_owned()
+    };
+    let changed = base.release.changed_revisions(edits.release)?;
+    if let Some(name) = changed.keys().find(|name| replaced.contains(&root(name))) {
+        return Err(format!(
+            "{} 合并冲突：函数 {} 在两侧来源不同，请确认修改",
+            path(name),
+            root(name)
+        ));
+    }
+    let (users, _) = edits.release.dependencies();
+    for target in &replaced {
+        let mut users = users.get(target).into_iter().flatten();
+        if let Some(user) = users.find(|user| changed.contains_key(*user)) {
+            return Err(format!(
+                "{} 合并冲突：{} 引用的函数 {target} 在两侧来源不同，请确认绑定",
+                path(user),
+                root(user)
             ));
         }
     }

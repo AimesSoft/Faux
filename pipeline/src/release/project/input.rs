@@ -13,7 +13,11 @@ pub(super) fn parse(path: &str, text: &str) -> Check<Parsed> {
 #[derive(Clone)]
 pub(super) struct Input {
     pub(super) source: SourceFile,
+    // 按原文次序解析的结果。归档缓存和重新引入的模块都从这里取得语法。
+    pub(super) raw: Parsed,
+    // 按定义图次序排列的同一份语法和区间。没有追加函数时与 raw 共用。
     pub(super) parsed: Parsed,
+    added: Added,
 }
 
 impl std::ops::Deref for Input {
@@ -26,15 +30,34 @@ impl std::ops::Deref for Input {
 
 impl Input {
     pub(super) fn new(source: SourceFile) -> Check<Self> {
-        let parsed = parse(&source.path, &source.text)?;
-        Ok(Self { source, parsed })
+        let raw = parse(&source.path, &source.text)?;
+        Ok(Self::from_text(source, raw))
+    }
+
+    fn from_text(source: SourceFile, raw: Parsed) -> Self {
+        Self {
+            source,
+            parsed: raw.clone(),
+            raw,
+            added: Added::new(),
+        }
+    }
+
+    pub(super) fn arrange(mut self, added: Added) -> Check<Self> {
+        if self.added != added {
+            self.parsed =
+                arranged(&self.raw, &added).map_err(|why| format!("{}:{why}", self.path))?;
+            self.added = added;
+        }
+        Ok(self)
     }
 
     pub(super) fn revise(&mut self, syntax: &ast::File) -> Check<()> {
-        let (text, parsed) = writeback::write(&self.text, &self.parsed, syntax)
+        let (text, raw, parsed) = writeback::write(&self.text, &self.parsed, syntax, &self.added)
             .map_err(|why| format!("{}:{why}", self.path))?;
         self.source.text = text;
-        self.parsed = Arc::new(parsed);
+        self.raw = raw;
+        self.parsed = parsed;
         Ok(())
     }
 }
@@ -52,10 +75,7 @@ impl Document {
             text: self.text.clone(),
             is_mod: self.is_mod,
         };
-        Ok(Input {
-            source,
-            parsed: self.parse()?,
-        })
+        Ok(Input::from_text(source, self.parse()?))
     }
 }
 
@@ -81,10 +101,7 @@ impl Release {
             .iter()
             .cloned()
             .map(|source| match known.get(source.text.as_str()) {
-                Some(&doc) => Ok(Input {
-                    source,
-                    parsed: doc.parse()?,
-                }),
+                Some(&doc) => Ok(Input::from_text(source, doc.parse()?)),
                 None => Input::new(source),
             })
             .collect()

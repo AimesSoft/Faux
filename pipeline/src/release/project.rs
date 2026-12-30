@@ -1,6 +1,8 @@
 //! 可选的源码快照。执行身份由定义归档确定，文件身份另外固定原文字节、
 //! 对应表和派生基础。编辑时只产生新快照，不写入原工程或安装目录。
 use super::*;
+mod arrange;
+use arrange::{Added, arranged};
 mod delta;
 pub(super) use delta::Draft;
 mod diagnostics;
@@ -388,6 +390,7 @@ impl Release {
                     is_mod: true,
                 })?
             };
+            file = file.arrange(next.added_functions(i))?;
             file.source.is_mod = i >= next.hosts();
             let map = match correspondence(syntax, &file.parsed.0) {
                 Ok(ids) => ids,
@@ -461,6 +464,11 @@ impl Release {
         if sources.len() != self.syntax().len() {
             return Err("源码工程与定义文件数不符".into());
         }
+        let sources = sources
+            .into_iter()
+            .enumerate()
+            .map(|(i, source)| source.arrange(self.added_functions(i)))
+            .collect::<Check<Vec<_>>>()?;
         let mut ids = BTreeMap::new();
         let mut positions = vec![];
         for (i, source) in sources.iter().enumerate() {
@@ -485,7 +493,13 @@ impl Release {
         )?;
         let origins = self.source_identities()?;
         let mut files = vec![];
-        for (i, Input { source, parsed }) in sources.into_iter().enumerate() {
+        for (i, input) in sources.into_iter().enumerate() {
+            let Input {
+                source,
+                raw,
+                parsed,
+                ..
+            } = input;
             let (file, ranges) = parsed.as_ref();
             let (logical, syntax) = &self.syntax()[i];
             let module = &self.modules()[i];
@@ -506,7 +520,7 @@ impl Release {
                     .map_err(|e| format!("{}:{e}", source.path))?,
                 path: source.path,
                 text: source.text,
-                parsed: Ok(parsed).into(),
+                parsed: Ok(raw).into(),
                 is_mod: source.is_mod,
                 reconstructed: reconstructed.contains(pkg),
                 index,

@@ -5,7 +5,7 @@ use super::super::{
     positions::{Ids, declaration_nodes},
 };
 use crate::link::{Check, key};
-use crate::release::Syntax;
+use crate::release::{Syntax, revision::Function};
 use faux::{
     ast::{DeclKind::Patch, NodeId, Site},
     core::Id,
@@ -17,8 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::release) struct Draft<'a> {
     pub(in crate::release) order: &'a [String],
     pub(in crate::release) hosts: usize,
-    pub(super) files: &'a [Input],
+    pub(super) files: Vec<Input>,
     pub(super) fresh: BTreeSet<Id>,
+    // 各模块草稿中新写的普通函数，按原文先后排列。
+    pub(in crate::release) functions: BTreeMap<String, Vec<Function>>,
 }
 
 type Targets = BTreeMap<Id, (usize, BTreeSet<NodeId>)>;

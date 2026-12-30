@@ -1,16 +1,23 @@
-//! 给已有扩展追加子句时，不改变引入原模块的语法或互引组。
-//! 每次追加另存首次子句与当时的绑定，之后只需要当前体和这份记录。
+//! 给已有扩展追加子句、给已有模块追加函数时，不改变引入原模块的语法或互引组。
+//! 每次追加另存首次声明与当时的绑定，之后只需要当前体和这份记录。
 use super::*;
+use ast::{Decl, NodeId, RoutineKind, Type};
 use std::borrow::Cow;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Addition {
-    decl: ast::Decl,
+    decl: Decl,
     nodes: u32,
     pub(super) batch: String,
+    // 子句的原目标及其来源。函数没有选择器，不写这两项。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) binding: String,
+    // 函数体中状态根的类型实参不在声明树里。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    state_args: Vec<(NodeId, Type)>,
 }
 
 impl Addition {
@@ -18,6 +25,7 @@ impl Addition {
         let mut file = syntax::empty(pkg);
         file.nodes = self.nodes;
         file.decls.push(self.decl.clone());
+        file.state_args = self.state_args.iter().cloned().collect();
         file
     }
 
@@ -27,13 +35,141 @@ impl Addition {
             _ => None,
         }
     }
+
+    fn name(&self) -> Option<&str> {
+        appended_name(&self.decl)
+    }
+}
+
+/// 可以独立追加的函数。登记、系统、方法和外部声明还会影响调度、类型上的
+/// 方法查找或宿主接口，仍随模块一起重新引入。
+pub(in crate::release) fn plain_function(decl: &Decl) -> Option<&str> {
+    let DeclKind::Routine(routine) = &decl.kind else {
+        return None;
+    };
+    let [name] = routine.name.as_slice() else {
+        return None;
+    };
+    (!decl.external
+        && decl.was.is_none()
+        && routine.implementation.is_none()
+        && routine.phase.is_none()
+        && routine.order.is_empty()
+        && routine.body.is_some()
+        && matches!(routine.flavor, RoutineKind::Fn | RoutineKind::Task))
+    .then_some(name)
+}
+
+fn appended_name(decl: &Decl) -> Option<&str> {
+    match &decl.kind {
+        DeclKind::Patch(patch) => Some(&patch.name),
+        _ => plain_function(decl),
+    }
+}
+
+// 实参里的数组长度还可以引用带实参的状态根，沿节点继续取齐。
+fn state_arguments(file: &File, decl: &Decl) -> Check<Vec<(NodeId, Type)>> {
+    if file.state_args.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut result = BTreeMap::new();
+    let mut pending = vec![json!(decl)];
+    while let Some(mut tree) = pending.pop() {
+        syntax::nodes(&mut tree, &mut |id, _| {
+            if let Some(ty) = file.state_args.get(&id)
+                && result.insert(id, ty.clone()).is_none()
+            {
+                pending.push(json!(ty));
+            }
+            Ok(id)
+        })?;
+    }
+    Ok(result.into_iter().collect())
+}
+
+/// 草稿中新写的函数，沿用草稿文件的节点号。加入定义图时重新分配。
+pub(in crate::release) struct Function {
+    decl: Decl,
+    state_args: Vec<(NodeId, Type)>,
+}
+
+impl Function {
+    /// 从草稿文件中取出声明和它的状态实参。
+    pub(in crate::release) fn detach(file: &mut File, decl: Decl) -> Check<Self> {
+        let state_args = state_arguments(file, &decl)?;
+        for (id, _) in &state_args {
+            file.state_args.remove(id);
+        }
+        Ok(Self { decl, state_args })
+    }
+
+    pub(in crate::release) fn append(&self, file: &mut File) -> Check<()> {
+        let mut tree = json!((&self.decl, &self.state_args));
+        let mut mapped = BTreeMap::new();
+        syntax::nodes(&mut tree, &mut |old, _| {
+            let next = file.nodes.checked_add(1).filter(|n| *n < u32::MAX);
+            file.nodes = next.ok_or("节点号耗尽")?;
+            let new = NodeId(file.nodes);
+            if mapped.insert(old, new).is_some() {
+                return Err(format!("节点号重复：{}", old.0));
+            }
+            Ok(new)
+        })?;
+        let (mut decl, state_args): (Decl, Vec<(NodeId, Type)>) =
+            serde_json::from_value(tree).map_err(|e| e.to_string())?;
+        for (id, ty) in state_args {
+            let id = *mapped.get(&id).ok_or("状态实参引用不存在的节点")?;
+            file.state_args.insert(id, ty);
+        }
+        separate(file, &mut decl);
+        file.decls.push(decl);
+        Ok(())
+    }
+}
+
+// 类型约束按声明的行列登记。原有声明保留引入时的坐标，新函数的坐标取自当前
+// 草稿，插在旧声明之前时常会相同，两者的约束不能记到一起。原文区间另行保存，
+// 这里只在冲突时换用同一行上空闲的列。
+fn separate(file: &File, decl: &mut Decl) {
+    let DeclKind::Routine(routine) = &mut decl.kind else {
+        return;
+    };
+    let used = file
+        .decls
+        .iter()
+        .flat_map(|decl| {
+            let name = match &decl.kind {
+                DeclKind::Routine(routine) => Some(routine.name_pos),
+                _ => None,
+            };
+            [Some(decl.pos), name]
+        })
+        .flatten()
+        .filter(|pos| pos.line == routine.name_pos.line)
+        .map(|pos| pos.col)
+        .collect::<BTreeSet<_>>();
+    while used.contains(&routine.name_pos.col) {
+        routine.name_pos.col = routine.name_pos.col.wrapping_add(1);
+    }
 }
 
 impl Introduction {
     pub(super) fn addition(&self, name: &str) -> Option<&Addition> {
         self.additions
             .iter()
-            .find(|entry| entry.patch().is_some_and(|patch| patch.name == name))
+            .find(|entry| entry.name() == Some(name))
+    }
+
+    /// 追加的函数在定义图中的下标。原有声明在前，各次追加按先后排列。
+    pub(in crate::release) fn functions(&self) -> Vec<(usize, String)> {
+        self.additions
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, entry)| {
+                let name = plain_function(&entry.decl)?;
+                Some((self.file.decls.len() + offset, name.to_owned()))
+            })
+            .collect()
     }
 
     pub(super) fn with_additions(&self, release: &Release, pkg: &str) -> Check<Cow<'_, File>> {
@@ -43,27 +179,37 @@ impl Introduction {
         let mut template = self.file.clone();
         let mut seen = BTreeSet::new();
         let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let extension = release.modules()[release.hosts()..]
+            .iter()
+            .any(|m| m.pkg == pkg);
         if self.group.is_none()
-            || !release.modules()[release.hosts()..]
-                .iter()
-                .any(|m| m.pkg == pkg)
+            || !extension && self.additions.iter().any(|entry| entry.patch().is_some())
         {
             return Err(format!("追加子句缺少原扩展：{pkg}"));
         }
         for entry in &self.additions {
-            let patch = entry.patch().ok_or("追加的声明不是子句")?;
-            if patch.advice.len() != 1
-                || patch.when.is_some()
-                || !patch.order.is_empty()
-                || !valid(&entry.batch)
-                || !valid(&entry.binding)
-                || !seen.insert(&patch.name)
-                || entry.nodes < template.nodes
+            let name = entry.name().ok_or("追加的声明不是子句或普通函数")?;
+            let shape = match entry.patch() {
+                Some(patch) => {
+                    patch.advice.len() == 1
+                        && patch.when.is_none()
+                        && patch.order.is_empty()
+                        && valid(&entry.binding)
+                        && entry.state_args.is_empty()
+                }
+                None => entry.owner.is_empty() && entry.binding.is_empty(),
+            };
+            if !shape || !valid(&entry.batch) || !seen.insert(name) || entry.nodes < template.nodes
             {
-                return Err(format!("追加子句引入记录无效：{pkg}::{}", patch.name));
+                return Err(format!("追加声明的引入记录无效：{pkg}::{name}"));
             }
             template.nodes = entry.nodes;
             template.decls.push(entry.decl.clone());
+            for (id, ty) in &entry.state_args {
+                if template.state_args.insert(*id, ty.clone()).is_some() {
+                    return Err(format!("追加声明的状态实参重复：{pkg}::{name}"));
+                }
+            }
         }
         syntax::validate(&template)?;
         Ok(Cow::Owned(template))
@@ -71,6 +217,42 @@ impl Introduction {
 }
 
 impl Release {
+    fn function_additions(&self, pkg: &str) -> Vec<(usize, String)> {
+        self.archive
+            .introductions
+            .get(pkg)
+            .map(Introduction::functions)
+            .unwrap_or_default()
+    }
+
+    pub(in crate::release) fn added_functions(&self, at: usize) -> Vec<(usize, String)> {
+        self.function_additions(&self.modules()[at].pkg)
+    }
+
+    /// 追加的函数不占用原有声明和子句的序号，它们仍与引入时相同。
+    pub(in crate::release) fn definition_ordinals(
+        &self,
+        module: &Artifact,
+        file: &File,
+    ) -> Vec<(usize, Id)> {
+        let functions = self.function_additions(&module.pkg);
+        let mut next = 0;
+        definition_order(module, file)
+            .map(|id| {
+                let added = id.derivation().is_none().then(|| {
+                    functions
+                        .iter()
+                        .find_map(|(at, name)| (*name == id.name).then_some(*at))
+                });
+                let ordinal = added.flatten().unwrap_or_else(|| {
+                    next += 1;
+                    next - 1
+                });
+                (ordinal, id)
+            })
+            .collect()
+    }
+
     pub(in crate::release) fn record_additions(
         &mut self,
         appending: &BTreeSet<String>,
@@ -99,19 +281,17 @@ impl Release {
                     .archive
                     .introductions
                     .get(pkg)
-                    .ok_or("追加子句缺少引入记录")?;
+                    .ok_or("追加声明缺少引入记录")?;
                 let (_, file) = self
                     .syntax()
                     .iter()
                     .find(|(_, f)| f.module.join(".") == *pkg)
-                    .ok_or("追加子句缺少模块")?;
+                    .ok_or("追加声明缺少模块")?;
                 let start = initial.file.decls.len() + initial.additions.len();
-                for decl in file.decls.get(start..).ok_or("追加子句缺少原始声明")? {
-                    let DeclKind::Patch(patch) = &decl.kind else {
-                        return Err("追加的声明不是子句".into());
-                    };
-                    pending.insert(Id::named(pkg.clone(), patch.name.clone()), batch.clone());
-                    appended.push((pkg, file, decl, patch, batch.clone()));
+                for decl in file.decls.get(start..).ok_or("追加声明缺少原始语法")? {
+                    let name = appended_name(decl).ok_or("追加的声明不是子句或普通函数")?;
+                    pending.insert(Id::named(pkg.clone(), name.to_owned()), batch.clone());
+                    appended.push((pkg, file, decl, batch.clone()));
                 }
             }
         }
@@ -135,7 +315,10 @@ impl Release {
         // 明确移过的目标另由 retarget 核对最初绑定。其余在重开时必须仍命中原来源。
         for (pkg, intro) in &self.archive.introductions {
             for (offset, entry) in intro.additions.iter().enumerate() {
-                let patch = entry.patch().ok_or("追加的声明不是子句")?;
+                // 函数没有选择器。它的声明由引入记录的签名核对。
+                let Some(patch) = entry.patch() else {
+                    continue;
+                };
                 if !intro.selectors.contains_key(&patch.name) {
                     let (owner, source, anchor) = binding(pkg, patch)?;
                     let at = intro.file.decls.len() + offset;
@@ -169,8 +352,13 @@ impl Release {
             return Ok(());
         }
         let mut records = vec![];
-        for (pkg, file, decl, patch, batch) in appended {
-            let (owner, binding, _) = binding(pkg, patch)?;
+        for (pkg, file, decl, batch) in appended {
+            let (owner, binding, state_args) = if let DeclKind::Patch(patch) = &decl.kind {
+                let (owner, source, _) = binding(pkg, patch)?;
+                (owner, source, vec![])
+            } else {
+                (String::new(), String::new(), state_arguments(file, decl)?)
+            };
             records.push((
                 pkg,
                 Addition {
@@ -179,6 +367,7 @@ impl Release {
                     batch,
                     owner,
                     binding,
+                    state_args,
                 },
             ));
         }

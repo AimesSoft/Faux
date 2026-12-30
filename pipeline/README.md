@@ -148,6 +148,8 @@ printf '%s\n' '[{"patch":"policy::increase","target":"rule::weight","op":"add","
 
 已经发布的扩展也可以继续追加子句。例如 `[{"patch":"fee::raise","target":"base::amount","op":"add","value":4}]` 在已有扩展 `fee` 中加入 `raise`，保留模块顺序、原声明和先前的绑定。附带工程时写在原文件末尾。新增子句单独记录引入身份，可以继续修订或重绑。基础模块不接受这种追加。见[分批追加和重绑](tests/existing_patch.rs)、[生成登记位置](tests/appended_generated.rs)和[运行中的程序追加并修订子句](../native/tests/project_addition.rs)。
 
+编辑源码工程时，在已有模块的文件中新写的普通 `fn` 和 `task` 同样单独记录引入身份，基础模块和扩展都可以。发布物把新函数排在该模块原有声明之后，原文保留作者写下的位置，重读时按引入记录对应。原有声明、子句和它们的序号、绑定不变。不能归为这种新增的结构变化仍按撤下并重新引入检查。结构化编辑数组目前没有对应的操作。见[新增函数](tests/project_functions.rs)和[活动实例采用、重发后继续编辑](../native/tests/project_functions.rs)。
+
 首次通过 `use` 引入新的标准库模块时，`change` 会递归解析依赖，把模块的结构化语法连同新增模块一起写入变更。已安装或本批显式提供的同名模块优先。`change` 把文本 `add` 转为带来源路径的 `module`，把文本 `revise` 转为带相对节点号和状态类型参数的结构化块。旧工具留下的文本变更仍需带文本前端的工具重放。`derive` 不会从接收方工具链补入另一版标准库。可移植性用例见 [release_dependencies](tests/release_dependencies.rs)。
 
 几份独立变更首次引入同一个库时，`compose_changes` 及 `preview_batch` 按第一次出现的位置共享随附依赖。各份的 `module` 必须都带 `"dependency":true`，且结构化内容与来源路径逐项相同。自动随附的库由 `change` 加上这项标记。自行分发的库也可按此方式随变更提供。变更还须包含至少一项实际编辑。未标记的同名声明、内容或路径不一致的依赖、重复变更都按冲突处理。见[组合依赖和反例](tests/release_dependencies.rs)和[程序内合并](../native/tests/self_edit.rs)。

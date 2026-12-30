@@ -12,7 +12,17 @@ enum Site {
     Phase(String),
     Order(String, usize),
     Touches(String, usize),
-    Bound(u32, u32, usize),
+    Bound(String, usize),
+}
+
+// 两侧各自追加的声明排在同一个下标上，不能按下标配对。函数和子句按名字，
+// 其余声明不会移动，仍按下标。
+fn owner(at: usize, decl: &ast::Decl) -> String {
+    match &decl.kind {
+        DeclKind::Routine(routine) => format!("fn {}", routine.name.join(".")),
+        DeclKind::Patch(patch) => format!("patch {}", patch.name),
+        _ => at.to_string(),
+    }
 }
 
 // 独立编制的编辑合并时，同一文件的两处修订可能从同一个号开始。
@@ -53,13 +63,10 @@ fn fresh(file: &File, limit: u32) -> Check<BTreeMap<ast::NodeId, String>> {
         Ok(())
     }
     let mut ids = BTreeMap::new();
-    visit(
-        file,
-        limit,
-        &json!([file.decls, file.applications]),
-        "",
-        &mut ids,
-    )?;
+    for (at, decl) in file.decls.iter().enumerate() {
+        visit(file, limit, &json!(decl), &owner(at, decl), &mut ids)?;
+    }
+    visit(file, limit, &json!(file.applications), "登记", &mut ids)?;
     Ok(ids)
 }
 
@@ -135,9 +142,18 @@ fn bindings(
             record(sym.file, Site::Touches(sym.name.clone(), index), target(id));
         }
     }
-    for (&(file, pos), bounds) in &resolved.bounds {
-        for (index, &(_, id)) in bounds.iter().enumerate() {
-            record(file, Site::Bound(pos.line, pos.col, index), target(id));
+    // 坐标只在一份语法内有效。换回它所属的声明后才能与另一版比较。
+    for (index, (_, file)) in release.syntax().iter().enumerate() {
+        for (at, decl) in file.decls.iter().enumerate() {
+            let pos = match &decl.kind {
+                DeclKind::Routine(routine) if routine.implementation.is_none() => routine.name_pos,
+                DeclKind::State { .. } | DeclKind::Impl { .. } => decl.pos,
+                _ => continue,
+            };
+            let bounds = resolved.bounds.get(&(index, pos)).into_iter().flatten();
+            for (n, &(_, id)) in bounds.enumerate() {
+                record(index, Site::Bound(owner(at, decl), n), target(id));
+            }
         }
     }
     Ok(result)
@@ -188,7 +204,7 @@ impl Release {
                     Site::Phase(name) => format!("{name} 所属阶段"),
                     Site::Order(name, n) => format!("{name} 第 {} 条先后约束", n + 1),
                     Site::Touches(name, n) => format!("{name} 第 {} 个 touches 目标", n + 1),
-                    Site::Bound(line, col, n) => format!("{line}:{col} 第 {} 个类型约束", n + 1),
+                    Site::Bound(name, n) => format!("声明 {name} 第 {} 个类型约束", n + 1),
                 };
                 return Err(format!(
                     "{module} 的{location} 绑定从 {old} 变为 {new}，请明确修订引用或重交模块"

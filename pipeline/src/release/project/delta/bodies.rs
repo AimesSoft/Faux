@@ -2,8 +2,61 @@
 //! 其余声明结构变化交给调用方处理，不在这里撤回或重建模块。
 use super::*;
 use crate::link::key;
-use crate::release::revision::{comparable_body, without_bodies};
+use crate::release::project::arrange;
+use crate::release::revision::{Function, comparable_body, plain_function, without_bodies};
 use ast::{Advice, Block, DeclKind, Expr, Routine};
+
+/// 草稿文件排成定义图次序后的样子。file 只含基础版已有的声明。
+pub(super) struct Aligned {
+    pub(super) file: File,
+    pub(super) functions: Vec<Function>,
+    pub(super) added: Added,
+}
+
+/// 从草稿中分出新写的普通函数。基础版的函数按名字找回原来的位置，名字不在
+/// 基础版中才算新增。其余声明的数目不变才继续，是否逐条对应由调用方核对。
+pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<Aligned>, String> {
+    let old = &base.syntax()[index].1;
+    let known = old
+        .decls
+        .iter()
+        .filter_map(|decl| match &decl.kind {
+            DeclKind::Routine(routine) => Some(routine.name.join(".")),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut added = base.added_functions(index);
+    let count = old.decls.len();
+    let functions = new
+        .decls
+        .iter()
+        .filter_map(plain_function)
+        .filter(|name| !known.contains(*name))
+        .enumerate()
+        .map(|(offset, name)| (count + offset, name.to_owned()));
+    added.extend(functions);
+    let total = new.decls.len();
+    let fresh = added.iter().filter(|(at, _)| *at >= count).count();
+    if total != count + fresh {
+        return Ok(None);
+    }
+    // 原有函数被删掉、改名或写成别种声明时，在这里找不到对应。
+    let Ok(order) = arrange::order(new, &added) else {
+        return Ok(None);
+    };
+    let mut file = arrange::declarations(new, &order, &added);
+    let functions = file
+        .decls
+        .split_off(count)
+        .into_iter()
+        .map(|decl| Function::detach(&mut file, decl))
+        .collect::<Result<_, _>>()?;
+    Ok(Some(Aligned {
+        file,
+        functions,
+        added,
+    }))
+}
 
 pub(super) fn edits(
     base: &Release,

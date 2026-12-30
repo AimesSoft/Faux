@@ -14,8 +14,8 @@ struct Member {
     module: String,
     source: String,
     imports: BTreeMap<String, Binding>,
-    // 同一扩展中的原声明与后来追加的子句分属不同变更。
-    // 只记录本次初始选择器和排序约束实际引用的追加声明。
+    // 同一模块中的原声明与后来追加的子句、函数分属不同变更。
+    // 只记录本次初始选择器、排序约束和引用实际用到的追加声明。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     additions: BTreeMap<String, String>,
 }
@@ -275,6 +275,7 @@ impl Release {
                                 .iter()
                                 .flat_map(|g| g.order.iter().map(|o| &o.target)),
                         )
+                        .chain(artifact.imports.iter().map(|import| &import.target))
                         .filter_map(|mut id| {
                             // 匿名函数的外层声明仍然来自那次追加。
                             while let Some(parent) = id.derivation() {

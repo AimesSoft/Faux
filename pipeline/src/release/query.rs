@@ -220,7 +220,7 @@ impl Release {
             let change = &changes[at];
             let (path, file) = &self.syntax()[at];
             let bodies = self.derived_bodies(module, file, &packages)?;
-            for (ordinal, id) in revision::definition_order(module, file).enumerate() {
+            for (ordinal, id) in self.definition_ordinals(module, file) {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
                 if let Some(addition) = self.addition_identity(&id)? {
                     origin["change"] = json!(digest(

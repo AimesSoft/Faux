@@ -14,6 +14,7 @@ mod members;
 mod parameters;
 mod retarget;
 mod sources;
+pub(super) use additions::{Function, plain_function};
 pub(super) use retarget::Retarget;
 
 #[derive(Deserialize)]
