@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -163,7 +163,7 @@ fn demo() -&gt; i32 {
     fn next(self: inout Self) -&gt; Item?
 }
 </code></pre>
-<p>任何模块都可以给任何类型实现任何接口；如果两个模块为同一对（接口，类型）都写了实现，装载时会直接报冲突。</p>
+<p>任何模块都可以给任何类型实现任何接口。每次实例化时，接收者类型完全相符的非泛型实现优先。没有这样的实现时，再匹配泛型实现。在同一优先级找到多个实现会报冲突，不能依靠模块顺序消除歧义。</p>
 <p>泛型参数列表也支持数值常量形参（<code>const N: i32</code>），常用于处理不同长度的定长数组 <code>[T; N]</code>；调用时既可由实参推导，也可以用 <code>::&lt;...&gt;</code> 显式指定常量实参：</p>
 <pre><code class="language-fx">module demo.const_generics : sim
 
@@ -179,7 +179,7 @@ fn demo() -&gt; i32 {
     first::&lt;3&gt;(&amp;win.samples)
 }
 </code></pre>
-<p>Faux 暂不支持高阶类型和重叠特化。</p>
+<p>例如，已有 <code>impl&lt;T&gt; Score for [T]</code> 时，新增 <code>impl Score for [i32]</code> 会改变 <code>[i32]</code> 方法调用的选择。<code>[bool]</code> 仍使用泛型实现。两个重叠的泛型实现之间暂不按约束强弱排序。Faux 暂不支持高阶类型。</p>
 <p>下一节为<a href="module-state.html">模块状态</a>。</p>
 
         </div>

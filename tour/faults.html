@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -126,6 +126,23 @@ fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
 <li>确定性燃料耗尽</li>
 </ul>
 <p>浮点除零按 IEEE 规则产生无穷大或 NaN。</p>
+<h2 id="保留错误负载"><a class="header" href="#保留错误负载">保留错误负载</a></h2>
+<p>调用者需要知道拒绝原因时，可以用带负载的枚举。枚举有一个带单项负载的 <code>Ok(T)</code> 和至少一个其他变体时，<code>value?</code> 在成功时得到 <code>T</code>，其他情况从当前函数、匿名函数或返回值子句提前返回完整的原始枚举值。返回类型必须是同一枚举。</p>
+<pre><code class="language-fx">module demo.outcome : sim
+enum Outcome { Ok(i32), Refused(i32), Retry(Text) }
+
+fn check(n: i32) -&gt; Outcome {
+    if n &lt; 0 { return Outcome.Refused(n) }
+    if n &gt; 100 { return Outcome.Retry("limit") }
+    Outcome.Ok(n)
+}
+
+fn double(n: i32) -&gt; Outcome {
+    let accepted = check(n)?
+    Outcome.Ok(accepted * 2)
+}
+</code></pre>
+<p><code>double(-3)</code> 返回 <code>Outcome.Refused(-3)</code>。<code>check(n)</code> 只求值一次。提前返回会执行已经登记的 <code>defer</code>，正常完成的工作会提交此前的写入。下标和注册表条目后的 <code>?</code> 仍然只探测是否存在。</p>
 <h2 id="故障与回滚"><a class="header" href="#故障与回滚">故障与回滚</a></h2>
 <p>Faux 没有 <code>try / catch</code>。在 <code>sim</code> 域中，故障会中止当前执行步。运行时回滚本步的状态写入、位置见证历史、新投递的任务、事件和待提交请求。已经登记的 <code>defer</code> 不会执行。</p>
 <p>例如，若转账时目标账户的余额加法溢出，本步对来源账户的扣款也会回滚。宿主可以读取故障记录，决定是否重试。回滚不撤销外部系统已经完成的操作。</p>

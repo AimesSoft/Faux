@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -139,7 +139,7 @@ fn next_id() -&gt; i32 {
     }
 }
 </code></pre>
-<p>需要注意 <code>?</code> 与 <code>alias</code> 的区别：单独写 <code>e?</code> 得到的是一个可选值（<code>T?</code>），而不是位置。要拿到可能不存在的位置，必须写在条件语句里，即 <code>if alias x = e?</code> 或 <code>guard alias x = e? else { ... }</code>；不带条件的普通 <code>alias</code> 右边不能以 <code>?</code> 结尾。表达式前加上 <code>#名</code> 标记不改变这些规则。</p>
+<p>给下标或注册表条目加上 <code>?</code> 会得到可选值（<code>T?</code>）。要拿到可能不存在的位置，使用条件语句 <code>if alias x = e?</code> 或 <code>guard alias x = e? else { ... }</code>。不带条件的普通 <code>alias</code> 右边不能以 <code>?</code> 结尾。表达式前加上 <code>#名</code> 标记不改变这些规则。结果枚举后的 <code>?</code> 另见<a href="faults.html#保留错误负载">保留错误负载</a>。</p>
 <h2 id="-的用途"><a class="header" href="#-的用途"><code>&amp;</code> 的用途</a></h2>
 <p><code>&amp;</code> 只能直接写在函数调用的实参前面，把位置交给接收 <code>inout T</code> 或 <code>ref T</code> 参数的被调者，例如 <code>add_item(&amp;stock, "纸张", 1)</code>。如果 <code>&amp;</code> 后面已经是 <code>alias</code> 绑定的名字或 <code>inout</code> / <code>ref</code> 参数，这是一次裸转发，不触发有效性检查。不能用 <code>&amp;</code> 给局部变量起别名，也不能让它单独出现在其他表达式中。</p>
 <h2 id="重入与重叠检查"><a class="header" href="#重入与重叠检查">重入与重叠检查</a></h2>

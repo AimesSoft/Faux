@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,10 +97,8 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="程序自我修改与再次发布"><a class="header" href="#程序自我修改与再次发布">程序自我修改与再次发布</a></h1>
-<blockquote>
-<p>本节描述开发分支（<code>evolution/full</code>）的能力，尚未进入公开 <code>main</code> 分支。</p>
-</blockquote>
 <p>在完整发布物上运行的实例（包括 <code>faux-live</code> 与参考发布实例）会自动绑定 <code>std.program</code> 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。</p>
+<p>要直接编辑 <code>.fx</code> 文件，可用 <code>faux-pipeline release project build</code> 将源码工程随应用发布。接收方用 <code>checkout</code> 签出草稿，修改后用 <code>preview</code> 检查，再用 <code>publish</code> 发布。如果其他人已发布新版本，<code>merge</code> 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见<a href="https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md">源码工程示例</a>。</p>
 <h2 id="stdprogram-接口与边界"><a class="header" href="#stdprogram-接口与边界"><code>std.program</code> 接口与边界</a></h2>
 <p><code>std.program</code> 声明在 <code>sim</code> 域（源码见 <code>std/program.fx</code>）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。</p>
 <div class="table-wrapper">

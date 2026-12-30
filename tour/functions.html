@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -191,6 +191,7 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 </ul>
 <p>引入 <code>std.list.*</code> 后，数组的 <code>map</code>、<code>filter</code>、<code>fold</code>、<code>find</code>、<code>count</code>、<code>sort_by</code> 等方法都通过函数值形参接收回调。</p>
 <p>不带 <code>escaping</code> 的函数类型（如形参 <code>f: fn(i32) -&gt; i32</code>）是不逃逸的：在函数体内只能直接调用它，或者继续传给另一个不逃逸的形参，不能把它存进局部变量、数组或结构体字段，也不能返回。如果函数值需要活过当前调用——例如存进结构体字段、放进数组或模块状态，或者作为返回值返回——类型前必须加上 <code>escaping</code>（例如 <code>escaping fn(i32) -&gt; i32</code> 或 <code>escaping sim fn(i32) -&gt; i32</code>）。</p>
+<p>是否能转交，取决于形参声明。比如 <code>cb: fn(T) -&gt; T</code> 明确承诺只在调用期间借用回调，而 <code>x: T</code>、<code>x: Self</code> 或 <code>x: T.Item</code> 允许保存值，即使本次推导出的类型恰好是函数，也不能接收借来的回调。在调用点的 <code>around</code> 中，<code>next</code> 可以在类型相同的这类普通值参数之间调换原实参，但不能换入从宿主或其他形参借来的回调。</p>
 <pre><code class="language-fx">// fn_values.fx
 module demo.fn_values : sim
 use std.list.*
@@ -229,6 +230,8 @@ fn demo() -&gt; i32 {
 <li><code>nosuspend</code>：标记必须当场同步返回的外部回调边界。</li>
 </ul>
 <p><code>pure</code> 和 <code>touches</code> 只约束函数自身的代码。补丁可以引入新的读写，此时依赖原有断言的原生代码可能失效。若补丁引入的 <code>yield</code> 沿调用链传播到标记了 <code>nosuspend</code> 的同步回调，装载会失败并报告调用路径。</p>
+<p>检查源码时会沿普通调用、递归调用和实际用到的默认实参追踪状态。下标操作也会计入它所指向的状态根。对没有函数体的 <code>extern fn</code>，这些断言由宿主承诺，编译器无法核验外部实现。如果调用的外部函数缺少相应契约，或通过 <code>sim fn</code> 间接调用而无法确定状态范围，编译器会拒绝无法证明的断言。</p>
+<p>外调效果和会话状态读写分开检查。普通 <code>fn(...)</code> 类型的回调不能通过具名函数、匿名函数或补丁间接执行未声明 <code>pure</code> 的外调。需要访问外部服务的回调可以使用 <code>sim fn(...)</code>。例如 <code>fn read(n:i32 = clock())-&gt;i32 { n }</code> 只在省略实参时调用 <code>clock()</code>，把 <code>read(5)</code> 放在普通回调里仍然合法。迁移执行期间禁止实际进入宿主服务，包括带有 <code>pure</code> 承诺的服务。</p>
 <p>下一节为<a href="control-flow.html">控制流</a>。</p>
 
         </div>

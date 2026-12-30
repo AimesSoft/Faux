@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -149,6 +149,13 @@ patch align_size when true on size {
 <pre><code class="language-sh">fauxc run buffer.fx --mod align.fx --mod header.fx --call buffer.main --frames 0
 </code></pre>
 <p><code>align_size</code> 接收 <code>reserve</code> 的结果 <code>40</code>，返回 <code>48</code>。多个补丁的次序见<a href="ordering-and-conflicts.html">顺序与冲突</a>。</p>
+<h2 id="区分同名方法和成员"><a class="header" href="#区分同名方法和成员">区分同名方法和成员</a></h2>
+<p><code>row.n</code> 读取字段，<code>row.n()</code> 调用方法。两者同名时，在 <code>on</code> 后面用完整地址分别选择它们。假设 <code>cart</code> 模块中定义了记录 <code>Row</code>，字段 <code>n</code> 默认为 <code>1</code>，方法 <code>Row.n</code> 返回 <code>self.n + 10</code>。</p>
+<pre><code class="language-fx">module change : sim
+patch reset on cart.Row.#member.n { map(n) { n + 2 } }
+patch compute on cart.#method.Row.n { map(n) { n + 3 } }
+</code></pre>
+<p>此时 <code>Row{}</code> 的字段值是 <code>3</code>，调用方法得到 <code>16</code>。选择字段默认值或变体回退表达式时，写类型所在模块与类型名，再写 <code>#member</code> 和成员名。选择方法时，写方法的声明模块，再写 <code>#method</code> 和声明上的完整方法名。这两个标记只用于补丁目标，补丁体仍按所在模块的可见性规则检查。</p>
 <h2 id="修改注册表条目"><a class="header" href="#修改注册表条目">修改注册表条目</a></h2>
 <p>补丁也可以选中静态登记的条目。例如，对<a href="first-mod.html">扩展注册表</a>中的 <code>Formats.txt</code> 使用 <code>map(entry)</code>，可以返回 <code>entry with { suffix: ".text" }</code>。补丁在数据阶段生效，条目标识保持不变。由生成器动态计算名称的条目无法按静态名称选中。</p>
 <p>下一节 <a href="selectors.html">选择器与宿主变量</a></p>

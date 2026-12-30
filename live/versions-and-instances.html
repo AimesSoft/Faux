@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,10 +97,7 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="实例与程序版本"><a class="header" href="#实例与程序版本">实例与程序版本</a></h1>
-<blockquote>
-<p>本节描述开发分支（<code>evolution/full</code>）的能力，尚未进入公开 <code>main</code> 分支。</p>
-</blockquote>
-<p>在开发版中，程序逻辑与运行中的执行状态分开管理。<strong>程序版本</strong>描述不可变的定义图；<strong>变更</strong>记录绑定到特定基础版本的编辑；<strong>实例</strong>持有独立的运行状态、任务、发布代次和采用计划。</p>
+<p>程序逻辑与运行中的执行状态分开管理。<strong>程序版本</strong>描述不可变的定义图；<strong>变更</strong>记录绑定到特定基础版本的编辑；<strong>实例</strong>持有独立的运行状态、任务、发布代次和采用计划。</p>
 <h2 id="程序版本与变更"><a class="header" href="#程序版本与变更">程序版本与变更</a></h2>
 <p>可再次编辑的发布物（<code>Release</code>）保留有序模块的语法树、未织入的核心形制品、语言与格式版本、基础模块数以及引入来源记录。版本号（<code>version</code>）是对规范编码后的定义计算的摘要，不依赖机器码地址、执行形符号或运行数据。</p>
 <p>因为发布物保留了完整语法与类型绑定，脱离原始源码工程和编译缓存后，仍可查询定义、应用新变更或重新构建原生镜像。</p>
@@ -177,7 +174,7 @@ JSON
 <tbody>
 <tr><td><a href="../reference/compiler.html"><code>fauxc run</code></a></td><td>源码 <code>.fx</code> 与 <code>--mod</code></td><td>用参考解释器执行</td><td>启动前固定模块集合，运行中不换版</td><td>开发期快速检查源码、验证补丁语义与推进帧</td></tr>
 <tr><td><a href="../evolution.html"><code>fauxc compat</code></a></td><td><code>fauxc emit</code> 导出的旧/新版及扩展 JSON 制品</td><td>不执行</td><td>静态检查单个旧扩展绑定，不迁移状态</td><td>主程序升级前离线检查旧扩展制品兼容性</td></tr>
-<tr><td><a href="../reference/faux-live.html"><code>faux-live</code></a>（开发版）</td><td>可编辑应用目录（<code>release.json</code> 与基础镜像）或归档 JSON</td><td>用 AOT 与增量后端执行（<code>inspect</code>/<code>archive</code>/<code>republish</code> 除外）</td><td>同一实例在工作边界采用新版本并保留或迁移状态</td><td>运行中更新、程序自修改、分支试验、检查点与重新发布</td></tr>
+<tr><td><a href="../reference/faux-live.html"><code>faux-live</code></a></td><td>可编辑应用目录（<code>release.json</code> 与基础镜像）或归档 JSON</td><td>用 AOT 与增量后端执行（<code>inspect</code>/<code>archive</code>/<code>republish</code> 除外）</td><td>同一实例在工作边界采用新版本并保留或迁移状态</td><td>运行中更新、程序自修改、分支试验、检查点与重新发布</td></tr>
 </tbody>
 </table>
 </div>
@@ -208,7 +205,7 @@ JSON
 <li>不需要 LLVM ORC 运行时库。</li>
 <li>未失效的入口仍走基础 AOT；仅新增和 AOT 失效的入口降级为字节码（列在 <code>bytecode</code> 字段），由 VM 解释执行，<code>compiled</code> 与 <code>reused_jit</code> 为空。</li>
 </ul>
-<p>两种策略共用同一套类型检查、补丁组合、状态迁移和采用协议。当前开发版的端到端交付差分与回归验证在 Linux x86_64 上执行；iOS 等平台尚未做真机运行验证。此外，构建时可通过 <code>FAUX_STRUCTURED_ONLY=1</code> 省去文本解析器和内嵌标准库源码，使接收端仅接受结构化模块与变更，该选项与是否启用 JIT 互相独立。</p>
+<p>两种策略共用同一套类型检查、补丁组合、状态迁移和采用协议。端到端交付差分与回归验证在 Linux x86_64 上执行；iOS 等平台尚未做真机运行验证。此外，构建时可通过 <code>FAUX_STRUCTURED_ONLY=1</code> 省去文本解析器和内嵌标准库源码，使接收端仅接受结构化模块与变更，该选项与是否启用 JIT 互相独立。</p>
 <p>下一节 <a href="adoption.html">运行中采用新版本</a></p>
 
         </div>

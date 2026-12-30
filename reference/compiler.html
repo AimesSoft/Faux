@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -133,8 +133,8 @@ patch wider on report.width {
 </code></pre>
 <p>检查通过后，<code>fauxc</code> 输出声明、表达式和指令统计，以及每条补丁的绑定位置。上例的补丁 <code>wide.wider</code> 绑定到 <code>report.width</code> 的函数入口。</p>
 <p>分别运行原程序和加载扩展后的程序。</p>
-<pre><code class="language-sh">fauxc run report.fx --call report.main --frames 0
-fauxc run report.fx --mod wide.fx --call report.main --frames 0
+<pre><code class="language-sh">fauxc run report.fx --call report.main
+fauxc run report.fx --mod wide.fx --call report.main
 </code></pre>
 <p>第一次调用 <code>report.main</code> 返回 <code>80</code>，第二次返回 <code>120</code>。两条命令都在入口返回后结束。</p>
 <h3 id="运行选项"><a class="header" href="#运行选项">运行选项</a></h3>
@@ -145,9 +145,9 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 </thead>
 <tbody>
 <tr><td><code>--mod &lt;文件&gt;</code></td><td>加载一个扩展。没有显式顺序约束时，先列出的扩展在外层。参见<a href="../mods/ordering-and-conflicts.html">顺序与冲突</a>。</td></tr>
-<tr><td><code>--call &lt;函数&gt;</code></td><td>用全限定名指定一个无参函数，例如 <code>report.main</code>。在开始推进帧之前调用一次。</td></tr>
-<tr><td><code>--args &lt;JSON&gt;</code></td><td>（开发版）按形参顺序提供同步函数的完整实参数组，需与 <code>--call</code> 同用，例如 <code>--args '["one"]'</code>。</td></tr>
-<tr><td><code>--frames &lt;帧数&gt;</code></td><td>参考执行器推进的帧数，默认 <code>60</code>。只需调用入口时指定 <code>0</code>。</td></tr>
+<tr><td><code>--call &lt;函数&gt;</code></td><td>用全限定名指定入口函数，例如 <code>report.main</code>。在开始推进帧之前调用一次。</td></tr>
+<tr><td><code>--args &lt;JSON&gt;</code></td><td>按形参顺序提供同步函数的完整实参数组，需与 <code>--call</code> 同用，例如 <code>--args '["one"]'</code>。</td></tr>
+<tr><td><code>--frames &lt;帧数&gt;</code></td><td>程序有注册系统、排队的动作或任务、或指定输入时默认推进 <code>60</code> 帧。其他程序直接返回。指定 <code>0</code> 可跳过调度。</td></tr>
 <tr><td><code>--input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;</code></td><td>在指定帧之前送入一条输入，可重复。帧号从 <code>0</code> 开始，类型可以写成 <code>Command</code> 或 <code>app.Command</code>。</td></tr>
 <tr><td><code>--save-dir &lt;目录&gt;</code></td><td>指定持久化目录。宿主将已提交的保存请求写入该目录中的 <code>.fauxsave.json</code> 文件。</td></tr>
 <tr><td><code>--load-save &lt;槽名或路径&gt;</code></td><td>从文件恢复会话状态。设置了 <code>--save-dir</code> 时也可以指定槽名。与 <code>--call</code> 同用时，先调用入口，再恢复状态。</td></tr>
@@ -155,7 +155,7 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 </tbody>
 </table>
 </div>
-<p><code>fauxc run</code> 先打印检查摘要，随后按提交顺序打印 <code>print</code> 的输出。指定了 <code>--call</code> 时还会输出入口返回值的 JSON 表示。运行结束时，工具输出最终帧号、宿主日志和表现域错误。</p>
+<p><code>fauxc run</code> 先打印检查摘要，随后按提交顺序打印 <code>print</code> 的输出。指定了 <code>--call</code> 时还会输出入口返回值的 JSON 表示。使用调度器时，工具还会输出最终帧号。宿主日志和表现域错误列在末尾。</p>
 <h2 id="导出与版本检查"><a class="header" href="#导出与版本检查">导出与版本检查</a></h2>
 <p><code>emit</code> 为每个模块写出一份 <code>&lt;模块名&gt;.json</code> 核心形制品。必须通过 <code>-o</code> 指定输出目录。</p>
 <pre><code class="language-sh">fauxc emit report.fx --mod wide.fx --base 1 -o out/v1
@@ -165,7 +165,7 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
 </code></pre>
 <p><code>compat</code> 检查旧扩展能否用于新版程序。命令成功只表示生成了报告，兼容性取决于报告中的检查结果。参见<a href="../evolution.html">版本兼容性</a>。</p>
-<p><code>fauxc run</code> 在会话开始前固定模块与扩展集合，<code>fauxc compat</code> 仅做制品静态检查、不执行程序。需要在运行中持续采用新版本、迁移状态、执行程序自修改或重新发布原生应用目录时，使用开发版的 <a href="faux-live.html"><code>faux-live</code></a>。</p>
+<p><code>fauxc run</code> 在会话开始前固定模块与扩展集合，<code>fauxc compat</code> 仅做制品静态检查、不执行程序。需要在运行中持续采用新版本、迁移状态、执行程序自修改或重新发布原生应用目录时，使用 <a href="faux-live.html"><code>faux-live</code></a>。</p>
 <h2 id="输入格式"><a class="header" href="#输入格式">输入格式</a></h2>
 <p><code>--input</code> 的第三段按目标类型解析 JSON。例如 <code>--input '0:Command:{"Add":[10]}'</code> 对应第 0 帧输入的 <code>Command.Add(10)</code>。</p>
 <div class="table-wrapper">
@@ -221,7 +221,7 @@ fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
           </a>
           <a class="pager-link pager-next" rel="next" href="../reference/faux-live.html" data-path="reference/faux-live.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">运行与发布工具 faux-live（开发版）</span>
+            <span class="pager-title">运行与发布工具 faux-live</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

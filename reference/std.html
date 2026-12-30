@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-199254c3.js",
+  searchIndex: "../searchindex-aa443dc5.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-a060734f.js"></script>
+<script src="../toc-8bfbc8fe.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -234,8 +234,8 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 <li><code>save_ticket</code> 在 <code>with</code> 语句中向宿主申请票据。</li>
 <li><code>write_save</code> 请求保存快照。宿主在提交后处理请求。指定的槽位必须与票据绑定的槽位一致。</li>
 </ul>
-<h2 id="stdprogram开发版"><a class="header" href="#stdprogram开发版"><code>std.program</code>（开发版）</a></h2>
-<p><code>std.program</code> 声明在 <code>sim</code> 域，仅位于开发分支（<code>evolution/full</code>），随完整发布物的参考实例与原生交付实例自动绑定，供程序在运行中查询当前版本与定义、构造变更并申请采用。完整用法和可复现示例见<a href="../live/self-edit.html">程序自我修改与再次发布</a>。</p>
+<h2 id="stdprogram"><a class="header" href="#stdprogram"><code>std.program</code></a></h2>
+<p><code>std.program</code> 声明在 <code>sim</code> 域，随完整发布物的参考实例与原生交付实例自动绑定，供程序在运行中查询当前版本与定义、构造变更并申请采用。完整用法和可复现示例见<a href="../live/self-edit.html">程序自我修改与再次发布</a>。</p>
 <pre><code class="language-fx">extern fn current_program() -&gt; Text
 extern fn inspect_definition(id: Text) -&gt; Text
 extern fn observe_field(id: Text, limit: i32) -&gt; Text
@@ -254,7 +254,7 @@ extern fn preview_edits(edits: Text, name: Text) -&gt; Text
 extern fn quote_text(content: Text) -&gt; Text
 extern fn replace_property(document: Text, pointer: Text, value: Text) -&gt; Text
 </code></pre>
-<p>开发版另在 <code>std/</code> 中提供运行时绑定的 <code>std.tasks</code>（结构化子任务 <code>start_child</code>、<code>poll_child</code>、<code>cancel_child</code>、<code>on_cancel</code>、<code>forget_child</code>）和 <code>std.io</code>（文件、TCP 与时钟异步操作 <code>read_file</code>、<code>write_file</code>、<code>tcp_exchange</code>、<code>unix_millis</code>、<code>poll_io</code>、<code>cancel_io</code>、<code>pending_io</code>），同样声明在 <code>sim</code> 域，由支持对应服务的宿主提供。</p>
+<p><code>std/</code> 还提供运行时绑定的 <code>std.tasks</code>（结构化子任务 <code>start_child</code>、<code>poll_child</code>、<code>cancel_child</code>、<code>on_cancel</code>、<code>forget_child</code>）和 <code>std.io</code>（文件、TCP 与时钟异步操作 <code>read_file</code>、<code>write_file</code>、<code>tcp_exchange</code>、<code>unix_millis</code>、<code>poll_io</code>、<code>cancel_io</code>、<code>pending_io</code>），同样声明在 <code>sim</code> 域，由支持对应服务的宿主提供。</p>
 <h2 id="用-faux-写的模块"><a class="header" href="#用-faux-写的模块">用 Faux 写的模块</a></h2>
 <p>以下模块声明在 <code>any</code> 域，可以在各个计算域使用。本页列出常用类型和函数。完整定义见 <a href="https://github.com/AimesSoft/Faux/tree/main/std"><code>std/</code> 源码</a>。</p>
 <div class="table-wrapper">
@@ -770,7 +770,7 @@ fn main() {
 }
 </code></pre>
 <p>运行 <code>fauxc run toys_ex.fx --call demo.toys_ex.main --frames 0</code> 输出 <code>ABAABABAABAAB 长度=13 线段=3</code>。</p>
-<p>参见<a href="../tour/using-std.html">用标准库写小程序</a>、<a href="compiler.html">编译器 <code>fauxc</code></a>和<a href="faux-live.html">运行与发布工具 <code>faux-live</code>（开发版）</a>。</p>
+<p>参见<a href="../tour/using-std.html">用标准库写小程序</a>、<a href="compiler.html">编译器 <code>fauxc</code></a>和<a href="faux-live.html">运行与发布工具 <code>faux-live</code></a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

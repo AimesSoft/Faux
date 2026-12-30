@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-199254c3.js",
+  searchIndex: "searchindex-aa443dc5.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-a060734f.js"></script>
+<script src="toc-8bfbc8fe.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -107,7 +107,7 @@ window.FAUX_PAGE = {
 <p>加载器合并类型，检查补丁的<a href="mods/ordering-and-conflicts.html">组合顺序</a>和效果，并构建、冻结<a href="mods/first-mod.html">注册表</a>。例如，两个扩展可能分别通过检查，合并时却要求同名字段具有不同类型。此时加载失败。</p>
 <h2 id="执行"><a class="header" href="#执行">执行</a></h2>
 <p>模块顶层的 <code>var</code> 保留<a href="tour/module-state.html">会话状态</a>。<a href="tour/modules.html">计算域</a>决定模块能否访问这些状态。执行入口后，运行器还可以继续处理<a href="tour/tasks.html">任务</a>。宿主负责提供输入、登记<a href="tour/extern.html">外部函数</a>和处理已提交的请求。</p>
-<p>公开工具 <a href="reference/compiler.html"><code>fauxc run</code></a> 在会话开始前确定扩展集合，<a href="evolution.html"><code>fauxc compat</code></a> 对编译制品做离线兼容性检查。开发版增加了可再次编辑的发布物、独立活实例、运行中采用新版本和程序自修改能力，可通过 <a href="reference/faux-live.html"><code>faux-live</code></a> 执行。详见<a href="live/versions-and-instances.html">实例与程序版本</a>、<a href="live/adoption.html">运行中采用新版本</a>和<a href="design-background.html">架构设计（提案）</a>。</p>
+<p><a href="reference/compiler.html"><code>fauxc run</code></a> 在会话开始前确定扩展集合，<a href="evolution.html"><code>fauxc compat</code></a> 对编译制品做离线兼容性检查。<a href="reference/faux-live.html"><code>faux-live</code></a> 运行可再次编辑的发布物。每个实例独立保存状态，可以在两次调用之间采用新版本。详见<a href="live/versions-and-instances.html">实例与程序版本</a>、<a href="live/adoption.html">运行中采用新版本</a>和<a href="design-background.html">架构设计（提案）</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
