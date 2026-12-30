@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-aa443dc5.js",
+  searchIndex: "searchindex-2773cb30.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
 <script src="toc-8bfbc8fe.js"></script>
-<script src="theme/fx-highlight-3718f6b8.js"></script>
+<script src="theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -98,8 +98,8 @@ window.FAUX_PAGE = {
         <div class="prose" id="prose">
 <h1 id="常见问题"><a class="header" href="#常见问题">常见问题</a></h1>
 <h2 id="如何运行一个源文件"><a class="header" href="#如何运行一个源文件">如何运行一个源文件？</a></h2>
-<p>下面的命令调用 <code>hello.fx</code> 中的 <code>hello.main</code>。<code>--frames 0</code> 让运行器在入口返回后结束。完整源码见<a href="quick-start.html">快速入门</a>。</p>
-<pre><code class="language-sh">fauxc run hello.fx --call hello.main --frames 0
+<p>下面的命令调用 <code>hello.fox</code> 中的 <code>hello.main</code>。<code>--frames 0</code> 让运行器在入口返回后结束。完整源码见<a href="quick-start.html">快速入门</a>。</p>
+<pre><code class="language-sh">fauxc run hello.fox --call hello.main --frames 0
 </code></pre>
 <h2 id="扩展需要主程序预留接口吗"><a class="header" href="#扩展需要主程序预留接口吗">扩展需要主程序预留接口吗？</a></h2>
 <p><a href="mods/patches.html">函数补丁</a>可以直接指定已有函数。只想改一处调用时，可以用<a href="mods/selectors.html">选择器</a>定位。编译器检查目标、参数、返回值，以及补丁引用的局部变量。</p>

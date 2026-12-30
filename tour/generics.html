@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -156,7 +156,7 @@ fn demo() -&gt; i32 {
     if let s = smallest(&amp;samples) { s.value } else { 0 }
 }
 </code></pre>
-<p>运行 <code>fauxc run interfaces.fx --call demo.interfaces.demo --frames 0</code> 返回 <code>10</code>。</p>
+<p>运行 <code>fauxc run interfaces.fox --call demo.interfaces.demo --frames 0</code> 返回 <code>10</code>。</p>
 <p>空接口（如 <code>interface Tag {}</code>）常用来标记一类参与泛型约束的类型，实现时写 <code>impl Tag for MyType {}</code>。接口中也可以声明单层关联类型，例如：</p>
 <pre><code class="language-fx">interface Iterator {
     type Item

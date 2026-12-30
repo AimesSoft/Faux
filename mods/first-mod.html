@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -99,7 +99,7 @@ window.FAUX_PAGE = {
 <h1 id="扩展注册表"><a class="header" href="#扩展注册表">扩展注册表</a></h1>
 <p><code>registry</code> 声明一张有名字的表。<code>define</code> 在加载时登记条目。程序和扩展可以向同一张表写入条目。加载完成后，表只读。</p>
 <h2 id="声明与登记"><a class="header" href="#声明与登记">声明与登记</a></h2>
-<p>将以下代码保存为 <code>formats.fx</code>。</p>
+<p>将以下代码保存为 <code>formats.fox</code>。</p>
 <pre><code class="language-fx">module formats : sim
 
 struct FileType { suffix: Text }
@@ -119,18 +119,18 @@ fn main() -&gt; i32 {
 }
 </code></pre>
 <p><code>Formats.txt</code> 的类型是 <code>Id&lt;Formats&gt;</code>。用 <code>Formats[Formats.txt]</code> 读取对应的 <code>FileType</code>。遍历时，每一行包含条目标识和值。</p>
-<p>扩展文件 <code>markup.fx</code> 增加一种文件格式。</p>
+<p>扩展文件 <code>markup.fox</code> 增加一种文件格式。</p>
 <pre><code class="language-fx">module markup : sim
 use formats.{Formats, FileType}
 
 define Formats.md = FileType { suffix: ".md" }
 </code></pre>
-<pre><code class="language-sh">fauxc run formats.fx --call formats.main --frames 0
-fauxc run formats.fx --mod markup.fx --call formats.main --frames 0
+<pre><code class="language-sh">fauxc run formats.fox --call formats.main --frames 0
+fauxc run formats.fox --mod markup.fox --call formats.main --frames 0
 </code></pre>
 <p>两次调用分别返回 <code>2</code> 和 <code>3</code>。重复登记同名条目会导致加载失败。</p>
 <h2 id="批量生成"><a class="header" href="#批量生成">批量生成</a></h2>
-<p><code>stage</code> 声明数据阶段。<code>generate</code> 在指定阶段执行。以下扩展 <code>gzip.fx</code> 为每一种已登记的格式生成对应的压缩格式。</p>
+<p><code>stage</code> 声明数据阶段。<code>generate</code> 在指定阶段执行。以下扩展 <code>gzip.fox</code> 为每一种已登记的格式生成对应的压缩格式。</p>
 <pre><code class="language-fx">module gzip : sim
 use formats.*
 
@@ -142,7 +142,7 @@ generate compressed in compress {
     }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run formats.fx --mod markup.fx --mod gzip.fx --call formats.main --frames 0
+<pre><code class="language-sh">fauxc run formats.fox --mod markup.fox --mod gzip.fox --call formats.main --frames 0
 </code></pre>
 <p>顶层的 <code>define</code> 在具名数据阶段之前执行。<code>compressed</code> 因此能读到三个条目，生成另外三个，<code>main</code> 返回 <code>6</code>。</p>
 <p>同一阶段的生成器默认看不到彼此写入的内容。用 <code>after</code> 指定依赖后，可以读取前驱及其前驱生成的条目。<code>after optional</code> 允许目标模块缺席。循环依赖会导致加载失败。</p>

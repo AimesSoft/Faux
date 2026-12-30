@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -99,13 +99,13 @@ window.FAUX_PAGE = {
 <h1 id="函数补丁"><a class="header" href="#函数补丁">函数补丁</a></h1>
 <p><code>patch 名称 on 函数</code> 修改指定函数的行为。省略选择器时，所有进入该函数的调用都经过补丁。</p>
 <h2 id="包装函数"><a class="header" href="#包装函数">包装函数</a></h2>
-<p><code>buffer.fx</code> 定义了一个按字节计算缓冲区大小的函数。</p>
+<p><code>buffer.fox</code> 定义了一个按字节计算缓冲区大小的函数。</p>
 <pre><code class="language-fx">module buffer : sim
 
 fn size(rows: i32) -&gt; i32 { rows * 8 }
 fn main() -&gt; i32 { size(3) }
 </code></pre>
-<p>扩展 <code>header.fx</code> 为非空缓冲区预留 16 字节的头部。</p>
+<p>扩展 <code>header.fox</code> 为非空缓冲区预留 16 字节的头部。</p>
 <pre><code class="language-fx">module header : sim
 use buffer.size
 
@@ -116,7 +116,7 @@ patch reserve on size {
     }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run buffer.fx --mod header.fx --call buffer.main --frames 0
+<pre><code class="language-sh">fauxc run buffer.fox --mod header.fox --call buffer.main --frames 0
 </code></pre>
 <p><code>main</code> 返回 <code>40</code>。<code>next(3)</code> 得到 <code>24</code>，补丁再加上 <code>16</code>。</p>
 <p><code>next</code> 调用同一位置的下一层补丁。没有下一层时执行原函数。直接调用 <code>size</code> 会从最外层重新进入，包括当前补丁，可能造成递归。</p>
@@ -138,7 +138,7 @@ patch reserve on size {
 <p><code>before</code> 和 <code>after</code> 不能写 <code>return</code>。在 <code>around</code>、<code>replace</code>、<code>map</code> 和 <code>case</code> 中，<code>return</code> 交回当前补丁的结果。补丁中的 <code>break</code>、<code>continue</code> 只能作用于补丁内的循环。</p>
 <h2 id="条件"><a class="header" href="#条件">条件</a></h2>
 <p>在 <code>on</code> 前加 <code>when 条件</code>，可以只在条件为真时应用补丁。条件必须是 <code>bool</code> 表达式，不能修改状态。条件为假时直接进入下一层。</p>
-<p>例如在 <code>align.fx</code> 中把非空缓冲区的长度向上取整到 16 字节的倍数。</p>
+<p>例如在 <code>align.fox</code> 中把非空缓冲区的长度向上取整到 16 字节的倍数。</p>
 <pre><code class="language-fx">module align : sim
 use buffer.size
 
@@ -146,7 +146,7 @@ patch align_size when true on size {
     map(n) { ((n + 15) / 16) * 16 }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run buffer.fx --mod align.fx --mod header.fx --call buffer.main --frames 0
+<pre><code class="language-sh">fauxc run buffer.fox --mod align.fox --mod header.fox --call buffer.main --frames 0
 </code></pre>
 <p><code>align_size</code> 接收 <code>reserve</code> 的结果 <code>40</code>，返回 <code>48</code>。多个补丁的次序见<a href="ordering-and-conflicts.html">顺序与冲突</a>。</p>
 <h2 id="区分同名方法和成员"><a class="header" href="#区分同名方法和成员">区分同名方法和成员</a></h2>

@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -98,7 +98,7 @@ window.FAUX_PAGE = {
         <div class="prose" id="prose">
 <h1 id="外部函数"><a class="header" href="#外部函数">外部函数</a></h1>
 <p><code>extern fn</code> 声明由运行时或宿主实现的函数。声明写出参数和返回类型，省略函数体。宿主提供的类型可以用 <code>extern struct</code> 声明，无需列出内部字段。</p>
-<p>将下面的程序保存为 <code>metrics.fx</code>。</p>
+<p>将下面的程序保存为 <code>metrics.fox</code>。</p>
 <pre><code class="language-fx">module metrics : sim
 
 extern fn record_sample(name: Text, value: i32)
@@ -127,8 +127,8 @@ fn read() -&gt; i32 {
 </table>
 </div>
 <p>普通的 <code>fauxc run</code> 没有登记上例的两个函数。下列命令可分别检查两种情况。</p>
-<pre><code class="language-sh">fauxc run metrics.fx --call metrics.record --frames 0
-fauxc run metrics.fx --call metrics.read --frames 0
+<pre><code class="language-sh">fauxc run metrics.fox --call metrics.record --frames 0
+fauxc run metrics.fox --call metrics.read --frames 0
 </code></pre>
 <p>第一条命令正常返回。<code>record_sample</code> 只产生请求，命令行工具不会自动保存该数据。第二条命令需要一个 <code>i32</code> 结果，因缺少 <code>metrics.read_sample</code> 的实现而报错。</p>
 <h2 id="请求与提交"><a class="header" href="#请求与提交">请求与提交</a></h2>

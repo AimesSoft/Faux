@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-aa443dc5.js",
+  searchIndex: "searchindex-2773cb30.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
 <script src="toc-8bfbc8fe.js"></script>
-<script src="theme/fx-highlight-3718f6b8.js"></script>
+<script src="theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -102,14 +102,14 @@ window.FAUX_PAGE = {
 <pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 </code></pre>
 <h2 id="运行程序"><a class="header" href="#运行程序">运行程序</a></h2>
-<p>在仓库根目录新建 <code>hello.fx</code>。</p>
+<p>Faux 源文件使用 <code>.fox</code> 后缀。在仓库根目录新建 <code>hello.fox</code>。</p>
 <pre><code class="language-fx">module hello : any
 
 fn main() {
     print("Hello, world!")
 }
 </code></pre>
-<pre><code class="language-sh">./compiler/target/release/fauxc run hello.fx --call hello.main --frames 0
+<pre><code class="language-sh">./compiler/target/release/fauxc run hello.fox --call hello.main --frames 0
 </code></pre>
 <p><code>fauxc run</code> 检查源码并用参考解释器执行。<code>--call hello.main</code> 指定入口函数，<code>--frames 0</code> 表示在入口返回后结束运行。</p>
 <p>输出的最后三行如下。</p>
@@ -119,7 +119,7 @@ null
 </code></pre>
 <p>第一行由 <code>print</code> 输出。<code>main</code> 没有返回值，命令行工具将其显示为 <code>null</code>。</p>
 <h2 id="模块与导入"><a class="header" href="#模块与导入">模块与导入</a></h2>
-<p>每个 <code>.fx</code> 文件定义一个模块。<code>module hello : any</code> 中的 <code>hello</code> 是模块名，<code>any</code> 表示该模块可供不同计算域调用，不能访问会话状态。</p>
+<p>每个 <code>.fox</code> 文件定义一个模块。<code>module hello : any</code> 中的 <code>hello</code> 是模块名，<code>any</code> 表示该模块可供不同计算域调用，不能访问会话状态。</p>
 <p><code>print</code> 由默认引入的 <code>std.core</code> 声明。其他标准库模块用 <code>use</code> 导入。<code>fauxc</code> 根据导入声明自动加载对应的标准库源码。</p>
 <p>参见<a href="tour/modules.html">模块与域</a>、<a href="tour/functions.html">函数与传递方式</a>和<a href="reference/compiler.html">命令行参考</a>。</p>
 

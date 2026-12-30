@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -99,13 +99,13 @@ window.FAUX_PAGE = {
 <h1 id="顺序与冲突"><a class="header" href="#顺序与冲突">顺序与冲突</a></h1>
 <p>多个补丁选中同一位置时，排序靠前的补丁在外层。外层调用 <code>next</code> 时进入内层。下游正常返回后，先执行内层的 <code>map</code> 或 <code>after</code>，再执行外层的。</p>
 <h2 id="默认顺序"><a class="header" href="#默认顺序">默认顺序</a></h2>
-<p><code>width.fx</code> 中的 <code>columns</code> 返回初始列宽。</p>
+<p><code>width.fox</code> 中的 <code>columns</code> 返回初始列宽。</p>
 <pre><code class="language-fx">module width : sim
 
 fn columns() -&gt; i32 { 12 }
 fn main() -&gt; i32 { columns() }
 </code></pre>
-<p>扩展 <code>padding.fx</code> 在返回值上加 5。</p>
+<p>扩展 <code>padding.fox</code> 在返回值上加 5。</p>
 <pre><code class="language-fx">module padding : sim
 use width.columns
 
@@ -113,7 +113,7 @@ patch extra on columns {
     map(n) { n + 5 }
 }
 </code></pre>
-<p>扩展 <code>zoom.fx</code> 将返回值翻倍。</p>
+<p>扩展 <code>zoom.fox</code> 将返回值翻倍。</p>
 <pre><code class="language-fx">module zoom : sim
 use width.columns
 
@@ -122,8 +122,8 @@ patch double_width on columns {
 }
 </code></pre>
 <p>没有额外约束时，补丁按扩展列表顺序排列。同一模块内按声明顺序排列。</p>
-<pre><code class="language-sh">fauxc run width.fx --mod padding.fx --mod zoom.fx --call width.main --frames 0
-fauxc run width.fx --mod zoom.fx --mod padding.fx --call width.main --frames 0
+<pre><code class="language-sh">fauxc run width.fox --mod padding.fox --mod zoom.fox --call width.main --frames 0
+fauxc run width.fox --mod zoom.fox --mod padding.fox --call width.main --frames 0
 </code></pre>
 <p>第一条命令中 <code>padding.extra</code> 在外层，得到 <code>12 * 2 + 5 = 29</code>。第二条命令中 <code>zoom.double_width</code> 在外层，得到 <code>(12 + 5) * 2 = 34</code>。两种顺序都合法。</p>
 <p>若要求增量始终先于乘法生效，可以使用<a href="adjustments.html">可交换的数值修改</a>。</p>

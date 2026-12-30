@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -99,7 +99,7 @@ window.FAUX_PAGE = {
 <h1 id="扩展结构与枚举"><a class="header" href="#扩展结构与枚举">扩展结构与枚举</a></h1>
 <p><code>extend</code> 可以为已有结构增加字段，也可以为枚举增加变体。加载器先合并类型定义，再织入代码补丁。</p>
 <h2 id="原有定义"><a class="header" href="#原有定义">原有定义</a></h2>
-<p><code>printer.fx</code> 定义了页面宽度和两种边距设置。</p>
+<p><code>printer.fox</code> 定义了页面宽度和两种边距设置。</p>
 <pre><code class="language-fx">module printer : sim
 
 struct Page { width: i32 }
@@ -123,7 +123,7 @@ fn main() -&gt; i32 {
 }
 </code></pre>
 <h2 id="增加字段和变体"><a class="header" href="#增加字段和变体">增加字段和变体</a></h2>
-<p>扩展 <code>layout.fx</code> 为页面增加装订宽度，并允许用毫米指定边距。例中约定每毫米按 4 像素换算。</p>
+<p>扩展 <code>layout.fox</code> 为页面增加装订宽度，并允许用毫米指定边距。例中约定每毫米按 4 像素换算。</p>
 <pre><code class="language-fx">module layout : sim
 use printer.{Page, Margin, setting, usable}
 
@@ -138,13 +138,13 @@ patch binding_width on usable {
     around(page) -&gt; i32 { next(page) - page.binding }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run printer.fx --mod layout.fx --call printer.main --frames 0
+<pre><code class="language-sh">fauxc run printer.fox --mod layout.fox --call printer.main --frames 0
 </code></pre>
 <p><code>Page { width: 100 }</code> 按新增字段的默认值补齐 <code>binding: 6</code>。原函数 <code>pixels</code> 没有处理 <code>Millimeters</code> 的分支，因此使用 <code>else</code> 指定的 <code>Pixels(8)</code>。可用宽度为 <code>100 - 2 * 8 - 6 = 78</code>。</p>
 <p>新增字段必须有默认值。它和原字段一样，参与复制和相等性比较。要扩展模块状态中的记录，<code>extend</code> 的目标是记录类型名。</p>
 <h2 id="为指定的-match-增加分支"><a class="header" href="#为指定的-match-增加分支">为指定的 match 增加分支</a></h2>
 <p><code>else</code> 的回退表达式必须是纯转换，不能依赖运行期状态。转换结果只用于继续匹配。原值仍然是 <code>Margin.Millimeters(2)</code>。</p>
-<p>如果某处 <code>match</code> 需要单独处理新变体，可以加入 <code>case</code>。以下扩展 <code>wide.fx</code> 在 <code>pixels</code> 中改用每毫米 5 像素的换算规则。</p>
+<p>如果某处 <code>match</code> 需要单独处理新变体，可以加入 <code>case</code>。以下扩展 <code>wide.fox</code> 在 <code>pixels</code> 中改用每毫米 5 像素的换算规则。</p>
 <pre><code class="language-fx">module wide : sim
 use printer.{Margin, pixels}
 
@@ -152,7 +152,7 @@ patch precise on pixels at match Margin {
     case Margin.Millimeters(n) { n * 5 }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run printer.fx --mod layout.fx --mod wide.fx --call printer.main --frames 0
+<pre><code class="language-sh">fauxc run printer.fox --mod layout.fox --mod wide.fox --call printer.main --frames 0
 </code></pre>
 <p>这次结果为 <code>100 - 2 * 10 - 6 = 74</code>。</p>
 <p>匹配时，输入只求值一次。先尝试原有分支，再尝试补丁增加的分支。都未匹配时才计算回退表达式，并用它的结果继续匹配。原分支已完全覆盖新增模式时，编译器会拒绝该补丁。</p>

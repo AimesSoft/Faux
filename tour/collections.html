@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -149,7 +149,7 @@ fn demo() -&gt; i32 {
     if has20 { tail + count + xs.len() } else { -1 }
 }
 </code></pre>
-<p>运行 <code>fauxc run array_ops.fx --call demo.array_ops.demo --frames 0</code> 返回 <code>32</code>（<code>30 + 2 + 0</code>）。</p>
+<p>运行 <code>fauxc run array_ops.fox --call demo.array_ops.demo --frames 0</code> 返回 <code>32</code>（<code>30 + 2 + 0</code>）。</p>
 <h2 id="mapk-v-与-orderedmapk-v"><a class="header" href="#mapk-v-与-orderedmapk-v"><code>Map&lt;K, V&gt;</code> 与 <code>OrderedMap&lt;K, V&gt;</code></a></h2>
 <p>为了避免不同实现下哈希桶顺序造成遍历结果分叉，映射分成两种类型：</p>
 <ul>
@@ -192,7 +192,7 @@ fn demo() -&gt; i32 {
     if added and not dup and had { took + stock.len() + sum + removed + totals.len() } else { -1 }
 }
 </code></pre>
-<p>运行 <code>fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0</code> 会按确定键序先打印 <code>alpha=10</code>，再打印 <code>beta=20</code>，返回 <code>55</code>（<code>3 + 1 + 30 + 20 + 1</code>）。</p>
+<p>运行 <code>fauxc run maps_ex.fox --call demo.maps_ex.demo --frames 0</code> 会按确定键序先打印 <code>alpha=10</code>，再打印 <code>beta=20</code>，返回 <code>55</code>（<code>3 + 1 + 30 + 20 + 1</code>）。</p>
 <h2 id="集合sett"><a class="header" href="#集合sett">集合：<code>Set&lt;T&gt;</code></a></h2>
 <p><code>Set&lt;T&gt;</code> 保存不重复的元素，构造空集合写作 <code>Set()</code>。它提供四个方法：</p>
 <ul>
@@ -220,7 +220,7 @@ fn demo() -&gt; i32 {
     }
 }
 </code></pre>
-<p>运行 <code>fauxc run set_ex.fx --call demo.set_ex.demo --frames 0</code> 按元素顺序先打印 <code>csv</code>、再打印 <code>json</code>，返回 <code>1</code>。</p>
+<p>运行 <code>fauxc run set_ex.fox --call demo.set_ex.demo --frames 0</code> 按元素顺序先打印 <code>csv</code>、再打印 <code>json</code>，返回 <code>1</code>。</p>
 <h2 id="什么可以作键"><a class="header" href="#什么可以作键">什么可以作键</a></h2>
 <p><code>Map</code>、<code>OrderedMap</code> 的键和 <code>Set</code> 的元素不限于文本或整数。可以使用文本（<code>Text</code>）、<code>bool</code>、各种整数、定点数（<code>fix</code>）、浮点数（<code>f32</code>、<code>f64</code>）、枚举、结构、元组、可选值、数组和注册表编号（<code>Id&lt;R&gt;</code>），也可以互相嵌套组合，例如用 <code>Set&lt;(i32, i32)&gt;</code> 记录矩阵下标。</p>
 <p>函数值和包含函数值的类型不能作键。</p>
@@ -255,7 +255,7 @@ fn demo() -&gt; i32 {
     marked.len()
 }
 </code></pre>
-<p>运行 <code>fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0</code> 会按坐标次序依次打印 <code>0,-1:B*</code>、<code>0,2:C</code>、<code>1,0:A*</code>，返回 <code>2</code>。</p>
+<p>运行 <code>fauxc run grid_keys.fox --call demo.grid_keys.demo --frames 0</code> 会按坐标次序依次打印 <code>0,-1:B*</code>、<code>0,2:C</code>、<code>1,0:A*</code>，返回 <code>2</code>。</p>
 <h2 id="值语义与传递方式"><a class="header" href="#值语义与传递方式">值语义与传递方式</a></h2>
 <p>集合遵循值语义，同时避免大的集合被悄悄复制：动态数组 <code>[T]</code>、<code>Map</code>、<code>OrderedMap</code>、<code>Set</code> 从已有位置读出时只做共享，可以读、遍历、比较、传给按值参数或绑定给 <code>let</code>；要把已有集合保存到可独立修改或返回的地方（绑定给 <code>var</code>、写进字段或容器、作为函数返回值），需要显式写 <code>.clone()</code> 复制一份，或者用 <code>move</code> 把来源移交出去（如上面 <code>collect_even</code> 末尾的 <code>move result</code>）。定长数组 <code>[T; N]</code> 照常按值复制。</p>
 <p>只想读取或就地修改原容器时，应通过 <code>ref</code> / <code>inout</code> 传递位置，或用 <code>alias</code> 绑定位置。</p>

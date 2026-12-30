@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -114,8 +114,8 @@ window.FAUX_PAGE = {
 <li><strong>采用</strong>：<code>adopt</code> 在没有阻塞者时迁移最新已提交的状态，将实例切换到候选版本并递增 <code>generation</code>。</li>
 </ol>
 <h3 id="计划过期与阻塞"><a class="header" href="#计划过期与阻塞">计划过期与阻塞</a></h3>
-<p>下面的 <code>store.fx</code> 包含一次故障调用、一次状态写入和一个会挂起的任务。</p>
-<pre><code class="language-fx">// store.fx
+<p>下面的 <code>store.fox</code> 包含一次故障调用、一次状态写入和一个会挂起的任务。</p>
+<pre><code class="language-fx">// store.fox
 module store : sim
 
 var total: i32 = 2
@@ -124,7 +124,7 @@ fn bad() { tick(); total = 1 / (total - total) }
 task wait() { yield; tick() }
 </code></pre>
 <p>依次执行故障调用、预演、普通提交、挂起任务和排空后再采用：</p>
-<pre><code class="language-sh">faux-live build store_app store.fx
+<pre><code class="language-sh">faux-live build store_app store.fox
 faux-live --profile interpreter run store_app &lt;&lt;'JSON'
 {"op":"call","entry":"store::bad"}
 {"op":"prepare","change":[{"add":"module newunit : sim\nfn convert(n:i32) -&gt; i32 { n * 10 }"}],"migration":[{"convert":["store::total","store::total","newunit::convert"]}]}
@@ -219,7 +219,7 @@ JSON
 <p><code>checkpoint</code> 在已排空的实例边界保存模块状态、发布代次、状态修订号、已结算的程序请求结果和任务/I/O 计数。它与 <code>std.shell</code> 的磁盘存档用途不同：检查点绑定 <code>execution_id</code> 且要求实例完全排空。</p>
 <p>在保存检查点前，必须先排空挂起任务、释放宿主闭包和借用，且不能有未取走的输出、宿主请求、存档请求或可见窗口内的已发布事件，否则返回 <code>Blocked</code>。检查点不保存活动调用栈、旧进程句柄、宿主闭包编号和未采用的计划，JSON 嵌套深度上限为 1040 层。</p>
 <p>恢复时，将同一 <code>execution_id</code> 的应用目录与检查点传给 <code>faux-live resume</code>。<code>interpreter</code> 与 <code>jit</code> 策略之间可以互相恢复，用 <code>republish</code> 重建的全量 AOT 目录也可恢复同一检查点。</p>
-<pre><code class="language-sh">faux-live build initial examples/evolving/self_edit.fx
+<pre><code class="language-sh">faux-live build initial examples/evolving/self_edit.fox
 faux-live --profile interpreter run initial &lt;&lt;'JSON'
 {"op":"call","entry":"notebook::change_after_wait","args":[9]}
 {"op":"drain"}
@@ -231,7 +231,7 @@ faux-live --profile jit resume edited saved.json &lt;&lt;'JSON'
 {"op":"call","entry":"notebook::score","args":[1]}
 JSON
 </code></pre>
-<p>上述命令在仓库根目录运行，使用 <code>examples/evolving/self_edit.fx</code>（若本机无 LLVM ORC，可将第二条命令的 <code>--profile jit</code> 改为 <code>--profile interpreter</code>）。恢复后实例的 <code>generation</code> 为 <code>1</code>，<code>notebook::status</code> 返回 <code>"Adopted"</code>，<code>notebook::score(1)</code> 返回 <code>11</code>。若把 <code>saved.json</code> 传给版本不符的 <code>initial</code> 目录，<code>resume</code> 会拒绝恢复。</p>
+<p>上述命令在仓库根目录运行，使用 <code>examples/evolving/self_edit.fox</code>（若本机无 LLVM ORC，可将第二条命令的 <code>--profile jit</code> 改为 <code>--profile interpreter</code>）。恢复后实例的 <code>generation</code> 为 <code>1</code>，<code>notebook::status</code> 返回 <code>"Adopted"</code>，<code>notebook::score(1)</code> 返回 <code>11</code>。若把 <code>saved.json</code> 传给版本不符的 <code>initial</code> 目录，<code>resume</code> 会拒绝恢复。</p>
 <p>下一节 <a href="self-edit.html">程序自我修改与再次发布</a></p>
 
         </div>

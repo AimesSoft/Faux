@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -138,7 +138,7 @@ fn demo() -&gt; i32 {
     table&lt;Weight&gt;[k].grams
 }
 </code></pre>
-<p>运行 <code>fauxc run type_index.fx --call demo.type_index.demo --frames 0</code> 返回 <code>55</code>。删除表项后再插回同键时，既有 <code>alias</code> 会沿 <code>Map</code> 的安装序号规则失效。</p>
+<p>运行 <code>fauxc run type_index.fox --call demo.type_index.demo --frames 0</code> 返回 <code>55</code>。删除表项后再插回同键时，既有 <code>alias</code> 会沿 <code>Map</code> 的安装序号规则失效。</p>
 <p>关联位置也可以指向具名状态根内的某个字段，例如：</p>
 <pre><code class="language-fx">module demo.field_index : sim
 
@@ -167,7 +167,7 @@ fn demo() -&gt; i32 {
 <li>当字段类型是列表 <code>[Id&lt;R&gt;]</code> 时，子句里可以写 <code>optional x</code>：若条目 <code>x</code> 未登记（例如所属扩展未加载），该项被忽略，不放进列表；不写 <code>optional</code> 时条目缺失会报装载错误。</li>
 </ul>
 <p>下面的例子包含两个模块：接口模块 <code>ops.api</code> 声明分组与命令两个注册表和对应的声明形式，应用模块 <code>ops.app</code> 引入并使用它们：</p>
-<pre><code class="language-fx">// ops_api.fx
+<pre><code class="language-fx">// ops_api.fox
 module ops.api : sim
 
 struct Group {
@@ -190,7 +190,7 @@ form command for Commands {
     needs: deps
 }
 </code></pre>
-<pre><code class="language-fx">// ops_app.fx
+<pre><code class="language-fx">// ops_app.fox
 module ops.app : sim
 use ops.api.{Groups, Commands, group, command}
 
@@ -212,7 +212,7 @@ fn demo() -&gt; i32 {
     0
 }
 </code></pre>
-<p>其中 <code>group edit rank 10</code> 等价于 <code>define ops.api.Groups.edit = ops.api.Group { priority: 10 }</code>；<code>command double_after(...) ...</code> 等价于声明函数 <code>fn double_after(x: i32) -&gt; i32 { x * 2 }</code> 并登记 <code>ops.api.Commands.double_after</code>，由于 <code>missing</code> 未登记，其 <code>deps</code> 字段只保留 <code>[Commands.inc]</code>。运行 <code>fauxc run ops_api.fx ops_app.fx --call ops.app.demo --frames 0</code> 返回 <code>12</code>。</p>
+<p>其中 <code>group edit rank 10</code> 等价于 <code>define ops.api.Groups.edit = ops.api.Group { priority: 10 }</code>；<code>command double_after(...) ...</code> 等价于声明函数 <code>fn double_after(x: i32) -&gt; i32 { x * 2 }</code> 并登记 <code>ops.api.Commands.double_after</code>，由于 <code>missing</code> 未登记，其 <code>deps</code> 字段只保留 <code>[Commands.inc]</code>。运行 <code>fauxc run ops_api.fox ops_app.fox --call ops.app.demo --frames 0</code> 返回 <code>12</code>。</p>
 <p>其他模块引入 <code>ops.api.command</code> 后，可以直接用 <code>command</code> 登记新条目，也可以用普通的 <code>patch ... on double_after</code> 改写既有命令的函数体。</p>
 <h2 id="可缺席的注册表引用rx"><a class="header" href="#可缺席的注册表引用rx">可缺席的注册表引用：<code>R.x?</code></a></h2>
 <p>在任意表达式里都可以写 <code>R.x?</code>（如上面 <code>ops.app</code> 中的 <code>Commands.double_after?</code> 和 <code>Commands.missing?</code>）：</p>

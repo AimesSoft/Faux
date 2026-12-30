@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -114,14 +114,14 @@ cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pi
 </code></pre>
 <p>下文假定该目录已加入 <code>PATH</code>。</p>
 <h2 id="检查与运行"><a class="header" href="#检查与运行">检查与运行</a></h2>
-<p>将以下两个模块分别保存为 <code>report.fx</code> 和 <code>wide.fx</code>。</p>
-<pre><code class="language-fx">// report.fx
+<p>将以下两个模块分别保存为 <code>report.fox</code> 和 <code>wide.fox</code>。</p>
+<pre><code class="language-fx">// report.fox
 module report : sim
 
 fn width() -&gt; i32 { 80 }
 fn main() -&gt; i32 { width() }
 </code></pre>
-<pre><code class="language-fx">// wide.fx
+<pre><code class="language-fx">// wide.fox
 module wide : sim
 
 patch wider on report.width {
@@ -129,12 +129,12 @@ patch wider on report.width {
 }
 </code></pre>
 <p>检查程序及扩展。</p>
-<pre><code class="language-sh">fauxc report.fx --mod wide.fx
+<pre><code class="language-sh">fauxc report.fox --mod wide.fox
 </code></pre>
 <p>检查通过后，<code>fauxc</code> 输出声明、表达式和指令统计，以及每条补丁的绑定位置。上例的补丁 <code>wide.wider</code> 绑定到 <code>report.width</code> 的函数入口。</p>
 <p>分别运行原程序和加载扩展后的程序。</p>
-<pre><code class="language-sh">fauxc run report.fx --call report.main
-fauxc run report.fx --mod wide.fx --call report.main
+<pre><code class="language-sh">fauxc run report.fox --call report.main
+fauxc run report.fox --mod wide.fox --call report.main
 </code></pre>
 <p>第一次调用 <code>report.main</code> 返回 <code>80</code>，第二次返回 <code>120</code>。两条命令都在入口返回后结束。</p>
 <h3 id="运行选项"><a class="header" href="#运行选项">运行选项</a></h3>
@@ -158,10 +158,10 @@ fauxc run report.fx --mod wide.fx --call report.main
 <p><code>fauxc run</code> 先打印检查摘要，随后按提交顺序打印 <code>print</code> 的输出。指定了 <code>--call</code> 时还会输出入口返回值的 JSON 表示。使用调度器时，工具还会输出最终帧号。宿主日志和表现域错误列在末尾。</p>
 <h2 id="导出与版本检查"><a class="header" href="#导出与版本检查">导出与版本检查</a></h2>
 <p><code>emit</code> 为每个模块写出一份 <code>&lt;模块名&gt;.json</code> 核心形制品。必须通过 <code>-o</code> 指定输出目录。</p>
-<pre><code class="language-sh">fauxc emit report.fx --mod wide.fx --base 1 -o out/v1
+<pre><code class="language-sh">fauxc emit report.fox --mod wide.fox --base 1 -o out/v1
 </code></pre>
 <p>发布下一版时用 <code>--prior</code> 指向上一版的制品目录。<code>api</code> 可为单个制品生成版本记录，并将结果输出为 JSON。可选的 <code>--anchors</code> 指定手工提供的锚点映射。</p>
-<pre><code class="language-sh">fauxc emit report.fx --base 2 --prior out/v1 -o out/v2
+<pre><code class="language-sh">fauxc emit report.fox --base 2 --prior out/v1 -o out/v2
 fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
 </code></pre>
 <p><code>compat</code> 检查旧扩展能否用于新版程序。命令成功只表示生成了报告，兼容性取决于报告中的检查结果。参见<a href="../evolution.html">版本兼容性</a>。</p>

@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -99,7 +99,7 @@ window.FAUX_PAGE = {
 <h1 id="选择器与宿主变量"><a class="header" href="#选择器与宿主变量">选择器与宿主变量</a></h1>
 <p><code>patch 名称 on 函数 at 选择器</code> 修改函数体中的指定位置。选择器在编译扩展时解析，默认必须恰好命中一处。</p>
 <h2 id="选择一次调用"><a class="header" href="#选择一次调用">选择一次调用</a></h2>
-<p><code>sizes.fx</code> 在 <code>total</code> 中调用两次 <code>block</code>。第一次计算头部大小，第二次计算数据部分的大小。</p>
+<p><code>sizes.fox</code> 在 <code>total</code> 中调用两次 <code>block</code>。第一次计算头部大小，第二次计算数据部分的大小。</p>
 <pre><code class="language-fx">module sizes : sim
 
 fn block(n: i32) -&gt; i32 { n * 4 }
@@ -112,7 +112,7 @@ fn total(n: i32) -&gt; i32 {
 
 fn main() -&gt; i32 { total(3) }
 </code></pre>
-<p>扩展 <code>mirror.fx</code> 只修改第二次调用，并读取当前函数中的局部变量 <code>header</code>。</p>
+<p>扩展 <code>mirror.fox</code> 只修改第二次调用，并读取当前函数中的局部变量 <code>header</code>。</p>
 <pre><code class="language-fx">module mirror : sim
 use sizes.total
 
@@ -120,7 +120,7 @@ patch repeat_header on total at call block[2] {
     around(n) -&gt; i32 { next(n) + host.header }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run sizes.fx --mod mirror.fx --call sizes.main --frames 0
+<pre><code class="language-sh">fauxc run sizes.fox --mod mirror.fox --call sizes.main --frames 0
 </code></pre>
 <p>第一次调用返回 <code>8</code>。第二次调用的原结果是 <code>12</code>，补丁再加上 <code>host.header</code> 的值 <code>8</code>。<code>main</code> 返回 <code>28</code>。</p>
 <p>调用序号从 1 开始。只写 <code>at call block</code> 会匹配两处，编译器报错。选择器中的名字按目标模块解析，因此扩展只需导入 <code>total</code>。方法调用要写类型名，例如 <code>at call Buffer.size</code>。</p>
@@ -132,7 +132,7 @@ patch repeat_header on total at call block[2] {
 <p><code>host.x</code> 引用目标位置可见的参数或局部变量。编译器检查其作用域、类型和访问方式。例如，前面的补丁可以读取 <code>host.header</code>，但在 <code>data</code> 的初值表达式中还不能读取 <code>host.data</code>。</p>
 <p>补丁可按原变量的约束读写或转交其位置，不能直接 <code>move host.x</code>。需要接收所有权时，可以选中原本接收该值的调用，通过补丁参数取得它。</p>
 <h2 id="具名锚点"><a class="header" href="#具名锚点">具名锚点</a></h2>
-<p>在表达式前写 <code>#名称</code> 标记锚点。用括号指定标记范围。扩展 <code>padding.fx</code> 修改前例中 <code>#sum</code> 标记的整个加法表达式。</p>
+<p>在表达式前写 <code>#名称</code> 标记锚点。用括号指定标记范围。扩展 <code>padding.fox</code> 修改前例中 <code>#sum</code> 标记的整个加法表达式。</p>
 <pre><code class="language-fx">module padding : sim
 use sizes.total
 
@@ -140,7 +140,7 @@ patch extra on total at expr #sum {
     map(n) { n + 1 }
 }
 </code></pre>
-<p>同时加载 <code>mirror.fx</code> 和 <code>padding.fx</code> 后，<code>sizes.main</code> 返回 <code>29</code>。</p>
+<p>同时加载 <code>mirror.fox</code> 和 <code>padding.fox</code> 后，<code>sizes.main</code> 返回 <code>29</code>。</p>
 <p>语句锚点写作 <code>#名称: 语句</code>。例如，<code>#read: let data = block(n)</code> 标记整条声明，<code>at #read</code> 选中这条语句。<code>next()</code> 在这里执行语句，不返回值。包装 <code>let</code> 时，每条正常路径都必须恰好执行一次 <code>next()</code>，以保证后续代码能访问该变量。只改初值时可写 <code>at init data</code>。</p>
 <h2 id="结构路径"><a class="header" href="#结构路径">结构路径</a></h2>
 <p>表达式没有具名锚点时，可以按语法结构定位。路径中的 <code>&gt;</code> 表示直接子节点，<code>..</code> 匹配零层或多层。函数路径默认从函数体顶层开始。<code>..</code> 不能放在末尾。</p>

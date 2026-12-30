@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -98,9 +98,10 @@ window.FAUX_PAGE = {
         <div class="prose" id="prose">
 <h1 id="程序自我修改与再次发布"><a class="header" href="#程序自我修改与再次发布">程序自我修改与再次发布</a></h1>
 <p>在完整发布物上运行的实例（包括 <code>faux-live</code> 与参考发布实例）会自动绑定 <code>std.program</code> 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。</p>
-<p>要直接编辑 <code>.fx</code> 文件，可用 <code>faux-pipeline release project build</code> 将源码工程随应用发布。接收方用 <code>checkout</code> 签出草稿，修改后用 <code>preview</code> 检查，再用 <code>publish</code> 发布。如果其他人已发布新版本，<code>merge</code> 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见<a href="https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md">源码工程示例</a>。</p>
+<p>要直接编辑 <code>.fox</code> 文件，可用 <code>faux-pipeline release project build</code> 将源码工程随应用发布。接收方用 <code>checkout</code> 签出草稿，修改后用 <code>preview</code> 检查，再用 <code>publish</code> 发布。如果其他人已发布新版本，<code>merge</code> 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见<a href="https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md">源码工程示例</a>。</p>
+<p>从旧工程签出草稿时，工具保留已有的 <code>.fx</code> 路径。新文件使用 <code>.fox</code>。重命名已有文件时，请同时更新工程清单。</p>
 <h2 id="stdprogram-接口与边界"><a class="header" href="#stdprogram-接口与边界"><code>std.program</code> 接口与边界</a></h2>
-<p><code>std.program</code> 声明在 <code>sim</code> 域（源码见 <code>std/program.fx</code>）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。</p>
+<p><code>std.program</code> 声明在 <code>sim</code> 域（源码见 <code>std/program.fox</code>）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -134,8 +135,8 @@ window.FAUX_PAGE = {
 <li>发起工作若发生故障回滚，未提交的申请一并丢弃，不触发换版。</li>
 <li>结算时若版本不符或代次已变化，票据记为 <code>Stale</code>；存在其他阻塞者记为 <code>Blocked</code> 并列出 <code>blockers</code>，不会自动重试；迁移或采用通过则记为 <code>Adopted</code> 并推进 <code>generation</code>。</li>
 </ul>
-<h2 id="用-self_editfx-复现完整流程"><a class="header" href="#用-self_editfx-复现完整流程">用 <code>self_edit.fx</code> 复现完整流程</a></h2>
-<p>仓库中的 <code>examples/evolving/self_edit.fx</code> 演示了程序在运行中给自己增加补丁的过程。关键部分如下：</p>
+<h2 id="用-self_editfox-复现完整流程"><a class="header" href="#用-self_editfox-复现完整流程">用 <code>self_edit.fox</code> 复现完整流程</a></h2>
+<p>仓库中的 <code>examples/evolving/self_edit.fox</code> 演示了程序在运行中给自己增加补丁的过程。关键部分如下：</p>
 <pre><code class="language-fx">module notebook : sim
 use std.program.*
 
@@ -166,7 +167,7 @@ fn revise(amount: i32) -&gt; i32 {
 work=$(mktemp -d)
 cd "$work"
 
-faux-live --cache "$work/cache" build initial "$faux_root/examples/evolving/self_edit.fx"
+faux-live --cache "$work/cache" build initial "$faux_root/examples/evolving/self_edit.fox"
 faux-live --cache "$work/cache" --profile interpreter run initial &lt;&lt;'JSON'
 {"op":"call","entry":"notebook::revise","args":[3]}
 {"op":"call","entry":"notebook::status"}
@@ -193,7 +194,7 @@ JSON
 <p>第 4 行返回程序自己查询的影响报告，<code>affected</code> 包含 <code>notebook::score</code>。第 5 行 <code>report</code> 列出当前选版：在 <code>--profile interpreter</code> 下，只有 <code>notebook::score</code> 进入 <code>bytecode</code>，其余未受影响的入口保留在 <code>aot</code>；若改用 <code>--profile jit</code>（需要本机 LLVM ORC），<code>notebook::score</code> 进入 <code>compiled</code> 且 <code>bytecode</code> 为空。</p>
 <p>第 6 行 <code>export</code> 将基础 AOT 镜像与包含 <code>extra::bonus</code> 的当前 <code>release.json</code> 一起写入 <code>derived</code> 目录。此时原 <code>initial</code> 目录内容保持不变。</p>
 <h3 id="2-挂起任务中的版本边界"><a class="header" href="#2-挂起任务中的版本边界">2. 挂起任务中的版本边界</a></h3>
-<p><code>self_edit.fx</code> 中的任务 <code>change_after_wait</code> 在 <code>yield</code> 前调用 <code>revise(amount)</code>，恢复后再调用 <code>score(1)</code>：</p>
+<p><code>self_edit.fox</code> 中的任务 <code>change_after_wait</code> 在 <code>yield</code> 前调用 <code>revise(amount)</code>，恢复后再调用 <code>score(1)</code>：</p>
 <pre><code class="language-fx">var after_resume: i32 = 0
 task change_after_wait(amount: i32) {
     let before = revise(amount)
@@ -218,7 +219,7 @@ JSON
 <li>第 4 行快照中 <code>notebook::after_resume</code> 为 <code>4</code>，第 5 行状态为 <code>"Adopted"</code>，第 6 行 <code>notebook::score(1)</code> 返回 <code>11</code>。</li>
 </ul>
 <h3 id="3-导出后继续修改与再次发布"><a class="header" href="#3-导出后继续修改与再次发布">3. 导出后继续修改与再次发布</a></h3>
-<p><code>export</code> 写出的 <code>derived</code> 目录自包含完整可编辑定义。即使删除原 <code>self_edit.fx</code> 和编译缓存，仍可以查询刚增加的补丁 <code>extra::bonus</code> 并继续修改其中的常量 <code>3</code>。</p>
+<p><code>export</code> 写出的 <code>derived</code> 目录自包含完整可编辑定义。即使删除原 <code>self_edit.fox</code> 和编译缓存，仍可以查询刚增加的补丁 <code>extra::bonus</code> 并继续修改其中的常量 <code>3</code>。</p>
 <p>继续在上面的 <code>$work</code> 目录中执行（需要 Python 3）：</p>
 <pre><code class="language-sh">faux-live inspect derived extra::bonus &gt; bonus.json
 python3 - &lt;&lt;'PY' &gt; edit.jsonl
@@ -253,12 +254,12 @@ JSON
 <li><code>report fresh</code> 中 <code>compiled</code> 与 <code>bytecode</code> 均为空，运行 <code>notebook::score(1)</code> 返回 <code>10</code>。</li>
 </ul>
 <h2 id="更多程序内编辑模式"><a class="header" href="#更多程序内编辑模式">更多程序内编辑模式</a></h2>
-<p><code>examples/evolving/self_edit.fx</code> 还包含以下用法（详细命令见仓库中的 <code>examples/evolving/self_edit.md</code>）：</p>
+<p><code>examples/evolving/self_edit.fox</code> 还包含以下用法（详细命令见仓库中的 <code>examples/evolving/self_edit.md</code>）：</p>
 <ul>
 <li><strong>定位并修改先前子句中的调用</strong>：<code>adjust_use</code> 通过 <code>inspect_definition</code> 读取目标函数的 <code>/uses/0</code>，取出 <code>owner</code> 和 <code>key</code> 后再对其施加补丁。指针只对本次查询文档有效，跨版本位置由 <code>owner</code> 和 <code>key</code> 标识。</li>
 <li><strong>移植与局部改写结构化函数体</strong>：<code>transplant</code> 从一个声明的 <code>/editableBody</code> 取出结构化函数体，用 <code>revise_definition</code> 在目标声明的词法环境中重新检查；<code>edit_text</code> 结合 <code>quote_text</code> 与 <code>replace_property</code> 改写函数体中的单个字面量，全程无需拼接源码。使用 JSON Pointer 时，成员名中的 <code>~</code> 写作 <code>~0</code>，<code>/</code> 写作 <code>~1</code>。</li>
 <li><strong>采用前预检与多变更合并</strong>：<code>review</code> 调用 <code>preview_edits</code> 预先查看候选定义与冲突；<code>apply_batch</code> 用 <code>compose_changes</code> 按数组顺序合并绑定到同一基础版本的多份独立变更，合并失败时不申请采用。</li>
-<li><strong>同时修改代码与状态单位</strong>：<code>examples/evolving/units.fx</code> 通过 <code>request_migration</code> 在同一请求中提交代码变更和状态转换函数，工作结束时对包括本段写入在内的最新数据执行转换。</li>
+<li><strong>同时修改代码与状态单位</strong>：<code>examples/evolving/units.fox</code> 通过 <code>request_migration</code> 在同一请求中提交代码变更和状态转换函数，工作结束时对包括本段写入在内的最新数据执行转换。</li>
 </ul>
 <h2 id="脱离原运行平台的离线操作"><a class="header" href="#脱离原运行平台的离线操作">脱离原运行平台的离线操作</a></h2>
 <p><code>faux-live inspect</code>、<code>archive</code> 与 <code>republish</code> 直接读取应用目录中的 <code>release.json</code> 并重新验证定义图、类型与绑定，不装载原平台的动态库，也不需要原运行后端或 LLVM ORC：</p>

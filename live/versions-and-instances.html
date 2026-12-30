@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -127,8 +127,8 @@ window.FAUX_PAGE = {
 <li>采用计划绑定创建它的实例、准备时的 <code>generation</code> 和 <code>version</code>。把计划交给另一个实例返回 <code>Invalid</code>；原实例已推进代次或版本变化时，旧计划返回 <code>Stale</code>。</li>
 </ul>
 <p>只有源码中公开的普通函数与任务可以作为实例的工作入口。内部补丁层与匿名函数实现不能直接作为根入口调用。</p>
-<p>下面的 <code>counter.fx</code> 演示在同一实例上连续采用两份扩展，其中第二份修改第一份新增的函数。</p>
-<pre><code class="language-fx">// counter.fx
+<p>下面的 <code>counter.fox</code> 演示在同一实例上连续采用两份扩展，其中第二份修改第一份新增的函数。</p>
+<pre><code class="language-fx">// counter.fox
 module counter : sim
 
 var count: i32 = 0
@@ -136,7 +136,7 @@ fn amount() -&gt; i32 { 1 }
 fn tick() -&gt; i32 { count += amount(); count }
 </code></pre>
 <p>构建应用目录并以交互方式运行（构建方法见 <a href="../reference/faux-live.html"><code>faux-live</code> 参考</a>）：</p>
-<pre><code class="language-sh">faux-live build app counter.fx
+<pre><code class="language-sh">faux-live build app counter.fox
 faux-live --profile interpreter run app &lt;&lt;'JSON'
 {"op":"call","entry":"counter::tick"}
 {"op":"prepare","change":[{"add":"module extra : sim\nfn stride() -&gt; i32 { 2 }\npatch use_stride on counter.amount { replace() { stride() } }"}]}
@@ -172,7 +172,7 @@ JSON
 <tr><th>工具</th><th>输入</th><th>是否执行程序</th><th>版本变化与状态</th><th>适用范围</th></tr>
 </thead>
 <tbody>
-<tr><td><a href="../reference/compiler.html"><code>fauxc run</code></a></td><td>源码 <code>.fx</code> 与 <code>--mod</code></td><td>用参考解释器执行</td><td>启动前固定模块集合，运行中不换版</td><td>开发期快速检查源码、验证补丁语义与推进帧</td></tr>
+<tr><td><a href="../reference/compiler.html"><code>fauxc run</code></a></td><td>源码 <code>.fox</code> 与 <code>--mod</code></td><td>用参考解释器执行</td><td>启动前固定模块集合，运行中不换版</td><td>开发期快速检查源码、验证补丁语义与推进帧</td></tr>
 <tr><td><a href="../evolution.html"><code>fauxc compat</code></a></td><td><code>fauxc emit</code> 导出的旧/新版及扩展 JSON 制品</td><td>不执行</td><td>静态检查单个旧扩展绑定，不迁移状态</td><td>主程序升级前离线检查旧扩展制品兼容性</td></tr>
 <tr><td><a href="../reference/faux-live.html"><code>faux-live</code></a></td><td>可编辑应用目录（<code>release.json</code> 与基础镜像）或归档 JSON</td><td>用 AOT 与增量后端执行（<code>inspect</code>/<code>archive</code>/<code>republish</code> 除外）</td><td>同一实例在工作边界采用新版本并保留或迁移状态</td><td>运行中更新、程序自修改、分支试验、检查点与重新发布</td></tr>
 </tbody>

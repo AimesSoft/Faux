@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-aa443dc5.js",
+  searchIndex: "searchindex-2773cb30.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
 <script src="toc-8bfbc8fe.js"></script>
-<script src="theme/fx-highlight-3718f6b8.js"></script>
+<script src="theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -100,8 +100,8 @@ window.FAUX_PAGE = {
 <p><code>fauxc compat</code> 检查按旧版本编译的扩展能否用于新版本。检查的对象是编译制品，检查过程不执行应用程序。</p>
 <h2 id="版本记录"><a class="header" href="#版本记录">版本记录</a></h2>
 <p><code>fauxc emit</code> 为主程序的声明和补丁目标记录标识符。<code>--base</code> 指定版本号，<code>--prior</code> 指定上一版的制品目录。生成新版制品时，编译器根据上一版的记录匹配声明、参数和锚点。</p>
-<pre><code class="language-sh">fauxc emit v1/app.fx --mod ext.fx --base 1 -o build/v1
-fauxc emit v2/app.fx --base 2 --prior build/v1 -o build/v2
+<pre><code class="language-sh">fauxc emit v1/app.fox --mod ext.fox --base 1 -o build/v1
+fauxc emit v2/app.fox --base 2 --prior build/v1 -o build/v2
 fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
 </code></pre>
 <p>以上命令假定两版主程序的模块名均为 <code>app</code>，扩展模块名为 <code>ext</code>。最后一个参数使用按第一版编译的扩展制品。</p>

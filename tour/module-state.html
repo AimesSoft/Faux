@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -187,14 +187,14 @@ fn demo() -&gt; i32 {
     uses&lt;Sample&gt; * 100 + uses&lt;Flag&gt; * 10 + second
 }
 </code></pre>
-<p>单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：<code>uses&lt;Sample&gt;</code> 与 <code>uses&lt;Flag&gt;</code>、<code>values&lt;Sample&gt;</code> 与 <code>values&lt;Flag&gt;</code> 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 <code>fauxc run generic_state.fx --call demo.generic_state.demo --frames 0</code> 返回 <code>230</code>（<code>2 * 100 + 1 * 10 + 20</code>）。</p>
+<p>单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：<code>uses&lt;Sample&gt;</code> 与 <code>uses&lt;Flag&gt;</code>、<code>values&lt;Sample&gt;</code> 与 <code>values&lt;Flag&gt;</code> 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 <code>fauxc run generic_state.fox --call demo.generic_state.demo --frames 0</code> 返回 <code>230</code>（<code>2 * 100 + 1 * 10 + 20</code>）。</p>
 <p>库常用泛型状态为不同类型分别建表（例如按类型保存缓存或索引），再结合下一页的类型下标提供统一的访问写法。</p>
 <h2 id="初值与默认值"><a class="header" href="#初值与默认值">初值与默认值</a></h2>
 <p>模块级 <code>var</code>、<code>const</code> 以及结构体字段的默认值，都可以写任意不读取会话状态的表达式，包括别的常量、函数调用（包含泛型函数和匿名函数）、集合字面量，以及 <code>rng(7)</code>、<code>sqrt(2.0)</code> 等标准库函数。如果初值直接或间接读取了任何模块级 <code>var</code> 状态，编译时会报错。</p>
 <p>这些初值都在装载期、合入所有扩展之后求值。因此，一旦某个扩展修改了一个常量或函数，所有用到它的常量、字段默认值和模块级 <code>var</code> 初值都会随之变化。</p>
 <p><code>default</code> 只能写在模块级 <code>var</code> 的初值处（结构体中有默认值的字段取声明的默认值，其余字段取零值）；在其他位置（例如函数体内构造局部变量）必须写出具体的值，不能写 <code>default</code>，结构体中有默认值的字段可以直接省略。</p>
 <p>下面的例子在常量、字段默认值和模块级 <code>var</code> 中组合使用了集合字面量、泛型函数、匿名函数、<code>sqrt(2.0)</code> 和 <code>rng(7)</code>：</p>
-<pre><code class="language-fx">// init_expr.fx（主程序）
+<pre><code class="language-fx">// init_expr.fox（主程序）
 module demo.init_expr : sim
 use std.list.*
 use std.math.sqrt
@@ -224,7 +224,7 @@ fn demo() -&gt; (i32, i32, i32) {
 }
 </code></pre>
 <p>下列扩展把常量 <code>base</code> 乘以 2。</p>
-<pre><code class="language-fx">// double_base.fx（扩展）
+<pre><code class="language-fx">// double_base.fox（扩展）
 module double_base : sim
 use demo.init_expr.base
 
@@ -232,7 +232,7 @@ patch bigger on base {
     scale 2
 }
 </code></pre>
-<p>直接运行 <code>fauxc run init_expr.fx --call demo.init_expr.demo --frames 0</code>，<code>base</code> 为 <code>3</code>、<code>weights</code> 为 <code>[3, 4, 5]</code>、<code>scaled</code> 为 <code>[30, 40, 50]</code>，返回 <code>[3,3,120]</code>。加上 <code>--mod double_base.fx</code> 后，<code>base</code> 在装载期变为 <code>6</code>，依赖它的 <code>weights</code>、<code>scaled</code>、<code>cfg.head</code> 以及函数里新构造的 <code>fresh.head</code> 一并更新，返回 <code>[6,6,210]</code>。</p>
+<p>直接运行 <code>fauxc run init_expr.fox --call demo.init_expr.demo --frames 0</code>，<code>base</code> 为 <code>3</code>、<code>weights</code> 为 <code>[3, 4, 5]</code>、<code>scaled</code> 为 <code>[30, 40, 50]</code>，返回 <code>[3,3,120]</code>。加上 <code>--mod double_base.fox</code> 后，<code>base</code> 在装载期变为 <code>6</code>，依赖它的 <code>weights</code>、<code>scaled</code>、<code>cfg.head</code> 以及函数里新构造的 <code>fresh.head</code> 一并更新，返回 <code>[6,6,210]</code>。</p>
 <p>下一节为<a href="type-index-and-forms.html">类型下标与声明形式</a>。</p>
 
         </div>

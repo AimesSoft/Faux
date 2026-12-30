@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -97,7 +97,7 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="任务与挂起"><a class="header" href="#任务与挂起">任务与挂起</a></h1>
-<p><code>task</code> 声明任务，<code>start</code> 将任务加入队列，<code>yield</code> 暂停当前任务。将下面的程序保存为 <code>reports.fx</code>。</p>
+<p><code>task</code> 声明任务，<code>start</code> 将任务加入队列，<code>yield</code> 暂停当前任务。将下面的程序保存为 <code>reports.fox</code>。</p>
 <pre><code class="language-fx">module reports : sim
 
 fn report(n: i32) {
@@ -114,7 +114,7 @@ fn main() {
     start process_rows()
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run reports.fx --call reports.main --frames 2
+<pre><code class="language-sh">fauxc run reports.fox --call reports.main --frames 2
 </code></pre>
 <p><code>main</code> 返回时，任务已入队。参数 <code>--frames 2</code> 让运行器推进两个执行步。第一步打印 <code>1</code> 并挂起，第二步从 <code>yield</code> 之后继续，打印 <code>2</code>。将参数改为 <code>--frames 1</code>，任务只打印 <code>1</code>。</p>
 <h2 id="调度与恢复"><a class="header" href="#调度与恢复">调度与恢复</a></h2>
@@ -122,7 +122,7 @@ fn main() {
 <p><code>yield</code> 保存恢复所需的调用栈、局部变量、已求值的参数和补丁层。每次挂起产生的续体至多恢复一次。恢复时，运行器不重复计算先前的参数，也不重放已提交的写入。可选的 <code>#pause</code> 为挂起点命名。当前磁盘存档不支持跨进程恢复挂起的任务。</p>
 <p>任务保留的<a href="places.html">位置</a>可能在挂起期间失效。例如，其他代码删除了某个表项，即使随后插入同名的键，旧别名也已失效。恢复后首次读写该位置或访问其子位置时才会触发故障。若允许表项消失，可以保留键，恢复后再用 <code>guard alias</code> 查找。</p>
 <h2 id="补丁中的挂起"><a class="header" href="#补丁中的挂起">补丁中的挂起</a></h2>
-<p>下面的扩展在调用 <code>report</code> 时先挂起一次。保存为 <code>delay.fx</code>。</p>
+<p>下面的扩展在调用 <code>report</code> 时先挂起一次。保存为 <code>delay.fox</code>。</p>
 <pre><code class="language-fx">module delay : sim
 use reports.report
 
@@ -133,7 +133,7 @@ patch wait on report {
     }
 }
 </code></pre>
-<pre><code class="language-sh">fauxc run reports.fx --mod delay.fx --call reports.main --frames 4
+<pre><code class="language-sh">fauxc run reports.fox --mod delay.fox --call reports.main --frames 4
 </code></pre>
 <p>两次输出分别发生在第二步和第四步。第一次恢复后，<code>next(n)</code> 继续执行原有的 <code>report</code>，返回到 <code>process_rows</code> 后又在 <code>#pause</code> 处挂起。</p>
 <p>挂起沿调用链传播到任务根。如果传播到标有 <code>nosuspend</code> 的同步回调边界，装载失败。执行中发生<a href="faults.html">故障</a>时，本步的写入与新投递的任务一起回滚，先前已提交的步骤不受影响。</p>

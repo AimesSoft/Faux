@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -111,7 +111,7 @@ window.FAUX_PAGE = {
 <p>下文假定 <code>native/target/release</code> 已加入 <code>PATH</code>。</p>
 <h2 id="命令用法"><a class="header" href="#命令用法">命令用法</a></h2>
 <pre><code class="language-text">faux-live [--profile jit|interpreter] [--cache 目录] &lt;子命令&gt;
-  build 应用目录 本体.fx… [--mods 扩展.fx…]
+  build 应用目录 本体.fox… [--mods 扩展.fox…]
   import 应用目录 版本.json
   inspect 应用目录 [模块::定义]
   archive 应用目录 版本.json
@@ -142,7 +142,7 @@ faux-live --help
 <tr><th>子命令</th><th>行为与输出</th><th>依赖条件</th></tr>
 </thead>
 <tbody>
-<tr><td><code>build 应用目录 本体.fx… [--mods 扩展.fx…]</code></td><td>检查源码、自动补齐标准库依赖、编译基础 AOT 动态库并导出到应用目录；标准输出打印交付报告 JSON。<code>--mods</code> 最多出现一次，其后所有文件均视为扩展模块。</td><td>需要本机 <code>clang</code></td></tr>
+<tr><td><code>build 应用目录 本体.fox… [--mods 扩展.fox…]</code></td><td>检查源码、自动补齐标准库依赖、编译基础 AOT 动态库并导出到应用目录；标准输出打印交付报告 JSON。<code>--mods</code> 最多出现一次，其后所有文件均视为扩展模块。</td><td>需要本机 <code>clang</code></td></tr>
 <tr><td><code>import 应用目录 版本.json</code></td><td>从 <code>archive</code> 或 <code>faux-pipeline release</code> 产出的纯定义 JSON 按默认限额构建基础 AOT 目录；标准输出打印交付报告 JSON。</td><td>需要本机 <code>clang</code></td></tr>
 <tr><td><code>inspect 应用目录 [模块::定义]</code></td><td>读取目录中 <code>release.json</code> 的当前定义并输出检查 JSON。省略定义名时列出完整目录；支持 <code>模块::记录.字段</code>、<code>模块::枚举.变体</code> 与 <code>模块::*</code>。</td><td>仅读 <code>release.json</code>，不装载原平台镜像，无需 LLVM</td></tr>
 <tr><td><code>archive 应用目录 版本.json</code></td><td>从 <code>release.json</code> 导出不含机器码和运行状态的纯定义归档；输出 <code>{"version": ..., "path": ...}</code>。</td><td>仅读 <code>release.json</code>，不装载原平台镜像，无需 LLVM</td></tr>

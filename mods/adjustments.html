@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-aa443dc5.js",
+  searchIndex: "../searchindex-2773cb30.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
 <script src="../toc-8bfbc8fe.js"></script>
-<script src="../theme/fx-highlight-3718f6b8.js"></script>
+<script src="../theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -100,7 +100,7 @@ window.FAUX_PAGE = {
 <p>对同一数值依次加 5、乘 2，初值为 12 时得到 34。先乘 2、再加 5 则得到 29。用两个普通 <code>map</code> 补丁实现这两个操作，结果取决于补丁顺序。</p>
 <p><code>add</code>、<code>scale</code>、<code>at_least</code> 和 <code>at_most</code> 采用固定的合并规则。它们之间可以交换加载顺序。</p>
 <h2 id="示例"><a class="header" href="#示例">示例</a></h2>
-<p><code>batch.fx</code> 计算批处理所需的容量。</p>
+<p><code>batch.fox</code> 计算批处理所需的容量。</p>
 <pre><code class="language-fx">module batch : sim
 
 const limit: i32 = 100
@@ -111,13 +111,13 @@ fn capacity(n: i32) -&gt; i32 {
 
 fn main() -&gt; i32 { capacity(1) }
 </code></pre>
-<p>扩展 <code>reserve.fx</code> 在计算结果上加 5。</p>
+<p>扩展 <code>reserve.fox</code> 在计算结果上加 5。</p>
 <pre><code class="language-fx">module reserve : sim
 use batch.capacity
 
 patch spare on capacity at expr #size { add 5 }
 </code></pre>
-<p>扩展 <code>grow.fx</code> 在同一位置加 3 并将容量翻倍，另行限制常量 <code>limit</code> 的上限。</p>
+<p>扩展 <code>grow.fox</code> 在同一位置加 3 并将容量翻倍，另行限制常量 <code>limit</code> 的上限。</p>
 <pre><code class="language-fx">module grow : sim
 use batch.{capacity, limit}
 
@@ -128,8 +128,8 @@ patch expand on capacity at expr #size {
 
 patch cap on limit { at_most 64 }
 </code></pre>
-<pre><code class="language-sh">fauxc run batch.fx --mod reserve.fx --mod grow.fx --call batch.main --frames 0
-fauxc run batch.fx --mod grow.fx --mod reserve.fx --call batch.main --frames 0
+<pre><code class="language-sh">fauxc run batch.fox --mod reserve.fox --mod grow.fox --call batch.main --frames 0
+fauxc run batch.fox --mod grow.fox --mod reserve.fox --call batch.main --frames 0
 </code></pre>
 <p>两次都返回 <code>40</code>，即 <code>(12 + 5 + 3) * 2</code>。两种顺序下 <code>limit</code> 都是 <code>64</code>。</p>
 <h2 id="合并规则"><a class="header" href="#合并规则">合并规则</a></h2>

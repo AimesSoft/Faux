@@ -35,13 +35,13 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-aa443dc5.js",
+  searchIndex: "searchindex-2773cb30.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
 <script src="toc-8bfbc8fe.js"></script>
-<script src="theme/fx-highlight-3718f6b8.js"></script>
+<script src="theme/fx-highlight-e6152b2f.js"></script>
 </head>
 <body class="">
 <a class="skip-link" href="#content">跳到正文</a>
@@ -97,7 +97,7 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="系统概览"><a class="header" href="#系统概览">系统概览</a></h1>
-<p>一个 Faux 程序由一个或多个模块组成。每个 <code>.fx</code> 文件定义一个模块。<code>use</code> 引入其他模块的声明，<code>std.core</code> 默认可用。</p>
+<p>一个 Faux 程序由一个或多个模块组成。每个 <code>.fox</code> 文件定义一个模块。<code>use</code> 引入其他模块的声明，<code>std.core</code> 默认可用。</p>
 <h2 id="编译"><a class="header" href="#编译">编译</a></h2>
 <p><code>fauxc</code> 对源文件做语法分析和名称解析，检查类型、参数传递方式和控制流。运行程序时，用 <code>--call</code> 指定入口。用 <code>--mod</code> 指定参与本次编译和加载的扩展文件。扩展与主程序使用相同的语法和类型系统。</p>
 <p><a href="reference/compiler.html">编译器</a>提供两种常用操作。<code>fauxc run</code> 用参考解释器执行程序。<code>fauxc emit</code> 为每个模块分别导出带类型的核心形制品，供装载器和其他工具使用。</p>
