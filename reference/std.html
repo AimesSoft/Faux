@@ -35,7 +35,7 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-2773cb30.js",
+  searchIndex: "../searchindex-7ec089bc.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
@@ -234,9 +234,17 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 <li><code>save_ticket</code> 在 <code>with</code> 语句中向宿主申请票据。</li>
 <li><code>write_save</code> 请求保存快照。宿主在提交后处理请求。指定的槽位必须与票据绑定的槽位一致。</li>
 </ul>
+<h2 id="stdedit"><a class="header" href="#stdedit"><code>std.edit</code></a></h2>
+<p><code>std.edit</code> 在 <code>sim</code> 域提供函数修订和整数结果补丁。它使用 <code>std.program</code> 绑定的当前程序版本。参见<a href="../live/self-edit.html">计数器示例</a>。</p>
+<p><code>definition(name)</code> 记录限定名和当前版本。<code>Definition.revise(body)</code> 检查新的函数体。<code>Definition.entry()</code> 选择函数入口，<code>Definition.call_to(target)</code> 选择唯一的直接调用。</p>
+<p><code>Site.adjust(id, edit)</code> 接受补丁的限定名和一个 <code>IntegerEdit</code> 值。可用的操作是 <code>Add</code>、<code>Scale</code>、<code>Replace</code>、<code>AtLeast</code> 和 <code>AtMost</code>，参数均为 <code>i32</code>。</p>
+<p><code>Change.submit()</code> 返回 <code>Request</code>。用 <code>Request.status()</code> 查询结果，用 <code>Request.forget()</code> 释放结果。释放结果不会取消申请。</p>
+<pre><code class="language-fx">enum Status { Unknown, Pending, Adopted, Stale, Blocked(Text), Conflict(Text), Failed(Text) }
+</code></pre>
 <h2 id="stdprogram"><a class="header" href="#stdprogram"><code>std.program</code></a></h2>
 <p><code>std.program</code> 声明在 <code>sim</code> 域，随完整发布物的参考实例与原生交付实例自动绑定，供程序在运行中查询当前版本与定义、构造变更并申请采用。完整用法和可复现示例见<a href="../live/self-edit.html">程序自我修改与再次发布</a>。</p>
 <pre><code class="language-fx">extern fn current_program() -&gt; Text
+extern fn direct_calls(owner: Text, target: Text) -&gt; [Text]
 extern fn inspect_definition(id: Text) -&gt; Text
 extern fn observe_field(id: Text, limit: i32) -&gt; Text
 extern fn inspect_frames(region: Text) -&gt; Text

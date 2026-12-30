@@ -35,7 +35,7 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-2773cb30.js",
+  searchIndex: "../searchindex-7ec089bc.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
@@ -97,7 +97,37 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="程序自我修改与再次发布"><a class="header" href="#程序自我修改与再次发布">程序自我修改与再次发布</a></h1>
-<p>在完整发布物上运行的实例（包括 <code>faux-live</code> 与参考发布实例）会自动绑定 <code>std.program</code> 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。</p>
+<h2 id="修改函数和调用位置"><a class="header" href="#修改函数和调用位置">修改函数和调用位置</a></h2>
+<p>同一次工作始终使用同一版代码。下面的计数器用 <code>std.edit</code> 修改步长。每次从宿主调用一个函数，算一次独立的工作。</p>
+<pre><code class="language-fx">module counter : sim
+use std.edit.*
+
+var total: i32 = 0
+var pending: Request = Request.Idle
+
+fn step() -&gt; i32 { 1 }
+fn advance() -&gt; i32 { total += step(); total }
+
+fn set_step(n: i32) -&gt; i32 {
+    pending.forget()
+    pending = definition("counter::step").revise("{ " + format(n) + " }").submit()
+    step()
+}
+
+fn add_step(n: i32) {
+    pending.forget()
+    let site = definition("counter::advance").call_to("counter::step")
+    pending = site.adjust("extra::bonus", IntegerEdit.Add(n)).submit()
+}
+
+fn status() -&gt; Status { pending.status() }
+</code></pre>
+<p>依次调用 <code>advance()</code>、<code>set_step(4)</code>、<code>advance()</code>，返回值分别为 <code>1</code>、<code>1</code>、<code>5</code>。<code>set_step</code> 提交了新的函数体，随后调用的 <code>step()</code> 仍返回 <code>1</code>。下一次调用 <code>advance()</code> 时，<code>step()</code> 返回 <code>4</code>，原先的累计值保留。</p>
+<p>再调用一次 <code>add_step(2)</code>。补丁 <code>extra::bonus</code> 只作用于 <code>advance</code> 中对 <code>step</code> 的那次调用。此后 <code>advance()</code> 返回 <code>11</code>，单独调用 <code>step()</code> 仍返回 <code>4</code>。</p>
+<p><code>revise</code> 接受带花括号的 Faux 函数体，需要文本前端。<code>call_to</code> 按限定名查找直接调用。没有匹配或匹配到多处时，<code>adjust</code> 返回 <code>Change.Conflict</code>。要修改函数入口，可用 <code>definition("counter::step").entry()</code>。</p>
+<p><code>submit()</code> 返回 <code>Request</code>。同一次工作中，已登记的请求处于 <code>Status.Pending</code>。后续工作可调用示例中的 <code>status()</code> 检查是否为 <code>Status.Adopted</code>。检查失败的变更不会排队。程序版本变化后，再使用旧的定义或位置会得到 <code>Stale</code>。</p>
+<p><a href="https://github.com/AimesSoft/Faux/blob/main/examples/evolving/counter.fox">示例源码</a>和<a href="https://github.com/AimesSoft/Faux/blob/main/native/tests/typed_edit.rs">执行测试</a>分别给出了程序和宿主调用顺序。</p>
+<h2 id="编辑源码工程"><a class="header" href="#编辑源码工程">编辑源码工程</a></h2>
 <p>要直接编辑 <code>.fox</code> 文件，可用 <code>faux-pipeline release project build</code> 将源码工程随应用发布。接收方用 <code>checkout</code> 签出草稿，修改后用 <code>preview</code> 检查，再用 <code>publish</code> 发布。如果其他人已发布新版本，<code>merge</code> 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见<a href="https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md">源码工程示例</a>。</p>
 <p>从旧工程签出草稿时，工具保留已有的 <code>.fx</code> 路径。新文件使用 <code>.fox</code>。重命名已有文件时，请同时更新工程清单。</p>
 <h2 id="stdprogram-接口与边界"><a class="header" href="#stdprogram-接口与边界"><code>std.program</code> 接口与边界</a></h2>
@@ -109,6 +139,7 @@ window.FAUX_PAGE = {
 </thead>
 <tbody>
 <tr><td>查询与观察</td><td><code>current_program() -&gt; Text</code></td><td>返回当前工作绑定的版本号</td></tr>
+<tr><td></td><td><code>direct_calls(owner: Text, target: Text) -&gt; [Text]</code></td><td>返回 <code>owner</code> 中直接调用 <code>target</code> 的位置键。两个参数都用限定名</td></tr>
 <tr><td></td><td><code>inspect_definition(id: Text) -&gt; Text</code></td><td>查询定义、字段、成员或模块目录（<code>""</code> 查整个目录）的 JSON；检查失败返回含 <code>error</code> 的对象</td></tr>
 <tr><td></td><td><code>inspect_frames(region: Text) -&gt; Text</code></td><td>返回当前所选实现的展开帧、后端、<code>implementationVersion</code> 和失效归因</td></tr>
 <tr><td></td><td><code>observe_field(id: Text, limit: i32) -&gt; Text</code></td><td>申请对指定字段采样接下来 <code>1..256</code> 次成功提交的净变化，<code>0</code> 清除；本段提交后生效</td></tr>
