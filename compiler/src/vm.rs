@@ -60,6 +60,15 @@ pub struct Task {
     frames: Vec<Frame>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Timer {
+    pub due: u64,
+    pub func: usize,
+    pub args: Vec<Value>,
+    pub metered: bool,
+    pub types: Vec<(String, crate::core::Ty)>,
+}
+
 #[derive(Clone, Default)]
 pub struct World {
     /// 实体按出生的先后排列，查询就按这个顺序走。
@@ -76,14 +85,14 @@ pub struct World {
 pub struct State {
     pub world: World,
     pub tasks: Vec<Task>,
-    /// 到期的帧，动作，实参。
-    pub timers: Vec<(u64, usize, Vec<Value>, bool)>,
+    pub timers: Vec<Timer>,
     pub frame: u64,
 }
 
 /// 一段执行对外界的请求。帧提交之后才由外壳处理。
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub(crate) standard: bool,
     pub name: String,
     pub args: Vec<Value>,
 }
@@ -183,6 +192,17 @@ impl Machine {
     pub fn task_for(&mut self, func: usize, args: Vec<Value>, metered: bool) -> Task {
         let metered = metered || self.code.mods.contains(&self.code.funcs[func].module);
         Task { frames: vec![self.frame(func, args.into_iter(), 0, metered)] }
+    }
+
+    pub(crate) fn timer_task(&mut self, timer: Timer) -> Task {
+        let mut task = self.task_for(timer.func, timer.args, timer.metered);
+        task.frames[0].types = timer.types;
+        task
+    }
+
+    fn call_types(&self, types: &[(String, crate::core::Ty)]) -> Vec<(String, crate::core::Ty)> {
+        let caller = &self.stack.last().unwrap().types;
+        types.iter().map(|(name, ty)| (name.clone(), self.code.project(ty.instance(caller)))).collect()
     }
 
     /// 执行一个任务，直到它结束或让出。
@@ -451,7 +471,7 @@ impl Machine {
                 }
                 Instr::Resource(dst, id) => self.set(*dst, Value::Place(Place { root: Root::Resource(*id), path: vec![] })),
                 Instr::StateInstance(dst, id, arg) => {
-                    let arg = arg.instance(&self.top().types);
+                    let arg = code.project(arg.instance(&self.top().types));
                     let (_, _, root) = code.state_instances.iter().find(|(s, ty, _)| s == id && ty == &arg)
                         .ok_or_else(|| Trouble::Internal("找不到状态根实例".into()))?;
                     self.set(*dst, Value::Place(Place { root: Root::Resource(*root), path: vec![] }));
@@ -659,12 +679,16 @@ impl Machine {
                 }
                 Instr::MakeFn { target, types, captures, dst } => {
                     let captures = self.values(captures)?;
-                    let types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
-                    self.set(*dst, Value::Function { target: target.clone(), types: crate::code::FunctionTypes(types), captures });
+                    let types = self.call_types(types);
+                    self.set(*dst, Value::Function {
+                        origin: code.closure_origin.clone(), target: target.clone(),
+                        types: crate::code::FunctionTypes(types), captures,
+                    });
                 }
                 Instr::CallFn { callee, args, dst } => {
                     self.charge()?;
-                    let Value::Function { target, types, captures } = self.value(*callee)? else { unreachable!() };
+                    let Value::Function { origin, target, types, captures } = self.value(*callee)? else { unreachable!() };
+                    if origin != code.closure_origin { return Err(Trouble::Missing); }
                     let func = code.closures[&target];
                     let metered = self.metered() || code.mods.contains(&code.funcs[func].module);
                     let mut values = captures;
@@ -678,7 +702,7 @@ impl Machine {
                     let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
                     let mut frame = self.frame(*func, args.into_iter(), *dst, metered);
-                    frame.types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
+                    frame.types = self.call_types(types);
                     self.stack.push(frame);
                 }
                 Instr::CallMethod { receiver, iface, method, args, dst } => {
@@ -695,10 +719,10 @@ impl Machine {
                     frame.types = rule.0.iter().map(|param| (param.name().to_owned(), bindings[param.name()].clone())).collect();
                     self.stack.push(frame);
                 }
-                Instr::Extern { name, args, dst, result, unit } => {
+                Instr::Extern { name, standard, args, dst, result, unit } => {
                     self.charge()?;
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
-                    let mut value = self.external(name, args, *unit)?;
+                    let mut value = self.external(name, *standard, args, *unit)?;
                     if let (Value::Int(raw), Some(Num::Int { bits, signed, over })) = (&value, result) {
                         value = fit(Some(*raw), *raw, *bits, *signed, *over)?;
                     }
@@ -809,17 +833,19 @@ impl Machine {
                     let event = self.value(*event)?;
                     self.events.push(event);
                 }
-                Instr::Start(func, args) => {
+                Instr::Start(func, args, types) => {
                     self.charge()?;
                     let args = self.values(args)?;
-                    let task = self.task_for(*func, args, self.metered());
+                    let mut task = self.task_for(*func, args, self.metered());
+                    task.frames[0].types = self.call_types(types);
                     self.started.push(task);
                 }
-                Instr::Schedule(func, args, frames) => {
+                Instr::Schedule(func, args, frames, types) => {
                     let due = self.state.frame + self.int(*frames)?.max(1) as u64;
                     let args = self.values(args)?;
                     let metered = self.metered();
-                    self.state.timers.push((due, *func, args, metered));
+                    let types = self.call_types(types);
+                    self.state.timers.push(Timer { due, func: *func, args, metered, types });
                 }
                 Instr::Yield => return Ok(None),
                 Instr::Define(dst, registry, name, value) => {
@@ -1010,13 +1036,16 @@ impl Machine {
 
     // ---- 运行时提供的函数 ----
 
-    fn external(&mut self, name: &str, args: Vec<Value>, unit: bool) -> Step_<Value> {
+    fn external(&mut self, name: &str, standard: bool, args: Vec<Value>, unit: bool) -> Step_<Value> {
         // 实参里的位置先读成值；要写回去的函数自己留着位置。
         let read = |machine: &Self, value: &Value| match value {
             Value::Place(place) => machine.find(place).cloned(),
             value => Ok(value.clone()),
         };
         let values: Vec<Value> = args.iter().map(|arg| read(self, arg)).collect::<Step_<_>>()?;
+        if !standard {
+            return self.host_external(name, standard, values, unit);
+        }
         Ok(match (name, values.as_slice()) {
             ("std.core.abs", [Value::Int(x)]) => Value::Int(x.abs()),
             ("std.core.abs", [Value::Fix(x)]) => Value::Fix(x.checked_abs().ok_or(Trouble::Overflow)?),
@@ -1078,15 +1107,19 @@ impl Machine {
             }
             ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
             ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
-            _ => match self.natives.get(name) {
-                Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参")))?,
-                None if unit => {
-                    self.requests.push(Request { name: name.into(), args: values });
-                    Value::Unit
-                }
-                None => return Err(Trouble::Internal(format!("运行时没有提供 `{name}`"))),
-            },
+            _ => return self.host_external(name, standard, values, unit),
         })
+    }
+
+    fn host_external(&mut self, name: &str, standard: bool, values: Vec<Value>, unit: bool) -> Step_<Value> {
+        match self.natives.get(name) {
+            Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参"))),
+            None if unit => {
+                self.requests.push(Request { name: name.into(), standard, args: values });
+                Ok(Value::Unit)
+            }
+            None => Err(Trouble::Internal(format!("运行时没有提供 `{name}`"))),
+        }
     }
 }
 

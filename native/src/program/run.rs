@@ -3,6 +3,9 @@ mod interpreted;
 mod inputs;
 mod mixed;
 mod scheduler;
+mod scalar;
+pub(super) use scalar::leaf_adapter;
+pub(crate) use mixed::encode_word;
 mod value_vm;
 #[cfg(test)]
 mod hosted_tests;
@@ -19,7 +22,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    ffi::{CString, c_void},
+    ffi::c_void,
     path::Path,
     ptr,
     rc::Rc,
@@ -27,6 +30,7 @@ use std::{
 pub use inputs::PreparedInputs;
 pub use value_vm::ValueVmCode;
 pub use mixed::MixedTable;
+pub(crate) use mixed::bridge_failures;
 pub use scheduler::MixedScheduler;
 
 #[repr(C)]
@@ -67,7 +71,10 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-#[cfg(unix)]
+#[cfg(not(faux_static_runtime))]
+use std::ffi::CString;
+
+#[cfg(all(unix, not(faux_static_runtime)))]
 unsafe extern "C" {
     fn dlopen(file: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
@@ -75,7 +82,7 @@ unsafe extern "C" {
     fn dlclose(handle: *mut c_void) -> std::ffi::c_int;
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(faux_static_runtime)))]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryW(path: *const u16) -> *mut c_void;
@@ -173,11 +180,23 @@ impl Drop for World {
 pub struct Library(Symbols);
 
 enum Symbols {
+    Overlay(Rc<Library>, Names<std::sync::Arc<crate::jit::Machine>>),
+    #[cfg(not(faux_static_runtime))]
     Dynamic(*mut c_void),
     Linked(fn(&str) -> Option<*mut c_void>),
+    Table(Names<*mut c_void>),
 }
 
 impl Library {
+    pub(crate) fn overlay(base: Rc<Self>, machines: Names<std::sync::Arc<crate::jit::Machine>>) -> Rc<Self> {
+        if machines.is_empty() { base } else { Rc::new(Self(Symbols::Overlay(base, machines))) }
+    }
+
+    fn jit_sites(&self, index: usize) -> Option<std::sync::Arc<[Site]>> {
+        let Symbols::Overlay(_, entries) = &self.0 else { return None };
+        entries.get(&format!("region{index}")).map(|machine| machine.sites.clone())
+    }
+
     /// 静态链接的镜像只从构建时生成的地址表取入口，不查进程的动态符号。
     ///
     /// # Safety
@@ -186,12 +205,18 @@ impl Library {
         Self(Symbols::Linked(resolve))
     }
 
+    /// 保存宿主提供的静态入口表。多个应用的符号名可以相同。
+    ///
+    /// # Safety
+    /// 调用方确保每个地址与构建清单的 ABI 相符，且在整个进程内有效。
+    pub unsafe fn linked_table(symbols: Names<*mut c_void>) -> Self {
+        Self(Symbols::Table(symbols))
+    }
+
     /// # Safety
     /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
+    #[cfg(not(faux_static_runtime))]
     pub unsafe fn open(path: &Path) -> Result<Self, String> {
-        if cfg!(target_os = "ios") {
-            return Err("iOS 不装载原生动态镜像".into());
-        }
         #[cfg(unix)]
         let handle = {
             let path =
@@ -213,49 +238,55 @@ impl Library {
         }
         Ok(Self(Symbols::Dynamic(handle)))
     }
+    #[cfg(faux_static_runtime)]
+    pub unsafe fn open(_: &Path) -> Result<Self, String> {
+        Err("此目标只接受随宿主静态链接的原生入口".into())
+    }
+
     fn entry(&self, index: usize) -> Result<Entry, String> {
         let target = self.symbol(&format!("region{index}"))?;
         Ok(unsafe { std::mem::transmute::<*mut c_void, Entry>(target) })
     }
     pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
-        let handle = match self.0 {
-            Symbols::Linked(resolve) => {
-                return resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}"));
+        match &self.0 {
+            Symbols::Overlay(base, machines) => match machines.get(name) {
+                Some(machine) => machine.address(name).ok_or_else(|| format!("JIT 缺入口 {name}")),
+                None => base.symbol(name),
+            },
+            Symbols::Linked(resolve) => resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}")),
+            Symbols::Table(entries) => entries.get(name).copied()
+                .filter(|p| !p.is_null()).ok_or_else(||format!("静态镜像缺少入口 {name}")),
+            #[cfg(not(faux_static_runtime))]
+            Symbols::Dynamic(handle) => {
+                let name = CString::new(name).map_err(|_| "符号含空字节")?;
+                #[cfg(unix)]
+                let target = unsafe { dlsym(*handle, name.as_ptr()) };
+                #[cfg(windows)]
+                let target = unsafe { GetProcAddress(*handle, name.as_ptr()) };
+                if target.is_null() {
+                    return Err(dl_error());
+                }
+                Ok(target)
             }
-            Symbols::Dynamic(handle) => handle,
-        };
-        if cfg!(target_os = "ios") {
-            unreachable!("iOS 只有静态入口表");
         }
-        let name = CString::new(name).map_err(|_| "符号含空字节")?;
-        #[cfg(unix)]
-        let target = unsafe { dlsym(handle, name.as_ptr()) };
-        #[cfg(windows)]
-        let target = unsafe { GetProcAddress(handle, name.as_ptr()) };
-        if target.is_null() {
-            return Err(dl_error());
-        }
-        Ok(target)
     }
 }
-#[cfg(unix)]
+#[cfg(all(unix, not(faux_static_runtime)))]
 fn dl_error() -> String {
-    unsafe {
-        std::ffi::CStr::from_ptr(dlerror())
-            .to_string_lossy()
-            .into_owned()
+    let message = unsafe { dlerror() };
+    if message.is_null() {
+        return "动态镜像没有提供有效地址".into();
     }
+    unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy().into_owned()
 }
-#[cfg(windows)]
+#[cfg(all(windows, not(faux_static_runtime)))]
 fn dl_error() -> String {
     std::io::Error::last_os_error().to_string()
 }
+#[cfg(not(faux_static_runtime))]
 impl Drop for Library {
     fn drop(&mut self) {
         let Symbols::Dynamic(handle) = self.0 else { return };
-        if cfg!(target_os = "ios") {
-            unreachable!("iOS 只有静态入口表");
-        }
         unsafe {
             #[cfg(unix)]
             dlclose(handle);
@@ -318,6 +349,8 @@ pub unsafe fn play_linked(
         return Err("静态镜像编号与会话不符".into());
     }
     let image = Image {
+        scalar_entries: Default::default(),
+        heap_calls: Default::default(),
         ll: String::new(),
         symbols: spec.symbols,
         sites: spec.sites,
@@ -347,6 +380,7 @@ pub unsafe fn play_linked(
     }
     let mut inputs = spec.inputs.into_iter();
     let trace = std::env::var_os("N6_TRACE").is_some();
+    let codec = trace.then(|| faux_vm::extern_json::JsonExtern::new(&program, session.runtime_ids()));
     let warmup = std::env::var("N6_WARMUP")
         .ok()
         .map(|s| s.parse::<u64>().map_err(|_| "预热帧数不合法"))
@@ -365,8 +399,13 @@ pub unsafe fn play_linked(
         session
             .step(&spec.systems, events, spec.budget, spec.fuel)
             .map_err(report)?;
+        let sim_requests = session.host_requests.len();
         let view_errors = session.views(&spec.views, spec.budget, spec.fuel);
-        if trace {
+        if let Some(codec) = &codec {
+            let mut overlay = session.overlay.clone();
+            for request in &session.host_requests[sim_requests..] {
+                overlay.push(json!(codec.request(request)?));
+            }
             let resources = program
                 .config
                 .resources
@@ -378,7 +417,7 @@ pub unsafe fn play_linked(
                 "{}",
                 json!({"frame":session.frame(),"tasks":session.task_count(),"fault":null,
                 "resources":resources,"entities":session.entities(),"output":session.output,"log":session.log,
-                "overlay":session.overlay,"viewErrors":view_errors.iter().map(|failure| json!([failure.kind,failure.frame,failure.segment,failure.site])).collect::<Vec<_>>(),
+                "overlay":overlay,"viewErrors":view_errors.iter().map(|failure| json!([failure.kind,failure.frame,failure.segment,failure.site])).collect::<Vec<_>>(),
                 "events":session.events.iter().map(|event| json!([event.layout,event.value])).collect::<Vec<_>>() })
             );
         }
@@ -574,6 +613,10 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
         self.ids.borrow().entries.resolve(name).unwrap()
     }
     fn shape(&self, id: &str) -> rt::Layout {
+        if let Some(fields) = faux_exec::abi::closure_environment(self.layouts, id) {
+            let ids = fields.iter().map(|(key, _)| self.field(key)).collect();
+            return rt::Layout::Array(Box::new(rt::Layout::Captures(ids)));
+        }
         match &self.layouts[id] {
             Layout::Record(fields) => rt::Layout::Record(
                 fields
@@ -973,7 +1016,11 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 ids.variants.identity(*tag).is_some_and(|name| {
                     cases
                         .get(name)
-                        .is_some_and(|item| self.rt_value_fits(item, payload))
+                        .is_some_and(|item| {
+                            (faux_exec::abi::closure_environment(self.layouts, item).is_none()
+                                || matches!(&**payload, R::Array(items) if items.len() == 1))
+                                && self.rt_value_fits(item, payload)
+                        })
                 })
             }
             _ => false,
@@ -982,6 +1029,9 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
 }
 
 fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> bool {
+    if faux_exec::abi::closure_environment(layouts, id).is_some() {
+        return true;
+    }
     if !seen.insert(id.into()) {
         return false;
     }
@@ -1199,7 +1249,7 @@ trait Structure {
     fn normalize_extern(&self, layout: &str, value: rt::Value) -> rt::Value;
     fn rt_value_fits(&self, layout: &str, value: &rt::Value) -> bool;
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value;
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
     fn push_host_request(&mut self, request: faux_vm::HostRequest);
     /// 当前段看得见的某种事件，按发出的先后。
     fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value>;
@@ -1261,8 +1311,8 @@ impl Structure for SealedStructure<'_, '_> {
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
         self.codec.denormalize_for_native(layout, value)
     }
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
-        self.extern_handler.as_ref().and_then(|handler| handler(name, args))
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.extern_handler.as_ref().and_then(|handler| handler(site.name, args))
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host_requests.push(request);
@@ -1301,6 +1351,8 @@ impl Structure for SealedStructure<'_, '_> {
 
 struct HostedEntry {
     lowering: super::hosted::Lowering,
+    /// 出箱共享参数类型表，避免为每条请求重新复制布局名称。
+    request_params: Vec<std::sync::Arc<[String]>>,
     code: rt::RegionEntryV2,
     data: super::hosted::Entry,
     /// 本入口各调用目标的入口槽；会话链接完全部入口后填。
@@ -1334,11 +1386,25 @@ struct HostedActivation {
 /// 区域代码调用的解释函数：入口槽指向通用桩，桩经宿主回调回到解释器。
 struct Interpreted {
     /// `id` 是它在会话解释函数表里的下标。
-    _data: Box<super::hosted::Entry>,
+    _data: Rc<scalar::Stub>,
+    jit: bool,
     code: faux_vm::MixedCode,
-    /// 参数的布局、字宽，以及是不是位置。
-    params: Vec<(String, usize, bool)>,
+    params: InterpretedParams,
     result: (String, usize),
+}
+
+enum InterpretedParams {
+    /// 原生和 VM 签名都确认每个参数恰占一个字，调用时直接借用输入窗口。
+    Words(usize),
+    /// 参数的布局、字宽，以及是不是位置。
+    General(Vec<Parameter>),
+}
+
+struct Parameter {
+    layout: String,
+    width: usize,
+    place: bool,
+    writable: bool,
 }
 
 /// 生成代码借给解释函数的一个位置。
@@ -1356,15 +1422,23 @@ const INTERPRET: u32 = 31;
 const FOREIGN_FAULT: u32 = 24;
 
 impl Interpreted {
-    fn link(data: Box<super::hosted::Entry>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
+    fn link(data: Rc<scalar::Stub>, jit: bool, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
         widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
     {
-        Self { _data: data, code,
-            params: signature.params.iter().map(|(_, ty)| {
+        let n = signature.params.len();
+        let params = if n != 0 && code.word_arity() == Some(n)
+            && signature.params.iter().all(|(_, ty)| matches!(ty, Ty::Value(id) if widths.words(id) == 1))
+        {
+            InterpretedParams::Words(n)
+        } else {
+            InterpretedParams::General(signature.params.iter().map(|(_, ty)| {
                 let layout = super::layout_id(ty);
                 let place = !matches!(ty, Ty::Value(_));
-                (layout.to_owned(), if place { 0 } else { widths.words(layout) }, place)
-            }).collect(),
+                Parameter { layout: layout.to_owned(), width: if place { 0 } else { widths.words(layout) },
+                    place, writable: matches!(ty, Ty::Inout(_)) }
+            }).collect())
+        };
+        Self { _data: data, jit, code, params,
             result: (signature.result.clone(), widths.words(&signature.result)) }
     }
 
@@ -1376,11 +1450,14 @@ impl Interpreted {
         use super::hosted::guards::PLACE_WORDS;
         let mut from = 0;
         let mut places = Vec::new();
-        for (_, width, place) in &self.params {
-            if !place { from += width; continue; }
-            let &[local, index, born, install, marks] = unsafe { &*input.add(from).cast::<[u64; PLACE_WORDS]>() };
+        let InterpretedParams::General(params) = &self.params else { return Ok(places); };
+        for param in params {
+            if !param.place { from += param.width; continue; }
+            // 局部实参只初始化种类和字地址。后面的三个字仅在世界位置中有值。
+            let [local, index] = unsafe { input.add(from).cast::<[u64; 2]>().read() };
             from += PLACE_WORDS;
             places.push(if local != 0 { PlaceArgument::Local(index as *mut u64) } else {
+                let [born, install, marks] = unsafe { input.add(from - 3).cast::<[u64; 3]>().read() };
                 let (kind, path) = &lowering.paths[index as usize];
                 let root = match *kind {
                     rt::Kind::Component(id) => rt::Root::Component(born, id, install),
@@ -1415,7 +1492,7 @@ struct HostedSession {
     spare_plans: RefCell<Vec<rt::RegionPlanV2>>,
     pristine: rt::RegionPlanV2,
     interpreted: Vec<Interpreted>,
-    foreign_fault: Cell<Option<faux_vm::Failure>>,
+    foreign_fault: Cell<Option<(Fault, Site)>>,
     entries: Vec<HostedEntry>,
     data: super::hosted::StaticData,
     literals: HashMap<String, u64>,
@@ -1516,43 +1593,68 @@ impl HostedSession {
         // 入口槽指向被调者的代码和描述符；描述符在 `entries` 的堆上，之后不再移动。
         // 共享世界里，没有区域入口或要按次准备事件的被调者改由解释器进入。
         let mut interpreted = Vec::<Interpreted>::new();
-        let mut stubs = BTreeMap::<String, *const super::hosted::Entry>::new();
+        let mut stubs = BTreeMap::<String, (rt::RegionEntryV2, *const super::hosted::Entry)>::new();
         let mut guarded = BTreeMap::<String, u64>::new();
+        let jit = |name: &str| image.symbols.get(name).is_some_and(|index| library.jit_sites(*index).is_some());
         let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
+        let profile = |caller: &super::hosted::Lowering, site: Option<&(Site, faux_mid::ir::FrameId)>, name: &str| {
+            use faux_vm::count::{Bridge, Direction};
+            use super::hosted::guards::PLACE_WORDS;
+            let direction = if jit(name) { Direction::AotToJit } else { Direction::NativeToVm };
+            let signature = &program.regions[name].header.signature;
+            let words = faux_vm::count::ENABLED.then(|| {
+                let input = signature.params.iter().map(|(_, ty)| match ty {
+                    Ty::Value(id) => widths.words(id),
+                    _ => PLACE_WORDS,
+                }).sum();
+                (input, widths.words(&signature.result))
+            });
+            let mut key = Bridge::link(&caller.target, site.map(|(s, _)| s), name, direction, words);
+            if faux_vm::count::ENABLED && let Some((_, id)) = site {
+                let mut frame = *id;
+                // 从当前内联帧反查到入口。即使旧目录没有完整帧表也能保留原位点。
+                for _ in 0..caller.frames.len() {
+                    let Some(call) = caller.frames.get(frame.0 as usize).and_then(|f| f.caller.as_ref()) else { break };
+                    key.inlined_at(&call.site);
+                    frame = call.frame;
+                }
+            }
+            key
+        };
         for index in 0..entries.len() {
-            let slots = entries[index].lowering.calls.iter().map(|name| {
+            let caller = &entries[index].lowering;
+            let slots = caller.calls.iter().enumerate().map(|(slot, name)| {
                 let native = calls.get(name).copied().filter(|&callee| interpret.is_none() || entries[callee].lowering.inputs.is_none());
                 if let (None, Some(interpret)) = (native, interpret) {
-                    let entry = match stubs.get(name) {
-                        Some(&entry) => entry,
+                    let (code, entry) = match stubs.get(name).filter(|_| !faux_vm::count::ENABLED) {
+                        Some(&slot) => slot,
                         None => {
                             let signature = &program.regions[name].header.signature;
-                                                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
-                                buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
-                            let entry = ptr::from_ref(&*data);
-                            interpreted.push(Interpreted::link(data, interpret(name)?, signature, &widths));
-                            stubs.insert(name.clone(), entry);
-                            entry
+                            let bridge = scalar::Bridge::link(library, image, program, name, &calls, &entries);
+                            let site = caller.call_sites.get(slot).and_then(Option::as_ref);
+                            let stub = scalar::Stub::new(interpreted.len(), bridge, profile(caller, site, name));
+                            let slot = stub.slot();
+                            interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, signature, &widths));
+                            if !faux_vm::count::ENABLED { stubs.insert(name.clone(), slot); }
+                            slot
                         }
                     };
-                    return Ok(super::hosted::EntrySlot { code: interpreted_entry, entry });
+                    return Ok(super::hosted::EntrySlot { code, entry });
                 }
                 let callee = native.ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
                 Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
             }).collect::<Result<Vec<_>, String>>()?;
             // 留了检查的被调者：没改过的走展开的代码，改过的登记进解释函数表。
-            let guards = entries[index].lowering.guards.iter().map(|(name, _)| {
+            let guards = caller.guards.iter().enumerate().map(|(slot, (name, _))| {
                 if !image.shared.as_ref().is_some_and(|shared| shared.patched.contains(name)) { return Ok(0); }
                 let interpret = interpret.ok_or_else(|| format!("区域入口 {} 展开的 {name} 被改过，但会话不能解释执行", entries[index].lowering.target))?;
-                let entry = match guarded.get(name) {
+                let entry = match guarded.get(name).filter(|_| !faux_vm::count::ENABLED) {
                     Some(&entry) => entry,
                     None => {
-                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                            components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
-                            buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
-                        interpreted.push(Interpreted::link(data, interpret(name)?, &program.regions[name].header.signature, &widths));
-                        guarded.insert(name.clone(), interpreted.len() as u64);
+                        let site = caller.guard_sites.get(slot);
+                        let stub = scalar::Stub::new(interpreted.len(), None, profile(caller, site, name));
+                        interpreted.push(Interpreted::link(stub, jit(name), interpret(name)?, &program.regions[name].header.signature, &widths));
+                        if !faux_vm::count::ENABLED { guarded.insert(name.clone(), interpreted.len() as u64); }
                         interpreted.len() as u64
                     }
                 };
@@ -1660,6 +1762,8 @@ impl HostedEntry {
         })?;
         Ok(Self {
             lowering: lowering.clone(), code, input_item,
+            request_params: lowering.externs.iter()
+                .map(|ext| ext.arg_layouts.iter().map(|(ty, _)| ty.clone()).collect()).collect(),
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             input_column: 0,
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
@@ -1767,10 +1871,16 @@ impl HostedFrame<'_> {
         let mut locations = access::Locations::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            if operation == scalar::FAULT {
+                // 原生字窗口仅在故障时回到宿主，保留 JIT 的原始位点。
+                session.foreign_fault.set(unsafe { data.cast::<Option<(Fault, Site)>>().as_mut().unwrap().take() });
+                fault_out.kind = FOREIGN_FAULT;
+                return rt::REGION_V2_FAULT;
+            }
+            let args = unsafe { &*data.cast::<Operands>() };
             let HostedScratch { storage, borrowed, dynamic_texts, .. } =
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
-            let args = unsafe { &*data.cast::<Operands>() };
             // 与 `faux_runtime` 的只读操作号一致；其余操作都可能搬动嵌套数组的页。
             if !rt::region_v2_reads_only(operation) { unsafe { (*session.heap).version += 1 }; }
             if matches!(operation, INTERPRET | INTERPRET_PLACES) {
@@ -1783,7 +1893,7 @@ impl HostedFrame<'_> {
                 return match structure.interpret(target, args.install != 0, args.input, places, args.output, &mut texts) {
                     Ok(()) => 0,
                     Err(failure) => {
-                        session.foreign_fault.set(Some(failure));
+                        session.foreign_fault.set(Some((failure.kind, failure.site)));
                         fault_out.kind = FOREIGN_FAULT;
                         rt::REGION_V2_FAULT
                     }
@@ -2111,7 +2221,12 @@ impl HostedFrame<'_> {
                             arg_values.push(structure.normalize_extern(arg_layout, raw));
                             offset += *arg_width;
                         }
-                        match structure.call_extern(&plan.name, &arg_values) {
+                        let site = faux_exec::external::Call {
+                            name: &plan.name,
+                            params: &source.request_params[args.index],
+                            result: &plan.ret_layout,
+                        };
+                        match structure.call_extern(site, &arg_values) {
                             Some(Ok(val)) => {
                                 if !structure.rt_value_fits(&plan.ret_layout, &val) {
                                     return Err(22);
@@ -2125,10 +2240,10 @@ impl HostedFrame<'_> {
                             Some(Err(_)) => return Err(22),
                             None => {
                                 if plan.is_unit {
-                                    structure.push_host_request(faux_vm::HostRequest {
-                                        call: plan.name.clone(),
-                                        args: arg_values,
-                                    });
+                                    structure.push_host_request(faux_vm::HostRequest::new(
+                                        plan.name.clone(), arg_values,
+                                        source.request_params[args.index].clone(), &plan.ret_layout,
+                                    ));
                                 } else {
                                     return Err(22);
                                 }
@@ -2151,8 +2266,7 @@ impl HostedFrame<'_> {
         session.spare_plans.borrow_mut().extend(spare);
         if status == 0 { return Ok(()); }
         if fault.kind == FOREIGN_FAULT {
-            let faux_vm::Failure { kind, site, .. } = session.foreign_fault.take().unwrap();
-            return Err((kind, site));
+            return Err(session.foreign_fault.take().unwrap());
         }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);
@@ -2661,18 +2775,24 @@ impl Context<'_> {
                     scale,
                     floor,
                     cap,
+                    conditional,
                 } => {
+                    // 原生入口在 scratch 顺序放入每个条件，right 是本次传入的字数。
+                    if right != conditional.len() as u64 || (right != 0 && extra.is_null()) {
+                        return Err(5u32);
+                    }
                     let layout = ty(src);
                     let exact = |text: &String| text.parse().unwrap();
                     let value = self.codec.decode(layout, &self.raw(layout, left));
-                    let value = Number::of(&self.codec.layouts[layout])
-                        .unwrap()
-                        .adjust_integer(
+                    let number = Number::of(&self.codec.layouts[layout]).unwrap();
+                    let value = number.adjust_enabled(
                             &value,
                             &exact(delta),
                             &exact(scale),
                             floor.as_ref().map(exact),
                             cap.as_ref().map(exact),
+                            conditional.iter().enumerate().filter(|(i, _)| unsafe { *extra.add(*i) } != 0)
+                                .map(|(_, (_, n))| n.parse(number).unwrap()),
                         )
                         .map_err(|_| 1u32)?;
                     Some(self.value(self.codec.to_value(ty(dst), &value)))
@@ -2756,9 +2876,9 @@ impl Context<'_> {
                                 let layout = ty(&args[2]);
                                 let color = self.codec.decode(layout, &self.raw(layout, unsafe { extra.read() }));
                                 let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
+                                json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[first,second,fields]})
                             } else {
-                                json!({"call":"tidegarden.render.panel_text","args":[first,second]})
+                                json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[first,second]})
                             });
                             self.value(rt::Value::Record(BTreeMap::new()))
                         }
@@ -2938,10 +3058,10 @@ impl Context<'_> {
                                 self.codec.layouts.get(dst_ty),
                                 Some(Layout::Record(fields)) if fields.is_empty()
                             ) {
-                                self.host_requests.push(faux_vm::HostRequest {
-                                    call: name.clone(),
-                                    args: arg_values,
-                                });
+                                self.host_requests.push(faux_vm::HostRequest::new(
+                                    name.clone(), arg_values,
+                                    args.iter().map(|arg| ty(arg).to_owned()).collect(), dst_ty,
+                                ));
                                 self.value(rt::Value::Record(BTreeMap::new()))
                             } else {
                                 return Err(super::HOST_ERROR);
@@ -4116,7 +4236,7 @@ impl<'a, E: Entries> Session<'a, E> {
     ) -> Result<(), ExecutionFault> {
         self.step_inputs(systems, Cow::Owned(inputs), None, budget, fuel)
     }
-    /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
+    /// 本帧提交后，视图仍可读取输入。已有长寿命事件表的宿主可直接借出切片。
     pub fn step_borrowed(
         &mut self,
         systems: &[String],
@@ -4171,7 +4291,13 @@ impl<'a, E: Entries> Session<'a, E> {
         Ok(())
     }
     pub fn root(&mut self, target: &str, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
-        self.attempt(&[target.into()], budget, fuel, false)
+        // 独立调用没有帧输入。无论成功或失败，都给视图保留最近提交的原值和预解码字列。
+        let inputs = std::mem::take(&mut self.context.frame_inputs);
+        let columns = self.context.input_columns.take();
+        let result = self.attempt(&[target.into()], budget, fuel, false);
+        self.context.frame_inputs = inputs;
+        self.context.input_columns = columns;
+        result
     }
     pub fn views(&mut self, targets: &[String], budget: u64, fuel: u64) -> Vec<ExecutionFault> {
         if targets.is_empty() {
@@ -4281,6 +4407,7 @@ impl<'a, E: Entries> Session<'a, E> {
             segment += 1;
         }
         if advance {
+            self.last_segments = segment;
             self.events = published.iter().map(|(_, event)| event.clone()).collect();
             self.overlay.clear();
             self.host_requests.clear();
@@ -4297,7 +4424,6 @@ impl<'a, E: Entries> Session<'a, E> {
         self.host_requests.extend(host_requests);
         self.context.world.finish(false);
         self.frame += u64::from(advance);
-        self.last_segments = segment;
         Ok(())
     }
 }

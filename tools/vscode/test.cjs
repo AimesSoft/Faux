@@ -15,6 +15,7 @@ async function main() {
   const grammar = await registry.loadGrammar('source.faux');
   const samples = [
     ['/// let #net', 'let', 'comment.line.documentation'], ['// ///', '///', 'comment.line.double-slash'],
+    ['private fn adjust()', 'private', 'keyword.control'], ['private fn adjust()', 'adjust', 'entity.name.function'],
     ['extern fn Array.first<T>', 'Array.first', 'entity.name.function'], ['let x = "///"', '///', 'string.quoted.double'],
     ['at expr #strength', 'expr', 'keyword.control.selector'], ['at call f[1]', 'call', 'keyword.control.selector'],
     ['at match Mood', 'match', 'keyword.control.selector'], ['at init local', 'init', 'keyword.control.selector'],
@@ -75,7 +76,7 @@ async function main() {
       }
     }
   }
-  for (const dir of ['std', 'demo/src', 'conformance', 'shell/wgpu/api', 'shell/wgpu/examples']) visit(path.join(__dirname, '../..', dir));
+  for (const dir of ['std', 'bench/stream', 'conformance', 'shell/wgpu/api', 'shell/wgpu/examples']) visit(path.join(__dirname, '../..', dir));
   const project = inputs(__dirname, '{"base":["a.fx"],"mods":["b.fx"]}');
   assert.equal(project.args[1], '--mod');
   assert.deepEqual(messages(`${project.args[2]}:2:7: 错误\n1 处错误`, project.files).get(project.args[2]), [{row:1, col:6, message:'错误'}]);

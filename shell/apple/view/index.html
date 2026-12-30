@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Faux 流处理</title>
+  <link rel="stylesheet" href="mobile.css">
+  <script defer src="sim.js"></script>
+</head>
+<body>
+  <h1>Faux 流处理</h1>
+  <form id="options">
+    <fieldset id="mods"><legend>扩展模块</legend></fieldset>
+    <button type="submit">重新装载</button>
+    <button type="button" id="step">处理一批</button>
+    <button type="button" id="save">保存快照</button>
+    <button type="button" id="retry" disabled>重试故障批次</button>
+  </form>
+  <h2 id="status" aria-live="polite"></h2>
+  <pre id="state"></pre>
+</body>
+</html>

@@ -4,6 +4,9 @@
       "cause": "inlined",
       "facts": [
         {
+          "Region": "t::s"
+        },
+        {
           "Shape": "t::s"
         }
       ],
@@ -33,7 +36,9 @@
       "version": "table"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::s": "interpreter"
   }
 }

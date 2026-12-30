@@ -79,7 +79,7 @@ fn generate(seed: u64) -> Vec<SourceFile> {
         }
         7 => {
             decl = "struct Pulse { value:i32 }; impl Event for Pulse {}\nsystem recv in p after step { for msg in events::<Pulse>() { out.n += msg.value } }".into();
-            format!("emit Pulse {{ value:{expr} }}")
+            format!("emit(Pulse {{ value:{expr} }})")
         }
         8 => {
             decl = "fn adjust(value:i32) -> i32 { #amount (value + 1) }".into();

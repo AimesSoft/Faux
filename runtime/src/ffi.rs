@@ -28,12 +28,12 @@ pub struct NativeRoot {
     kind: u32,
 }
 impl NativeRoot {
-    fn root(self) -> Root {
+    fn root(self) -> Option<Root> {
         match self.kind {
-            0 => Root::Local(self.born, self.id),
-            1 => Root::Resource(self.id),
-            2 => Root::Component(self.born, self.id, self.install),
-            _ => unreachable!("根种类错误"),
+            0 => Some(Root::Local(self.born, self.id)),
+            1 => Some(Root::Resource(self.id)),
+            2 => Some(Root::Component(self.born, self.id, self.install)),
+            _ => None,
         }
     }
 }
@@ -57,7 +57,13 @@ pub unsafe extern "C" fn n3_v1_array(
     out: *mut *mut u64,
     len: *mut usize,
 ) -> u32 {
-    match unsafe { &mut *world }.direct(root.root(), (side_flag != 0).then_some(side)) {
+    let Some(root) = root.root() else { return 1 };
+    let world = unsafe { &mut *world };
+    let side = (side_flag != 0).then_some(side);
+    if !matches!(world.column_plan(root, side), Some(Plan::Array(element)) if matches!(element.plan, Plan::Word)) {
+        return 1;
+    }
+    match world.direct(root, side) {
         Ok(mut value) => {
             let words = value.array_words_mut();
             unsafe {
@@ -76,8 +82,13 @@ pub unsafe extern "C" fn n3_v1_key(
     key: i32,
     out: *mut u64,
 ) -> u32 {
-    let result = unsafe { &*world }
-        .root_data(root.root(), None)
+    let Some(root) = root.root() else { return 1 };
+    let world = unsafe { &*world };
+    if !matches!(world.column_plan(root, None), Some(Plan::Map(value, _)) if matches!(value.plan, Plan::Word)) {
+        return 1;
+    }
+    let result = world
+        .root_data(root, None)
         .and_then(|value| value.map_word(key));
     match result {
         Ok(word) => {
@@ -91,6 +102,9 @@ unsafe fn decode<T: serde::de::DeserializeOwned>(
     bytes: *const u8,
     len: usize,
 ) -> std::result::Result<T, u32> {
+    if len == 0 {
+        return Err(4);
+    }
     serde_json::from_slice(unsafe { slice::from_raw_parts(bytes, len) }).map_err(|_| 4)
 }
 #[unsafe(no_mangle)]
@@ -121,7 +135,8 @@ pub unsafe extern "C" fn n3_v1_words(
     side: Id,
     out: *mut *mut u64,
 ) -> u32 {
-    match unsafe { &mut *world }.direct(root.root(), (has_side != 0).then_some(side)) {
+    let Some(root) = root.root() else { return 1 };
+    match unsafe { &mut *world }.direct(root, (has_side != 0).then_some(side)) {
         Ok(mut value) => {
             unsafe { out.write(value.words_mut()) };
             0

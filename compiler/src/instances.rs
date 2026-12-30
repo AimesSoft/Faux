@@ -1,4 +1,4 @@
-use crate::core::{Generic, GenericKind, Id, Implementation, Ty};
+use crate::core::{FunctionType, Generic, GenericKind, Id, Implementation, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Rule = (Vec<Generic>, Implementation);
@@ -19,6 +19,17 @@ fn sort(param: &Generic) -> Option<Ty> {
     }
 }
 
+pub(crate) fn match_function(
+    pattern: &FunctionType,
+    actual: &FunctionType,
+    mut matches: impl FnMut(&Ty, &Ty) -> bool,
+) -> bool {
+    pattern.effects == actual.effects && pattern.escaping == actual.escaping
+        && pattern.params.len() == actual.params.len()
+        && pattern.params.iter().zip(&actual.params).all(|(p, a)| p.mode == a.mode && matches(&p.ty, &a.ty))
+        && matches(&pattern.result, &actual.result)
+}
+
 fn bind(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> bool {
     match (pattern, actual) {
         (Ty::Var { name }, _) => match bindings.get(name) {
@@ -28,6 +39,7 @@ fn bind(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> bool {
         (Ty::App { head, arg }, Ty::App { head: other_head, arg: other_arg }) => {
             bind(head, other_head, bindings) && bind(arg, other_arg, bindings)
         }
+        (Ty::Fn(pattern), Ty::Fn(actual)) => match_function(pattern, actual, |p, a| bind(p, a, bindings)),
         _ => pattern == actual,
     }
 }
@@ -43,6 +55,13 @@ pub fn instantiate(ty: &Ty, bindings: &Bindings) -> Ty {
 }
 
 pub fn matches(rule: &Rule, actual: &Ty, assumptions: &[Proof], rules: &[Rule]) -> Option<Bindings> {
+    // 一条具体实现遮蔽同一接口在此接收者上的泛型实现。在未知类型实参
+    // 上保留泛型规则，到每次实例化时重新选择。同级多解仍由装载器拒绝。
+    if !rule.0.is_empty() && rules.iter().any(|other| {
+        other.0.is_empty() && other.1.iface == rule.1.iface && &other.1.for_type == actual
+    }) {
+        return None;
+    }
     match_with(rule, actual, assumptions, rules, &mut vec![])
 }
 

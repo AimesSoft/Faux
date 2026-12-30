@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     abi::{Fields, Layout},
@@ -43,6 +46,7 @@ fn wgpu_load_options() -> LoadOptions {
 
 fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),
@@ -50,17 +54,17 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
         },
         SourceFile {
             path: "std/shell.fx".into(),
-            text: include_str!("../../std/shell.fx").into(),
+            text: support::fixture("std/shell.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/input.fx".into(),
-            text: include_str!("../../shell/wgpu/api/input.fx").into(),
+            text: support::fixture("shell/wgpu/api/input.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/gfx.fx".into(),
-            text: include_str!("../../shell/wgpu/api/gfx.fx").into(),
+            text: support::fixture("shell/wgpu/api/gfx.fx"),
             is_mod: false,
         },
     ]
@@ -238,6 +242,8 @@ fn requests_to_oracle(reqs: &[HostRequest], ids: &RuntimeIds) -> Vec<OracleReque
         .map(|req| OracleRequest {
             call: req.call.clone(),
             args: req.args.iter().map(|v| rt_to_oracle_json(v, ids)).collect(),
+            params: req.params.clone(),
+            result: req.result.to_string(),
         })
         .collect()
 }
@@ -303,12 +309,12 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
     let mut base_sources = base_wgpu_sources();
     base_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     base_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
     let hosts = base_sources.len();
@@ -316,7 +322,7 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
     let mut modded_sources = base_sources.clone();
     modded_sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/mods/sunset_retro.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/mods/sunset_retro.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fx"),
         is_mod: true,
     });
 
@@ -761,6 +767,13 @@ system draw in render {
     let h = calc_height(f32(st.tick), 0.75)
     draw_box(0.0, h, 0.0, 1.0, h, 1.0, tint())
 }
+
+// 同一批数据的二维统计图，与三维图共用模型和可替换配色。
+system chart in render after draw {
+    for i in 0..st.items.len() {
+        draw_rect_2d(f32(i) * 8.0, 0.0, 6.0, f32(st.items[i]), tint())
+    }
+}
 "#
         .into(),
     });
@@ -818,6 +831,11 @@ patch warm on tint {
         "含数组 clear/push/pop/len 的模拟系统 rebuild_visible 应进入 hosted_entries，实际为：{:?}",
         aot_full.hosted_entries()
     );
+
+    for entry in ["vh.view::draw", "vh.view::chart"] {
+        assert!(aot_full.hosted_entries().contains(&entry), "{entry}");
+    }
+    assert!(aot_full.bytecode_entries().is_empty());
 
     let domains = infer_domains(&loaded);
     let (aot_mixed, _audit) = AotModule::compile_with_mods(
@@ -887,7 +905,7 @@ patch warm on tint {
         assert_eq!(mixed_seg, seg);
         assert!(mixed_session.present(loaded.views(), &[], meter).unwrap().is_empty());
 
-        assert_eq!(aot_session.host_requests.len(), 1);
+        assert_eq!(aot_session.host_requests.len(), 6);
         assert_eq!(aot_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 AOT vs VM");
         assert_eq!(mixed_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 Mixed vs VM");
         assert_eq!(
@@ -907,20 +925,20 @@ patch warm on tint {
 }
 
 #[test]
-fn voxel_and_mc_render_trees_enter_hosted() {
+fn voxel_render_trees_enter_hosted() {
     let options = wgpu_load_options();
     let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
 
-    // 1. examples/voxel (无模组基线)
+    // examples/voxel (无模组基线)
     let mut voxel_sources = base_wgpu_sources();
     voxel_sources.push(SourceFile {
         path: "examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     voxel_sources.push(SourceFile {
         path: "examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
     let voxel_hosts = voxel_sources.len();
@@ -959,79 +977,139 @@ fn voxel_and_mc_render_trees_enter_hosted() {
     );
     drop(voxel_aot);
     let _ = fs::remove_dir_all(voxel_cache);
+}
 
-    // 2. /Library/Afolder/学习/faux-mc-native (如路径存在；debug 构建下大文件递归解析需较大栈)
-    let mc_dir = PathBuf::from("/Library/Afolder/学习/faux-mc-native");
-    let mc_world = mc_dir.join("world.fx");
-    let mc_view = mc_dir.join("view.fx");
-    if mc_world.exists() && mc_view.exists() {
-        std::thread::Builder::new()
-            .name("mc-hosted-check".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                let options = wgpu_load_options();
-                let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
-                let mut mc_sources = base_wgpu_sources();
-                mc_sources.push(SourceFile {
-                    path: "faux-mc-native/world.fx".into(),
-                    text: fs::read_to_string(&mc_world).unwrap(),
-                    is_mod: false,
-                });
-                mc_sources.push(SourceFile {
-                    path: "faux-mc-native/view.fx".into(),
-                    text: fs::read_to_string(&mc_view).unwrap(),
-                    is_mod: false,
-                });
-                let mc_hosts = mc_sources.len();
-                let mc_loaded = load_modules_with_options(
-                    faux::emit_artifacts(&mc_sources).unwrap(),
-                    mc_hosts,
-                    &script,
-                    None,
-                    &options,
-                )
-                .unwrap();
-                let mut mc_roots: Vec<String> = mc_loaded
-                    .systems()
-                    .iter()
-                    .chain(mc_loaded.views())
-                    .cloned()
-                    .collect();
-                if mc_loaded.program.regions.contains_key("mc.world::setup") {
-                    mc_roots.push("mc.world::setup".into());
+#[test]
+fn frame_input_reaches_views_but_not_independent_host_calls() {
+    use faux::{code::Value as SourceValue, run::Session};
+    let sources = [
+        support::runner(),
+        SourceFile {
+            path: "meter.fx".into(),
+            is_mod: false,
+            text: "module meter : sim
+                use std.game.*
+                phase sample
+                struct Reading { value: i32 }
+                var seen: i32 = 0
+                fn total() -> i32 {
+                    var n = 0
+                    for row in inputs::<Reading>() { n += row.value }
+                    n
                 }
-                let selection = faux_native::program::select_hosted(&mc_loaded.program, &mc_roots);
-                eprintln!("mc select_hosted legacy ({}):", selection.legacy.len());
-                for (name, reason) in &selection.legacy {
-                    eprintln!("  LEGACY {name}: {reason}");
-                }
-                let mc_cache = unique_cache_dir("mc-hosted-check");
-                let mc_aot = AotModule::compile_program(
-                    &mc_loaded.program,
-                    &mc_roots,
-                    mc_loaded.views(),
-                    &mc_cache,
-                )
-                .unwrap();
-                let mc_hosted = mc_aot.hosted_entries();
-                eprintln!("mc hosted_entries ({}): {:?}", mc_hosted.len(), mc_hosted);
-                assert!(
-                    mc_hosted.contains(&"mc.world::rebuild_visible"),
-                    "mc.world::rebuild_visible 应进入 hosted"
-                );
-                assert!(
-                    mc_hosted.contains(&"mc.view::render_world"),
-                    "mc.view::render_world 应进入 hosted"
-                );
-                assert!(
-                    mc_hosted.contains(&"mc.view::render_hud"),
-                    "mc.view::render_hud 应进入 hosted"
-                );
-                drop(mc_aot);
-                let _ = fs::remove_dir_all(mc_cache);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+                fn independent() { seen = total() }
+                system capture in sample {
+                    seen = total()
+                    if seen < 0 { seen = 1 / (seen + 1) }
+                }".into(),
+        },
+        SourceFile {
+            path: "panel.fx".into(),
+            is_mod: false,
+            text: "module panel : view
+                use std.game.*
+                use meter.*
+                extern fn display(n: i32)
+                system show in sample { display(total()) }".into(),
+        },
+    ];
+    let script: Script = serde_json::from_value(json!({
+        "frames":2, "inputs":[[{"type":"meter.Reading","data":{"value":17}}],[]]
+    })).unwrap();
+    let mut source = Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
+    let loaded = faux_pipeline::load_modules(faux::emit_artifacts(&sources).unwrap(), sources.len(), &script).unwrap();
+    let mut oracle = Oracle::new(&loaded.program).unwrap();
+    let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
+    let vm = faux_vm::compile(&loaded.program).unwrap();
+    let mut sim = vm.simulation();
+    let call = "meter::independent";
+    let mut roots = loaded.systems().to_vec();
+    roots.extend_from_slice(loaded.views());
+    roots.push(call.into());
+    let cache = unique_cache_dir("input");
+    let module = AotModule::compile_program(&loaded.program, &roots, loaded.views(), &cache).unwrap();
+    let mut native = module.session(None).unwrap();
+
+    for (inputs, expected) in loaded.script_inputs(&script).unwrap().into_iter().zip([17, 0]) {
+        let raw = inputs.iter().map(|event| source.input(&event.layout, &event.value.to_string()).unwrap()).collect();
+        assert!(source.step(raw));
+        assert_eq!(source.resource("seen"), Some(&SourceValue::Int(expected)));
+        assert_eq!(source.overlay[0].args, [SourceValue::Int(expected)]);
+        source.call("meter.independent", vec![]).unwrap();
+        assert_eq!(source.resource("seen"), Some(&SourceValue::Int(0)));
+
+        let seg = oracle.step(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        let vs = sim.step::<true>(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        let ns = native.step(loaded.systems(), inputs.clone(), meter()).unwrap().unwrap();
+        assert_eq!((vs, ns), (seg, seg));
+        assert_eq!(oracle.world.resource_snapshot()["meter::seen"], json!(expected));
+        assert_eq!(sim.resources()["meter::seen"], json!(expected));
+        assert_eq!(native.snapshot().resources["meter::seen"], json!(expected));
+
+        // 失败的下一帧与同版重新装载都不能替换已提交的输入。
+        let bad = vec![Event { layout: "meter::Reading".into(), value: json!({"value":-1}) }];
+        assert!(oracle.step(loaded.systems(), bad.clone(), meter()).unwrap().is_err());
+        assert!(sim.step::<true>(loaded.systems(), bad.clone(), meter()).unwrap().is_err());
+        assert!(native.step(loaded.systems(), bad, meter()).unwrap().is_err());
+        sim = sim.switch_code(&vm).unwrap();
+        oracle.root(call, 0, false, meter()).unwrap().unwrap();
+        sim.root::<true>(call, meter()).unwrap().unwrap();
+        native.invoke(call, &[], meter()).unwrap().unwrap();
+        let mut view = oracle.clone();
+        view.frame -= 1;
+        view.root(&loaded.views()[0], seg, true, meter()).unwrap().unwrap();
+        assert!(sim.present::<true>(loaded.views(), vs, meter()).unwrap().is_empty());
+        assert!(native.present(loaded.views(), &inputs, meter).unwrap().is_empty());
+        assert_eq!(view.host_requests[0].args, [json!(expected)]);
+        assert_eq!(requests_to_oracle(&native.host_requests, native.runtime_ids()), view.host_requests);
+        assert_eq!(
+            (oracle.world.resource_snapshot()["meter::seen"].clone(), requests_to_oracle(&sim.host_requests, sim.runtime_ids())),
+            (json!(0), view.host_requests)
+        );
+        assert_eq!(sim.resources()["meter::seen"], 0);
+        assert_eq!(native.snapshot().resources["meter::seen"], 0);
     }
+    drop(native);
+    drop(module);
+    fs::remove_dir_all(cache).unwrap();
+}
+
+#[test]
+fn concurrent_builders_share_one_complete_artifact_in_the_same_cache() {
+    let cache = unique_cache_dir("concurrent");
+    let barrier = std::sync::Barrier::new(4);
+    let results = std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let base = faux_pipeline::release::Release::compile(&[SourceFile {
+                        path: "parallel.fx".into(),
+                        text: "module parallel : sim\nfn read(n:i32)->i32 { n+1 }".into(),
+                        is_mod: false,
+                    }])
+                    .unwrap();
+                    let loaded = base.load_program(Default::default()).unwrap();
+                    let name = "parallel::read";
+                    barrier.wait();
+                    let app = AotModule::compile_program(
+                        &loaded.program,
+                        &[name.into()],
+                        &[],
+                        &cache,
+                    )?;
+                    let value = app
+                        .session(None)?
+                        .invoke(name, &[json!(6)], FrameMeter { budget: 500, fuel: 500 })?
+                        .unwrap();
+                    assert_eq!(value, Some(json!(7)));
+                    Ok::<_, String>((app.artifact().cache_hit, app.artifact().path.clone()))
+                })
+            })
+            .collect::<Vec<_>>();
+        workers.into_iter().map(|work| work.join().unwrap().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|(hit, _)| !hit).count(), 1);
+    assert!(results.iter().all(|(_, path)| path == &results[0].1));
+    assert!(fs::read_dir(&cache).unwrap().all(|item| !item.unwrap().file_type().unwrap().is_dir()));
+    fs::remove_dir_all(cache).unwrap();
 }

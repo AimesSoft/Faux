@@ -6,6 +6,11 @@ pub fn block<'t>(block: &'t Block, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &
     block_in(block, on_stmt, on_expr, true);
 }
 
+/// 当前定义里的语句和表达式。匿名函数节点仍属于外层，它的函数体单独遍历。
+pub fn scope<'t>(block: &'t Block, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    block_in(block, on_stmt, on_expr, false);
+}
+
 pub(crate) fn block_in<'t>(block: &'t Block, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     for stmt in &block.stmts {
         stmt_in(stmt, on_stmt, on_expr, lambdas);
@@ -52,6 +57,16 @@ fn conds<'t>(conds: &'t [Cond], on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut
 
 pub fn expr<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
     expr_in(expr, on_stmt, on_expr, true);
+}
+
+/// 遍历单个表达式，跳过各自拥有声明身份的匿名函数体。
+pub fn expression_scope<'t>(expr: &'t Expr, on_expr: &mut dyn FnMut(&'t Expr)) {
+    expr_in(expr, &mut |_| {}, on_expr, false);
+}
+
+/// 表达式所属的整个词法作用域，包含条件块等内部语句，跳过匿名函数体。
+pub fn expression_scope_with_statements<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    expr_in(expr, on_stmt, on_expr, false);
 }
 
 pub(crate) fn expr_in<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {

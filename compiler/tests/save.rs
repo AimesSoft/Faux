@@ -46,7 +46,7 @@ impl Drop for TempDir {
 }
 
 fn std_sources() -> Vec<SourceFile> {
-    ["core.fx", "shell.fx"]
+    ["core.fx", "shell.fx", "game.fx"]
         .into_iter()
         .map(|name| {
             let path = format!("{ROOT}/../std/{name}");
@@ -77,10 +77,74 @@ fn compile_session(host: &str, mods: &[(&str, &str)]) -> Session {
     Session::new(built.code, &[]).unwrap_or_else(|err| panic!("装载失败：{}", err.message))
 }
 
+#[test]
+fn snapshots_distinguish_module_names_and_preserve_save_identities() {
+    use serde_json::json;
+    let mut files = std_sources();
+    for (name, n) in [("shop.stock", 7), ("ledger", 11)] {
+        files.push(SourceFile {
+            path: format!("{name}.fx"),
+            is_mod: false,
+            text: format!("module {name} : sim
+                var count: i32 = {n}
+                struct Entry {{ value: i32 }}
+                registry Prices: Entry
+                define Prices.item = Entry {{ value: {n} }}"),
+        });
+    }
+    files.push(SourceFile {
+        path: "panel.fx".into(),
+        is_mod: false,
+        text: "module panel : sim
+               var width: i32 = 15".into(),
+    });
+    let create = || Session::new(build(&files).unwrap().code, &[]).unwrap();
+    let session = create();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"], json!({"shop.stock.count":7,"ledger.count":11,"width":15}));
+    assert_eq!(snapshot["registries"], json!({
+        "shop.stock.Prices":{"item":{"value":7}},
+        "ledger.Prices":{"item":{"value":11}}
+    }));
+    assert_eq!(session.resource("count"), None);
+    assert_eq!(session.resource("shop.stock.count"), Some(&Value::Int(7)));
+    assert_eq!(session.resource("ledger::count"), Some(&Value::Int(11)));
+    assert_eq!(session.resource("width"), Some(&Value::Int(15)));
+
+    let save = session.export_save().unwrap();
+    assert!(save.resources.iter().any(|entry| entry.name == "panel.width"));
+    let mut legacy = save.clone();
+    legacy.resources.iter_mut().find(|entry| entry.name == "panel.width").unwrap().name = "width".into();
+    let mut restored = create();
+    restored.import_save(&legacy).unwrap();
+    assert_eq!(restored.export_save().unwrap(), save);
+    legacy.resources.iter_mut().find(|entry| entry.name == "ledger.count").unwrap().name = "count".into();
+    assert!(restored.import_save(&legacy).unwrap_err().contains("歧义"));
+    assert_eq!(restored.export_save().unwrap(), save);
+}
+
 fn strip_log(snapshot_json: &str) -> serde_json::Value {
     let mut v: serde_json::Value = serde_json::from_str(snapshot_json).unwrap();
     v.as_object_mut().unwrap().remove("log");
     v
+}
+
+#[test]
+fn exporting_world_requires_draining_queued_and_suspended_tasks() {
+    let mut session = compile_session(
+        "module t : sim\ntask later() { yield }\nfn begin() { start later() }",
+        &[],
+    );
+    let dir = TempDir::new("drain");
+    session.set_save_dir(Some(dir.path().to_path_buf()));
+    session.call("t.begin", vec![]).unwrap();
+    assert!(session.export_save().unwrap_err().contains("排空"));
+    assert!(session.step(vec![]));
+    assert!(session.save_slot_to_disk("latest").unwrap_err().contains("排空"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(session.step(vec![]));
+    let path = session.save_slot_to_disk("latest").unwrap();
+    assert_eq!(read_save_file(&path).unwrap().dropped_tasks, 0);
 }
 
 #[test]
@@ -765,6 +829,7 @@ system step_counter in tick {
     let fauxc = env!("CARGO_BIN_EXE_fauxc");
     let core_fx = format!("{ROOT}/../std/core.fx");
     let shell_fx = format!("{ROOT}/../std/shell.fx");
+    let game_fx = format!("{ROOT}/../std/game.fx");
 
     // 第 1 次运行：推进 3 帧（帧 0、1、2），在第 2 帧 input 阶段写盘到 cli_slot。
     let run1 = Command::new(fauxc)
@@ -772,6 +837,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--save-dir",
             save_dir.to_str().unwrap(),
@@ -798,6 +864,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--save-dir",
             save_dir.to_str().unwrap(),
@@ -830,6 +897,7 @@ system step_counter in tick {
             "run",
             &core_fx,
             &shell_fx,
+            &game_fx,
             host_path.to_str().unwrap(),
             "--load-save",
             save_file.to_str().unwrap(),
@@ -934,4 +1002,122 @@ fn arm_fault() {
     assert!(s.step(vec![]), "{:?}", s.fault());
     assert_eq!(s.frame(), 2);
     assert!(s.snapshot().contains("\"count\":2"));
+}
+
+#[test]
+fn timer_restoration_checks_the_current_action_before_replacing_state() {
+    fn load(action: &str) -> Session {
+        let source = SourceFile {
+            path: "queue.fx".into(),
+            is_mod: false,
+            text: format!(
+                r#"module jobs : sim
+var total:i32 = 0
+{action}
+fn read()->i32 {{ total }}"#
+            ),
+        };
+        Session::new(build(&[source]).unwrap().code, &[]).unwrap()
+    }
+
+    let mut base = load(
+        r#"private action apply(n:i32, bonus:i32=n+1) { total += n + bonus }
+fn queue() { total=1; schedule(apply(3), frames:1) }"#,
+    );
+    base.call("jobs.queue", vec![]).unwrap();
+    let save = base.export_save().unwrap();
+    let int = |n: i32| EncodedValue::Int(n.to_string());
+    assert_eq!(save.timers[0].args, [int(3), int(4)]);
+
+    // 时间到时使用入队时求得的参数，改过的默认值不应再次执行。
+    let mut changed = load("private action apply(n:i32, bonus:i32=100) { total += n + bonus }");
+    assert!(changed.import_save(&save).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        assert!(changed.step(vec![]), "{:?}", changed.fault());
+    }
+    assert_eq!(changed.call("jobs.read", vec![]).unwrap(), Value::Int(8));
+
+    for declaration in [
+        "action apply(n:i32) {}",
+        "action apply(n:i32, bonus:i32, extra:i32=0) {}",
+        "action apply(n:i32, bonus:Text) {}",
+        "fn apply(n:i32, bonus:i32) {}",
+        "task apply(n:i32, bonus:i32) {}",
+    ] {
+        let mut incompatible = load(declaration);
+        let before = incompatible.export_save().unwrap();
+        let error = incompatible.import_save(&save).expect_err(declaration);
+        assert!(error.contains("jobs.apply"), "{error}");
+        assert_eq!(incompatible.export_save().unwrap(), before);
+    }
+
+    let mut removed = load("");
+    let report = removed.import_save(&save).unwrap();
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("jobs.apply"));
+    assert!(removed.export_save().unwrap().timers.is_empty());
+    assert_eq!(removed.call("jobs.read", vec![]).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn timer_restoration_checks_unselected_snapshot_types_in_the_signature() {
+    let load = |body: &str| {
+        let source = SourceFile {
+            path: "queue.fx".into(),
+            is_mod: false,
+            text: format!(
+                r#"module std.shell : sim
+extern struct WorldSnapshot
+extern fn snapshot()->WorldSnapshot
+{body}"#
+            ),
+        };
+        Session::new(build(&[source]).unwrap().code, &[]).unwrap()
+    };
+    let mut initial = load(
+        r#"action step(items:[i32]) {}
+fn queue() { schedule(step([]), frames:1) }"#,
+    );
+    initial.call("std.shell.queue", vec![]).unwrap();
+    let saved = initial.export_save().unwrap();
+    for declaration in [
+        "action step(items:[WorldSnapshot]) {}",
+        "action step(items:[i32])->WorldSnapshot { snapshot() }",
+    ] {
+        let mut changed = load(declaration);
+        let before = changed.export_save().unwrap();
+        let error = changed.import_save(&saved).unwrap_err();
+        assert!(error.contains("std.shell.step"), "{error}");
+        assert_eq!(changed.export_save().unwrap(), before);
+    }
+}
+
+#[test]
+fn generic_task_and_timer_keep_the_callers_specialization_after_return() {
+    let source = SourceFile {
+        path: "queue.fx".into(),
+        is_mod: false,
+        text: r#"module jobs : sim
+struct Request {}
+var count<T>: i32 = 0
+task process<T>(tag:T,n:i32) { count<T> += n; yield; count<T> += n }
+action charge<T>(tag:T,n:i32) { count<T> += n }
+fn enqueue<U>(tag:U,n:i32) { start process(tag,n); schedule(charge(tag,n), frames:2) }
+fn queue() { enqueue(Request {},3); enqueue(true,5) }
+"#
+        .into(),
+    };
+    let mut session = Session::new(build(&[source]).unwrap().code, &[]).unwrap();
+    session.call("jobs.queue", vec![]).unwrap();
+    for factor in 1..=3 {
+        assert!(session.step(vec![]), "{:?}", session.fault());
+        assert_eq!(
+            session.resource("count<jobs.Request>"),
+            Some(&Value::Int(3 * factor))
+        );
+        assert_eq!(
+            session.resource("count<bool>"),
+            Some(&Value::Int(5 * factor))
+        );
+    }
 }

@@ -69,6 +69,18 @@ fauxc run buffer.fx --mod align.fx --mod header.fx --call buffer.main --frames 0
 
 `align_size` 接收 `reserve` 的结果 `40`，返回 `48`。多个补丁的次序见[顺序与冲突](ordering-and-conflicts.md)。
 
+## 区分同名方法和成员
+
+`row.n` 读取字段，`row.n()` 调用方法。两者同名时，在 `on` 后面用完整地址分别选择它们。假设 `cart` 模块中定义了记录 `Row`，字段 `n` 默认为 `1`，方法 `Row.n` 返回 `self.n + 10`。
+
+```fx
+module change : sim
+patch reset on cart.Row.#member.n { map(n) { n + 2 } }
+patch compute on cart.#method.Row.n { map(n) { n + 3 } }
+```
+
+此时 `Row{}` 的字段值是 `3`，调用方法得到 `16`。选择字段默认值或变体回退表达式时，写类型所在模块与类型名，再写 `#member` 和成员名。选择方法时，写方法的声明模块，再写 `#method` 和声明上的完整方法名。这两个标记只用于补丁目标，补丁体仍按所在模块的可见性规则检查。
+
 ## 修改注册表条目
 
 补丁也可以选中静态登记的条目。例如，对[扩展注册表](first-mod.md)中的 `Formats.txt` 使用 `map(entry)`，可以返回 `entry with { suffix: ".text" }`。补丁在数据阶段生效，条目标识保持不变。由生成器动态计算名称的条目无法按静态名称选中。

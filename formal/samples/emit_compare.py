@@ -6,12 +6,11 @@
 对每个 conformance/<类>/<用例>/（有 run.txt 与 expect.txt）：
 
 1. 用 `fauxc emit` 把 std + 宿主 + 模组发射到临时目录。
-2. emit 失败：expect.txt 里有 reject 且 stderr 的 (文件,行,规则) 对得上 →
-   `前端按预期拒绝`；否则 `未发射`。
+2. emit 失败：按 expect.txt 里的 (文件,行,规则) 核对，区分前端和发射前装载检查。
 3. emit 成功但 expect.txt 有 reject：前端没有拒绝，于是比较*装载期*拒绝——
    Rust 侧 `fauxc run ... --frames 0`（触发 Rust 的装载期实例检查），
-   Lean 侧用 frames=0 的脚本启动 fauxcore。两侧都拒绝 → `装载按预期拒绝`；
-   任一侧装载 → `未按预期拒绝`。
+   Lean 侧用 frames=0 的脚本启动 fauxcore。Rust 的文件、行和规则符合预期，
+   且 Lean 报告相同规则 → `装载按预期拒绝`。规则不符或进程被信号终止均失败。
 4. 否则逐检查点比较：
    - Lean：一个脚本 JSON（frames/typedInputs/setup/control），stdout 每行一个快照。
    - Rust：有 control.json 时走 `python conformance/session.py <faux_web.dll> <用例目录>`；
@@ -21,7 +20,7 @@
      （故障只取 kind/frame/segment/semanticSite{decl,key,path,operation}）。
 
 每个用例打印 `<状态> <用例> <详情>`，最后打印 `dict(counts)`；
-状态不在 {逐帧一致, 前端按预期拒绝, 装载按预期拒绝} 时退出码非零。
+状态不在 {逐帧一致, 前端按预期拒绝, 发射前装载检查拒绝, 装载按预期拒绝} 时退出码非零。
 """
 import argparse
 from collections import Counter
@@ -31,7 +30,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,23 +37,26 @@ import tempfile
 FORMAL = Path(__file__).resolve().parents[1]
 ROOT = FORMAL.parent
 SUITE = ROOT / 'conformance'
-TMPROOT = Path(tempfile.mkdtemp(prefix='emit_compare-'))
-STD_NAMES = ['core.fx', 'shell.fx']
-STANDARD = [FORMAL.parent / 'std' / name for name in STD_NAMES]
 SCRIPT_DEFAULTS = {'inputs': [], 'budget': 10000000, 'fuel': 5000000, 'depth': 1024}
-allowed = {'逐帧一致', '前端按预期拒绝', '装载按预期拒绝'}
+allowed = {'逐帧一致', '前端按预期拒绝', '发射前装载检查拒绝', '装载按预期拒绝'}
 
 sys.path.insert(0, str(SUITE))
 sys.dont_write_bytecode = True
-from run import equal, matches  # noqa: E402
+from run import equal, expected_rejection, matches, session_command, session_library, standard_files  # noqa: E402
 
 
-def rule_matches(rule, message):
-    """`conformance/run.py` 的 `matches`；未知规则名当作不匹配，避免整条用例崩成脚本异常。"""
-    try:
-        return matches(rule, message)
-    except KeyError:
-        return message == rule
+def compare_rejection(expect, reference, lean):
+    """Lean 的实例化环诊断没有文件位置，按规则核对。"""
+    rule = expect['reject'][-1]
+    rust_ok = expected_rejection(expect, reference.returncode, reference.stderr)
+    lean_ok = lean.returncode > 0 and any(matches(rule, line) for line in lean.stderr.splitlines())
+    if rust_ok and lean_ok:
+        return '装载按预期拒绝', ''
+    detail = []
+    for name, result, ok in [('Rust', reference, rust_ok), ('Lean', lean, lean_ok)]:
+        if not ok:
+            detail.append(f'{name} 退出码 {result.returncode} {first_line(result.stderr)}')
+    return '未按预期拒绝', f'预期 {expect["reject"]}，' + '、'.join(detail)
 
 
 def semantic(snapshot):
@@ -105,13 +106,6 @@ def last_snapshot(stdout):
         except json.JSONDecodeError:
             continue
     return None
-
-
-def workdir_for(case):
-    path = TMPROOT / case.relative_to(SUITE).as_posix().replace('/', '_')
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def case_files(case):
@@ -180,15 +174,17 @@ def lean_script(case, frames, call, inputs, missing):
     if call is not None:
         script['setup'] = call
     control = case / 'control.json'
+    rejected_loads = 0
     if control.exists():
         operations = []
         for operation in json.loads(control.read_text(encoding='utf-8')):
             if operation == 'bad-load':
+                rejected_loads += 1
                 operations.append({'load': {'artifacts': [str(missing)]}})
             else:
                 operations.append(operation)
         script['control'] = operations
-    return script
+    return script, rejected_loads
 
 
 def rust_snapshots(options, case, std, sources, frames, call, inputs, rest):
@@ -217,8 +213,13 @@ def rust_snapshots(options, case, std, sources, frames, call, inputs, rest):
     return snapshots, ''
 
 
-def compare_snapshots(reference, actual):
+def compare_snapshots(reference, actual, *, rejected_loads=0, stderr=''):
     """逐检查点比较，返回 (状态, 详情)。"""
+    reported = stderr.count('新会话加载失败：')
+    if reported != rejected_loads:
+        return '控制操作不同', f'预期加载失败 {rejected_loads} 次，实际报告 {reported} 次'
+    if not reference:
+        return '参考机未运行', '没有参考检查点'
     for index in range(max(len(reference), len(actual))):
         if index >= len(reference) or index >= len(actual):
             return '帧不同', f'检查点数不同：Rust={len(reference)} Lean={len(actual)}'
@@ -229,21 +230,19 @@ def compare_snapshots(reference, actual):
     return '逐帧一致', ''
 
 
-def compare(case, options):
+def compare(case, options, work):
     files, sources = case_files(case)
     expect = json.loads((case / 'expect.txt').read_text(encoding='utf-8'))
-    std_emit = [] if options.standalone else STANDARD
-    std = STANDARD
-    work = workdir_for(case)
+    std = standard_files(options.runner)
+    std_emit = [] if options.standalone else std
 
     # 1. 前端发射。
     emit = run([options.compiler, 'emit', *std_emit, *sources, '-o', work])
     if emit.returncode:
-        if 'reject' in expect:
-            name, line, rule = expect['reject']
-            if any(Path(path).name == name and int(number) == line and rule_matches(rule, message)
-                   for path, number, message in re.findall(r'^(.+?):(\d+):\d+: (.+)$', emit.stderr, re.M)):
-                return '前端按预期拒绝', ''
+        if expected_rejection(expect, emit.returncode, emit.stderr):
+            if '装载失败：' in emit.stderr:
+                return '发射前装载检查拒绝', ''
+            return '前端按预期拒绝', ''
         return '未发射', first_line(emit.stderr) or f'退出码 {emit.returncode}'
 
     # 2. 期望前端拒绝但没拒绝：改比装载期拒绝。
@@ -255,36 +254,15 @@ def compare(case, options):
         script = work / 'load.json'
         script.write_text(json.dumps(dict(SCRIPT_DEFAULTS, frames=0)), encoding='utf-8')
         lean = run([options.lean, script, *artifacts])
-        rust_rejects, lean_rejects = reference.returncode != 0, lean.returncode != 0
-        if rust_rejects and lean_rejects:
-            name, line, rule = expect['reject']
-            rust_rule = any(Path(path).name == name and int(number) == line and rule_matches(rule, message)
-                            for path, number, message in re.findall(r'^(.+?):(\d+):\d+: (.+)$',
-                                                                   reference.stderr, re.M))
-            lean_rule = any(rule_matches(rule, line) for line in lean.stderr.splitlines())
-            if rust_rule and lean_rule:
-                return '装载按预期拒绝', ''
-            return '装载按预期拒绝', f'规则不符：rust={rust_rule} lean={lean_rule}'
-        detail = []
-        if not rust_rejects:
-            detail.append('Rust 装载')
-        if not lean_rejects:
-            detail.append('Lean 装载')
-        return '未按预期拒绝', '、'.join(detail) + f'（Rust={first_line(reference.stderr)}）'
+        return compare_rejection(expect, reference, lean)
 
     # 3. 逐帧 / 逐控制点比较。
     reference, error = None, ''
     if (case / 'control.json').exists():
-        driver = SUITE / 'session.py'
-        # 会话驱动要 compiler/web 产出的 cdylib；conformance/run.py 默认找 libfaux，两种名字都试。
-        candidates = [options.compiler.with_name(name)
-                      for name in ({'darwin': ['libfaux.dylib', 'libfaux_web.dylib'],
-                                    'win32': ['faux.dll', 'faux_web.dll']}
-                                   .get(sys.platform, ['libfaux.so', 'libfaux_web.so']))]
-        library = next((path for path in candidates if path.exists()), None)
-        if library is None:
-            return '参考机未运行', f'缺少会话库：{" 或 ".join(map(str, candidates))}'
-        proc = run([sys.executable, driver, library, case])
+        library = session_library(options.compiler)
+        if not library.is_file():
+            return '参考机未运行', f'缺少会话库：{library}'
+        proc = run(session_command(library, case, options.runner))
         if proc.returncode:
             return '参考机未运行', '会话驱动：' + (last_line(proc.stderr) or f'退出码 {proc.returncode}')
         try:
@@ -296,7 +274,7 @@ def compare(case, options):
         if reference is None:
             return '参考机未运行', error
 
-    script = lean_script(case, frames, call, inputs, work / 'missing-artifact.json')
+    script, rejected_loads = lean_script(case, frames, call, inputs, work / 'missing-artifact.json')
     script_path = work / 'script.json'
     script_path.write_text(json.dumps(script), encoding='utf-8')
     lean = run([options.lean, script_path, *artifacts])
@@ -310,18 +288,21 @@ def compare(case, options):
             snapshots.append(json.loads(line))
         except json.JSONDecodeError:
             return 'Lean 未装载或执行', 'stdout 不是每行一个快照：' + line[:300]
-    return compare_snapshots(reference, snapshots)
+    return compare_snapshots(reference, snapshots, rejected_loads=rejected_loads, stderr=lean.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('compiler', type=Path)
+    parser.add_argument('--runner', type=Path, help='向编译器和会话驱动显式提供运行器模块')
     parser.add_argument('--standalone', action='store_true',
                         help='仅发射宿主和模组；参考机仍使用标准库')
     parser.add_argument('--pattern', default='*',
                         help='只跑名字匹配该 glob 的用例（调试用，默认全部）')
     options = parser.parse_args()
     options.compiler = options.compiler.resolve(strict=True)
+    if options.runner:
+        options.runner = options.runner.resolve(strict=True)
     options.lean = FORMAL / '.lake' / 'build' / 'bin' / ('fauxcore.exe' if sys.platform == 'win32'
                                                          else 'fauxcore')
     if not options.lean.exists():
@@ -332,16 +313,17 @@ def main():
         if not fnmatch.fnmatchcase(name, options.pattern):
             continue
         try:
-            status, detail = compare(case, options)
+            with tempfile.TemporaryDirectory(prefix='emit_compare-') as tmp:
+                status, detail = compare(case, options, Path(tmp))
         except subprocess.TimeoutExpired as error:
             status, detail = '超时', str(error)[:300]
         except (OSError, ValueError, KeyError, IndexError, json.JSONDecodeError) as error:
             status, detail = '脚本异常', f'{type(error).__name__}: {error}'[:300]
         counts[status] += 1
         print(status, name, detail, flush=True)
-        shutil.rmtree(TMPROOT / name.replace('/', '_'), ignore_errors=True)
+    if not counts:
+        parser.error(f'未匹配到用例：{options.pattern}')
     print(dict(counts), flush=True)
-    shutil.rmtree(TMPROOT, ignore_errors=True)
     sys.exit(bool(set(counts) - allowed))
 
 

@@ -1,7 +1,10 @@
+use crate::external::{Call as ExternalCall, TypedHandler, by_name};
 use crate::{abi::*, check::data, ir::*, model::*, snapshot::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::{Arc, OnceLock}};
+use std::{borrow::Cow, collections::BTreeMap, sync::{Arc, OnceLock}};
+
+mod observe;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Operand {
@@ -60,9 +63,9 @@ pub struct State {
     /// 激活号计数：新的段取它加一。
     pub serial: u64,
 }
-pub type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
+pub type Addresses<'a> = Names<OnceLock<BTreeMap<Cow<'a, Site>, usize>>>;
 
-pub fn addresses(program: &Program) -> Addresses<'_> {
+pub fn addresses<'a>(program: &Program) -> Addresses<'a> {
     program.regions.keys().map(|id| (id.clone(), OnceLock::new())).collect()
 }
 
@@ -84,17 +87,31 @@ pub fn initial_serial(config: &Config) -> u64 {
     activation_seed(config.installed.iter().map(|(born, _, _)| *born).max().unwrap_or(1))
 }
 
-/// 无返回值外部调用（`unit`）未注册同步回调时，由执行器收集的通用宿主请求。
+/// 无返回值或返回空记录的外调未注册同步回调时，由执行器收集的通用宿主请求。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostRequest {
     pub call: String,
     pub args: Vec<Value>,
+    /// 宿主领取前按本次调用布局登记闭包。对外 JSON 仍只有调用名和实参。
+    #[serde(skip)]
+    pub params: Arc<[String]>,
+    /// 只看参数不能区分返回不同空记录的泛型外调。
+    #[serde(skip)]
+    pub result: String,
+}
+
+impl HostRequest {
+    /// 旧的请求 JSON 只有 call 和 args。需要签名的宿主可一并取走调用点布局。
+    pub fn layout(&self) -> Value {
+        json!({"params":self.params.as_ref(),"result":self.result})
+    }
 }
 
 struct Driver<'a, 'p> {
-    program: &'p Program,
+    program: &'a Program,
     addresses: &'a Addresses<'p>,
     trace: Option<&'a mut Vec<String>>,
+    observed: Option<&'a mut Vec<ObservedWrite>>,
     budget: u64,
     fuel: u64,
     segment: u64,
@@ -105,8 +122,27 @@ struct Driver<'a, 'p> {
     /// 本帧的快照表。帧内跨段共享，帧提交时清空（同快速 VM 的 `driver.snapshots`）。
     snapshots: Snapshots,
     externs: Option<&'a BTreeMap<String, ExternFn>>,
-    extern_handler: Option<&'a ExternHandler>,
+    extern_handler: Option<&'a TypedHandler<Value>>,
     outbox: Outbox,
+}
+
+/// 已提交根工作中实际执行的值写入。位置带见证号，可以区分同路径的不同对象。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedWrite {
+    pub region: Id,
+    pub site: Site,
+    pub place: Place,
+    /// 这一步实际替换、加入或移除的记录字段和变体。只在显式观察时计算。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub members: std::collections::BTreeSet<(Id, Id)>,
+    /// 作为表键或集合元素加入和撤下的成员。键中的字段没有可写位置。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty", rename = "insertedKeys")]
+    pub inserted_keys: std::collections::BTreeSet<(Id, Id)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty", rename = "removedKeys")]
+    pub removed_keys: std::collections::BTreeSet<(Id, Id)>,
+    /// 无法还原完整键时保留已确认的观察，不把未解码当作没有成员。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "unknownKeys")]
+    pub unknown_keys: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -164,10 +200,35 @@ pub struct FrameMeter {
     pub fuel: u64,
 }
 
+/// 引用构建期执行形，或持有可独立回收的发布版本。
+#[derive(Clone)]
+enum ProgramRef<'a> {
+    Borrowed(&'a Program),
+    Shared(Arc<dyn AsRef<Program> + Send + Sync>),
+}
+
+impl std::ops::Deref for ProgramRef<'_> {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        match self {
+            Self::Borrowed(program) => program,
+            Self::Shared(program) => program.as_ref().as_ref(),
+        }
+    }
+}
+
+/// 帧内按段发布的事件保留段号。根调用随后产生的事件只对视图可见。
+#[derive(Clone, Default)]
+pub struct EventWindow {
+    events: Vec<Event>,
+    segments: Vec<u64>,
+}
+
 #[derive(Clone)]
 pub struct Session<'a> {
-    program: &'a Program,
+    program: ProgramRef<'a>,
     addresses: Arc<Addresses<'a>>,
+    local_handles: Arc<std::collections::BTreeSet<Id>>,
     pub world: World,
     pub frame: u64,
     pub events: Vec<Event>,
@@ -178,21 +239,39 @@ pub struct Session<'a> {
     /// 本帧已发出的存档请求，带解析到的世界快照；帧提交后由外壳处理。
     pub saves: Vec<StoredSave>,
     externs: Arc<BTreeMap<String, ExternFn>>,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<Value>>,
     queue: Vec<Task>,
+    // 结构化任务由父任务按编号驱动。普通 step 不能唤醒它们或消费它们的返回值。
+    children: Arc<BTreeMap<i64, Arc<Task>>>,
     timers: Vec<(u64, Launch)>,
+    snapshot_root_timers: bool,
     snapshots: Snapshots,
     published: Vec<(u64, Event)>,
     serial: u64,
-    inputs: Vec<Event>,
+    // 已提交输入仅供本帧的表现入口重读。普通工作没有帧输入。
+    view_inputs: Option<Arc<[Event]>>,
 }
 
 impl<'a> Session<'a> {
     pub fn new(program: &'a Program) -> Result<Self, String> {
+        Self::create(ProgramRef::Borrowed(program))
+    }
+
+    pub fn new_shared(program: Arc<dyn AsRef<Program> + Send + Sync>) -> Result<Self, String> {
+        Self::create(ProgramRef::Shared(program))
+    }
+
+    /// 持续接单的根工作能拍到此前已提交的定时动作。只有 step 才结算到期项。
+    pub fn with_root_timer_snapshots(mut self) -> Self {
+        self.snapshot_root_timers = true;
+        self
+    }
+
+    fn create(program: ProgramRef<'a>) -> Result<Self, String> {
         program.check()?;
         Ok(Self {
-            program,
-            addresses: Arc::new(addresses(program)),
+            addresses: Arc::new(addresses(&program)),
+            local_handles: Arc::new(program.config.work_local_layouts()),
             world: World::new(&program.config),
             frame: 0,
             events: vec![],
@@ -204,12 +283,134 @@ impl<'a> Session<'a> {
             externs: Arc::new(BTreeMap::new()),
             extern_handler: None,
             queue: vec![],
+            children: Arc::default(),
             timers: vec![],
+            snapshot_root_timers: false,
             snapshots: Snapshots::default(),
             published: vec![],
             serial: initial_serial(&program.config),
-            inputs: vec![],
+            program,
+            view_inputs: None,
         })
+    }
+
+    /// 列出仍能让后续执行观察到旧版工作上下文的项。到期但尚未执行的定时器也须排空。
+    pub fn rebind_blockers(&self) -> Vec<String> {
+        let mut blockers = self.migration_blockers();
+        if !self.events.is_empty() || !self.published.is_empty() {
+            blockers.push("旧版事件仍可见".into());
+        }
+        blockers
+    }
+
+    fn task_path(task: &Task) -> String {
+        task.segments.iter()
+            .map(|s| format!("{}#{}@{}", s.region, s.activation, s.point))
+            .collect::<Vec<_>>().join(" → ")
+    }
+
+    fn child_blockers(&self) -> impl Iterator<Item = String> + '_ {
+        self.children.iter().map(|(id, task)| format!("挂起的子任务 {id}：{}", Self::task_path(task)))
+    }
+
+    fn check_child_export(&self) -> Result<(), String> {
+        if self.children.is_empty() { return Ok(()); }
+        Err(format!("普通续体格式不包含父子关系，请先排空或取消：{}", self.child_blockers().collect::<Vec<_>>().join("、")))
+    }
+
+    /// 完整迁移允许连同事件窗口一起换版。没有事件映射的低层重绑仍须等待事件过期。
+    pub fn migration_blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        for task in &self.queue {
+            blockers.push(format!("待启动或挂起的任务 {}", Self::task_path(task)));
+        }
+        blockers.extend(self.child_blockers());
+        for (due, launch) in &self.timers {
+            blockers.push(format!("未结算的定时器 {}@{due}", launch.target));
+        }
+        // 当前表现入口仍能读取这批输入，不能按新布局解码。
+        if self.view_inputs.is_some() {
+            blockers.push("旧版输入仍可见".into());
+        }
+        if !self.snapshots.is_empty() {
+            blockers.push("仍有帧内快照".into());
+        }
+        blockers
+    }
+
+    /// 在已提交的静止边界仅替换执行形与地址表，保留世界、计数器和已提交的输出。
+    /// 实验性底层接口，只校验执行配置和会话内部的阻塞项。调用方须另行检查
+    /// 版本来源、状态契约、外借续体及持久值中的代码引用。
+    pub fn rebind_quiescent(&mut self, program: &'a Program) -> Result<(), String> {
+        let blockers = self.rebind_blockers();
+        if !blockers.is_empty() {
+            return Err(blockers.join("、"));
+        }
+        program.check()?;
+        let mut config = program.config.clone();
+        config.session.clone_from(&self.program.config.session);
+        if config != self.program.config {
+            return Err("静止换版要求除会话标识外的执行配置完全一致".into());
+        }
+        let next_addresses = Arc::new(addresses(program));
+        self.program = ProgramRef::Borrowed(program);
+        self.addresses = next_addresses;
+        Ok(())
+    }
+
+    /// 检查迁移后的完整根，最后一次性替换执行形、寻址表和状态。
+    /// 只在已核对版本、实例、资源和外部引用的发布区间内调用。
+    pub fn publish_migrated(
+        &mut self,
+        program: Arc<dyn AsRef<Program> + Send + Sync>,
+        world: World,
+    ) -> Result<(), String> {
+        let blockers = self.rebind_blockers();
+        if !blockers.is_empty() { return Err(blockers.join("、")); }
+        self.publish_migrated_with_events(program, world, EventWindow::default())
+    }
+
+    pub fn map_events<E>(&self, mut convert: impl FnMut(&Event) -> Result<Value, E>) -> Result<EventWindow, E> {
+        let events = self.events.iter().map(|event| {
+            Ok(Event { layout: event.layout.clone(), value: convert(event)? })
+        }).collect::<Result<Vec<_>, E>>()?;
+        let segments = self.published.iter().map(|(position, _)| *position).collect();
+        Ok(EventWindow { events, segments })
+    }
+
+    pub fn publish_migrated_with_events(
+        &mut self,
+        program: Arc<dyn AsRef<Program> + Send + Sync>,
+        world: World,
+        window: EventWindow,
+    ) -> Result<(), String> {
+        let blockers = self.migration_blockers();
+        if !blockers.is_empty() { return Err(blockers.join("、")); }
+        let program = ProgramRef::Shared(program);
+        program.check()?;
+        let cfg = &program.config;
+        let values = world.resource_snapshot();
+        if !values.keys().eq(cfg.resources.keys()) || values.iter().any(|(name,value)| {
+            !crate::check::fits(value, &cfg.resources[name].0, &cfg.layouts)
+        }) || world.entity_snapshot().values().any(|parts| parts.iter().any(|(name,value)| {
+            !cfg.components.get(name).is_some_and(|ty| crate::check::fits(value, ty, &cfg.layouts))
+        })) || world.roots().any(|(root,_)| matches!(root, Root::Local(..))) {
+            return Err("迁移结果和目标执行布局不符".into());
+        }
+        if window.segments.len() > window.events.len() || window.events.iter().any(|event| {
+            !cfg.layouts.contains_key(&event.layout)
+                || !crate::check::fits(&event.value, &event.layout, &cfg.layouts)
+        }) {
+            return Err("迁移后的事件与目标布局不符".into());
+        }
+        let next_addresses = Arc::new(addresses(&program));
+        let published = window.segments.into_iter().zip(window.events.iter().cloned()).collect();
+        self.published = published;
+        self.events = window.events;
+        self.program = program;
+        self.addresses = next_addresses;
+        self.world = world;
+        Ok(())
     }
 
     pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
@@ -232,6 +433,10 @@ impl<'a> Session<'a> {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.set_typed_handler(handler.map(by_name));
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<TypedHandler<Value>>) {
         self.extern_handler = handler;
     }
 
@@ -259,12 +464,14 @@ impl<'a> Session<'a> {
         &mut self,
         mut encode: impl FnMut(&Task) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
+        self.check_child_export()?;
         let saved = self.queue.iter().map(&mut encode).collect::<Result<_, _>>()?;
         self.queue.clear();
         Ok(saved)
     }
 
     pub fn restore_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
+        self.check_child_export()?;
         if !self.queue.is_empty() {
             return Err("恢复续体前任务队列必须为空".into());
         }
@@ -275,6 +482,7 @@ impl<'a> Session<'a> {
         &mut self,
         mut restore: impl FnMut(&Task) -> Result<Task, String>,
     ) -> Result<(), String> {
+        self.check_child_export()?;
         let queue = self.queue.iter().map(&mut restore).collect::<Result<Vec<_>, _>>()?;
         self.replace_suspended(queue)
     }
@@ -321,12 +529,15 @@ impl<'a> Session<'a> {
 
     fn run_segment(
         &mut self,
-        program: &'a Program,
+        program: &Program,
         task: Task,
         position: u64,
         meter: &mut FrameMeter,
         visible: &[Event],
-    ) -> Result<(Option<Task>, Outbox), ExecutionFault> {
+        inputs: &[Event],
+        cancelled: &dyn Fn() -> bool,
+        observed: Option<&mut Vec<ObservedWrite>>,
+    ) -> Result<(Option<Task>, Outbox, Option<Value>), ExecutionFault> {
         let mut state = State {
             world: std::mem::take(&mut self.world),
             task,
@@ -337,18 +548,19 @@ impl<'a> Session<'a> {
             program,
             addresses: &self.addresses,
             trace: None,
+            observed,
             budget: meter.budget,
             fuel: meter.fuel,
             segment: position,
             visible,
-            inputs: &self.inputs,
+            inputs,
             timers: &self.timers,
             snapshots: std::mem::take(&mut self.snapshots),
             externs: Some(&self.externs),
             extern_handler: self.extern_handler.as_ref(),
             outbox: Outbox::default(),
         };
-        let status = driver.execute(&mut state);
+        let status = driver.execute_while(&mut state, cancelled);
         self.world = state.world;
         self.serial = state.serial;
         self.snapshots = driver.snapshots;
@@ -360,6 +572,10 @@ impl<'a> Session<'a> {
             (
                 (status == Status::Suspended).then_some(state.task),
                 driver.outbox,
+                match status {
+                    Status::Done(value) => Some(value),
+                    _ => None,
+                },
             )
         })
     }
@@ -369,30 +585,117 @@ impl<'a> Session<'a> {
         target: &str,
         position: u64,
         view: bool,
-        mut meter: FrameMeter,
+        meter: FrameMeter,
     ) -> Result<Result<(), ExecutionFault>, String> {
-        let program = self.program;
-        if !program
-            .regions
-            .get(target)
-            .is_some_and(|region| region.header.signature.params.is_empty())
-        {
-            return Err("根入口不存在或需要参数".into());
+        self.root_values(target, &[], position, view, meter)
+            .map(|result| result.map(|_| ()))
+    }
+
+    /// 根工作只从宿主复制布局验证过的值，不能从另一个工作传入位置。
+    /// 正常返回 Some，挂起返回 None。故障时不发布本次写入或排队动作。
+    pub fn root_values(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        meter: FrameMeter,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.root_cancellable(target, values, position, view, meter, &|| false)
+    }
+
+    /// 每步之前以及本段结算前检查取消。该段的状态、启动动作和出箱只在正常结束时提交。
+    pub fn root_cancellable(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.execute_root(target, values, position, view, meter, cancelled, None, None)
+    }
+
+    /// 首次调用复制实参，随后在同一编号的原调用栈上恢复。段内故障和取消
+    /// 不发布本段的状态，之前已提交的挂起点可供重试或由 cancel_child 释放。
+    pub fn child_segment(
+        &mut self,
+        id: i64,
+        target: &str,
+        values: &[Value],
+        meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        self.execute_root(target, values, 0, false, meter, cancelled, None, Some(id))
+    }
+
+    /// 丢弃挂起任务的整个调用栈。进入下层通知时复用激活号，只回收一次。
+    pub fn cancel_child(&mut self, id: i64) {
+        if let Some(task) = Arc::make_mut(&mut self.children).remove(&id) {
+            for segment in task.segments.iter().rev().filter(|s| !s.layer) {
+                self.world.leave(segment.activation);
+            }
         }
-        let mut pending = self.clone();
-        let task = pending.launch(
-            program,
-            Launch {
-                target: target.into(),
-                args: Names::new(),
-                owner: None,
-            },
-        );
+    }
+
+    /// 选择性记录值写入。故障丢弃试算中的观察，调用者只收到故障本身。
+    pub fn root_observed(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        meter: FrameMeter,
+    ) -> Result<Result<(Option<Value>, Vec<ObservedWrite>), ExecutionFault>, String> {
+        let mut observed = vec![];
+        self.execute_root(target, values, position, view, meter, &|| false, Some(&mut observed), None)
+            .map(|outcome| outcome.map(|value| (value, observed)))
+    }
+
+    fn execute_root(
+        &mut self,
+        target: &str,
+        values: &[Value],
+        position: u64,
+        view: bool,
+        mut meter: FrameMeter,
+        cancelled: &dyn Fn() -> bool,
+        observed: Option<&mut Vec<ObservedWrite>>,
+        child: Option<i64>,
+    ) -> Result<Result<Option<Value>, ExecutionFault>, String> {
+        let program = &*self.program;
+        let (mut pending, task) = if let Some((id, task)) = child.and_then(|id| self.children.get(&id).map(|t| (id, t))) {
+            if task.segments[0].region != target {
+                return Err(format!("子任务 {id} 已绑定到 {}，不能恢复到 {target}", task.segments[0].region));
+            }
+            (self.clone(), (**task).clone())
+        } else {
+            let region = program.regions.get(target).ok_or("根入口不存在")?;
+            if region.header.signature.has_local_handles(&self.local_handles) {
+                return Err(format!("根入口 {target} 不能传递世界快照或存档票据"));
+            }
+            let params = &region.header.signature.params;
+            if params.len() != values.len() {
+                return Err("根入口参数个数不符".into());
+            }
+            let mut args = Names::new();
+            for ((name, ty), value) in params.iter().zip(values) {
+                if !matches!(ty, Ty::Value(id) if crate::check::fits(value, id, &program.config.layouts)) {
+                    return Err(format!("根入口参数 {name} 需要匹配布局的值"));
+                }
+                args.insert(name.clone(), Operand::Data(value.clone()));
+            }
+            let mut pending = self.clone();
+            let task = pending.launch(program, Launch { target: target.into(), args, owner: None });
+            (pending, task)
+        };
         let visible = if view { pending.events.clone() } else { vec![] };
-        // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
-        let waiting = std::mem::take(&mut pending.timers);
-        match pending.run_segment(program, task, position, &mut meter, &visible) {
-            Ok((sleeping, outbox)) => {
+        let inputs = if view { self.view_inputs.as_deref().unwrap_or_default() } else { &[] };
+        // 帧驱动的 Simulation::root 没有 active_timers。持续接单的工作沿用实例队列。
+        let waiting = (!self.snapshot_root_timers).then(|| std::mem::take(&mut pending.timers));
+        match pending.run_segment(program, task, position, &mut meter, &visible, inputs, cancelled, observed) {
+            Ok((sleeping, outbox, result)) => {
                 pending.events.extend(outbox.events);
                 pending.output.extend(outbox.output);
                 if view {
@@ -400,17 +703,24 @@ impl<'a> Session<'a> {
                 }
                 pending.host_requests.extend(outbox.host_requests);
                 pending.commit_saves(outbox.saves);
-                pending.timers = waiting;
+                if let Some(waiting) = waiting {
+                    pending.timers = waiting;
+                }
                 pending.timers.extend(outbox.timers);
                 for launch in outbox.started {
                     let task = pending.launch(program, launch);
                     pending.queue.push(task);
                 }
-                pending.queue.extend(sleeping);
                 // 帧已提交：句柄只在本帧内有效。
                 pending.snapshots.clear();
                 *self = pending;
-                Ok(Ok(()))
+                // 丢掉段前快照后才更新子任务表。没有分支时不必复制其他挂起任务。
+                match (child, sleeping) {
+                    (Some(id), Some(task)) => { Arc::make_mut(&mut self.children).insert(id, Arc::new(task)); }
+                    (Some(id), None) => { Arc::make_mut(&mut self.children).remove(&id); }
+                    (None, task) => self.queue.extend(task),
+                }
+                Ok(Ok(result))
             }
             Err(fault) => Ok(Err(fault)),
         }
@@ -420,9 +730,21 @@ impl<'a> Session<'a> {
         &mut self,
         systems: &[Id],
         inputs: Vec<Event>,
-        mut meter: FrameMeter,
+        meter: FrameMeter,
     ) -> Result<Result<u64, ExecutionFault>, String> {
-        let program = self.program;
+        self.step_with_progress(systems, inputs, meter, |_, _| {})
+    }
+
+    /// 每段报告旧队列中的位置与下一次恢复的位置。新入队的任务没有旧位置，
+    /// 已结束的段没有恢复位置。只有整步提交后，调用方才能采用这些对应关系。
+    pub fn step_with_progress(
+        &mut self,
+        systems: &[Id],
+        inputs: Vec<Event>,
+        mut meter: FrameMeter,
+        mut progress: impl FnMut(Option<usize>, Option<usize>),
+    ) -> Result<Result<u64, ExecutionFault>, String> {
+        let program = &*self.program;
         if !systems.iter().all(|id| {
             program
                 .regions
@@ -438,7 +760,6 @@ impl<'a> Session<'a> {
             return Err("外壳输入不合布局".into());
         }
         let mut pending = self.clone();
-        pending.inputs = inputs;
         pending.host_requests.clear();
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.timers)
             .into_iter()
@@ -451,6 +772,7 @@ impl<'a> Session<'a> {
             args: Names::new(),
             owner: None,
         }));
+        let entering = roots.len();
         let mut queue = std::collections::VecDeque::from(std::mem::take(&mut pending.queue));
         let mut published = Vec::new();
         let mut position = 0;
@@ -466,11 +788,13 @@ impl<'a> Session<'a> {
                 .chain(&published)
                 .map(|(_, event): &(u64, Event)| event.clone())
                 .collect::<Vec<_>>();
-            let (sleeping, outbox) =
-                match pending.run_segment(program, task, position, &mut meter, &visible) {
+            let (sleeping, outbox, _) =
+                match pending.run_segment(program, task, position, &mut meter, &visible, &inputs, &||false, None) {
                     Ok(result) => result,
                     Err(failure) => return Ok(Err(failure)),
                 };
+            let old = (position as usize).checked_sub(entering).filter(|&n| n < self.queue.len());
+            progress(old, sleeping.as_ref().map(|_| pending.queue.len()));
             pending.queue.extend(sleeping);
             pending.timers.extend(outbox.timers);
             pending.output.extend(outbox.output);
@@ -484,6 +808,7 @@ impl<'a> Session<'a> {
         }
         pending.events = published.iter().map(|(_, event)| event.clone()).collect();
         pending.overlay.clear();
+        pending.view_inputs = (!inputs.is_empty()).then(|| inputs.into());
         pending.published = published;
         pending.frame += 1;
         // 帧已提交：跨帧的旧句柄不再解析得到内容，与快速 VM 的 `commit_effects` 一致。
@@ -595,6 +920,7 @@ impl State {
             program,
             addresses: &addresses,
             trace: Some(trace),
+            observed: None,
             budget: meter.budget,
             fuel: meter.fuel,
             segment,
@@ -723,14 +1049,26 @@ impl Outbox {
 
 impl Driver<'_, '_> {
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
+        self.execute_while(state, &|| false)
+    }
+
+    fn execute_while(&mut self, state: &mut State, cancelled: &dyn Fn() -> bool) -> Result<Status, ExecutionFault> {
         loop {
-            if let Stepped::Stop(status) = self.step(state)? {
+            if cancelled() {
+                return Err(ExecutionFault {
+                    kind: Fault::Abandoned,
+                    frame: state.frame - 1,
+                    segment: self.segment,
+                    site: state.task.segments.last().unwrap().point.clone(),
+                });
+            }
+            if let Stepped::Stop(status) = self.step(state, cancelled)? {
                 return Ok(status);
             }
         }
     }
     /// 执行最上面一段当前位点的那一步。
-    fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
+    fn step(&mut self, state: &mut State, cancelled: &dyn Fn() -> bool) -> Result<Stepped, ExecutionFault> {
         use Op::*;
         {
             let frame = state.task.segments.last_mut().unwrap();
@@ -740,7 +1078,7 @@ impl Driver<'_, '_> {
                     .steps
                     .iter()
                     .enumerate()
-                    .map(|(index, step)| (&step.site, index))
+                    .map(|(index, step)| (Cow::Owned(step.site.clone()), index))
                     .collect()
             })[&frame.point];
             let step = &region.steps[pc];
@@ -812,6 +1150,30 @@ impl Driver<'_, '_> {
                     Operand::Place(p) => p.clone(),
                     _ => unreachable!(),
                 };
+                let observe = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, dst: &Id, removed: Option<&Value>| {
+                    if let Some(writes) = log {
+                        let mut changed = ObservedWrite::at(&frame.region, &step.site, place(dst));
+                        changed.collect(world, cfg, data(ty(dst)), slots, &step.op, removed);
+                        writes.push(changed);
+                    }
+                };
+                let components = |log: &mut Option<&mut Vec<ObservedWrite>>, world: &mut World, entity, kind: Option<&Id>, installed| {
+                    if let Some(writes) = log {
+                        observe::components(writes, &frame.region, &step.site, world, cfg, entity, kind, installed);
+                    }
+                };
+                // 整段故障时观察与写入一起丢弃。空表删除和空数组 pop 只在下方实际取出值时记。
+                if self.observed.is_some() {
+                    let destination = match &step.op {
+                        Write(dst, _) | Put(dst, ..) | Insert(dst, ..) | Erase(dst, _)
+                        | Sort(dst) | Clear(dst) => Some(dst),
+                        Builtin(_, crate::ir::Builtin::ArrayPush | crate::ir::Builtin::ArrayClear, args, _) => args.first(),
+                        _ => None,
+                    };
+                    if let Some(dst) = destination {
+                        observe(&mut self.observed, &mut state.world, dst, None);
+                    }
+                }
                 let queued = |target: &Id, args: &Names<Id>| Launch {
                     target: target.clone(),
                     args: args
@@ -913,11 +1275,11 @@ impl Driver<'_, '_> {
                                 let color = val(color);
                                 let fields = ["0", "1", "2"]
                                     .map(|field| crate::number::Number::F64.to_dump(&color[field]));
-                                self.outbox.overlay.push(json!({"call":"tidegarden.render.fill_cell","args":[val(layer),val(index),json!(fields)]}));
+                                self.outbox.overlay.push(json!({"call":crate::ir::OVERLAY_FILL_CELL,"args":[val(layer),val(index),json!(fields)]}));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.outbox.overlay.push(json!({"call":"tidegarden.render.panel_text","args":[val(panel),val(text)]}));
+                                self.outbox.overlay.push(json!({"call":crate::ir::OVERLAY_PANEL_TEXT,"args":[val(panel),val(text)]}));
                                 json!({})
                             }
                             (Abs, [src]) => crate::number::Number::of(&cfg.layouts[data(ty(src))])
@@ -1038,8 +1400,16 @@ impl Driver<'_, '_> {
                                     .push(&place(array), data(ty(src)), &val(src), cfg)?;
                                 json!({})
                             }
-                            (ArrayPop, [array]) => optional(state.world.pop(&place(array))?),
-                            (MapRemove, [map, key]) => optional(state.world.take_key(&place(map), &key_name(key))?),
+                            (ArrayPop, [array]) => {
+                                let removed = state.world.pop(&place(array))?;
+                                if removed.is_some() { observe(&mut self.observed, &mut state.world, array, removed.as_ref()); }
+                                optional(removed)
+                            }
+                            (MapRemove, [map, key]) => {
+                                let removed = state.world.take_key(&place(map), &key_name(key))?;
+                                if removed.is_some() { observe(&mut self.observed, &mut state.world, map, removed.as_ref()); }
+                                optional(removed)
+                            }
                             (MapKeys, [map]) => {
                                 let Layout::Map(key, _) = &cfg.layouts[data(ty(map))] else { unreachable!() };
                                 let rows = state.world.read(&place(map))?;
@@ -1087,15 +1457,17 @@ impl Driver<'_, '_> {
                             ordinal = sites.next().unwrap();
                         }
                         let arg_values: Vec<Value> = args.iter().map(val).collect();
+                        let params: Arc<[String]> = args.iter().map(|arg| data(ty(arg)).to_owned()).collect();
+                        let dst_layout = data(ty(dst));
+                        let site = ExternalCall { name, params: &params, result: dst_layout };
                         let handled = self
                             .externs
                             .and_then(|map| map.get(name).copied())
                             .map(|func| func(&arg_values))
                             .or_else(|| {
                                 self.extern_handler
-                                    .and_then(|handler| handler(name, &arg_values))
+                                    .and_then(|handler| handler(site, &arg_values))
                             });
-                        let dst_layout = data(ty(dst));
                         let result = match handled {
                             Some(Ok(value)) => {
                                 if !crate::check::fits(&value, dst_layout, &cfg.layouts) {
@@ -1120,6 +1492,8 @@ impl Driver<'_, '_> {
                                     self.outbox.host_requests.push(HostRequest {
                                         call: name.clone(),
                                         args: arg_values.clone(),
+                                        params,
+                                        result: dst_layout.to_owned(),
                                     });
                                     self.outbox.overlay.push(json!({
                                         "call": name,
@@ -1143,15 +1517,22 @@ impl Driver<'_, '_> {
                         state.serial += 1;
                         write = Some((dst, Operand::Data(json!(state.world.spawn()?))));
                     }
-                    Destroy(entity) => state.world.destroy(val(entity).as_u64().unwrap()),
-                    Attach(entity, key, src) => {
-                        state
-                            .world
-                            .attach(val(entity).as_u64().unwrap(), key, &val(src), cfg)?
+                    Destroy(entity) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, None, false);
+                        state.world.destroy(born);
                     }
-                    DetachEntity(entity, key) => state
-                        .world
-                        .detach_entity(val(entity).as_u64().unwrap(), key)?,
+                    Attach(entity, key, src) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, Some(key), false);
+                        state.world.attach(born, key, &val(src), cfg)?;
+                        components(&mut self.observed, &mut state.world, born, Some(key), true);
+                    }
+                    DetachEntity(entity, key) => {
+                        let born = val(entity).as_u64().unwrap();
+                        components(&mut self.observed, &mut state.world, born, Some(key), false);
+                        state.world.detach_entity(born, key)?;
+                    }
                     EntityComponent(dst, entity, key, _) => {
                         write = Some((
                             dst,
@@ -1467,16 +1848,19 @@ impl Driver<'_, '_> {
                         scale,
                         floor,
                         cap,
+                        conditional,
                     } => {
                         let exact = |text: &String| text.parse().unwrap();
                         let number =
                             crate::number::Number::of(&cfg.layouts[data(ty(src))]).unwrap();
-                        let value = number.adjust_integer(
+                        let value = number.adjust_enabled(
                             &val(src),
                             &exact(delta),
                             &exact(scale),
                             floor.as_ref().map(exact),
                             cap.as_ref().map(exact),
+                            conditional.iter().filter(|(id, _)| val(id) == true)
+                                .map(|(_, n)| n.parse(number).unwrap()),
                         )?;
                         write = Some((dst, Operand::Data(value)));
                     }
@@ -1570,7 +1954,11 @@ impl Driver<'_, '_> {
                         }
                     }
                     Put(dst, key, src) => state.world.put(&place(dst), key_name(key), data(ty(src)), &val(src), cfg)?,
-                    Remove(dst, key) => state.world.remove(&place(dst), &key_name(key))?,
+                    Remove(dst, key) => {
+                        if let Some(removed) = state.world.take_key(&place(dst), &key_name(key))? {
+                            observe(&mut self.observed, &mut state.world, dst, Some(&removed));
+                        }
+                    }
                     Insert(dst, key, src) => state.world.resize(
                         &place(dst),
                         int(key),
@@ -1582,9 +1970,13 @@ impl Driver<'_, '_> {
                         .world
                         .reorder(&place(dst), matches!(step.op, Clear(..)))?,
                     Install(born, key, src) => {
-                        state.world.install(*born, key, &val(src), cfg)?
+                        state.world.install(*born, key, &val(src), cfg)?;
+                        components(&mut self.observed, &mut state.world, *born, Some(key), true);
                     }
-                    Detach(born, key) => state.world.detach(*born, key)?,
+                    Detach(born, key) => {
+                        components(&mut self.observed, &mut state.world, *born, Some(key), false);
+                        state.world.detach(*born, key)?;
+                    }
                     Open(dst, key) => {
                         write = Some((
                             dst,
@@ -1715,6 +2107,10 @@ impl Driver<'_, '_> {
                 }
                 Ok(())
             })();
+            // 故障、挂起和根返回之后没有下一步。与原生结算点一致，若回调在返回
+            // 故障前已取消本工作，先报告取消，仍保留本次操作的位置。
+            let ending = result.is_err() || suspend || (done.is_some() && frame.result.is_none());
+            let result = if ending && cancelled() { Err(Fault::Abandoned) } else { result };
             if let Err(fault) = result {
                 let owner = frame.owner.as_deref().unwrap_or("base");
                 let owner = owner.to_owned();
@@ -1823,7 +2219,7 @@ pub struct Stepper<'p> {
     timers: Vec<(u64, Launch)>,
     snapshots: Snapshots,
     externs: Arc<BTreeMap<String, ExternFn>>,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<Value>>,
     outbox: Outbox,
 }
 
@@ -1863,13 +2259,14 @@ impl<'p> Stepper<'p> {
         self.timers = timers;
         self.snapshots = snapshots;
         self.externs = externs;
-        self.extern_handler = extern_handler;
+        self.extern_handler = extern_handler.map(by_name);
         self
     }
 
     /// 执行 `state` 最上面一段当前位点的那一步。
     pub fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
         let mut driver = Driver {
+            observed: None,
             program: self.program,
             addresses: &self.addresses,
             trace: None,
@@ -1884,7 +2281,7 @@ impl<'p> Stepper<'p> {
             extern_handler: self.extern_handler.as_ref(),
             outbox: std::mem::take(&mut self.outbox),
         };
-        let result = driver.step(state);
+        let result = driver.step(state, &|| false);
         self.budget = driver.budget;
         self.fuel = driver.fuel;
         self.snapshots = driver.snapshots;

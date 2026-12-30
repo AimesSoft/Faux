@@ -1,43 +1,28 @@
 //! 整条链路的验收：从源码到运行结果。
 
+mod support;
+
 use faux::run::Session;
-use faux::{library::complete, SourceFile, build};
+use faux::{SourceFile, build};
 
-#[path = "../web/src/tidegarden.rs"]
-mod tidegarden;
+#[path = "../../bench/stream/workload.rs"]
+mod workload;
 
-const ROOT: &str = env!("CARGO_MANIFEST_DIR");
-
-fn read(dir: &str, is_mod: bool, only: &[&str]) -> Vec<SourceFile> {
-    let mut paths: Vec<_> = std::fs::read_dir(format!("{ROOT}/../{dir}")).unwrap().map(|e| e.unwrap().path()).collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter(|path| only.is_empty() || only.contains(&path.file_stem().unwrap().to_str().unwrap()))
-        .map(|path| SourceFile { path: path.display().to_string(), text: std::fs::read_to_string(&path).unwrap(), is_mod })
-        .collect()
-}
-
-/// 本体加上指定的模组，已经开局。
-fn game(mods: &[&str]) -> Session {
-    let mut sources = read("demo/src/game", false, &[]);
-    if !mods.is_empty() {
-        sources.extend(read("demo/src/mods", true, mods));
-    }
-    let built = build(&complete(sources)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    let mut session = Session::new(built.code, tidegarden::NATIVES).unwrap();
-    session.call("tidegarden.setup.new_game", vec![]).unwrap();
+fn stream(mods: &[&str]) -> Session {
+    let built = build(&workload::sources(mods)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let mut session = Session::new(built.code, &[]).unwrap();
+    session.call("stream.session.setup", vec![]).unwrap();
     session
 }
 
 /// 一段独立的程序，模块名 `t`。
 fn program(text: &str, patch: &str) -> Session {
-    let mut sources = read("std", false, &["core"]);
+    let mut sources = vec![support::runner()];
     sources.push(SourceFile { path: "t.fx".into(), text: format!("module t : sim; use std.game.*\nphase p\n{text}"), is_mod: false });
     if !patch.is_empty() {
         sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim; use std.game.*\nuse t.*\n{patch}"), is_mod: true });
     }
-    let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let built = build(&faux::library::complete(sources)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     Session::new(built.code, &[]).unwrap()
 }
 
@@ -50,9 +35,9 @@ fn field(session: &Session, resource: &str, name: &str) -> String {
 }
 
 #[test]
-fn the_game_runs_and_is_deterministic() {
+fn the_stream_runs_and_is_deterministic() {
     let run = || {
-        let mut session = game(&[]);
+        let mut session = stream(&[]);
         for _ in 0..1200 {
             assert!(session.step(vec![]), "{:?}", session.fault());
         }
@@ -60,43 +45,37 @@ fn the_game_runs_and_is_deterministic() {
     };
     let (first, second) = (run(), run());
     assert_eq!(first, second);
-    assert!(first.contains("\"cycle\":2"));
+    assert!(first.contains("\"batches\":1200"));
 }
 
 #[test]
 fn commutative_patches_merge_regardless_of_order() {
-    // 强度原本是 2 + n。逆潮 +1，风暴纪元 +2 再 ×2：(2 + n + 3) × 2。
-    for mods in [["ebbtide", "stormage"], ["stormage", "ebbtide"]] {
-        let mut session = game(&mods);
-        while field(&session, "storm", "count") == "0" {
-            assert!(session.step(vec![]), "{:?}", session.fault());
-        }
-        assert_eq!(field(&session, "storm", "level"), "12");
-        // 间隔从 4 个周期压到了 2 个。
-        assert_eq!(field(&session, "tide", "cycle"), "2");
+    for mods in [["bias", "boost"], ["boost", "bias"]] {
+        let mut session = stream(&mods);
+        assert!(session.step(vec![]), "{:?}", session.fault());
+        // (2 + 1 + 1 + 2) × 2
+        assert_eq!(field(&session, "metrics", "level"), "12");
     }
 }
 
 #[test]
 fn generated_content_sees_other_mods_content() {
-    let session = game(&["deepcurrent", "concentrate"]);
+    let session = stream(&["source", "derive"]);
     let snapshot = session.snapshot();
-    assert!(snapshot.contains("\"inkweed_dense\""));
-    assert!(snapshot.contains("\"浓缩墨藻\""));
+    assert!(snapshot.contains("\"derived\""));
+    assert!(snapshot.contains("\"packed-alias\""));
 }
 
 #[test]
 fn a_faulting_mod_stops_the_session_at_the_frame_start() {
-    let mut sources = read("demo/src/game", false, &[]);
-    sources.extend(read("demo/src/mods", true, &["buggy"]));
-    let mut session = Session::new(build(&complete(sources)).unwrap().code, tidegarden::NATIVES).unwrap();
-    // 场上没有游鳐：除以零。
+    // 未调用 setup，因此没有可求均值的通道。
+    let mut session = Session::new(build(&workload::sources(&["ratio"])).unwrap().code, &[]).unwrap();
     assert!(!session.step(vec![]));
     let record = session.fault().cloned().unwrap();
-    assert_eq!((record.message.as_str(), record.module.as_str(), record.is_mod), ("整数除以零", "buggy", true));
+    assert_eq!((record.message.as_str(), record.module.as_str(), record.is_mod), ("整数除以零", "ratio", true));
     assert_eq!(session.frame(), 0);
-    // 这一帧里本体已经做过的事（潮汐推进）也不算数。
-    assert_eq!(field(&session, "tide", "phase"), "0");
+    // 这一帧里本体已经做过的事（累加批次）也不算数。
+    assert_eq!(field(&session, "metrics", "batches"), "0");
     // 原样重试，在同一处再次失败。
     assert!(!session.retry());
     let again = session.fault().cloned().unwrap();
@@ -105,12 +84,12 @@ fn a_faulting_mod_stops_the_session_at_the_frame_start() {
 
 #[test]
 fn a_ticket_only_authorizes_its_own_slot() {
-    let mut session = game(&["overreach"]);
+    let mut session = stream(&["redirect"]);
     let save = session.input("Command", r#"{"Save":["slot1"]}"#).unwrap();
     assert!(session.step(vec![save]));
     assert!(session.log[0].contains("拒绝存档"), "{:?}", session.log);
 
-    let mut session = game(&[]);
+    let mut session = stream(&[]);
     let save = session.input("Command", r#"{"Save":["slot1"]}"#).unwrap();
     assert!(session.step(vec![save]));
     assert!(session.log[0].contains("已存档到「slot1」"));

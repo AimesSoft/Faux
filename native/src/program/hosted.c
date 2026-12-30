@@ -1,6 +1,18 @@
 #pragma STDC FP_CONTRACT OFF
 #include "n3.h"
+#if defined(__clang__) && !__STDC_HOSTED__
+/* 跨目标发射对象时可仅用 Clang 自带的头文件。最终链接仍须提供目标运行库。 */
+#define memcpy __builtin_memcpy
+#define memmove __builtin_memmove
+#define memset __builtin_memset
+#define fabs __builtin_fabs
+#define fmod __builtin_fmod
+#define isnan __builtin_isnan
+#define round __builtin_round
+#define trunc __builtin_trunc
+#else
 #include <math.h>
+#endif
 
 #if defined(_WIN32)
 #define N6_EXPORT __declspec(dllexport)

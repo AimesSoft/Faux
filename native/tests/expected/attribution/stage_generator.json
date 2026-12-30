@@ -60,7 +60,10 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
+    "base::$Stock.coin": "full",
     "base::count": "table",
     "base::price": "table",
     "base::tick": "full",

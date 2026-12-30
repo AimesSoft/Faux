@@ -25,13 +25,13 @@ def main():
         parser.error('帧数必须为正')
     env = dict(os.environ, CARGO_TARGET_DIR=os.environ.get('CARGO_TARGET_DIR', '/tmp/N11-target'),
                N10_DEMO_FRAMES=str(args.frames), RUST_TEST_THREADS='1')
-    build = subprocess.check_output(['cargo', 'test', '-j1', '--locked', '--release', '--manifest-path',
+    build = subprocess.check_output(['cargo', 'test', '-j1', '--locked', '--offline', '--release', '--manifest-path',
                                      ROOT/'pipeline/Cargo.toml', '--test', 'demo', '--no-run',
                                      '--message-format=json'], env=env, text=True)
     binary, = [Path(record['executable']) for record in map(json.loads, build.splitlines())
                if record.get('executable') and record['target']['name'] == 'demo']
     digest = hashlib.sha256(binary.read_bytes())
-    for folder in ['std', 'demo/src/game', 'demo/src/mods']:
+    for folder in ['std', 'bench/stream/base', 'bench/stream/mods']:
         for source in sorted((ROOT/folder).glob('*.fx')):
             digest.update(str(source.relative_to(ROOT)).encode() + b'\0' + source.read_bytes() + b'\0')
     directory = args.output / f'{digest.hexdigest()}-{args.frames}'
@@ -46,7 +46,7 @@ def main():
         start = time.monotonic()
         log = directory / f'{mask}.log'
         with log.open('w') as output:
-            code = subprocess.run([binary, '--ignored', '--exact', 'demo_600_frames', '--nocapture'],
+            code = subprocess.run([binary, '--exact', 'demo_600_frames', '--nocapture'],
                                   stdout=output, stderr=subprocess.STDOUT,
                                   env=dict(env, N10_DEMO_MASK=str(mask))).returncode
         elapsed = time.monotonic() - start

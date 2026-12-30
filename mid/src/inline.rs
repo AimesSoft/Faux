@@ -129,19 +129,24 @@ pub fn run_with_records(
     options: Options,
 ) -> Result<Output, String> {
     verify(module)?;
-    let output = apply(module, records, options)?;
+    let output = apply(module, records, options, &BTreeSet::new())?;
     verify(&output.module)?;
     Ok(output)
 }
 
 /// 管线里的一步：输入输出只查结构，事实留给管线末尾的整体校验重新证明。
 pub fn step(module: &Module, options: Options) -> Result<Output, String> {
+    step_beside(module, options, &BTreeSet::new())
+}
+
+/// 仅在当前后端选中的函数之间内联，跨后端的边继续使用已经验证的入口。
+pub fn step_beside(module: &Module, options: Options, native: &BTreeSet<Id>) -> Result<Output, String> {
     let structure = |module: &Module| {
         crate::verify::verify_structure(module).map_err(|errors| format!("{errors:#?}"))
     };
     structure(module)?;
     let records = module.functions.keys().map(|id| (id.clone(), Record::default())).collect();
-    let output = apply(module, records, options)?;
+    let output = apply(module, records, options, native)?;
     structure(&output.module)?;
     Ok(output)
 }
@@ -150,6 +155,7 @@ fn apply(
     module: &Module,
     mut records: Names<Record>,
     options: Options,
+    native: &BTreeSet<Id>,
 ) -> Result<Output, String> {
     let mut output = Output {
         module: module.clone(),
@@ -184,7 +190,7 @@ fn apply(
             return Err("调用图没有可处理的拓扑顺序".into());
         }
         for id in ready {
-            inline_function(&mut output, &mut records, &id, options)?;
+            if !native.contains(&id) { inline_function(&mut output, &mut records, &id, options, native)?; }
             pending.remove(&id);
         }
     }
@@ -277,6 +283,7 @@ fn inline_function(
     records: &mut Names<Record>,
     id: &Id,
     options: Options,
+    native: &BTreeSet<Id>,
 ) -> Result<(), String> {
     let mut index = 0;
     while index < output.module.functions[id].blocks.len() {
@@ -299,7 +306,7 @@ fn inline_function(
             }
         };
         let size = |function: &Function| function.blocks.iter().map(|block| block.body.len()).sum::<usize>();
-        if !eligible(&output.module, callee, options)
+        if native.contains(callee) || !eligible(&output.module, callee, options)
             || options.caller.is_some_and(|limit| {
                 size(&output.module.functions[id]) + size(&output.module.functions[callee]) > limit
             })

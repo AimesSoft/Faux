@@ -1,0 +1,116 @@
+//! 两个宿主使用同一发布协议。工作入口、事件检查和布局重建由各自的库决定。
+#[path = "../../examples/evolving/host.rs"]
+mod host;
+
+use faux_pipeline::evolution::{Error, Hold, Instance};
+use host::{Result, connection};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+
+pub fn service() -> Result<()> {
+    let (base, rule, correction) = host::service()?;
+    let mut worker = base.instantiate()?;
+    let (mut sender, receiver) = connection()?;
+    let mut lines = BufReader::new(receiver).lines();
+    // 三条消息在换版前就已到达套接字。只有被接纳的工作绑定当前版本。
+    sender.write_all(b"one\ntwo\ntwo\n")?;
+    let mut read = || lines.next().expect("连接意外结束");
+    let pending = worker.hold(Hold::Callback, "connection → receive");
+    let message = read()?;
+    let updated = host::extend(&base, rule)?;
+    let a = worker.revision().derive_release(&updated)?;
+    let plan = worker.prepare(&a)?;
+    assert!(matches!(worker.adopt(&plan), Err(Error::Blocked(_))));
+    let initial = worker.invoke("service::receive", &[json!(message)])?;
+    drop(pending);
+    worker.adopt(&plan)?;
+    let first = worker.invoke("service::receive", &[json!(read()?)])?;
+    let b = worker
+        .revision()
+        .derive_release(&host::extend(&updated, correction)?)?;
+    worker.adopt(&worker.prepare(&b)?)?;
+    let second = worker.invoke("service::receive", &[json!(read()?)])?;
+    assert_eq!(json!([initial, first, second]), json!([1, 3, 8]));
+    assert_eq!(worker.invoke("rule::weight", &[json!(1)])?, 2);
+    assert_eq!(
+        worker.value("service::connection"),
+        Some(json!({"accepted":3,"total":8}))
+    );
+    println!("同一连接的累计值 {initial} → {first} → {second}");
+    Ok(())
+}
+
+pub fn panel() -> Result<()> {
+    let (base, inspector, compact) = host::panel()?;
+    let mut ui = base.instantiate()?;
+    let rebuild = |ui: &mut Instance<'_>| ui.invoke("panel::rebuild", &[json!(ui.generation())]);
+    rebuild(&mut ui)?;
+    assert_eq!(ui.invoke("panel::click", &[json!(0), json!(10)])?, true);
+    ui.invoke("panel::edit", &[json!("still here")])?;
+    let updated = host::extend(&base, inspector)?;
+    let a = ui.revision().derive_release(&updated)?;
+    ui.adopt(&ui.prepare(&a)?)?;
+    let state = ui.value("panel::panel").unwrap();
+    assert_eq!(state["width"], 240);
+    assert_eq!(state["children"].as_array().unwrap().len(), 2);
+    rebuild(&mut ui)?;
+    let before = ui.value("panel::panel").unwrap();
+    assert_eq!(before["children"][2]["id"], 30);
+    let old_target = &before["children"][1]["id"];
+    ui.invoke("panel::drag", std::slice::from_ref(old_target))?;
+    let b = ui
+        .revision()
+        .derive_release(&host::extend(&updated, compact)?)?;
+    ui.adopt(&ui.prepare(&b)?)?;
+    rebuild(&mut ui)?;
+    let after = ui.value("panel::panel").unwrap();
+    // 同一位置已经变成另一个组件。旧点击即使携带有效坐标，也不能激活新目标。
+    assert_eq!(after["children"][1]["id"], 30);
+    assert_eq!(after["dragging"], 0);
+    assert_eq!(after["input"], "still here");
+    for (generation, target) in [(1, old_target), (1, &json!(30)), (2, old_target)] {
+        assert_eq!(
+            ui.invoke("panel::click", &[json!(generation), target.clone()])?,
+            false
+        );
+    }
+    assert_eq!(ui.value("panel::panel").unwrap()["selected"], 10);
+    assert_eq!(ui.invoke("panel::click", &[json!(2), json!(30)])?, true);
+    println!(
+        "按标识重建后的组件 {}，输入 {}，旧拖拽已取消",
+        after["children"], after["input"]
+    );
+    Ok(())
+}
+
+impl host::Panel for Instance<'_> {
+    fn generation(&self) -> u64 {
+        Instance::generation(self)
+    }
+
+    fn state(&self) -> Value {
+        self.value("panel::panel").unwrap()
+    }
+
+    fn invoke(&mut self, entry: &str, args: &[Value]) -> Result<Value> {
+        Ok(Instance::invoke(self, entry, args)?)
+    }
+
+    fn install(&mut self, edit: faux::SourceFile) -> Result<()> {
+        let next = host::extend(self.current_release().unwrap(), edit)?;
+        let revision = self.revision().derive_release(&next)?;
+        self.adopt(&self.prepare(&revision)?)?;
+        Ok(())
+    }
+}
+
+pub fn delayed_panel() -> Result<()> {
+    let (base, inspector, compact) = host::panel()?;
+    host::delayed_panel(&mut base.instantiate()?, inspector, compact)
+}
+
+fn main() -> Result<()> {
+    service()?;
+    panel()?;
+    delayed_panel()
+}

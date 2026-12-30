@@ -25,6 +25,14 @@ pub const SAVE_FORMAT_VERSION: u32 = 1;
 /// 存档文件统一后缀。
 pub const SAVE_FILE_EXTENSION: &str = ".fauxsave.json";
 
+/// v1 只保存世界和已编码的定时动作。挂起栈另有显式的规范续体导出接口。
+pub fn require_drained(tasks: usize) -> Result<(), String> {
+    if tasks != 0 {
+        return Err(format!("存档不含任务栈，请先排空 {tasks} 个排队或挂起的任务"));
+    }
+    Ok(())
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 存档辅助元数据：模组列表与纯无参枚举（`$tag` 枚举）的变体名顺序表。
@@ -100,6 +108,18 @@ pub struct SavedTimer {
     pub metered: bool,
 }
 
+/// 读档时函数名仍可解析，签名却可能已经改变。先按本版检查全部参数和返回值，
+/// 避免空集合绕过单项解码或让延时动作返回临时快照。
+pub(crate) fn check_timer_handles(
+    func: &crate::code::Function,
+    local: &BTreeSet<String>,
+) -> Result<(), String> {
+    if !local.is_empty() && func.signature().has_local_handles(local) {
+        return Err(format!("定时器函数 `{}` 不能传递快照或存档票据", func.name));
+    }
+    Ok(())
+}
+
 /// 读档成功后的报告与兼容告警。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoadReport {
@@ -153,11 +173,15 @@ pub enum EncodedValue {
         fields: Vec<(String, EncodedValue)>,
     },
     Variant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         enum_name: String,
         variant: String,
         args: Vec<EncodedValue>,
     },
     Function {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         target: serde_json::Value,
         types: Vec<(String, serde_json::Value)>,
         captures: Vec<EncodedValue>,
@@ -198,13 +222,13 @@ impl PartialEq for EncodedValue {
                 na == nb && fa == fb
             }
             (
-                Self::Variant { enum_name: ea, variant: va, args: aa },
-                Self::Variant { enum_name: eb, variant: vb, args: ab },
-            ) => ea == eb && va == vb && aa == ab,
+                Self::Variant { origin: oa, enum_name: ea, variant: va, args: aa },
+                Self::Variant { origin: ob, enum_name: eb, variant: vb, args: ab },
+            ) => oa == ob && ea == eb && va == vb && aa == ab,
             (
-                Self::Function { target: ta, types: tya, captures: ca },
-                Self::Function { target: tb, types: tyb, captures: cb },
-            ) => ta == tb && tya == tyb && ca == cb,
+                Self::Function { origin: oa, target: ta, types: tya, captures: ca },
+                Self::Function { origin: ob, target: tb, types: tyb, captures: cb },
+            ) => oa == ob && ta == tb && tya == tyb && ca == cb,
             _ => false,
         }
     }
@@ -239,44 +263,44 @@ pub struct DecodedRestore {
 
 // ---- 限定名转换与双向匹配 ----
 
+/// 泛型根的 `<类型>` 和专化入口的 `#实参` 可能包含其他限定名。
+/// 分隔或还原模块名时须逐字保留这些后缀。
+fn qualified(name: &str) -> Option<(&str, &str)> {
+    let head = &name[..name.find(['<', '#', '{']).unwrap_or(name.len())];
+    let (at, width) = match head.rfind("::") {
+        Some(at) => (at, 2),
+        None => (head.rfind('.')?, 1),
+    };
+    Some((&name[..at], &name[at + width..]))
+}
+
 /// 将二档限定名（`pkg.sub::Item`）转为一档点号格式（`pkg.sub.Item`）。
 pub fn to_dot_name(name: &str) -> String {
-    if let Some((prefix, tail)) = name.rsplit_once("::") {
-        format!("{prefix}.{tail}")
-    } else {
-        name.to_owned()
+    match qualified(name) {
+        Some((pkg, item)) => format!("{pkg}.{item}"),
+        _ => name.to_owned(),
     }
 }
 
-/// 将点号限定名（`pkg.sub.Item`）的最后一个 `.` 转为 `::`（`pkg.sub::Item`）。
+/// 将点号限定名（`pkg.sub.Item`）转为二档格式（`pkg.sub::Item`）。
 pub fn to_colon_name(name: &str) -> String {
-    if name.contains("::") {
-        return name.to_owned();
-    }
-    if let Some((prefix, tail)) = name.rsplit_once('.') {
-        format!("{prefix}::{tail}")
-    } else {
-        name.to_owned()
+    match qualified(name) {
+        Some((pkg, item)) => format!("{pkg}::{item}"),
+        _ => name.to_owned(),
     }
 }
 
 fn short_name(name: &str) -> &str {
-    name.rsplit_once("::")
-        .or_else(|| name.rsplit_once('.'))
-        .map_or(name, |(_, tail)| tail)
+    qualified(name).map_or(name, |(_, item)| item)
 }
 
 fn names_compatible(expected: &str, actual: &str) -> bool {
-    if expected == actual || to_dot_name(expected) == to_dot_name(actual) {
-        return true;
+    match (qualified(expected), qualified(actual)) {
+        (Some(left), Some(right)) => left == right,
+        (Some((_, item)), None) => item == actual,
+        (None, Some((_, item))) => item == expected,
+        (None, None) => expected == actual,
     }
-    if !actual.contains('.') && !actual.contains("::") {
-        return short_name(expected) == actual;
-    }
-    if !expected.contains('.') && !expected.contains("::") {
-        return short_name(actual) == expected;
-    }
-    false
 }
 
 fn resolve_named<'a, I>(
@@ -293,38 +317,17 @@ where
             return Ok(Some(cand));
         }
     }
-    // 2. 点号转双冒号匹配（一档 -> 二档）
-    if saved_name.contains('.') && !saved_name.contains("::") {
-        let colon = to_colon_name(saved_name);
-        for cand in candidates.clone() {
-            if cand == colon {
-                return Ok(Some(cand));
-            }
-        }
+    // 2. 跨后端限定名互通。带限定符的名字不能退回同名的另一模块。
+    if let Some(qualified_name) = qualified(saved_name) {
+        return Ok(candidates.into_iter().find(|cand| qualified(cand) == Some(qualified_name)));
     }
-    // 3. 双冒号转点号匹配（兼容使用点号命名的自定义执行形）
-    if saved_name.contains("::") {
-        let dot = to_dot_name(saved_name);
-        for cand in candidates.clone() {
-            if cand == dot {
-                return Ok(Some(cand));
-            }
-        }
+    // 3. 旧存档中的短名仍需唯一，实参也是短名的一部分。
+    let mut matches = candidates.into_iter().filter(|cand| short_name(cand) == saved_name);
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("{kind_label}短名 `{saved_name}` 存在歧义"));
     }
-    // 4. 短名兜底（仅当存档名不含 `.` 和 `::`）
-    if !saved_name.contains('.') && !saved_name.contains("::") {
-        let mut matched: Option<&'a str> = None;
-        for cand in candidates {
-            if short_name(cand) == saved_name {
-                if matched.is_some() {
-                    return Err(format!("{kind_label}短名 `{saved_name}` 存在歧义"));
-                }
-                matched = Some(cand);
-            }
-        }
-        return Ok(matched);
-    }
-    Ok(None)
+    Ok(first)
 }
 
 fn find_unit_enum<'a>(meta: &'a SaveMeta, layout_name: &str) -> Option<&'a [String]> {
@@ -370,6 +373,11 @@ fn is_set_layout(layout_name: &str, item_ty: &str, cfg: &Config) -> bool {
 
 fn is_tuple_layout(layout_name: &str) -> bool {
     layout_name.starts_with("tuple<") && layout_name.ends_with('>')
+}
+
+fn v1_layout<'a>(cfg: &'a Config, layout: &'a str) -> &'a str {
+    cfg.closure_targets.as_ref().and_then(|table| table.v1_layouts.get(layout))
+        .map_or(layout, String::as_str)
 }
 
 fn int_bounds(bits: u8, signed: bool) -> (i128, i128) {
@@ -575,10 +583,10 @@ pub fn encode_rt_value(
                 }
                 return Ok(EncodedValue::Tuple(items));
             }
-            // 3. 纯无参枚举（`$tag: i32` + meta.unit_enums）
+            // 3. 无负载枚举。早期布局只保存 i32，需另查变体名表。
             if fields.len() == 1
                 && fields.get("$tag").map(String::as_str) == Some("i32")
-                && let Some(variants) = find_unit_enum(meta, layout_name)
+                && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
                 let rt::Value::Record(map) = value else {
                     return Err(format!("枚举 `{layout_name}` 期望 `$tag` 记录值"));
@@ -596,6 +604,7 @@ pub fn encode_rt_value(
                     .get(idx)
                     .ok_or_else(|| format!("枚举 `{layout_name}` 不存在变体索引 {idx}"))?;
                 return Ok(EncodedValue::Variant {
+                    origin: None,
                     enum_name: to_dot_name(layout_name),
                     variant: variant.clone(),
                     args: vec![],
@@ -663,7 +672,10 @@ pub fn encode_rt_value(
                 };
             }
 
-            let args = if payload_ty == "unit" || is_empty_record_layout(cfg, payload_ty) {
+            // 闭包的空环境不占参数，显式传入的空记录仍是有名的一项。
+            let args = if payload_ty == "unit"
+                || (layout_name.starts_with("$fn:") && is_empty_record_layout(cfg, payload_ty))
+            {
                 vec![]
             } else if is_tuple_layout(payload_ty) {
                 match encode_rt_value(cfg, runtime_ids, payload_ty, payload, meta)? {
@@ -675,7 +687,8 @@ pub fn encode_rt_value(
             };
 
             Ok(EncodedValue::Variant {
-                enum_name: to_dot_name(layout_name),
+                origin: cfg.closure_targets.as_ref().filter(|_| layout_name.starts_with("$fn:")).map(|t| t.origin.clone()),
+                enum_name: to_dot_name(v1_layout(cfg, layout_name)),
                 variant: variant.to_owned(),
                 args,
             })
@@ -777,6 +790,9 @@ pub fn decode_rt_value(
         Layout::Array(item_ty) | Layout::FixedArray(item_ty, _) => match encoded {
             EncodedValue::Array { r#gen, items } => {
                 *max_tag = (*max_tag).max(*r#gen);
+                if items.len() != 1 && faux_exec::abi::closure_environment(&cfg.layouts, layout_name).is_some() {
+                    return Err(format!("闭包环境 `{layout_name}` 应当只有一份捕获记录"));
+                }
                 if let Layout::FixedArray(_, expected) = layout
                     && items.len() != *expected
                 {
@@ -802,8 +818,8 @@ pub fn decode_rt_value(
             }
             _ => Err(format!("`{layout_name}` 期望数组")),
         },
-        Layout::Map(key_ty, item_ty) => match encoded {
-            EncodedValue::Map { r#gen, entries } => {
+        Layout::Map(key_ty, item_ty) => match (is_set_layout(layout_name, item_ty, cfg), encoded) {
+            (false, EncodedValue::Map { r#gen, entries }) => {
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for (k, v) in entries {
@@ -832,9 +848,7 @@ pub fn decode_rt_value(
                 }
                 Ok(rt::Value::Map(map))
             }
-            EncodedValue::Set { r#gen, items }
-                if item_ty == "unit" || is_empty_record_layout(cfg, item_ty) =>
-            {
+            (true, EncodedValue::Set { r#gen, items }) => {
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for item in items {
@@ -854,7 +868,8 @@ pub fn decode_rt_value(
                 }
                 Ok(rt::Value::Map(map))
             }
-            _ => Err(format!("`{layout_name}` 期望映射或集合")),
+            (true, _) => Err(format!("`{layout_name}` 期望集合")),
+            (false, _) => Err(format!("`{layout_name}` 期望映射")),
         },
         Layout::Record(fields) => {
             // 1. unit
@@ -902,21 +917,37 @@ pub fn decode_rt_value(
                 }
                 return Ok(rt::Value::Record(out));
             }
-            // 3. 纯无参枚举（`$tag: i32` + meta.unit_enums）
+            // 3. 无负载枚举。按名字恢复，不把旧编号直接解释为新变体。
             if fields.len() == 1
                 && fields.get("$tag").map(String::as_str) == Some("i32")
-                && let Some(variants) = find_unit_enum(meta, layout_name)
-                && let EncodedValue::Variant { enum_name, variant, args } = encoded
+                && let Some(variants) = fields.variants().or_else(|| find_unit_enum(meta, layout_name))
             {
+                let (enum_name, variant) = match encoded {
+                    EncodedValue::Variant { enum_name, variant, args, .. } => {
+                        if !args.is_empty() {
+                            return Err(format!(
+                                "无参枚举 `{}.{variant}` 不接受载荷参数",
+                                to_dot_name(layout_name)
+                            ));
+                        }
+                        (enum_name, variant)
+                    }
+                    // 早期检查点可能只有序号。宿主必须提供旧版本的分支顺序。
+                    EncodedValue::Record { name, fields } => {
+                        let variant = match fields.as_slice() {
+                            [(key, EncodedValue::Int(text))] if key == "$tag" => text
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| find_unit_enum(meta, layout_name)?.get(index)),
+                            _ => None,
+                        }.ok_or_else(|| format!("无法确定枚举 `{layout_name}` 的旧变体名"))?;
+                        (name, variant)
+                    }
+                    _ => return Err(format!("枚举 `{layout_name}` 需要变体名")),
+                };
                 if !names_compatible(layout_name, enum_name) {
                     return Err(format!(
                         "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",
-                        to_dot_name(layout_name)
-                    ));
-                }
-                if !args.is_empty() {
-                    return Err(format!(
-                        "无参枚举 `{}.{variant}` 不接受载荷参数",
                         to_dot_name(layout_name)
                     ));
                 }
@@ -941,6 +972,11 @@ pub fn decode_rt_value(
                     to_dot_name(layout_name)
                 ));
             };
+            if layout_name.starts_with("$captures:")
+                && (name != &to_dot_name(layout_name) || saved_fields.len() != fields.len())
+            {
+                return Err(format!("闭包环境 `{layout_name}` 的捕获记录不符"));
+            }
             if !names_compatible(layout_name, name) {
                 return Err(format!(
                     "`{layout_name}` 期望记录 `{}`，实际为 `{name}`",
@@ -986,6 +1022,46 @@ pub fn decode_rt_value(
             Ok(rt::Value::Record(out))
         }
         Layout::Sum(cases) => {
+            if layout_name.starts_with("$fn:")
+                && let EncodedValue::Function { origin, target, types, captures } = encoded
+            {
+                let table = cfg.closure_targets.as_ref().ok_or("执行形没有函数值存档身份")?;
+                if origin.as_ref() != Some(&table.origin) {
+                    return Err("函数值缺少来源或程序版本不匹配".into());
+                }
+                // 只在当前具体签名的分支表中按完整目标与具名实参匹配。
+                let mut matching = cases.iter().filter(|(name, _)| {
+                    table.targets.get(*name).is_some_and(|(id, args)| id == target && args == types)
+                });
+                let (variant, payload_ty) = matching.next().ok_or("没有匹配的函数值目标和签名")?;
+                if matching.next().is_some() { return Err("函数值目标不唯一".into()); }
+                let tag = runtime_ids.variants.resolve(variant)
+                    .ok_or_else(|| format!("运行时缺少函数值 `{variant}` 编号"))?;
+                let (fields, indirect) = match cfg.layouts.get(payload_ty) {
+                    Some(Layout::Record(fields)) if payload_ty.strip_prefix("$captures:") == Some(variant) =>
+                        (fields, false),
+                    _ if payload_ty.strip_prefix("$environment:") == Some(variant) => {
+                        let fields = faux_exec::abi::closure_environment(&cfg.layouts, payload_ty)
+                            .ok_or("函数值间接捕获布局不符")?;
+                        (fields, true)
+                    }
+                    _ => return Err(format!("函数值 `{variant}` 的捕获布局不符")),
+                };
+                if fields.len() != captures.len() {
+                    return Err(format!("函数值 `{variant}` 的捕获数量不符"));
+                }
+                let mut values = BTreeMap::new();
+                for (index, capture) in captures.iter().enumerate() {
+                    let field = format!("capture{index}");
+                    let ty = fields.get(&field).ok_or_else(|| format!("缺少捕获布局 `{field}`"))?;
+                    let id = runtime_ids.fields.resolve(&field)
+                        .ok_or_else(|| format!("缺少捕获编号 `{field}`"))?;
+                    values.insert(id, decode_rt_value(cfg, runtime_ids, ty, capture, meta, warnings, max_tag)?);
+                }
+                let record = rt::Value::Record(values);
+                let payload = if indirect { rt::Value::Array(vec![record]) } else { record };
+                return Ok(rt::Value::Case(tag, Box::new(payload)));
+            }
             if is_optional_layout(layout_name, cases) {
                 let EncodedValue::Optional(inner) = encoded else {
                     return Err(format!("`{layout_name}` 期望可选值"));
@@ -1026,13 +1102,22 @@ pub fn decode_rt_value(
                 };
             }
 
-            let EncodedValue::Variant { enum_name, variant, args } = encoded else {
+            let EncodedValue::Variant { origin, enum_name, variant, args } = encoded else {
                 return Err(format!(
                     "`{layout_name}` 期望枚举 `{}`",
                     to_dot_name(layout_name)
                 ));
             };
-            if !names_compatible(layout_name, enum_name) {
+            if layout_name.starts_with("$fn:") {
+                // 旧枚举名只作线格式核对。下方仍在当前精确签名的 cases 中找目标。
+                if v1_layout(cfg, layout_name) != enum_name {
+                    return Err(format!("函数值 `{variant}` 的签名不符"));
+                }
+                // 无来源的 Variant 只用于本端旧 v1；新版必须核对完整制品。
+                if origin.is_some() && origin.as_ref() != cfg.closure_targets.as_ref().map(|t| &t.origin) {
+                    return Err(format!("函数值 `{variant}` 的程序版本不匹配"));
+                }
+            } else if !names_compatible(layout_name, enum_name) {
                 return Err(format!(
                     "`{layout_name}` 期望枚举 `{}`，实际为 `{enum_name}`",
                     to_dot_name(layout_name)
@@ -1049,7 +1134,10 @@ pub fn decode_rt_value(
                 .resolve(variant)
                 .ok_or_else(|| format!("运行时缺少枚举变体 `{variant}` 编号"))?;
 
-            let payload = if payload_ty == "unit" || is_empty_record_layout(cfg, payload_ty) {
+            // 旧版 v1 也用零项表示有名空记录。新存档有实参时仍须核对记录名。
+            let payload = if payload_ty == "unit"
+                || (args.is_empty() && is_empty_record_layout(cfg, payload_ty))
+            {
                 if !args.is_empty() {
                     return Err(format!(
                         "枚举变体 `{}.{variant}` 参数数量不匹配：需要 0 项，实际 {} 项",
@@ -1508,68 +1596,93 @@ pub fn decode_world_for_restore(
     let mut restored_timers = Vec::with_capacity(save.timers.len());
     let mut valid_timers = Vec::with_capacity(save.timers.len());
 
+    let local = if save.timers.is_empty() { BTreeSet::new() } else { cfg.work_local_layouts() };
     for saved_timer in &save.timers {
         if saved_timer.func.is_empty() {
             return Err("定时器目标函数名不能为空".into());
         }
-        let Some(matched_name) =
-            resolve_named(&saved_timer.func, func_names.iter().copied(), "定时器函数")?
-        else {
-            warnings.push(format!(
-                "定时器目标函数 `{}` 在当前程序中不存在，已取消",
-                saved_timer.func
-            ));
-            continue;
-        };
-        let target = code
-            .funcs
-            .iter()
-            .position(|f| f.name == matched_name)
-            .ok_or_else(|| format!("找不到函数 `{matched_name}`"))?;
-        let func = &code.funcs[target];
-        if saved_timer.args.len() != func.params {
-            return Err(format!(
-                "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
-                func.name,
-                func.params,
-                saved_timer.args.len()
-            ));
-        }
-        let mut decoded_args = Vec::with_capacity(func.params);
-        let mut arg_layouts = Vec::with_capacity(func.params);
-        for (idx, encoded_arg) in saved_timer.args.iter().enumerate() {
-            let Ty::Value(layout_name) = &func.types[idx] else {
+        let decode = |target: usize| -> Result<_, String> {
+            let mut notes = vec![];
+            let mut tags = max_tag;
+            let func = &code.funcs[target];
+            check_timer_handles(func, &local)?;
+            if saved_timer.args.len() != func.params {
                 return Err(format!(
-                    "定时器函数 `{}` 的第 {idx} 个参数不是值类型",
-                    func.name
+                    "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
+                    func.name,
+                    func.params,
+                    saved_timer.args.len()
                 ));
+            }
+            let mut decoded_args = Vec::with_capacity(func.params);
+            let mut arg_layouts = Vec::with_capacity(func.params);
+            for (idx, encoded_arg) in saved_timer.args.iter().enumerate() {
+                let Ty::Value(layout_name) = &func.types[idx] else {
+                    return Err(format!(
+                        "定时器函数 `{}` 的第 {idx} 个参数不是值类型",
+                        func.name
+                    ));
+                };
+                let decoded = decode_rt_value(
+                    cfg,
+                    runtime_ids,
+                    layout_name,
+                    encoded_arg,
+                    meta,
+                    &mut notes,
+                    &mut tags,
+                )?;
+                decoded_args.push(decoded);
+                arg_layouts.push(layout_name.clone());
+            }
+            let timer = DecodedTimer {
+                due_frame: saved_timer.due_frame,
+                target,
+                func: func.name.clone(),
+                args: decoded_args,
+                arg_layouts,
+                metered: saved_timer.metered,
             };
-            let decoded = decode_rt_value(
-                cfg,
-                runtime_ids,
-                layout_name,
-                encoded_arg,
-                meta,
-                &mut warnings,
-                &mut max_tag,
-            )?;
-            decoded_args.push(decoded);
-            arg_layouts.push(layout_name.clone());
-        }
+            Ok((timer, notes, tags))
+        };
+        let matched = resolve_named(&saved_timer.func, func_names.iter().copied(), "定时器函数")?;
+        let (timer, notes, tags) = if let Some(name) = matched {
+            let target = func_names.iter().position(|&candidate| candidate == name).unwrap();
+            decode(target)?
+        } else {
+            // 旧源码存档没有 #实参。只考虑同一模块中参数完整匹配的专化。
+            // 尝试其他候选时产生的警告和内部编号不能进入恢复后的世界。
+            let base = saved_timer.func.split('#').next().unwrap();
+            let mut candidates = func_names
+                .iter()
+                .enumerate()
+                .filter_map(|(target, name)| {
+                    let (decl, suffix) = name.split_once("#[")?;
+                    (suffix.ends_with(']') && qualified(decl)? == qualified(base)?).then_some(target)
+                })
+                .peekable();
+            if candidates.peek().is_none() {
+                warnings.push(format!(
+                    "定时器目标函数 `{}` 在当前程序中不存在，已取消",
+                    saved_timer.func
+                ));
+                continue;
+            }
+            let mut matching = candidates.filter_map(|target| decode(target).ok());
+            match (matching.next(), matching.next()) {
+                (Some(one), None) if base == saved_timer.func => one,
+                _ => return Err(format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func)),
+            }
+        };
+        warnings.extend(notes);
+        max_tag = tags;
         valid_timers.push(SavedTimer {
             due_frame: saved_timer.due_frame,
-            func: func.name.clone(),
+            func: timer.func.clone(),
             args: saved_timer.args.clone(),
             metered: saved_timer.metered,
         });
-        restored_timers.push(DecodedTimer {
-            due_frame: saved_timer.due_frame,
-            target,
-            func: func.name.clone(),
-            args: decoded_args,
-            arg_layouts,
-            metered: saved_timer.metered,
-        });
+        restored_timers.push(timer);
     }
 
     let report = LoadReport {
@@ -1698,6 +1811,7 @@ pub fn write_slot_to_dir(
     save: &SaveData,
 ) -> Result<PathBuf, String> {
     let segments = parse_slot_segments(slot)?;
+    require_drained(save.dropped_tasks)?;
 
     if !save_dir.exists() {
         std::fs::create_dir_all(save_dir)
@@ -1775,6 +1889,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
     let bytes =
         serde_json::to_vec_pretty(save).map_err(|e| format!("序列化存档 JSON 失败：{e}"))?;
 
+    faux_exec::document::save_depth(&bytes, "存档")?;
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1850,7 +1965,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
 pub fn read_save_file(path: &Path) -> Result<SaveData, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("无法读取存档文件 `{}`：{e}", path.display()))?;
-    let save: SaveData = serde_json::from_str(&text)
+    let save: SaveData = faux_exec::document::decode_save(text.as_bytes(), "存档")
         .map_err(|e| format!("存档文件 `{}` JSON 格式损坏：{e}", path.display()))?;
     if save.version != SAVE_FORMAT_VERSION {
         return Err(format!(

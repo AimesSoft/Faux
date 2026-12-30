@@ -12,6 +12,9 @@ impl Emitter<'_> {
     {
         self.image.reads_arrays_only = false;
         let input = self.fresh("guard_args");
+        // 两个位置可以指向同一个局部数组元素。所有 inout 都要先分离
+        // 共享数组，否则排在前面的 ref 可能仍然指向分离前的存储。
+        let mut writable = String::new();
         let mut fill = String::new();
         let mut total = 0;
         for (key, ty) in params {
@@ -40,7 +43,9 @@ impl Emitter<'_> {
                     // 数组换成新的一份会让调用者手里的旧元素位置失效，含数组的局部不走这条路。
                     if self.contains_array(layout) { return Err("含数组的局部不能借给解释执行的函数".into()); }
                     self.width(layout)?;
-                    let words = self.address(&mut fill, binding, matches!(ty, Ty::Inout(_)), site.lost)?;
+                    let write = matches!(ty, Ty::Inout(_));
+                    let setup = if write { &mut writable } else { &mut fill };
+                    let words = self.address(setup, binding, write, site.lost)?;
                     writeln!(fill, "{at}[0] = 1; {at}[1] = (uint64_t)(uintptr_t){words};").unwrap();
                     continue;
                 }
@@ -49,7 +54,7 @@ impl Emitter<'_> {
             let index = intern(&mut self.image.paths, (kind, path));
             writeln!(fill, "{at}[0] = 0; {at}[1] = {index}; {at}[2] = {entity}; {at}[3] = {install}; {at}[4] = {marks};").unwrap();
         }
-        writeln!(body, "{{ uint64_t {input}[{}];\n{fill}N6_HOST_IN(36, entry->guards[{guard}] - 1, 0, call->metered, 0, 0, {result}, {input}, {}, {}); }}",
+        writeln!(body, "{{ uint64_t {input}[{}];\n{writable}{fill}N6_HOST_IN(36, entry->guards[{guard}] - 1, 0, call->metered, 0, 0, {result}, {input}, {}, {}); }}",
             total.max(1), site.site, site.ordinal).unwrap();
         Ok(())
     }

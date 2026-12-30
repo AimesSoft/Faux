@@ -1,4 +1,6 @@
 use crate::ast::*;
+mod composed;
+pub use composed::check_linear;
 
 const ZERO: u8 = 1;
 const ONE: u8 = 2;
@@ -31,18 +33,19 @@ impl Flow {
     }
 }
 
-pub fn verify(body: &Block, is_next: impl Fn(&Expr) -> bool) -> bool {
-    let mut analysis = Analysis { is_next, invalid: false };
+pub fn verify(body: &Block, is_next: impl Fn(&Expr) -> bool, propagates: impl Fn(&Expr) -> bool) -> bool {
+    let mut analysis = Analysis { is_next, propagates, invalid: false };
     let flow = analysis.block(body, ZERO);
     !analysis.invalid && (flow.normal | flow.returned) & ZERO == 0
 }
 
-struct Analysis<F> {
+struct Analysis<F, P> {
     is_next: F,
+    propagates: P,
     invalid: bool,
 }
 
-impl<F: Fn(&Expr) -> bool> Analysis<F> {
+impl<F: Fn(&Expr) -> bool, P: Fn(&Expr) -> bool> Analysis<F, P> {
     fn block(&mut self, block: &Block, counts: u8) -> Flow {
         block.stmts.iter().fold(Flow::normal(counts), |flow, stmt| {
             flow.then(|counts| self.stmt(stmt, counts))
@@ -148,6 +151,11 @@ impl<F: Fn(&Expr) -> bool> Analysis<F> {
                 } else {
                     flow
                 }
+            }
+            ExprKind::Try(inner) if (self.propagates)(expr) => {
+                let mut flow = self.expr(inner, counts);
+                flow.returned |= flow.normal;
+                flow
             }
             ExprKind::Unary { operand: inner, .. } | ExprKind::Try(inner) | ExprKind::Force(inner)
             | ExprKind::Labeled { inner, .. } => self.expr(inner, counts),

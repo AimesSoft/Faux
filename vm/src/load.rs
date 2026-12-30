@@ -3,7 +3,7 @@
 //! 管线确定：同一份执行形、同一组遍得到逐字节相同的字节码。预算按确定的工作量计（优化形
 //! 指令数），超出预算或遇到尚未支持的构造的函数保留执行形降级的版本，并在报告里写明原因。
 
-use crate::code::{Code, compile};
+use crate::code::{Code, compile, prepare_entries};
 use faux_exec::{abi::Names, ir::Program, resume::digest};
 use faux_mid::ir::Module;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,9 @@ impl Default for Budget {
 pub struct Report {
     /// 换成优化代码的函数。
     pub optimized: Vec<String>,
+    /// 只记录最终采用的字节码所展开的调用栈。没有展开的入口只有自身。
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    pub frames: Names<Vec<faux_mid::ir::InlineFrame>>,
     /// 保留执行形降级的函数及原因。
     pub kept: Names<String>,
     /// 会话的优化形指令数（优化前）。
@@ -77,9 +80,9 @@ pub fn compile_optimized(program: &Program, passes: Passes, budget: Budget) -> R
     compile_beside(program, passes, budget, &BTreeSet::new())
 }
 
-/// 编译会话并在装载时优化，`native` 里的区域由原生版执行：它们只供内联，自己保留执行形降级。
+/// 编译会话并在装载时优化，`native` 里的区域由原生版执行：它们只保留原生入口描述。
 pub fn compile_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>) -> Result<(Code, Report), String> {
-    optimize(program, compile(program)?, passes, budget, native)
+    optimize(program, prepare_entries(program, native)?, passes, budget, native)
 }
 
 /// 缓存键：会话身份（规范执行形全文的摘要）、中端版本、字节码编码版本、portable 特性开关，加上遍和预算。
@@ -112,14 +115,17 @@ pub fn compile_cached(program: &Program, passes: Passes, budget: Budget, dir: &P
 pub fn compile_cached_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>, dir: &Path)
     -> Result<(Code, Report, bool), String>
 {
-    let canonical = compile(program)?;
+    let canonical = prepare_entries(program, native)?;
+    if canonical.bytecode_entries().next().is_none() {
+        return Ok((canonical, Report::default(), false));
+    }
     let path = dir.join(format!("{}.vmc", cache_key_beside(program, canonical.version, passes, budget, native)));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok((code, report)) = read_cache(canonical, &bytes)
     {
         return Ok((code, report, true));
     }
-    let (code, report) = optimize(program, compile(program)?, passes, budget, native)?;
+    let (code, report) = optimize(program, prepare_entries(program, native)?, passes, budget, native)?;
     let body = [serde_json::to_vec(&report).unwrap(), b"\n".to_vec(), code.bytes()].concat();
     let file = [digest(&body).into_bytes(), b"\n".to_vec(), body].concat();
     std::fs::create_dir_all(dir).map_err(|error| format!("无法创建缓存目录：{error}"))?;
@@ -153,6 +159,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
     -> Result<(Code, Report), String>
 {
     let mut report = Report::default();
+    if code.bytecode_entries().next().is_none() {
+        return Ok((code, report));
+    }
     let built = faux_mid::build::module(program)?;
     report.work = program.regions.keys().map(|name| size(&built, name)).sum();
     if report.work > budget.session {
@@ -168,12 +177,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
         .cloned()
         .collect();
     let mut module = built;
-    let plain: Vec<_> = native.iter().filter_map(|name| Some((name.clone(), module.functions.get(name)?.clone()))).collect();
     if passes.inline {
-        module = faux_mid::inline::step(&module, faux_mid::inline::Options::interpreter())?.module;
+        module = faux_mid::inline::step_beside(&module, faux_mid::inline::Options::interpreter(), native)?.module;
     }
-    // 原生执行的区域只供展开：换回没展开过的函数体，后面的遍不必处理变大的版本。
-    module.functions.extend(plain);
     if passes.promote {
         module = faux_mid::promote::step_with(&module, faux_mid::promote::Suspended::Released)?.module;
     }
@@ -205,6 +211,10 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
                 #[cfg(feature = "portable")]
                 if let Some(slot) = code.whole.get_mut(index) {
                     *slot = None;
+                }
+                let frames = &module.functions[name].frames;
+                if frames.len() > 1 {
+                    report.frames.insert(name.clone(), frames.clone());
                 }
                 report.optimized.push(name.clone());
             }

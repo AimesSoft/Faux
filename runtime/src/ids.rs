@@ -70,6 +70,10 @@ impl DenseIds {
         let names: Arc<[String]> = base.names.iter().cloned().chain(added).collect();
         Self { base: base.names.len(), names }
     }
+    /// 按会话编号遍历，包含当前版本已撤下、仍在本体镜像中占号的身份。
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (Id, &str)> {
+        self.names.iter().enumerate().map(|(id, name)| (id as Id, name.as_str()))
+    }
     pub fn resolve(&self, identity: &str) -> Option<Id> {
         let (core, added) = self.names.split_at(self.base);
         core.binary_search_by(|name| name.as_str().cmp(identity)).map(|index| index as Id)

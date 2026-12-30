@@ -6,9 +6,9 @@ module std.text : any
 use std.bits.*
 
 /// 每个字符的编号，按先后排列。
-extern fn Text.codes(self: Text) -> [i32]
+extern fn Text.codes(self: Text) -> [i32] pure
 /// `codes` 的反面。不是合法字符编号的数换成 `�`。
-extern fn text_from_codes(codes: [i32]) -> Text
+extern fn text_from_codes(codes: [i32]) -> Text pure
 
 /// 有几个字符。
 fn Text.len(self: Text) -> i32 { self.codes().len() }

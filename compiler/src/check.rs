@@ -16,6 +16,12 @@ use crate::resolve::{Diagnostic, INTRINSIC_TYPES, LocalId, Owner, Program, Resol
 use crate::types::{Signatures, Ty};
 use std::collections::{HashMap, HashSet};
 
+// 只有声明本身写作不逃逸的函数类型，才承诺不保留实参。
+// T、Self 和关联类型即使实例化成这样的函数，仍可作为普通值被保存。
+fn borrows_callback(ty: &Ty) -> bool {
+    matches!(ty, Ty::Function { escaping: false, .. })
+}
+
 /// 一个表达式是不是位置。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Access {
@@ -31,6 +37,8 @@ pub enum Access {
 #[derive(Clone, Debug)]
 pub struct CallPlan {
     pub target: SymId,
+    /// 实参在这里求值，函数体交给后续工作。
+    pub queued: bool,
     pub method: Option<(SymId, Name, Ty)>,
     pub names: Vec<Name>,
     pub types: Vec<Ty>,
@@ -64,6 +72,10 @@ pub struct Binding {
     pub node: Option<NodeId>,
     /// 包住的是整个表达式（`next()` 重新求值它），而不是参数求好之后的那一步。
     pub whole: bool,
+    /// 声明调用和函数值调用都在求完实参后进入这一层。
+    pub call: bool,
+    /// 绑定整句的包围通知必须在线性检查后才可执行。
+    pub(crate) binds: bool,
     /// 节点处可见的宿主变量，内层的在后。
     pub captures: Vec<(Name, LocalId)>,
     /// 节点收到的各个参数和它交出的类型。
@@ -72,15 +84,25 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub(crate) has_transfers: bool,
+    /// 显式读写或构造的扩展字段。初始化表达式可能会在发射时折叠成值。
+    pub(crate) extension_fields: HashSet<(usize, SymId, Name)>,
+    pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
     pub(crate) stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
     pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
     pub state_args: HashMap<(usize, NodeId), Ty>,
     pub instances: Vec<(SymId, crate::core::Ty)>,
+    pub(crate) action_instances: Vec<(crate::core::Id, Vec<crate::core::Ty>)>,
+    pub(crate) closure_instances: Vec<(crate::core::Id, Vec<crate::core::Ty>)>,
+    /// 含临时快照的签名只能在当前执行段内调用。
+    pub(crate) snapshot_functions: HashSet<SymId>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
     pub calls: HashMap<(usize, NodeId), CallPlan>,
+    /// 每次 next 按源码顺序求值的实参各自对应的下游形参序号。
+    pub(crate) next_slots: HashMap<(usize, NodeId), Vec<usize>>,
     pub bindings: Vec<Binding>,
     pub(crate) host_writes: HashMap<(usize, NodeId), HashSet<Name>>,
     pub effects: HashMap<SymId, Effect>,
@@ -100,19 +122,26 @@ impl Checked {
     }
 }
 
-pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
-    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
-    let checker = || Checker {
+fn new_checker<'a>(
+    program: &'a Program,
+    resolution: &'a Resolution,
+    sigs: &'a Signatures,
+    rules: &'a [crate::instances::Rule],
+) -> Checker<'a> {
+    Checker {
+        extension_fields: HashSet::new(),
         program,
         res: resolution,
         sigs,
-        rules: &rules,
+        rules,
         vars: vec![],
         types: HashMap::new(),
         access: HashMap::new(),
         calls: HashMap::new(),
+        next_slots: HashMap::new(),
         locals: HashMap::new(),
         moved: HashSet::new(),
+        has_transfers: false,
         shared: vec![],
         origins: HashMap::new(),
         owned_collections: HashSet::new(),
@@ -140,31 +169,81 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         store_roots: HashMap::new(),
         node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
-    };
+        projections: vec![],
+        propagations: HashMap::new(),
+    }
+}
+
+/// 存档按实参确定后的类型校验。复用调用检查时的实现选择和关联类型投影，
+/// 不把泛型声明中的 T.Item 当作任意值。
+pub(crate) fn concrete_types<'a>(
+    program: &'a Program,
+    resolution: &'a Resolution,
+    sigs: &'a Signatures,
+    rules: &'a [crate::instances::Rule],
+) -> impl Fn(&Ty, &[(Name, Ty)]) -> Ty + 'a {
+    let checker = std::cell::OnceCell::new();
+    move |ty, args| {
+        checker.get_or_init(|| new_checker(program, resolution, sigs, rules))
+            .resolve(&instantiate(ty, args))
+    }
+}
+
+pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
+    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
+    let checker = || new_checker(program, resolution, sigs, &rules);
     let mut c = checker();
     for file in 0..program.files.len() {
         c.file = file;
         c.file_decls();
     }
     // 本体的每个节点都有类型了，现在可以定补丁落在哪里，并检查补丁体。
-    for file in 0..program.files.len() {
-        c.file = file;
-        c.file_patches();
+    // 子句未织入的体先取得类型，之后才能绑定以它为目标的下一份变更。
+    // 此顺序仅供检查与发射，组合的先后仍由原模块序和显式约束确定。
+    let mut pending = resolution.patch_targets.keys().copied().collect::<Vec<_>>();
+    pending.sort_unstable();
+    let mut checked_targets = HashSet::new();
+    while !pending.is_empty() {
+        let start = pending.len();
+        pending.retain(|&(file, index)| {
+            let target = resolution.patch_targets[&(file, index)];
+            if resolution.symbols[target.0].kind == SymKind::Patch && !checked_targets.contains(&target) {
+                return true;
+            }
+            c.file = file;
+            c.file_patch(index, target);
+            checked_targets.insert(resolution.decl_syms[&(file, index)]);
+            false
+        });
+        if start == pending.len() {
+            for (file, index) in pending {
+                c.file = file;
+                c.error(program.files[file].1.decls[index].pos, "补丁目标成环");
+            }
+            break;
+        }
     }
     if c.diagnostics.is_empty() && !c.skippable.is_empty() {
         let mut woven = checker();
         woven.skippable = std::mem::take(&mut c.skippable);
+        // 被跳过的 return 也可能在一层通知里。它的接口和可见局部来自
+        // 其他文件的宿主，按首轮的词法依赖顺序重新检查整条链。
         for file in 0..program.files.len() {
-            if woven.skippable.iter().any(|(host, _)| *host == file) {
-                woven.file = file;
-                woven.file_decls();
-            }
+            woven.file = file;
+            woven.file_decls();
         }
+        for binding in &c.bindings {
+            let patch = &resolution.symbols[binding.patch.0];
+            woven.file = patch.file;
+            woven.file_patch(patch.decl, binding.target);
+        }
+        woven.check_projections();
         for mut diagnostic in woven.diagnostics {
             diagnostic.message = format!("织入后：{}", diagnostic.message);
             c.diagnostics.push(diagnostic);
         }
     }
+    c.check_projections();
     for (file, pos, caller, iface, ty) in std::mem::take(&mut c.bounds) {
         let ty = c.resolve(&ty);
         let satisfied = ty == Ty::Error || source_terms(c.res, &ty).is_some_and(|terms| {
@@ -211,9 +290,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
-        instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
-        effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+        instances: vec![], action_instances: vec![], closure_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
+        next_slots: c.next_slots, extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -258,10 +337,17 @@ enum Item {
 struct Interface {
     node: Option<NodeId>,
     whole: bool,
+    call: bool,
     params: Vec<(Ty, Mode)>,
+    /// 直接调用使用原声明的参数名，函数值签名没有参数名。
+    names: Vec<Name>,
     result: Ty,
     /// 节点处可见的宿主变量，内层的在后。
     slots: Vec<(Name, LocalId)>,
+    queued: bool,
+    /// 这些实参可能被保留下来。around 可转交已经检查过的值，不能换入借用回调。
+    retained_inputs: Vec<usize>,
+    ready: Vec<LocalId>,
     /// 节点是一个匹配时，被匹配的值的类型。
     matched: Option<(Ty, Vec<Vec<Pat>>)>,
     /// 这段补丁里能不能用 `next`、能不能用 `return` 交出节点的结果。
@@ -272,6 +358,7 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    extension_fields: HashSet<(usize, SymId, Name)>,
     stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
     store_roots: HashMap<(usize, NodeId), Target>,
@@ -288,6 +375,7 @@ struct Checker<'a> {
     types: HashMap<(usize, NodeId), Ty>,
     access: HashMap<(usize, NodeId), Access>,
     calls: HashMap<(usize, NodeId), CallPlan>,
+    next_slots: HashMap<(usize, NodeId), Vec<usize>>,
     locals: HashMap<LocalId, Local>,
     aliases: HashMap<LocalId, Alias>,
     position_params: HashSet<LocalId>,
@@ -295,6 +383,7 @@ struct Checker<'a> {
     literals: HashMap<(usize, NodeId), (Pos, String)>,
     /// 已经用 `move` 交出去的变量。
     moved: HashSet<LocalId>,
+    has_transfers: bool,
     shared: Vec<(Vec<String>, Pos)>,
     origins: HashMap<LocalId, Vec<Vec<String>>>,
     owned_collections: HashSet<LocalId>,
@@ -316,6 +405,8 @@ struct Checker<'a> {
     uniques: Vec<(usize, NodeId, Pos)>,
     held: HashSet<(usize, NodeId)>,
     bindings: Vec<Binding>,
+    projections: Vec<(usize, Pos, Ty, Ty)>,
+    propagations: HashMap<(usize, NodeId), SymId>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -409,6 +500,10 @@ impl<'a> Checker<'a> {
             },
             Ty::Associated(owner, iface, name) => {
                 let owner = self.resolve(owner);
+                // 类型形参的接口由每个实参单独选择，不能在泛型定义中提前固定为兜底实现。
+                if matches!(owner, Ty::Param(_)) {
+                    return Ty::Associated(Box::new(owner), *iface, name.clone());
+                }
                 self.implementations(&owner).into_iter().find(|(implementation, _)| implementation.iface == *iface)
                     .and_then(|(implementation, types)| implementation.assoc.iter().find(|(item, _)| item == name).map(|(_, ty)| instantiate(ty, &types)))
                     .map_or_else(|| Ty::Associated(Box::new(owner), *iface, name.clone()), |ty| self.shallow(&ty))
@@ -557,7 +652,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_projections(&mut self) {
+        for (file, pos, got, want) in std::mem::take(&mut self.projections) {
+            self.file = file;
+            if !self.unify(&got, &want) {
+                let (got, want) = (self.show(&got), self.show(&want));
+                self.error(pos, format!("这里需要 `{want}`，实际是 `{got}`"));
+            }
+        }
+    }
+
     fn mismatch(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        // 例如 f(1) 返回 T.Item，字面量到语句结束才定型，届时才能选择具体实现。
+        if [got, want].iter().any(|ty| matches!(self.shallow(ty), Ty::Associated(owner, ..)
+            if matches!(self.shallow(&owner), Ty::Var(_)))) {
+            self.projections.push((self.file, pos, got.clone(), want.clone()));
+            return;
+        }
         let (got, want) = (self.show(got), self.show(want));
         self.error(pos, format!("这里需要 `{want}`，实际是 `{got}`"));
     }
@@ -879,14 +990,16 @@ impl<'a> Checker<'a> {
                     };
                     self.error(stmt.pos, format!("`defer` 块里不能写 `{forbidden}`"));
                 }, &mut |_| {});
+                let outer = std::mem::replace(&mut self.result, Ty::Unit);
                 self.block(body);
+                self.result = outer;
             }
             StmtKind::For { pattern, iter, body } => {
                 let item = self.iterate(iter);
                 self.pattern(pattern, &item, pos);
                 let origin = match &iter.kind {
-                    ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Intrinsic)
-                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
+                    ExprKind::Call { callee, .. } if self.res.intrinsic_name(self.file, callee)
+                        .is_some_and(|name| crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
                     _ => Alias::Place(self.file, iter.id),
                 };
                 self.iter_aliases(pattern, &item, origin);
@@ -923,7 +1036,7 @@ impl<'a> Checker<'a> {
             StmtKind::Start(call) => {
                 self.mutates(pos, "启动任务");
                 self.infer(call);
-                if !self.calls_a(call, RoutineKind::Task) {
+                if !self.queue_call(call, RoutineKind::Task) {
                     self.error(pos, "`start` 后面应当是对一个任务的调用");
                 }
             }
@@ -942,9 +1055,23 @@ impl<'a> Checker<'a> {
         self.loops.pop().unwrap()
     }
 
-    /// 这个表达式是不是对某一种函数（任务、动作）的调用。
-    fn calls_a(&self, call: &Expr, flavor: RoutineKind) -> bool {
-        self.calls.get(&(self.file, call.id)).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor)
+    fn queue_call(&mut self, call: &Expr, flavor: RoutineKind) -> bool {
+        let key = (self.file, peel(call).id);
+        if !self.calls.get(&key).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor) {
+            return false;
+        }
+        // 入队把参数保留到当前调用返回以后。转交一个借来的回调会让
+        // 其环境（含当前段的快照）从不逃逸的参数中泄出。
+        for slot in &self.calls[&key].slots {
+            if let Some(argument) = effects::argument(peel(call), slot.from)
+                && self.borrowed_argument(argument, &[])
+            {
+                self.error(argument.pos, "不能将不逃逸的函数值交给排队工作，请声明 `escaping` 参数");
+                break;
+            }
+        }
+        self.calls.get_mut(&key).unwrap().queued = true;
+        true
     }
 
     /// 记下一个表达式在这里是当作位置用的。`#名` 标的是同一个东西。
@@ -1079,8 +1206,7 @@ impl<'a> Checker<'a> {
     fn iterate(&mut self, iter: &Expr) -> Item {
         let pos = iter.pos;
         if let ExprKind::Call { callee, .. } = &iter.kind
-            && let ExprKind::Name(name) = &callee.kind
-            && self.target(callee) == Some(&Target::Intrinsic)
+            && let Some(name) = self.res.intrinsic_name(self.file, callee)
         {
             match (name.as_str(), crate::framework::arguments(iter)) {
                 (name, terms) if crate::framework::query(name).is_some() => {
@@ -1094,7 +1220,13 @@ impl<'a> Checker<'a> {
                         _ => Item::Leaf(self.bad(pos, "`events` 的参数应当是一个事件类型").0, Access::Value),
                     };
                 }
-                ("pairs", [Arg { value, .. }]) => {
+                ("pairs", [Arg { label: None, value }]) => {
+                    // 只有标准查询提供行游标。普通数组和同名用户函数保留自己的调用语义。
+                    if !matches!(&value.kind, ExprKind::Call { callee, .. }
+                        if self.res.intrinsic_name(self.file, callee).is_some_and(|name| crate::framework::query(name).is_some()))
+                    {
+                        return Item::Leaf(self.bad(value.pos, "`pairs` 的参数应当是一个组件查询").0, Access::Value);
+                    }
                     let item = self.iterate(value);
                     return Item::Row(vec![item.clone(), item]);
                 }
@@ -1235,11 +1367,18 @@ impl<'a> Checker<'a> {
     }
 
     fn contains_unique(&self, ty: &Ty) -> bool {
+        self.contains_unique_in(ty, &mut HashSet::new())
+    }
+
+    fn contains_unique_in(&self, ty: &Ty, seen: &mut HashSet<SymId>) -> bool {
         match self.shallow(ty) {
             Ty::Record(id) => self.flavor(id) == Some(&Record::Unique),
-            Ty::Array(inner) | Ty::FixedArray(inner, _) | Ty::Optional(inner) | Ty::Set(inner) => self.contains_unique(&inner),
-            Ty::Tuple(items) => items.iter().any(|item| self.contains_unique(item)),
-            Ty::Map(key, value) | Ty::OrderedMap(key, value) => self.contains_unique(&key) || self.contains_unique(&value),
+            // 和型的可复制性取决于全部分支，包含扩展和相互递归的负载。
+            Ty::Enum(id) => seen.insert(id) && self.sigs.variants[&id].iter().flat_map(|v| &v.payload)
+                .any(|item| self.contains_unique_in(item, seen)),
+            Ty::Array(inner) | Ty::FixedArray(inner, _) | Ty::Optional(inner) | Ty::Set(inner) => self.contains_unique_in(&inner, seen),
+            Ty::Tuple(items) => items.iter().any(|item| self.contains_unique_in(item, seen)),
+            Ty::Map(key, value) | Ty::OrderedMap(key, value) => self.contains_unique_in(&key, seen) || self.contains_unique_in(&value, seen),
             _ => false,
         }
     }
@@ -1290,15 +1429,14 @@ impl<'a> Checker<'a> {
         if self.patch.is_some() {
             self.advice_writes.extend(paths.iter().filter_map(|path| path[0].strip_prefix("host:").map(str::to_owned)));
         }
-        if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path|
-            shared.iter().zip(path).all(|(left, right)| left == right || left == "index:*" || right == "index:*"))) {
+        if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path| overlaps(shared, path))) {
             self.error(*at, format!("共享的集合来源在第 {} 行被修改；请在读出处写 `.clone()`", place.pos.line));
         }
     }
 
     fn infer(&mut self, expr: &Expr) -> (Ty, Access) {
         let (ty, access) = self.infer_kind(expr);
-        if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
+        if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Enum(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
             | Ty::Tuple(_) | Ty::Set(_) | Ty::Map(..) | Ty::OrderedMap(..))
         {
             self.uniques.push((self.file, expr.id, expr.pos));
@@ -1329,7 +1467,7 @@ impl<'a> Checker<'a> {
                 self.mark(base);
                 let (base_ty, access) = self.registry_or(base);
                 if let Some(Target::Sym(root)) = self.target(base)
-                    && self.res.symbols[root.0].module == "std.game"
+                    && self.res.runner.store == Some(*root)
                     && let Some(Ty::Record(component)) = self.state_args.remove(&(self.file, base.id))
                 {
                     self.columns.insert((self.file, index.id), (component, true));
@@ -1358,14 +1496,28 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Unary { op, operand } => self.unary(*op, operand, expr),
             ExprKind::Binary { op, left, right } => value(self.binary(*op, left, right, pos)),
-            // `e?`：e 不存在时得到 `none`。得到的是一个值；要拿位置，用 `if alias` 或 `guard alias`。
+            // 下标和注册表仍然做存在性探测。和类型在 Ok 时解包，其余分支原值提前返回。
             ExprKind::Try(inner) => {
-                if !matches!(peel(inner).kind, ExprKind::Index { .. }) && !matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
-                    self.error(pos, "`?` 只能跟在下标或注册表条目后面");
+                if matches!(peel(inner).kind, ExprKind::Index { .. }) || matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
+                    self.mark(inner);
+                    let ty = self.infer(inner).0;
+                    value(Ty::Optional(Box::new(ty)))
+                } else {
+                    let ty = self.infer(inner).0;
+                    let Ty::Enum(owner) = self.shallow(&ty) else {
+                        return self.bad(pos, "`?` 只能跟在下标、注册表条目或带 Ok 负载的结果值后面");
+                    };
+                    let ok = self.payload(owner, "Ok");
+                    if ok.len() != 1 || self.sigs.variants[&owner].len() < 2 {
+                        return self.bad(pos, "传播需要一个 Ok(T) 和至少一个错误变体");
+                    }
+                    if !self.unify(&ty, &self.result.clone()) {
+                        return self.bad(pos, "传播错误需要返回同一结果类型的函数或子句");
+                    }
+                    self.require_independent(inner);
+                    self.propagations.insert((self.file, expr.id), owner);
+                    value(ok.into_iter().next().unwrap())
                 }
-                self.mark(inner);
-                let ty = self.infer(inner).0;
-                value(Ty::Optional(Box::new(ty)))
             }
             ExprKind::Force(inner) => {
                 self.mark(inner);
@@ -1505,17 +1657,42 @@ impl<'a> Checker<'a> {
         (ty, self.world(expr.pos))
     }
 
+    // host.x 和原体的 x 指向同一绑定。用最近的同名绑定检查其函数值寿命。
+    fn local_slot(&self, expr: &Expr) -> Option<LocalId> {
+        match self.target(expr)? {
+            Target::Local(id) => Some(*id),
+            Target::Host(name) => self.patch.as_ref()?.slots.iter().rev()
+                .find(|(n, _)| n == name).map(|(_, id)| *id),
+            _ => None,
+        }
+    }
+
+    fn borrowed_callback(&self, id: LocalId) -> bool {
+        self.locals.get(&id).is_some_and(|local|
+            matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }))
+    }
+
+    fn borrowed_argument(&self, expr: &Expr, ready: &[LocalId]) -> bool {
+        self.local_slot(peel(expr)).is_some_and(|id| self.borrowed_callback(id) && !ready.contains(&id))
+    }
+
+    // host.x 的移交顺序取决于织入位置，交给组合后的所有权分析。
+    // 这里的 moved 是检查当前词法体时的状态，不能用宿主体末尾的状态判断捕获。
+    fn read_local(&mut self, expr: &Expr, name: &Name, id: LocalId) -> (Ty, Access) {
+        match self.locals.get(&id) {
+            Some(_) if self.borrowed_callback(id) && self.borrowed_function_use != Some(expr.id) =>
+                self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
+            Some(local) => (local.ty.clone(), local.access),
+            None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
+        }
+    }
+
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
-            Some(Target::Local(id)) => match self.locals.get(id) {
-                Some(_) if self.moved.contains(id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
-                Some(local) if matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. })
-                    && self.borrowed_function_use != Some(expr.id) =>
-                    self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
-                Some(local) => (local.ty.clone(), local.access),
-                None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
-            },
+            Some(Target::Local(id)) if self.moved.contains(id) =>
+                self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
+            Some(Target::Local(id)) => self.read_local(expr, name, *id),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.state(expr, *id),
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
@@ -1553,9 +1730,8 @@ impl<'a> Checker<'a> {
                 return (self.routine_value(*id, pos, false, true), Access::Value);
             }
             Some(Target::Host(name)) => {
-                let slot = self.patch.as_ref().and_then(|i| i.slots.iter().rev().find(|(n, _)| n == name)).map(|(_, id)| *id);
-                return match slot.and_then(|id| self.locals.get(&id)) {
-                    Some(local) => (local.ty.clone(), local.access),
+                return match self.local_slot(expr) {
+                    Some(id) => self.read_local(expr, name, id),
                     None => self.bad(pos, format!("被包的位置上没有变量 `{name}`")),
                 };
             }
@@ -1567,7 +1743,10 @@ impl<'a> Checker<'a> {
         let (base_ty, access) = self.infer(base);
         match self.shallow(&base_ty) {
             Ty::Record(id) => match self.sigs.fields[&id].iter().find(|field| &field.name == name) {
-                Some(field) => (field.ty.clone(), access),
+                Some(field) => {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    (field.ty.clone(), access)
+                }
                 None => self.bad(pos, format!("`{}` 没有字段 `{name}`", self.show(&base_ty))),
             },
             Ty::Wrap(inner) | Ty::Sat(inner) if name == "value" => (*inner, Access::Value),
@@ -1592,7 +1771,7 @@ impl<'a> Checker<'a> {
         if candidates.next().is_some() { return self.bad(pos, "TypeIndex 实现冲突"); }
         let access = self.world(pos);
         let mut store = None;
-        if self.res.symbols[path.root.0].module == "std.game" {
+        if self.res.runner.store == Some(path.root) {
             // 实体键映射由列原语实现，保留组件身份作为布局键。
             return match self.component(index) {
                 Some(component) => {
@@ -1603,8 +1782,11 @@ impl<'a> Checker<'a> {
             };
         }
         for (name, ty) in &path.steps {
-            self.node_counts[self.file] += 1;
-            let id = NodeId(self.node_counts[self.file]);
+            let Some(next) = self.node_counts[self.file].checked_add(1) else {
+                return self.bad(pos, "节点号耗尽");
+            };
+            self.node_counts[self.file] = next;
+            let id = NodeId(next);
             let key = (self.file, id);
             let kind = if let Some(base) = store {
                 ExprKind::Field { base: Box::new(base), name: name.clone() }
@@ -1632,7 +1814,7 @@ impl<'a> Checker<'a> {
             && match self.target(index) {
                 Some(Target::Sym(id)) => matches!(self.kind(*id), SymKind::Record | SymKind::Enum),
                 Some(Target::Generic) => true,
-                Some(Target::Intrinsic) => INTRINSIC_TYPES.contains(&path[0].as_str()),
+                Some(Target::Intrinsic) => path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())),
                 _ => false,
             }
         {
@@ -1679,8 +1861,7 @@ impl<'a> Checker<'a> {
                 self.check_shared_write(operand);
                 match self.target(peel(operand)).cloned() {
                     Some(Target::Local(id)) if self.owned_collections.contains(&id) => {
-                        if self.locals[&id].depth < self.loops.len() { self.error(pos, "循环里不能交出循环外面的值"); }
-                        self.moved.insert(id);
+                        self.mark_moved(id, pos);
                         (ty, Access::Value)
                     }
                     _ => self.bad(pos, "只能移交整个自有集合槽；要复制请写 `.clone()`"),
@@ -1761,7 +1942,11 @@ impl<'a> Checker<'a> {
                 self.error(value.pos, format!("字段 `{name}` 写了两次"));
             }
             match declared.iter().find(|field| &field.name == name) {
-                Some(field) => { self.check(value, &field.ty); self.require_independent(value); }
+                Some(field) => {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    self.check(value, &field.ty);
+                    self.require_independent(value);
+                }
                 None => self.error(value.pos, format!("`{}` 没有字段 `{name}`", self.res.symbols[id.0].name)),
             }
         }
@@ -1826,10 +2011,10 @@ impl<'a> Checker<'a> {
                 Ty::Enum(owner)
             }
             Some(Target::Intrinsic) => {
-                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(name, args, pos)
             }
-            Some(Target::Next) => self.next(args, pos),
+            Some(Target::Next) => self.next(call, args),
             Some(Target::Local(_) | Target::Host(_)) => self.call_value(callee, args, pos),
             Some(_) => self.bad(pos, "这不是一个可以调用的东西").0,
             // 没有解析到声明：`值.函数(…)`。
@@ -1839,8 +2024,10 @@ impl<'a> Checker<'a> {
             },
         };
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
-            && !crate::framework::column_args(callee)
             && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
+            && !matches!(&callee.kind, ExprKind::Field { base, .. }
+                if crate::framework::column_method(callee) &&
+                   self.types.get(&(self.file, base.id)).is_some_and(|ty| self.shallow(ty) == Ty::Entity))
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
         }
@@ -1865,13 +2052,13 @@ impl<'a> Checker<'a> {
             if arg.label.is_some() {
                 self.error(arg.value.pos, "调用函数值时不能写参数名");
             }
-            let (ty, access) = self.argument(&arg.value, *mode, want);
+            let (ty, access) = self.argument(&arg.value, *mode, want, borrows_callback(want));
             self.pass(*mode, &arg.value, &ty, access, want);
             if *mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, None);
         *result
     }
 
@@ -1917,7 +2104,9 @@ impl<'a> Checker<'a> {
             Ty::Error => return Ty::Error,
             _ => None,
         };
-        if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone()))) {
+        if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone())))
+            && self.res.symbols[id.0].visible_from(self.file)
+        {
             return self.apply(call, *id, Some((base_ty, access, base)), args);
         }
         if let Ty::Param(parameter) = &concrete && let Some(caller) = self.routine_owner {
@@ -1933,6 +2122,7 @@ impl<'a> Checker<'a> {
         let methods = self.implementations(&concrete);
         let mut seen = HashSet::new();
         let mut methods = methods.iter().map(|(implementation, _)| implementation)
+            .filter(|implementation| self.res.symbols[implementation.iface.0].visible_from(self.file))
             .filter_map(|implementation| implementation.methods.iter().find(|(method, _)| method == name)
                 .map(|(_, target)| (implementation.iface, *target)))
             .filter(|(iface, _)| seen.insert(*iface));
@@ -1950,6 +2140,7 @@ impl<'a> Checker<'a> {
                     && let Some(field) = self.sigs.fields[&id].iter().find(|field| &field.name == name)
                     && matches!(self.shallow(&field.ty), Ty::Function { .. })
                 {
+                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
                     let ty = field.ty.clone();
                     self.types.insert((self.file, callee.id), ty.clone());
                     self.access.insert((self.file, callee.id), access);
@@ -2016,11 +2207,20 @@ impl<'a> Checker<'a> {
             sig.params.iter().map(|p| Slot { ty: inst(&p.ty), mode: p.mode, from: Source::Default }).collect();
         let mut first = 0;
         let mut places: Vec<(Vec<String>, Pos)> = vec![];
+        let mut borrowed = None;
         if let Some((ty, access, base)) = receiver {
             let at = base.pos;
             match sig.params.first() {
                 Some(this) if this.name == "self" => {
                     self.same(&ty, &slots[0].ty, at);
+                    if this.mode == Mode::Value && self.contains_unique(&ty) {
+                        self.error(at, "`unique struct` 不能按值复制给 `self`；请借位置或移交所有权");
+                    }
+                    if this.mode == Mode::Own {
+                        self.check_shared_write(base);
+                        self.transfer(base, &ty, access, at);
+                    }
+                    if matches!(this.mode, Mode::Ref | Mode::Inout) { borrowed = Some(base); }
                     if this.mode == Mode::Inout && access != Access::Write {
                         self.error(at, "这个函数要修改它的对象，但这里不是可写的位置");
                     }
@@ -2054,17 +2254,19 @@ impl<'a> Checker<'a> {
             }
             slots[slot].from = Source::Arg(index);
             let (want, mode) = (slots[slot].ty.clone(), slots[slot].mode);
-            let (ty, access) = self.argument(&arg.value, mode, &want);
+            let (ty, access) = self.argument(&arg.value, mode, &want, borrows_callback(&sig.params[slot].ty));
             self.pass(mode, &arg.value, &ty, access, &want);
             let symbol = &self.res.symbols[id.0];
-            if slot == 1 && symbol.module == "std.core" && matches!(symbol.name.as_str(), "Array.push" | "Set.insert") {
+            if slot == 1 && saves_element(&symbol.module, &symbol.name)
+                && crate::standard::source(self.program, self.res, self.sigs, id)
+            {
                 self.require_independent(&arg.value);
             }
             if mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, borrowed);
         for (slot, param) in slots.iter().zip(&sig.params) {
             if slot.from == Source::Default && !param.has_default {
                 self.error(pos, format!("缺少参数 `{}`", param.name));
@@ -2078,19 +2280,25 @@ impl<'a> Checker<'a> {
                 self.bounds.push((self.file, pos, self.routine_owner, *iface, ty.clone()));
             }
         }
-        self.calls.insert((self.file, call.id), CallPlan { target: id, method: None, names: sig.params.iter().map(|param| param.name.clone()).collect(), slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
+        self.calls.insert((self.file, call.id), CallPlan { target: id, queued: false, method: None, names: sig.params.iter().map(|param| param.name.clone()).collect(), slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
         inst(&sig.result)
     }
 
     fn const_argument(&mut self, arg: &Expr, ty: &Ty) -> Ty {
-        if let ExprKind::Name(name) = &arg.kind {
-            let owner = self.routine_owner.unwrap();
-            if &self.sigs.routines[&owner].const_generics[name] != ty {
+        // 解析时还不知道 has/remove 的接收者。普通方法在选定签名后仍须检查常量实参。
+        if let ExprKind::Name(name) = &arg.kind
+            && self.target(arg) == Some(&Target::ConstGeneric)
+            && let Some(actual) = self.routine_owner.and_then(|owner| self.sigs.routines[&owner].const_generics.get(name))
+        {
+            if actual != ty {
                 return self.bad(arg.pos, format!("常量实参 `{name}` 的类型不相同，需要 `{ty}`")).0;
             }
             return Ty::Param(name.clone());
         }
-        let text = crate::number::literal_text(arg).unwrap().replace('_', "");
+        let Some(text) = crate::number::literal_text(arg) else {
+            return self.bad(arg.pos, "常量实参必须是数值字面值或常量形参").0;
+        };
+        let text = text.replace('_', "");
         let value = match ty {
             Ty::Int { bits, signed } => integer(&text, *bits, *signed).map(|value| serde_json::json!(value)),
             Ty::Fix => fixed(&text).map(crate::number::fixed_json),
@@ -2115,12 +2323,12 @@ impl<'a> Checker<'a> {
         (ty, access)
     }
 
-    fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty) -> (Ty, Access) {
+    fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty, borrow_callback: bool) -> (Ty, Access) {
         if mode == Mode::Value && matches!(expr.kind, ExprKind::Unary { op: UnOp::Move, .. }) {
             self.infer(expr)
         } else if mode == Mode::Value && let Some(value) = self.contextual_value(expr, ty) {
             (value, Access::Value)
-        } else if mode == Mode::Value && matches!(self.shallow(ty), Ty::Function { escaping: false, .. }) {
+        } else if mode == Mode::Value && borrow_callback {
             self.borrowed_function(expr)
         } else {
             self.arg(expr)
@@ -2128,10 +2336,24 @@ impl<'a> Checker<'a> {
     }
 
     /// 同一次施用里，两个可写的实参不能指向同一个位置或互相包含。
-    fn disjoint(&mut self, places: &[(Vec<String>, Pos)]) {
+    fn disjoint(&mut self, places: &[(Vec<String>, Pos)], args: &[Arg], receiver: Option<&Expr>) {
         for (index, (path, at)) in places.iter().enumerate() {
             if places[..index].iter().any(|(earlier, _)| earlier.starts_with(path) || path.starts_with(earlier)) {
                 self.error(*at, "这个位置和前面一个可写的实参重叠");
+            }
+        }
+        // 位置实参要一直借到真正调用。后求值的实参（包括嵌套调用）不能移交它的根。
+        if self.moved.is_empty() { return; }
+        for expr in receiver.into_iter().chain(args.iter().filter_map(|arg| match &arg.value.kind {
+            ExprKind::Unary { op: UnOp::Place, operand } => Some(operand.as_ref()),
+            _ => None,
+        })) {
+            let mut root = peel(expr);
+            while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) = &root.kind {
+                root = peel(base);
+            }
+            if let Some(Target::Local(id)) = self.target(root) && self.moved.contains(id) {
+                self.error(expr.pos, "求值实参时不能移交本次调用仍在借用的位置");
             }
         }
     }
@@ -2162,27 +2384,44 @@ impl<'a> Checker<'a> {
         if let Some(problem) = problem {
             self.error(arg.pos, problem);
         }
-        if mode == Mode::Own && self.collection(ty) && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && access != Access::Value && !matches!(self.target(peel(operand)), Some(Target::Local(id)) if self.owned_collections.contains(id))
-        {
+        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind {
+            self.transfer(operand, ty, access, arg.pos);
+        }
+    }
+
+    // 方法的 own self 和显式 move 必须交出同一个槽。临时值没有其他持有者。
+    fn transfer(&mut self, operand: &Expr, ty: &Ty, access: Access, pos: Pos) {
+        if access == Access::Value { return; }
+        let target = self.target(peel(operand));
+        if self.collection(ty) && !matches!(target, Some(Target::Local(id)) if self.owned_collections.contains(id)) {
             self.error(operand.pos, "只能移交整个自有集合槽；要复制请写 `.clone()`");
+            return;
         }
-        // 补丁能读写宿主的变量，但不能把它拿走：宿主后面还要不要用，补丁这里看不出来。
-        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && matches!(self.target(operand), Some(Target::Host(_)))
-        {
-            self.error(arg.pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用");
+        match target {
+            Some(Target::Host(_)) =>
+                self.error(pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用"),
+            Some(Target::Local(id)) if self.position_params.contains(id) || self.aliases.contains_key(id) =>
+                self.error(pos, "不能移交借入的位置或别名"),
+            Some(Target::Local(id)) => self.mark_moved(*id, pos),
+            _ => self.error(pos, "只能移交整个自有槽"),
         }
-        // `move x`：x 从此不能再用。
-        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
-            && let Some(Target::Local(id)) = self.target(operand)
-            && let Some(local) = self.locals.get(id)
-        {
-            // 循环体会再走一遍，那时这个值已经不在了。
-            if local.depth < self.loops.len() {
-                self.error(arg.pos, "循环里不能交出循环外面的值");
+    }
+
+    fn mark_moved(&mut self, id: LocalId, pos: Pos) {
+        let Some(local) = self.locals.get(&id) else { return; };
+        if local.depth < self.loops.len() {
+            self.error(pos, "循环里不能交出循环外面的值");
+        }
+        self.has_transfers = true;
+        self.moved.insert(id);
+        // 取得别名时记录的是最终根，移交后字段别名和再取的别名也不能使用。
+        if !self.aliases.is_empty() {
+            let root = format!("local:{}", id.0);
+            for alias in self.aliases.keys() {
+                if self.origins.get(alias).is_some_and(|paths| paths.iter().any(|path| path.first() == Some(&root))) {
+                    self.moved.insert(*alias);
+                }
             }
-            self.moved.insert(*id);
         }
     }
 
@@ -2234,7 +2473,7 @@ impl<'a> Checker<'a> {
                 match args {
                     [action, Arg { label: Some(label), value: frames }] if label == "frames" => {
                         self.infer(&action.value);
-                        if !self.calls_a(&action.value, RoutineKind::Action) {
+                        if !self.queue_call(&action.value, RoutineKind::Action) {
                             self.error(action.value.pos, "这里应当是对一个动作的调用");
                         }
                         let ty = self.infer(frames).0;
@@ -2281,7 +2520,8 @@ impl<'a> Checker<'a> {
     }
 
     /// `next(…)`：进入被包住的那部分。实参与节点收到的东西一一对应。
-    fn next(&mut self, args: &[Arg], pos: Pos) -> Ty {
+    fn next(&mut self, call: &Expr, args: &[Arg]) -> Ty {
+        let pos = call.pos;
         let Some(interface) = self.patch.clone().filter(|interface| interface.has_next) else {
             return self.bad(pos, "`next` 只能用在 `around` 里").0;
         };
@@ -2289,14 +2529,43 @@ impl<'a> Checker<'a> {
             self.error(pos, format!("`next` 需要 {} 个参数，这里给了 {} 个", interface.params.len(), args.len()));
         }
         let mut places = vec![];
-        for (arg, (want, mode)) in args.iter().zip(&interface.params) {
-            let (ty, access) = self.argument(&arg.value, *mode, want);
+        let mut slots = Vec::with_capacity(args.len());
+        let mut positional = 0;
+        let mut given = vec![false; interface.params.len()];
+        for arg in args {
+            let index = match &arg.label {
+                Some(label) => interface.names.iter().position(|name| name == label),
+                None => {
+                    positional += 1;
+                    Some(positional - 1).filter(|&index| index < interface.params.len())
+                }
+            };
+            let Some(index) = index else {
+                self.arg(&arg.value);
+                self.error(arg.value.pos, "`next` 多出参数，或者下游没有这个名字的参数");
+                continue;
+            };
+            if given[index] {
+                self.error(arg.value.pos, "`next` 给同一个下游参数传了两次值");
+            }
+            given[index] = true;
+            slots.push(index);
+            let (want, mode) = &interface.params[index];
+            let (ty, access) = self.argument(&arg.value, *mode, want, borrows_callback(want));
             self.pass(*mode, &arg.value, &ty, access, want);
+            if interface.retained_inputs.contains(&index) && self.borrowed_argument(&arg.value, &interface.ready) {
+                self.error(arg.value.pos, if interface.queued {
+                    "不能通过 `next` 将不逃逸的函数值交给排队工作"
+                } else {
+                    "不能通过 `next` 将不逃逸的函数值交给泛型形参"
+                });
+            }
             if *mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
         }
-        self.disjoint(&places);
+        self.disjoint(&places, args, None);
+        self.next_slots.insert((self.file, call.id), slots);
         interface.result
     }
 }
@@ -2417,63 +2686,69 @@ fn irrefutable(pattern: &Pattern) -> bool {
 // ---- 补丁 ----
 
 impl<'a> Checker<'a> {
-    fn file_patches(&mut self) {
-        let program = self.program;
-        for (index, decl) in program.files[self.file].1.decls.iter().enumerate() {
-            let DeclKind::Patch(patch) = &decl.kind else { continue };
-            let Some(&target) = self.res.patch_targets.get(&(self.file, index)) else { continue };
-            if let Some(when) = &patch.when {
-                let from = self.vars.len();
-                self.check(when, &Ty::Bool);
-                self.settle(from);
+    fn file_patch(&mut self, index: usize, target: SymId) {
+        let decl = &self.program.files[self.file].1.decls[index];
+        let DeclKind::Patch(patch) = &decl.kind else { unreachable!() };
+        if let Some(when) = &patch.when {
+            self.result = Ty::Unit;
+            let from = self.vars.len();
+            self.check(when, &Ty::Bool);
+            self.settle(from);
+        }
+        let named = self.res.selectors.get(&(self.file, index));
+        let structural = self.res.structural_selectors.get(&(self.file, index));
+        let Some(interface) = self.interface(target, &patch.site, named, structural, decl.pos) else { return };
+        let patch_sym = self.res.decl_syms[&(self.file, index)];
+        self.bindings.push(Binding {
+            patch: patch_sym,
+            target,
+            node: interface.node,
+            whole: interface.whole,
+            call: interface.call,
+            binds: interface.binds,
+            captures: interface.slots.clone(),
+            params: interface.params.clone(),
+            result: interface.result.clone(),
+        });
+        let host = self.res.symbols[target.0].file;
+        let mut capture_access = Vec::new();
+        if let Some(lambda) = interface.node.and_then(|node| self.res.lambda_sites.get(&(host, node))) {
+            for capture in &self.res.lambda_captures[&(host, *lambda)] {
+                let local = self.locals.get_mut(capture).unwrap();
+                capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
             }
-            let named = self.res.selectors.get(&(self.file, index));
-            let structural = self.res.structural_selectors.get(&(self.file, index));
-            let Some(interface) = self.interface(target, &patch.site, named, structural, decl.pos) else { continue };
-            let patch_sym = self.res.decl_syms[&(self.file, index)];
-            self.bindings.push(Binding {
-                patch: patch_sym,
-                target,
-                node: interface.node,
-                whole: interface.whole,
-                captures: interface.slots.clone(),
-                params: interface.params.clone(),
-                result: interface.result.clone(),
-            });
-            let host = self.res.symbols[target.0].file;
-            let mut capture_access = Vec::new();
-            if let Some(lambda) = interface.node.and_then(|node| self.res.lambda_sites.get(&(host, node))) {
-                for capture in &self.res.lambda_captures[&(host, *lambda)] {
-                    let local = self.locals.get_mut(capture).unwrap();
-                    capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
-                }
-            }
-            for advice in &patch.advice {
-                if let Advice::Around { body, linear: Some(pos), .. } = advice
-                    && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
-                {
+        }
+        for advice in &patch.advice {
+            self.advice(advice, &interface, decl.pos);
+            if let Advice::Around { body, linear, .. } = advice
+                && (linear.is_some() || interface.binds)
+                && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next),
+                    |expr| self.propagations.contains_key(&(self.file, expr.id)))
+            {
+                if let Some(pos) = linear {
                     self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
+                } else {
+                    self.error(decl.pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
                 }
-                if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
-                    && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
-                {
-                    let mut entered = false;
-                    for stmt in &body.stmts {
-                        if matches!(&stmt.kind, StmtKind::Expr(expr) if matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next))) {
-                            entered = true;
-                            break;
-                        }
-                        let mut exits = false;
-                        crate::walk::stmt(stmt, &mut |inner| exits |= matches!(inner.kind, StmtKind::Return(_)), &mut |_| {});
-                        if exits { break; }
+            }
+            if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
+                && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
+            {
+                let mut entered = false;
+                for stmt in &body.stmts {
+                    if matches!(&stmt.kind, StmtKind::Expr(expr) if matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next))) {
+                        entered = true;
+                        break;
                     }
-                    if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
+                    let mut exits = false;
+                    crate::walk::stmt(stmt, &mut |inner| exits |= matches!(inner.kind, StmtKind::Return(_)), &mut |_| {});
+                    if exits { break; }
                 }
-                self.advice(advice, &interface, decl.pos);
+                if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
             }
-            for (capture, access) in capture_access {
-                self.locals.get_mut(&capture).unwrap().access = access;
-            }
+        }
+        for (capture, access) in capture_access {
+            self.locals.get_mut(&capture).unwrap().access = access;
         }
     }
 
@@ -2489,22 +2764,54 @@ impl<'a> Checker<'a> {
         let base = Interface {
             node: None,
             whole: false,
+            call: false,
             params: vec![],
+            names: vec![],
             result: Ty::Unit,
             slots: vec![],
+            queued: false,
+            retained_inputs: vec![],
+            ready: vec![],
             matched: None,
             has_next: false,
             may_return: true,
             statement: false,
             binds: false,
         };
-        if matches!(site, Site::Boundary) {
+        if matches!(site, Site::Boundary | Site::Clause(_)) {
+            if matches!(site, Site::Clause(_)) && !matches!(decl.kind, DeclKind::Patch(_)) {
+                self.error(pos, "子句入口只能选择已有的通知");
+                return None;
+            }
             return Some(match &decl.kind {
+                DeclKind::Patch(patch) => {
+                    let ordinal = if let Site::Clause(ordinal) = site { *ordinal } else { 0 };
+                    let Some(advice) = patch.advice.get(ordinal) else {
+                        self.error(pos, "目标通知不存在");
+                        return None;
+                    };
+                    let Some(body) = advice.body() else {
+                        self.error(pos, "数值调整没有独立通知体，请直接修订调整量");
+                        return None;
+                    };
+                    let parent = self.bindings.iter().find(|binding| binding.patch == target)?;
+                    let result = if matches!(advice, Advice::Before(_) | Advice::After { .. }) {
+                        Ty::Unit
+                    } else { parent.result.clone() };
+                    Interface {
+                        node: Some(body.id),
+                        whole: true,
+                        result,
+                        slots: res.visible[&(host, body.id)].clone(),
+                        ..base
+                    }
+                }
                 DeclKind::Routine(routine) => {
                     let sig = &sigs.routines[&target];
                     let slots = routine.params.iter().map(|p| (p.binder.name.clone(), res.binders[&(host, p.binder.id)]));
                     Interface {
                         params: sig.params.iter().map(|p| (p.ty.clone(), p.mode)).collect(),
+                        names: sig.params.iter().map(|p| p.name.clone()).collect(),
                         result: sig.result.clone(),
                         slots: slots.collect(),
                         ..base
@@ -2512,6 +2819,7 @@ impl<'a> Checker<'a> {
                 }
                 DeclKind::Const { .. } => Interface { result: sigs.consts[&target].clone(), ..base },
                 DeclKind::State { .. } => Interface { result: sigs.states[&target].clone(), ..base },
+                DeclKind::Generate { .. } => base,
                 _ => {
                     self.error(pos, "这种声明目前还不能打补丁");
                     return None;
@@ -2535,6 +2843,7 @@ impl<'a> Checker<'a> {
             }
         };
         let mut on_expr = |expr: &'a Expr| match (site, &expr.kind) {
+            (Site::Node { id, whole }, _) if *id == expr.id => hits.borrow_mut().push((expr, expr.id, *whole)),
             (Site::Anchor { name, whole }, ExprKind::Labeled { label, inner }) if name == label => {
                 hits.borrow_mut().push((inner, expr.id, *whole));
             }
@@ -2544,7 +2853,28 @@ impl<'a> Checker<'a> {
             _ => {}
         };
         match &decl.kind {
-            DeclKind::Routine(Routine { body: Some(body), .. }) => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Routine(routine) => {
+                // 省略实参时才在调用处求值。选择器仍在声明内绑定一次，
+                // 默认表达式的环境只含前面的形参。
+                for default in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+                    crate::walk::expr(default, &mut on_stmt, &mut on_expr);
+                }
+                if let Some(body) = &routine.body {
+                    crate::walk::block(body, &mut on_stmt, &mut on_expr);
+                }
+            }
+            DeclKind::Patch(patch) => {
+                for body in patch.advice.iter().filter_map(Advice::body) {
+                    crate::walk::block(body, &mut on_stmt, &mut on_expr);
+                }
+                if let Some(when) = &patch.when {
+                    crate::walk::expr(when, &mut on_stmt, &mut on_expr);
+                }
+            },
+            DeclKind::Generate { body, .. } => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Extend { .. } | DeclKind::Enum { .. } => if let Some(expr) = symbol.fallback(program) {
+                crate::walk::expr(expr, &mut on_stmt, &mut on_expr);
+            },
             DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
             _ => {}
         }
@@ -2583,7 +2913,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let tree = || {
-            let mut nodes = crate::selector::tree(decl, &|subject| {
+            let mut nodes = crate::selector::tree(decl, symbol.fallback(program), &|subject| {
                 enum_id(subject).map_or_else(|| "_".into(), |id| res.symbols[id.0].name.clone())
             });
             crate::selector::identify(&mut nodes, &|expr| match &expr.kind {
@@ -2596,7 +2926,8 @@ impl<'a> Checker<'a> {
             });
             nodes
         };
-        let (expr, at, whole) = if matches!(site, Site::Structure(_) | Site::Position(_)) {
+        let (expr, at, whole) = if matches!(site, Site::Structure(_) | Site::Position(_))
+            || found == 0 && matches!(site, Site::Node { whole: true, .. }) {
             let tree = tree();
             let empty = HashMap::new();
             let mut candidates = crate::selector::select(&tree, site, structural.unwrap_or(&empty));
@@ -2643,7 +2974,7 @@ impl<'a> Checker<'a> {
                 self.error(pos, format!("路径 `{path}` 没有可织入的值"));
                 return None;
             }
-            (expr, expr.id, node.name.starts_with("init "))
+            (expr, expr.id, node.name == "when" || node.name.starts_with("init "))
         } else {
             match nth {
                 Some(n) if n >= 1 && n as usize <= found => hits.swap_remove(n as usize - 1),
@@ -2660,10 +2991,37 @@ impl<'a> Checker<'a> {
             }
         };
 
+        // 源码中的编号也可能指向直接调用的被调者名等无独立求值步骤的节点。
+        if matches!(site, Site::Node { .. }) && !self.types.contains_key(&(host, expr.id)) {
+            self.error(pos, format!("节点 {} 没有可织入的值", expr.id.0));
+            return None;
+        }
+
         // 节点收到什么：一次调用（不是取整个表达式时）收到被调函数的各个参数；其余什么也不收。
-        let params = match self.calls.get(&(host, expr.id)) {
-            Some(plan) if !whole => plan.slots.iter().map(|slot| (self.resolve(&slot.ty), slot.mode)).collect(),
-            _ => vec![],
+        let mut retained_inputs = vec![];
+        let mut parameter = |index: usize, ty: &Ty, mode, borrow: bool| {
+            let ty = self.resolve(ty);
+            if !borrow && matches!(ty, Ty::Function { escaping: false, .. }) {
+                retained_inputs.push(index);
+            }
+            (ty, mode)
+        };
+        let call = if whole {
+            None
+        } else if let Some(plan) = self.calls.get(&(host, expr.id)) {
+            let signature = match &plan.method {
+                Some((iface, name, _)) =>
+                    &self.sigs.interfaces[iface].iter().find(|(method, _)| method == name).unwrap().1,
+                None => &self.sigs.routines[&plan.target],
+            };
+            Some(plan.slots.iter().zip(&signature.params).enumerate().map(|(i, (slot, decl))|
+                parameter(i, &slot.ty, slot.mode, !plan.queued && borrows_callback(&decl.ty))).collect())
+        } else if let ExprKind::Call { callee, .. } = &expr.kind
+            && let Some(Ty::Function { params, .. }) = self.types.get(&(host, callee.id)).map(|ty| self.shallow(ty)) {
+            Some(params.iter().enumerate().map(|(i, (mode, ty))|
+                parameter(i, ty, *mode, borrows_callback(ty))).collect())
+        } else {
+            None
         };
         let matched = match &expr.kind {
             ExprKind::Match { scrutinee, arms } => self.types.get(&(host, scrutinee.id)).map(|ty| {
@@ -2672,15 +3030,24 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         // 补丁交回的是一个值。节点原本是个被写入或被取位置的东西时，值顶替不了它。
-        if self.placed.contains(&(host, expr.id)) && params.is_empty() {
+        if self.placed.contains(&(host, expr.id)) && call.is_none() {
             self.error(pos, "选中的是一个位置，目前只能给产生值的节点打补丁");
             return None;
         }
+        let queued = self.calls.get(&(host, expr.id)).is_some_and(|plan| plan.queued);
         Some(Interface {
             node: Some(expr.id),
-            whole,
-            params,
-            result: self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)),
+            // next、构造器和内建运算虽然写成调用，只有整式这个可选位置。
+            whole: call.is_none(),
+            call: call.is_some(),
+            params: call.unwrap_or_default(),
+            names: self.calls.get(&(host, expr.id)).filter(|_| !whole).map(|p| p.names.clone()).unwrap_or_default(),
+            queued,
+            retained_inputs,
+            // 任务和动作完成时的返回值属于后续工作。
+            result: if queued {
+                Ty::Unit
+            } else { self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)) },
             slots: res.visible.get(&(host, at)).cloned().unwrap_or_default(),
             matched,
             ..base
@@ -2698,16 +3065,11 @@ impl<'a> Checker<'a> {
             self.error(pos, "绑定整句不能使用 `replace`");
             return;
         }
-        if interface.binds && let Advice::Around { body, .. } = advice
-            && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
-        {
-            self.error(pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
-        }
         let from = self.vars.len();
         let result = interface.result.clone();
         let exits = !matches!(advice, Advice::Before(_) | Advice::After { .. });
         self.patch = Some(Interface {
-            has_next: matches!(advice, Advice::Around { .. }) || interface.statement && matches!(advice, Advice::Replace { .. }),
+            has_next: matches!(advice, Advice::Around { .. }),
             may_return: exits,
             ..interface.clone()
         });
@@ -2718,8 +3080,14 @@ impl<'a> Checker<'a> {
             if binders.len() != interface.params.len() {
                 c.error(pos, format!("被包的节点收到 {} 个参数，这里写了 {} 个", interface.params.len(), binders.len()));
             }
-            for (binder, (ty, mode)) in binders.iter().zip(&interface.params) {
+            for (i, (binder, (ty, mode))) in binders.iter().zip(&interface.params).enumerate() {
                 c.declare(binder, ty.clone(), access_of(*mode));
+                let local = c.res.binders[&(c.file, binder.id)];
+                if interface.retained_inputs.contains(&i) {
+                    c.patch.as_mut().unwrap().ready.push(local);
+                }
+                if matches!(mode, Mode::Ref | Mode::Inout) { c.position_params.insert(local); }
+                if *mode == Mode::Own { c.owned_collections.insert(local); }
             }
         };
         match advice {
@@ -2813,8 +3181,16 @@ fn item_type(item: &Item) -> Ty {
 }
 
 
+pub(crate) fn overlaps(a: &[String], b: &[String]) -> bool {
+    a.iter().zip(b).all(|(left, right)| left == right || left == "index:*" || right == "index:*")
+}
+
+pub(crate) fn saves_element(module: &str, name: &str) -> bool {
+    module == "std.core" && matches!(name, "Array.push" | "Set.insert")
+}
+
 /// 去掉 `#名`：标记不改变被标记的是什么。
-fn peel(expr: &Expr) -> &Expr {
+pub(crate) fn peel(expr: &Expr) -> &Expr {
     match &expr.kind {
         ExprKind::Labeled { inner, .. } => peel(inner),
         _ => expr,
@@ -2847,6 +3223,10 @@ pub(crate) fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core
                 add(res, left, out)?; add(res, right, out)?;
             }
             Ty::Tuple(items) => for item in items { add(res, item, out)?; },
+            Ty::Function { params, result, .. } => {
+                for (_, param) in params { add(res, param, out)?; }
+                add(res, result, out)?;
+            }
             _ => (),
         }
         out.push((crate::emit::core_type(res, ty), ty.clone()));

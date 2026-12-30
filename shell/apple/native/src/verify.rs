@@ -2,8 +2,7 @@
 
 use crate::{
     MODS,
-    engine::SETUP,
-    engine::{Game, Module, Paths, meter},
+    engine::{Game, Module, PAUSE, Paths, RESUME, SETUP, meter},
 };
 use faux_exec::{
     model::Fault,
@@ -35,9 +34,8 @@ fn check(game: &Game<'_>, oracle: &Session<'_>) -> Result<(), String> {
     }
     if session.output != oracle.output
         || session.log != oracle.log
-        || session.overlay != oracle.overlay
-        || !session.host_requests.is_empty()
-        || !oracle.host_requests.is_empty()
+        || game.reports()? != oracle.overlay
+        || session.host_requests.len() != oracle.host_requests.len()
     {
         return Err("输出、存档日志或表现请求不同".into());
     }
@@ -86,9 +84,16 @@ fn compare(game: &mut Game<'_>, oracle: &mut Session<'_>, input: Vec<Event>) -> 
 }
 
 fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), String> {
-    let before = game.session.export_save()?;
-    let inputs =
-        vec![game.command(&json!({"type":"Command","value":{"Plant":["filter",{"x":2,"y":3}]}}))?];
+    let before = game.session.snapshot();
+    if game.session.task_count() == 0 || game.session.export_save().is_ok() {
+        return Err("有存活续体时不应导出仅含世界的存档".into());
+    }
+    let inputs = oracle
+        .world
+        .entity_candidates(&["stream.model::Channel".into()])
+        .into_iter()
+        .map(|(id, _)| game.command(&json!({"type":"Command","value":{"Remove":[id]}})))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut first = None;
     for retry in [false, true] {
         if retry {
@@ -100,11 +105,14 @@ fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Stri
             .step(game.module.loaded.systems(), inputs.clone(), meter())?
             .err()
             .ok_or("参考执行器未触发故意的故障")?;
+        let after = game.session.snapshot();
         if expected.kind != Fault::DivideZero
             || expected.frame != 1000
             || game.fault.as_ref().map(fault).as_ref() != Some(&expected)
             || first.as_ref().is_some_and(|f| f != &expected)
-            || game.session.export_save()? != before
+            || before.resources != after.resources
+            || before.entities != after.entities
+            || before.events != after.events
         {
             return Err(format!("故障或回滚不同：{:?} ≠ {expected:?}", game.fault));
         }
@@ -116,17 +124,15 @@ fn retry_fault(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Stri
 
 fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), String> {
     let saved = game.session.export_save()?;
-    if saved.timers.len() != 1 || saved.dropped_tasks != oracle.task_count() {
-        return Err("存档未记录拆除退款或任务数".into());
+    if saved.timers.len() != 1 || saved.dropped_tasks != 0 || oracle.task_count() != 0 {
+        return Err("退还额度定时器缺失或仍有待排空任务".into());
     }
     game.session.save_slot_to_disk("verify")?;
     let mut checkpoint = oracle.clone();
     compare(game, oracle, vec![])?;
     let report = game.session.load_slot_from_disk("verify")?;
-    // 磁盘存档按格式只保留定时器，不持久化挂起栈、事件和表现输出。
-    let dropped = checkpoint.save_suspended(|_| Ok(()))?.len();
     if report.frame != checkpoint.frame
-        || report.dropped_tasks != dropped
+        || report.dropped_tasks != 0
         || report.saved_mods != game.module.loaded.mods()
         || game.session.export_save()?.timers != saved.timers
     {
@@ -134,8 +140,16 @@ fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Strin
     }
     checkpoint.events.clear();
     checkpoint.overlay.clear();
+    checkpoint.host_requests.clear();
     *oracle = checkpoint;
     check(game, oracle)?;
+    game.call(RESUME)?;
+    oracle
+        .root(RESUME, 0, false, meter())?
+        .map_err(|e| format!("恢复后台任务失败：{e:?}"))?;
+    if game.session.task_count() != 1 || oracle.task_count() != 1 {
+        return Err("恢复后应只有一个后台任务".into());
+    }
     for _ in 0..4 {
         compare(game, oracle, vec![])?;
     }
@@ -145,6 +159,13 @@ fn round_trip(game: &mut Game<'_>, oracle: &mut Session<'_>) -> Result<(), Strin
 fn scenario(paths: &Paths, mods: &[&str], fault_case: bool) -> Result<(), String> {
     let names: Vec<_> = mods.iter().map(|s| s.to_string()).collect();
     let module = Module::load(paths, &names)?;
+    if (mods.is_empty() || mods == ["derive"] || mods == ["source"])
+        && (module.metrics["interpreted"] != json!([])
+            || module.metrics["bytecode_ms"] != 0.0
+            || module.metrics["cache_hit"] != false)
+    {
+        return Err(format!("基础包或数据扩展触发了字节码准备：{}", module.metrics));
+    }
     let loaded = &module.loaded;
     let mut game = module.start()?;
     game.session
@@ -163,16 +184,22 @@ fn scenario(paths: &Paths, mods: &[&str], fault_case: bool) -> Result<(), String
         }
         return retry_fault(&mut game, &mut oracle);
     }
-    let reef = oracle
+    let channel = oracle
         .world
-        .entity_candidates(&["tidegarden.model::Reef".into()])[0]
+        .entity_candidates(&["stream.model::Channel".into()])[0]
         .0;
     for frame in 0..40 {
+        if frame == 3 {
+            game.call(PAUSE)?;
+            oracle
+                .root(PAUSE, 0, false, meter())?
+                .map_err(|e| format!("暂停后台任务失败：{e:?}"))?;
+        }
         let command = match frame {
-            0 => Some(json!({"Plant":["filter",{"x":9,"y":9}]})),
-            1 => Some(json!({"Plant":["filter",{"x":8,"y":8}]})),
-            2 => Some(json!({"SetFilter":[reef,"salt"]})),
-            3 => Some(json!({"Remove":[reef]})),
+            0 => Some(json!({"Attach":[9,"raw"]})),
+            1 => Some(json!({"Attach":[8,"scaled"]})),
+            2 => Some(json!({"Configure":[channel,"scaled"]})),
+            3 => Some(json!({"Remove":[channel]})),
             4 => Some(json!({"Save":["check"]})),
             _ => None,
         };
@@ -183,12 +210,12 @@ fn scenario(paths: &Paths, mods: &[&str], fault_case: bool) -> Result<(), String
             .collect();
         compare(&mut game, &mut oracle, inputs).map_err(|e| format!("第 {frame} 帧：{e}"))?;
     }
-    if mods.contains(&"flowmap") && oracle.overlay.len() != 1026 {
-        return Err("未执行完整的热图与面板".into());
+    if mods.contains(&"monitor") && oracle.overlay.len() != 6 {
+        return Err("未执行完整的通道报告".into());
     }
     if oracle.saves.len() != 1
         || oracle.saves[0].snapshot.is_none()
-        || (oracle.saves[0].issued != oracle.saves[0].slot) != mods.contains(&"overreach")
+        || (oracle.saves[0].issued != oracle.saves[0].slot) != mods.contains(&"redirect")
     {
         return Err("快照或票据核对失败".into());
     }
@@ -200,6 +227,18 @@ pub fn run(paths: &Paths) -> Result<Value, String> {
         scenario(paths, mods, false).map_err(|e| format!("{mods:?}：{e}"))?;
         println!("逐帧一致 {mods:?}：开局、40 帧、落盘后推进 1 帧、恢复后 4 帧");
     }
-    scenario(paths, &["stormage", "buggy"], true)?;
+    scenario(paths, &["boost", "ratio"], true)?;
     Ok(json!({"cases": MODS.len()+2, "frames_per_case":45, "fault_frame":1000, "retry":true}))
+}
+
+#[test]
+fn static_bundle_matches_reference() {
+    let out = std::path::Path::new(env!("FAUX_STATIC")).parent().unwrap();
+    let data = out.join(format!("verify-{}", std::process::id()));
+    let paths = Paths {
+        mods: out.join("Mods"),
+        cache: data.join("Cache"),
+        data,
+    };
+    run(&paths).unwrap();
 }

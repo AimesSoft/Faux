@@ -3,18 +3,18 @@ name = "faux-native"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "program"
 
 [features]
+default = ["faux/embedded-game", "faux-pipeline/count"]
 profile-stack = []
 
 [dependencies]
+faux = { path = "../compiler", default-features = false }
 faux-exec = { path = "../exec" }
 faux-mid = { path = "../mid" }
-faux-pipeline = { path = "../pipeline" }
+faux-pipeline = { path = "../pipeline", default-features = false }
 faux-runtime = { path = "../runtime" }
 faux-vm = { path = "../vm" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
-faux = { path = "../compiler" }

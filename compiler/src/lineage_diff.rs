@@ -1,5 +1,5 @@
-use super::{Move, named};
-use crate::core::{Anchor, Artifact, Id, Node, Op, Use};
+use super::{Move, callee::Calls, named};
+use crate::core::{Anchor, Artifact, Id, Node, Op, PlanTarget, Ty, Use};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -10,6 +10,7 @@ type Key<'a> = &'a str;
 struct Index<'a> {
     nodes: BTreeMap<Key<'a>, Shape<'a>>,
     hashes: BTreeMap<usize, Vec<Key<'a>>>,
+    calls: Option<Calls<'a>>,
 }
 
 struct Shape<'a> {
@@ -201,6 +202,82 @@ pub(super) fn same_tree(before: Tree<'_>, after: Tree<'_>) -> Result<bool, Strin
     Ok(fingerprints.index(before, "旧")?.nodes[before.3].hash == fingerprints.index(after, "新")?.nodes[after.3].hash)
 }
 
+impl<'a> Index<'a> {
+    fn input(&self, node: &Node) -> Option<&'a Node> {
+        Some(self.nodes.get(node.edges.first()?.child.as_str())?.node)
+    }
+
+    // 整个调用、值读取和临时投影的外层节点不直接携带绑定目标。
+    fn operation(&self, key: &str) -> &'a Node {
+        let node = self.nodes[key].node;
+        let part = |n| super::temporary_projection(n, |id| Some(self.nodes.get(id)?.node));
+        if node.op == Op::Block && node.edges.len() == 1 && let Some(child) = self.input(node) {
+            if key.ends_with("$expr") { return child; }
+            if !named(child) && !child.key.starts_with('e') && let Some(projected) = part(child) { return projected; }
+        }
+        if node.op == Op::Load && let Some(place) = self.input(node) {
+            return place;
+        }
+        part(node).unwrap_or(node)
+    }
+}
+
+// 具名标签能定位新节点，不能替作者确认已改用另一目标。允许明确的 was 改名。
+// 实参由接口检查另行核对；函数值调用只比对求被调者的子树。
+fn same_target(old: &Index<'_>, new: &Index<'_>, a: &str, b: &str, module: &Artifact) -> bool {
+    let (before, after) = (old.operation(a), new.operation(b));
+    let unchanged = |left: &Id, right: &Id| {
+        if left == right { return true; }
+        if left.pkg != module.pkg || right.pkg != module.pkg { return false; }
+        let mut aliases = module.decls.iter().filter(|d| d.was.as_ref().is_some_and(|path| {
+            let path = path.join(".");
+            path == left.name || path == format!("{}.{}", left.pkg, left.name)
+        }));
+        aliases.next().is_some_and(|d| &d.id == right) && aliases.next().is_none()
+    };
+    match (&before.op, &after.op) {
+        (Op::Apply { plan: l }, Op::Apply { plan: r })
+        | (Op::Start { plan: l }, Op::Start { plan: r })
+        | (Op::Schedule { plan: l }, Op::Schedule { plan: r }) => {
+            l.types == r.types && l.receiver == r.receiver && match (&l.target, &r.target) {
+                (PlanTarget::Decl(x), PlanTarget::Decl(y)) => unchanged(x, y),
+                (x, y) => x == y,
+            }
+        }
+        (Op::CallFn, Op::CallFn) => old.calls.as_ref().zip(new.calls.as_ref()).is_some_and(|(left, right)| {
+            left.same(right, before, after, |l, r| old.nodes[l.key.as_str()].hash == new.nodes[r.key.as_str()].hash)
+        }),
+        (Op::Resource { id: x, argument: a }, Op::Resource { id: y, argument: b }) => a == b && unchanged(x, y),
+        (Op::Constant { id: x }, Op::Constant { id: y })
+        | (Op::RegistryGet { id: x }, Op::RegistryGet { id: y })
+        | (Op::Install { id: x }, Op::Install { id: y })
+        | (Op::Remove { id: x }, Op::Remove { id: y })
+        | (Op::Events { event_type: x }, Op::Events { event_type: y })
+        | (Op::Component { id: x }, Op::Component { id: y }) => unchanged(x, y),
+        (Op::EntryId { registry: x, key: a }, Op::EntryId { registry: y, key: b }) => a == b && unchanged(x, y),
+        (Op::MakeFn { target: x }, Op::MakeFn { target: y }) =>
+            x.derivation().is_some() && y.derivation().is_some() || unchanged(x, y),
+        (Op::Field { name: x }, Op::Field { name: y }) => {
+            let Some((l, r)) = old.input(before).zip(new.input(after)) else { return false; };
+            let (Ty::Named { id: left }, Ty::Named { id: right }) = (&l.ty, &r.ty) else {
+                return l.ty == r.ty && x == y;
+            };
+            if !unchanged(left, right) { return false; }
+            if x == y { return true; }
+            let Some(record) = module.decls.iter().find(|d| &d.id == right) else { return false; };
+            let mut aliases = record.members.iter().filter(|m| m.was.as_ref().is_some_and(|path| {
+                let path = path.join(".");
+                &path == x || path == format!("{}.{x}", left.name) || path == format!("{}.{}.{x}", left.pkg, left.name)
+            }));
+            aliases.next().is_some_and(|m| &m.name == y) && aliases.next().is_none()
+        }
+        (Op::Binary { name: x }, Op::Binary { name: y }) => x == y,
+        (Op::Local { .. }, Op::Local { .. }) | (Op::LocalPos { .. }, Op::LocalPos { .. }) =>
+            old.nodes[before.key.as_str()].head == new.nodes[after.key.as_str()].head,
+        (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+    }
+}
+
 pub(super) fn compare<'a>(before: Tree<'a>, after: Tree<'a>, manual: &[Move<Anchor>]) -> Result<BTreeMap<Key<'a>, Key<'a>>, String> {
     let mut fingerprints = Fingerprints::default();
     let mut alignment = Alignment {
@@ -237,5 +314,12 @@ pub(super) fn compare<'a>(before: Tree<'a>, after: Tree<'a>, manual: &[Move<Anch
     for (_, old, new) in exact { alignment.pair(old, new); alignment.descend(true); }
     alignment.position(before.3, after.3);
     alignment.descend(false);
+    for (index, (artifact,owner,_,_)) in [(&mut alignment.before,before), (&mut alignment.after,after)] {
+        if index.nodes.values().any(|shape| shape.node.op == Op::CallFn) {
+            index.calls = Calls::new(index.nodes.values().map(|shape| shape.node)).with_captures(artifact,owner);
+        }
+    }
+    alignment.pairs.retain(|a, b| alignment.blocked.contains(a)
+        || same_target(&alignment.before, &alignment.after, a, b, after.0));
     Ok(alignment.pairs)
 }

@@ -7,11 +7,12 @@
 ## Run from the repository root
 
 ```sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-compiler/target}"
 cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 
-./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fx \
   --call checkout.main --frames 0
-./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fx \
   --mod examples/checkout/free_shipping.fx --call checkout.main --frames 0
 ```
 
@@ -29,7 +30,7 @@ The example calls `total(100, 2)`. Try changing the expression in `main`.
 Build the loader next to `fauxc` and run the checks with Python 3.
 
 ```sh
-cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pipeline --target-dir compiler/target
+cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pipeline --target-dir "${CARGO_TARGET_DIR:-compiler/target}"
 python3 examples/checkout/check.py
 ```
 

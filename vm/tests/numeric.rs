@@ -58,3 +58,49 @@ fn numeric_layouts_and_faults() {
         }
     }
 }
+
+#[test]
+fn conditional_adjustments_validate_types_and_leave_the_final_range_check_until_after_merging() {
+    use faux_vm::{Budget, MixedOutcome, Passes, compile_optimized, verify_optimized};
+    use serde_json::json;
+    let source = r#"
+{"session":"conditional","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"active":{"Value":"bool"},"other":{"Value":"bool"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+test:0 - Int ["x",2147483647]
+test:1 - Const ["active",true]
+test:2 - Const ["other",false]
+test:3 ! Adjust {"dst":"x","src":"x","delta":"1","scale":"1","floor":null,"cap":null,"conditional":[["active",{"Add":"-1"}],["other",{"Scale":"7"}]]}
+test:4 - Return "x"
+"#;
+    for invalid in [
+        source.replace(r#"["active",{"Add""#, r#"["x",{"Add""#),
+        source.replace(r#""-1""#, r#""-0.5""#),
+        source.replace(r#""7""#, r#""bad""#),
+    ] {
+        let program: Program = invalid.parse().unwrap();
+        assert!(program.check().is_err());
+        assert!(compile(&program).is_err());
+    }
+    let program: Program = source.parse().unwrap();
+    let code = compile(&program).unwrap();
+    let (optimized, _) = compile_optimized(&program, Passes::ALL, Budget::default()).unwrap();
+    let invalid = String::from_utf8(code.bytes())
+        .unwrap()
+        .replace(r#""Add":"-1""#, r#""Add":"-0.5""#);
+    assert!(verify(&program, invalid.as_bytes()).is_err());
+    assert!(verify_optimized(&program, invalid.as_bytes()).is_err());
+    for image in [
+        verify(&program, &code.bytes()).unwrap(),
+        verify_optimized(&program, &optimized.bytes()).unwrap(),
+    ] {
+        let mut session = image.mixed_session();
+        let mut meter = FrameMeter {
+            budget: 20,
+            fuel: 20,
+        };
+        let main = session.link("main").unwrap();
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        let result = frame.enter(&main, vec![], None).unwrap().unwrap();
+        assert!(matches!(result,MixedOutcome::Returned(value) if value==json!(i32::MAX)));
+    }
+}

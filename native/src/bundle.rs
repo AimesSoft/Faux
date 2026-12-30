@@ -6,7 +6,10 @@
 
 use crate::aot::{AotArtifact, AotModule};
 mod linked;
-pub use linked::StaticBundle;
+mod source;
+pub(crate) use source::SourceImage;
+pub use linked::{StaticBundle, StaticEntry};
+pub use faux_runtime::{RegionContext, RegionContextV2};
 use crate::program::Image;
 use crate::program::run::Library;
 use faux_exec::{abi::SessionPlan, ir::Program};
@@ -29,10 +32,11 @@ pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
 /// v4 的记录按声明顺序平铺；v5 的区域内调用经会话入口槽，调用数据带调用深度；
 /// v6 的数组值占一字，调用数据带帧内数组堆。
 /// v9 增加宿主表操作与位置计划。新宿主仍能执行 v8 的入口，旧宿主不能识别新增操作号。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v9";
+/// v10 增加同步调用的逻辑帧。旧版无环代码可继续执行。
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v10";
 
-fn accepts_abi(version: &str) -> bool {
-    matches!(version, BUNDLE_ABI_VERSION | "faux.aot.bundle.abi.v8")
+pub(crate) fn accepts_abi(version: &str) -> bool {
+    matches!(version, BUNDLE_ABI_VERSION | "faux.aot.bundle.abi.v9" | "faux.aot.bundle.abi.v8")
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -112,7 +116,7 @@ fn validate_library_filename(name: &str) -> Result<(), String> {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn stage_file(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -143,44 +147,30 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("写入临时文件 `{}` 失败：{err}", tmp_path.display()));
     }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp_path, path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "无法替换目标文件 `{}`：{err} / {err2}",
-                    path.display()
-                ));
-            }
-        } else {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("无法移动文件到 `{}`：{err}", path.display()));
-        }
-    }
-    Ok(())
+    Ok(tmp_path)
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp_path = stage_file(path, bytes)?;
+    // 改名失败时仍须保留旧清单或检查点。
+    fs::rename(&tmp_path, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("无法替换目标文件 `{}`：{err}", path.display())
+    })
 }
 
 impl AotModule {
     /// 将当前已编译的 AOT 模块导出为可零 `clang` 直载的预编译制品包目录。
     ///
     /// 目录产出：
-    /// - `program.<DLL_EXTENSION>`：预编译动态库；
+    /// - `program-<dylib_sha256>.<DLL_EXTENSION>`：预编译动态库；
     /// - `bundle.json`：紧凑格式清单（已剥离 `Image.ll` 与 `Lowering.source` 编译期文本）。
     pub fn export_bundle(&self, dir: &Path, meta: &BundleMeta) -> Result<PathBuf, String> {
         fs::create_dir_all(dir)
             .map_err(|err| format!("无法创建制品包目录 `{}`：{err}", dir.display()))?;
-        let library_file = format!("program.{}", std::env::consts::DLL_EXTENSION);
-        let dst_lib = dir.join(&library_file);
-
-        let lib_bytes = fs::read(&self.artifact().path).map_err(|err| {
-            format!(
-                "无法读取已编译动态库 `{}`：{err}",
-                self.artifact().path.display()
-            )
-        })?;
-        let dylib_sha256 = faux_pipeline::resume::digest(&lib_bytes);
-        atomic_write(&dst_lib, &lib_bytes)?;
+        let dylib_sha256 = &self.source.hash;
+        let library_file = format!("program-{dylib_sha256}.{}", std::env::consts::DLL_EXTENSION);
+        self.source.export(&dir.join(&library_file))?;
 
         let stripped_image = self.image().stripped_for_bundle();
         let manifest = BundleManifestRef {
@@ -189,7 +179,7 @@ impl AotModule {
             target_os: std::env::consts::OS,
             target_arch: std::env::consts::ARCH,
             library_file: &library_file,
-            dylib_sha256: &dylib_sha256,
+            dylib_sha256,
             mode: self.mode(),
             meta,
             program: self.program(),
@@ -275,20 +265,24 @@ impl AotModule {
             ));
         }
 
-        let lib_bytes = fs::read(&canonical_lib).map_err(|err| {
-            format!(
-                "无法读取制品包动态库 `{}`：{err}",
-                canonical_lib.display()
-            )
-        })?;
-        let actual_sha = faux_pipeline::resume::digest(&lib_bytes);
-        if actual_sha != manifest.dylib_sha256 {
+        let source = SourceImage::open(&canonical_lib)?;
+        let actual_sha = &source.hash;
+        if actual_sha != &manifest.dylib_sha256 {
             return Err(format!(
                 "制品包动态库 SHA-256 校验失败：期望 `{}`，实际 `{actual_sha}`",
                 manifest.dylib_sha256
             ));
         }
 
+        // 固定计划没有派生时的重新选版过程，不能让旧版无恢复点的机器码在调用环中运行。
+        if manifest.abi_version != BUNDLE_ABI_VERSION
+            && let Some(name) = faux_exec::live::recursive(&manifest.program)
+                .into_iter()
+                .find(|name| manifest.image.symbols.contains_key(name))
+        {
+            return Err(format!("旧制品包的递归入口 {name} 缺少逻辑调用帧，请重新构建"));
+        }
+        manifest.image.recheck_guard_locals(&manifest.program, &mut Vec::new());
         manifest.code.finish_deserialize(manifest.base_ids);
         let library = unsafe { Library::open(&canonical_lib) }?;
         let artifact = AotArtifact {
@@ -300,6 +294,7 @@ impl AotModule {
             manifest.program,
             manifest.image,
             artifact,
+            source,
             manifest.code,
             manifest.plan,
             manifest.mode,

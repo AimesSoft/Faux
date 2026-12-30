@@ -1,3 +1,5 @@
+mod support;
+
 use faux::core::{decode, encode};
 use std::{fs, path::Path};
 
@@ -112,6 +114,7 @@ fn lean_samples_round_trip() {
 fn emit_artifacts_matches_disk_emission_in_memory() {
     let dir = std::env::temp_dir().join(format!("faux-mem-artifacts-{}", std::process::id()));
     let sources = [
+        support::runner(),
         faux::SourceFile {
             path: "host.fx".into(),
             is_mod: false,
@@ -126,6 +129,7 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
     let in_memory = faux::emit_artifacts(&sources).unwrap();
     faux::emit::write(&sources, &dir).unwrap();
     let from_disk = [
+        decode(&fs::read_to_string(dir.join("std.game.json")).unwrap()).unwrap(),
         decode(&fs::read_to_string(dir.join("host.json")).unwrap()).unwrap(),
         decode(&fs::read_to_string(dir.join("addon.json")).unwrap()).unwrap(),
     ];
@@ -260,4 +264,81 @@ fn identity_point(p: Point) -> Point {
 
     let id_body = find_body("identity_point");
     assert!(!id_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Store)));
+}
+
+#[test]
+fn cyclic_patch_guards_report_a_conflict_and_shared_constants_are_not_cycles() {
+    let source = |value: &str| faux::SourceFile {
+        path: "conditional.fx".into(),
+        is_mod: false,
+        text: format!("module changes : sim
+const flag:bool = {value}
+const other:bool = flag
+fn total()->i32 {{ 1 }}
+patch maybe when flag and other on total {{ add 1 }}"),
+    };
+    for value in ["flag", "other"] {
+        let file = source(value);
+        let err = faux::emit_artifacts(&[file]).err().unwrap().join("\n");
+        assert!(err.contains("循环依赖的常量 `flag`"), "{err}");
+    }
+    for (value, count) in [("false", 0), ("true", 1)] {
+        let items = faux::emit_artifacts(&[source(value)]).unwrap();
+        assert_eq!(items[0].patches.len(), count);
+    }
+}
+
+#[test]
+fn folded_away_clauses_still_have_targets_and_condition_dependencies() {
+    let file = faux::SourceFile { path: "fee.fx".into(), is_mod: false, text:
+        "module fees : sim
+const active:bool = false
+fn price(n:i32)->i32 { #amount (n+1) }
+patch adjust when active on price at #amount { before {}, after {} }".into() };
+    let files = faux::parse_sources(&[file]).unwrap();
+    let (artifacts, conditions) = faux::emit_release(files.clone()).unwrap();
+    assert_eq!(artifacts, faux::emit_syntax(files).unwrap());
+    assert!(artifacts[0].patches.is_empty());
+    let id = |name:&str| faux::core::Id::named("fees".into(),name.into());
+    for name in ["adjust", "adjust@2"] {
+        let condition = &conditions[&id(name)];
+        assert_eq!(condition.enabled, Some(false));
+        assert_eq!(condition.target.decl, id("price"));
+        assert_eq!(condition.target.key, "amount");
+        assert_eq!(condition.references, [id("active")]);
+    }
+}
+
+#[test]
+fn long_binary_chains_preserve_order_and_expression_anchors() {
+    let mut text = String::from("module t : sim\nfn total(x:i32)->i32 { 1000");
+    for _ in 0..250 {
+        text.push_str(" - x");
+    }
+    text.push_str(" }");
+    let files = [faux::SourceFile { path: "wide.fx".into(), text, is_mod: false }];
+    let mut session = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
+    let result = session.call("t.total", vec![faux::code::Value::Int(3)]).unwrap();
+    assert_eq!(session.value_json(&result), "250");
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let nodes = &modules[0].decls[0].body.as_ref().unwrap().nodes;
+    let anchors: std::collections::BTreeSet<_> = nodes.iter().filter_map(|node| {
+        matches!(&node.op, faux::core::Op::Binary { name } if name == "sub").then_some(&node.key)
+    }).collect();
+    assert_eq!(anchors.len(), 250);
+}
+
+#[test]
+fn nested_calls_unary_operators_and_fields_use_the_same_expression_depth() {
+    let n = 33;
+    let text = format!("module t : sim
+        struct Row {{ next:Row? }}
+        fn step(x:i32)->i32 {{ x + 1 }}
+        fn calls(x:i32)->i32 {{ {}x{} }}
+        fn negations(x:bool)->bool {{ {}x }}
+        fn fields(x:Row)->Row {{ x{} }}",
+        "step(".repeat(n), ")".repeat(n), "not ".repeat(n), ".next!".repeat(n));
+    let files = [faux::SourceFile { path: "nested.fx".into(), text, is_mod: false }];
+    let modules = faux::emit_artifacts(&files).unwrap();
+    assert_eq!(modules[0].decls.len(), 5);
 }

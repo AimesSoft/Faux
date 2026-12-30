@@ -13,10 +13,10 @@ macro_rules! address {
             callback: Bridge, result: *mut u64, args: *const u64, activation: *const u64, metered: u64)
     };
     (hosted, $name:ident, $trace:expr) => {
-        address!($name, $trace, context: *const c_void, data: *mut c_void)
+        address!($name, $trace, context: *const faux_native::bundle::RegionContextV2, data: *mut c_void)
     };
     (helper, $name:ident, $trace:expr) => {{
-        unsafe extern "C" { fn $name(context: *const c_void, data: *mut c_void) -> u32; }
+        unsafe extern "C" { fn $name(context: *const faux_native::bundle::RegionContext, data: *mut c_void) -> u32; }
         $name as *mut c_void
     }};
     ($name:ident, $trace:expr, $($arg:ident: $ty:ty),+) => {{

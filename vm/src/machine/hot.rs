@@ -223,6 +223,8 @@ pub(super) struct Engine {
     pub(super) frame_locals: Vec<Vec<bool>>,
     pub(super) numbers: Vec<Vec<Option<faux_exec::number::Number>>>,
     pub(super) symbols: Vec<Vec<u32>>,
+    /// 外调参数的实例化布局。每个调用点只链接一次，出箱请求可跨会话持有。
+    pub(super) external_params: Vec<Arc<[String]>>,
     /// 整条读写平铺记录的指令，`symbols` 里是它在这里的下标加一。
     pub(super) spans: Vec<crate::runtime::Span>,
     /// 优化函数的紧凑映像，第一次执行时译；里面为空表示这个函数译不了。
@@ -703,6 +705,10 @@ impl Engine {
         #[cfg(not(feature = "portable"))]
         let portable = false;
         let mut mutable = std::collections::BTreeSet::new();
+        // 原生函数的操作不在字节码中，不能据此把共享资源当成常量。
+        if code.funcs.iter().any(|f| f.ops.is_empty()) {
+            mutable.extend(code.cfg.resources.keys());
+        }
         for func in &code.funcs {
             for (pc, op) in func.ops.iter().enumerate() {
                 if let Ins::Resource(place, key) = op
@@ -908,6 +914,7 @@ impl Engine {
             }
         }
         let mut spans = vec![];
+        let mut external_params = vec![];
         let mut engine = Self {
             map_plans,
             entries: vec![],
@@ -1050,8 +1057,17 @@ impl Engine {
                 Ins::Resource(_, key) => world.resource_id(key),
                 Ins::EntityComponent(_, _, key, _, _) | Ins::ProbeComponent(_, _, key) => world.component_id(key),
                 Ins::Read(dst, _) => match &func.types[*dst] { Ty::Value(key) => world.id(key), _ => unreachable!() },
+                Ins::ExternCall(_, _, args, _) => {
+                    let index = external_params.len() as u32;
+                    external_params.push(args.iter().map(|&reg| {
+                        let Ty::Value(ty) = &func.types[reg] else { unreachable!() };
+                        ty.clone()
+                    }).collect());
+                    index
+                }
                 _ => 0,
             }).collect()).collect(),
+            external_params,
             spans,
             queries: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
                 let mut query = faux_runtime::Query::default();

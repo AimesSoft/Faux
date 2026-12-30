@@ -283,6 +283,45 @@ fn key(region: &str, meter: Meter) -> EntryKey {
 }
 
 #[test]
+fn an_internal_call_uses_the_published_domain_and_inherited_meter() {
+    let code = compile_text(r#"
+{"session":"domains","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":"patch","lower":null}
+main:0 ! Call ["v","child",{}]
+main:3 - Return "v"
+region child {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+child:0 - Int ["v",0]
+child:1 - Return "v"
+"#).unwrap();
+    let view = |meter| EntryKey { domain: Domain::View, ..key("child", meter) };
+    let plan = SessionPlan { session: "domains".into(), entries: vec![
+        (view(Meter::Base), Binding::Signed("plain".into())),
+        (view(Meter::Inherited), Binding::Signed("inherited".into())),
+    ] };
+    let mut session = code.mixed_session_with_backend(&plan, |binding| {
+        let inherited = matches!(binding, Binding::Signed(name) if name == "inherited");
+        Some(Rc::new(move |ctx, _| {
+            assert!(inherited && ctx.metered());
+            Ok(MixedNativeOutcome::Returned(json!(43)))
+        }))
+    }).unwrap();
+    let entry = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    faux_vm::count::start();
+    assert!(matches!(frame.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Returned(n) if n == 43));
+    let stats = faux_vm::count::take();
+    if faux_vm::count::ENABLED {
+        assert_eq!(stats.bridges.len(), 1);
+        let edge = &stats.bridges[0];
+        assert_eq!((edge.calls, edge.key.words), (1, None));
+        assert_eq!(edge.key.site, Some(site("main:2")));
+    }
+    frame.commit().unwrap();
+    assert_eq!((meter.budget, meter.fuel), (7, 7));
+}
+
+#[test]
 fn word_entry_uses_the_callers_registers_and_original_ledger() {
     let program = r#"
 {"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
@@ -326,6 +365,7 @@ child:0 - Return "a"
         ] {
             let mut meter = FrameMeter { budget, fuel };
             let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+            faux_vm::count::start();
             match (frame.enter_root(&main).unwrap(), expected) {
                 (Err(err), Some((kind, at))) => {
                     assert_eq!((err.kind, err.frame, err.site), (kind, 7, site(at)));
@@ -338,6 +378,18 @@ child:0 - Return "a"
                     assert_eq!(session.snapshot().resources["total"], 3);
                 }
                 _ => panic!("调用结果与账本边界不符"),
+            }
+            let stats = faux_vm::count::take();
+            if faux_vm::count::ENABLED {
+                // 未拆分的 Enter 与优化后的 Invoke 都指向实际进入阶段。
+                let entered = budget > 0 && fuel > 0;
+                assert_eq!(stats.vm_to_native, u64::from(entered));
+                assert_eq!(stats.bridges.len(), usize::from(entered));
+                if entered {
+                    let edge = &stats.bridges[0];
+                    assert_eq!((edge.calls, edge.key.words), (1, Some((2, 1))));
+                    assert_eq!(edge.key.site, Some(site("main:4")));
+                }
             }
             assert_eq!((meter.budget, meter.fuel), (budget.saturating_sub(1), 0));
         }
@@ -738,4 +790,376 @@ fn native_charge_attributes_fuel_exhaustion_after_budget() {
     }).unwrap() else { panic!("燃料应耗尽") };
     assert_eq!((failure.kind, failure.frame, failure.segment, failure.site), (Fault::FuelExhausted, 7, 0, site("native.echo:1")));
     assert_eq!(frame.meter().budget, 0);
+}
+
+#[test]
+fn a_synchronous_slot_cannot_redirect_to_a_suspending_body() {
+    let program = format!("{}\n{}", include_str!("../../exec/samples/default.exec"), r#"
+region pause {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+pause:0 - Yield
+pause:1 - Int ["v",42]
+pause:2 - Return "v"
+"#);
+    let code = compile_text(&program).unwrap();
+    for meter in [Meter::Base, Meter::Inherited] {
+        for domain in [Domain::Sim, Domain::View] {
+            let slot = EntryKey { domain, ..key("effect", meter.clone()) };
+            let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+                (slot, Binding::CheckedCode("pause".into())),
+            ] };
+            let error = code.mixed_session_with_backend(&plan, |_| None).err().expect("同步计划不能接受可挂起目标");
+            assert!(error.contains("effect") && error.contains("pause"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_native_return_contract_faults_and_rolls_back_before_publishing() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for suspend in [true, false] {
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(Rc::new(move |ctx, _| {
+            let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+            ctx.world().store_place_word(&count, 19).unwrap();
+            Ok(if suspend {
+                MixedNativeOutcome::Suspended(Rc::new(|_| panic!("同步调用不能恢复")))
+            } else {
+                MixedNativeOutcome::Returned(json!(true))
+            })
+        }))).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        let Err(fault) = frame.enter_root(&entry).unwrap() else { panic!("错误的宿主返回没有中止工作") };
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("effect:0")));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}
+
+#[test]
+fn a_native_region_cannot_reuse_the_call_target_of_another_session() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let stale = Rc::new(code.mixed_session().link_code("echo").unwrap());
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("main", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for words in [true, false] {
+        let mut session = code.mixed_session_with_backend(&plan, |_| {
+            let stale = stale.clone();
+            Some(Rc::new(move |ctx, _| {
+                let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+                ctx.world().store_place_word(&count, 19).unwrap();
+                let mut result = [0];
+                if words {
+                    ctx.region().interpret_words(&stale, false, &[5], &mut result)?;
+                } else {
+                    let input = faux_vm::MixedCodeArg::Words(&[5]);
+                    ctx.region().interpret(&stale, false, std::iter::once(input), &mut result)?;
+                }
+                Ok(MixedNativeOutcome::Returned(json!(result[0])))
+            }))
+        }).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        faux_vm::count::start();
+        let Err(fault) = frame.enter(&entry, vec![], None).unwrap() else { panic!("失效入口仍能进入新会话") };
+        let stats = faux_vm::count::take();
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("echo:0")));
+        assert_eq!((stats.native_to_vm, stats.ops), (0, 0));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}
+
+#[test]
+fn a_successful_native_word_call_must_fill_exactly_the_linked_output_window() {
+    let program = include_str!("../../exec/samples/default.exec")
+        .replace("body:0 - Yield\n", "")
+        .replace("body.pause:0 - Yield\n", "");
+    let code = compile_text(&program).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("host".into())),
+    ] };
+    for output in [None, Some(&[8, 9][..]), Some(&[][..]), Some(&[8][..])] {
+        let mut session = code.mixed_session_with_words(&plan, |_, _| {
+            Some((Rc::new(|_, _| panic!("调用应走字入口")), Some(Rc::new(move |ctx, words| {
+                let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+                ctx.world().store_place_word(&count, 19).unwrap();
+                if let Some(bits) = output {
+                    // 最后一例写了正确的返回值，但先读了错误宽度的参数。
+                    if bits.len() == 1 { words.params(&mut [0]); }
+                    words.finish(bits);
+                }
+                Ok(())
+            }))))
+        }).unwrap();
+        let entry = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 8, fuel: 4 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        frame.publish_segment();
+        let Err(fault) = frame.enter_root(&entry).unwrap() else { panic!("错误返回窗口没有中止工作") };
+        assert_eq!((fault.kind, fault.frame, fault.segment, fault.site), (Fault::HostError, 3, 1, site("effect:0")));
+        assert!(frame.commit().is_err());
+        assert_eq!(session.snapshot().resources["count"], 0);
+    }
+}
+
+#[test]
+fn work_local_handles_stay_inside_synchronous_calls_even_when_the_value_is_empty() {
+    let code = compile_text(r#"
+{"session":"handle","entry":"main","layouts":{"i32":"I32","bool":"Bool","snap":"Snapshot","items":{"Array":"snap"},"maybe":{"Sum":{"none":"i32","some":"snap"}},"ticket":"SaveTicket"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"old":{"Value":"snap"}}}
+main:0 ! Call ["old","capture",{}]
+main:3 - Int ["n",4]
+main:4 - Return "n"
+region capture {"signature":{"params":[],"result":"snap"},"slots":{"s":{"Value":"snap"}}}
+capture:0 ! Snapshot "s"
+capture:1 - Return "s"
+region grouped {"signature":{"params":[["x",{"Value":"items"}]],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+grouped:0 - Int ["n",7]
+grouped:1 - Return "n"
+region alt {"signature":{"params":[["x",{"Value":"maybe"}]],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+alt:0 - Int ["n",7]
+alt:1 - Return "n"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let main = session.link("main").unwrap();
+    let capture = session.link("capture").unwrap();
+    let grouped = session.link("grouped").unwrap();
+    let alt = session.link("alt").unwrap();
+    // 旧定时器指向的函数也可能改过返回值或只在空集合内携带快照。
+    for (func, args) in [
+        ("capture", vec![]),
+        ("grouped", vec![faux_vm::save::EncodedValue::Array { r#gen: 0, items: vec![] }]),
+    ] {
+        let timer = faux_vm::save::SavedTimer { due_frame: 2, func: func.into(), args, metered: false };
+        assert!(session.decode_timer(&timer).is_err(), "{func}");
+        let mut saved = session.export_save(0, &[]).unwrap();
+        saved.timers.push(timer);
+        let error = session.import_save(&saved).unwrap_err();
+        assert!(error.contains("快照"), "{error}");
+    }
+    let mut meter = FrameMeter { budget:8, fuel:8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(frame.enter_root(&capture).is_err());
+    assert!(frame.enter_values(&capture, &[], None).is_err());
+    let activation = frame.open_activation();
+    for (entry, layout, value) in [(&grouped, "items", json!([])), (&alt, "maybe", json!({"none":3}))] {
+        assert!(frame.local(activation, layout, &value).is_err());
+        assert!(frame.enter(entry, vec![MixedArgument::Value(value.clone())], None).is_err());
+        assert!(frame.enter_values(entry, std::slice::from_ref(&value), None).is_err());
+        let call = MixedCall { disjoint:site("a:0"), charge:site("a:1"), meter_owner:None };
+        assert!(frame.call(entry, vec![MixedArgument::Value(value)], call).is_err());
+    }
+    assert!(frame.local(activation, "ticket", &json!("forged")).is_err());
+    assert_eq!(frame.meter().budget, 8);
+    assert!(matches!(frame.enter_root(&main).unwrap().unwrap(), MixedOutcome::Returned(v) if v == 4));
+    assert!(frame.local(activation, "snap", &json!(0)).is_err());
+    frame.close_activation(activation);
+    frame.commit().unwrap();
+}
+
+#[test]
+fn deferred_native_recursion_returns_on_the_same_work_stack() {
+    let program = format!("{}\n{}", include_str!("../../exec/samples/default.exec"), r#"
+region relay {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+relay:0 ! Call ["value","echo",{"value":"value"}]
+relay:3 - Return "value"
+"#);
+    let code = compile_text(&program).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("echo", Meter::Inherited), Binding::Signed("walk".into())),
+    ] };
+    for (callee, depth, crossings) in [("echo", 100_000, 0), ("relay", 10_000, 10_000)] {
+        let target = Rc::new(std::cell::OnceCell::new());
+        let child = target.clone();
+        let walk: MixedNative = Rc::new(move |ctx, args| {
+            assert!(ctx.metered());
+            let [MixedArgument::Value(n)] = args.as_slice() else { panic!() };
+            let n = n.as_u64().unwrap();
+            if n == 0 { return Ok(MixedNativeOutcome::Returned(json!(0))); }
+            let activation = ctx.activation();
+            let (budget, fuel) = ctx.meter();
+            *budget -= 1;
+            *fuel -= 1;
+            Ok(ctx.defer_call(child.get().unwrap(), vec![MixedArgument::Value(json!(n - 1))], false, Rc::new(move |ctx, value| {
+                assert!(ctx.metered());
+                assert_eq!(ctx.activation(), activation);
+                assert_eq!(value, n - 1);
+                Ok(MixedNativeOutcome::Returned(json!(n)))
+            })).unwrap())
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(walk.clone())).unwrap();
+        target.set(session.link(callee).unwrap()).ok().unwrap();
+        let entry = session.link("echo").unwrap();
+        let owner = session.link("old").unwrap();
+        let mut meter = FrameMeter { budget: depth + crossings, fuel: depth + crossings };
+        let mut frame = session.begin(9, vec![], &mut meter).unwrap();
+        faux_vm::count::start();
+        let result = frame.enter(&entry, vec![MixedArgument::Value(json!(depth))], Some(&owner)).unwrap().unwrap();
+        let stats = faux_vm::count::take();
+        assert!(matches!(result, MixedOutcome::Returned(value) if value == depth));
+        if faux_vm::count::ENABLED {
+            assert_eq!((stats.native_to_vm, stats.vm_to_native), (crossings, crossings));
+            assert_eq!(stats.native_calls, depth + 1);
+            assert_eq!(stats.ops, crossings * 2);
+            assert_eq!(stats.bridges.iter().map(|edge| edge.calls).sum::<u64>(), crossings);
+        }
+        frame.commit().unwrap();
+        assert_eq!((meter.budget, meter.fuel), (0, 0));
+    }
+}
+
+#[test]
+fn deferred_next_keeps_the_activation_across_real_yields_and_retries() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("old", Meter::Base), Binding::Signed("wrapper".into())),
+    ] };
+    let other = code.mixed_session().link("body").unwrap();
+    let targets = Rc::new(std::cell::OnceCell::new());
+    let entries = targets.clone();
+    let wrapper: MixedNative = Rc::new(move |ctx, args| {
+        let (body, echo) = entries.get().unwrap();
+        assert!(ctx.metered());
+        let activation = ctx.activation();
+        let local = ctx.local_place("i32", &json!(19)).unwrap();
+        assert!(ctx.defer_call(&other, vec![], true, Rc::new(|_, _| panic!())).err().unwrap().contains("会话"));
+        assert!(ctx.defer_call(echo, vec![], true, Rc::new(|_, _| panic!())).is_err());
+        assert!(ctx.defer_call(body, vec![], true, Rc::new(|_, _| panic!())).is_err());
+        Ok(ctx.defer_call(body, args, true, Rc::new(move |ctx, value| {
+            assert_eq!(ctx.activation(), activation);
+            assert!(ctx.metered());
+            assert_eq!(ctx.take_local(&local, "i32"), Ok(json!(19)));
+            let count = Place { root: Root::Resource(ctx.symbol("count")), path: vec![] };
+            ctx.world().store_place_word(&count, value.as_u64().unwrap()).unwrap();
+            Ok(MixedNativeOutcome::Returned(value))
+        })).unwrap())
+    });
+    let mut session = code.mixed_session_with_backend(&plan, |_| Some(wrapper.clone())).unwrap();
+    targets.set((session.link("body").unwrap(), session.link("echo").unwrap())).ok().unwrap();
+    let entry = session.link("old").unwrap();
+    let mut meter = FrameMeter { budget: 0, fuel: 0 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let args = [4, 2].map(|n| MixedArgument::Value(json!(n)));
+    faux_vm::count::start();
+    let MixedOutcome::Suspended(first) = frame.enter(&entry, args.into(), None).unwrap().unwrap() else { panic!() };
+    let stats = faux_vm::count::take();
+    if faux_vm::count::ENABLED { assert_eq!((stats.native_to_vm, stats.vm_to_native), (1, 0)); }
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    let path = session.continuation_path(&first).unwrap();
+    let (parent, child) = path.split_once(" → ").unwrap();
+    assert_eq!(parent.strip_prefix("old#").unwrap(), child.strip_prefix("body#").unwrap());
+
+    let mut meter = FrameMeter { budget: 1, fuel: 0 };
+    let mut frame = session.begin_segment(1, 7, vec![], &mut meter, None).unwrap();
+    let Err(failure) = frame.resume(&first).unwrap() else { panic!() };
+    assert_eq!((failure.kind, failure.site, failure.frame, failure.segment), (Fault::FuelExhausted, site("body.echo:1"), 1, 7));
+    assert!(frame.commit().is_err());
+    let mut meter = FrameMeter { budget: 1, fuel: 1 };
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    let MixedOutcome::Suspended(second) = frame.resume(&first).unwrap().unwrap() else { panic!() };
+    frame.set_save_context(vec![], 1);
+    frame.commit().unwrap();
+    assert_eq!((meter.budget, meter.fuel), (0, 0));
+    for commit in [false, true] {
+        let mut frame = session.begin(2, vec![], &mut meter).unwrap();
+        assert!(matches!(frame.resume(&second).unwrap().unwrap(), MixedOutcome::Returned(value) if value == 6));
+        if commit { frame.commit().unwrap(); } else { frame.rollback(); }
+        assert_eq!(session.snapshot().resources["count"], if commit { 6 } else { 0 });
+    }
+}
+
+#[test]
+fn deferred_calls_require_the_child_prepared_by_this_activation() {
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("wrong".into())),
+    ] };
+    for ignore_child in [false, true] {
+        let targets = Rc::new(std::cell::OnceCell::new());
+        let entries = targets.clone();
+        let wrong: MixedNative = Rc::new(move |ctx, _| {
+            let (body, echo) = entries.get().unwrap();
+            let args = [1, 2].map(|n| MixedArgument::Value(json!(n)));
+            assert!(ctx.defer_call(body, args.into(), false, Rc::new(|_, _| panic!())).is_err());
+            if ignore_child {
+                let args = || vec![MixedArgument::Value(json!(1))];
+                let _ = ctx.defer_call(echo, args(), false, Rc::new(|_, _| panic!())).unwrap();
+                assert!(ctx.defer_call(echo, args(), false, Rc::new(|_, _| panic!())).is_err());
+                Ok(MixedNativeOutcome::Returned(json!(1)))
+            } else {
+                Ok(MixedNativeOutcome::Call(Rc::new(|_, _| panic!())))
+            }
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |_| Some(wrong.clone())).unwrap();
+        targets.set((session.link("body").unwrap(), session.link("echo").unwrap())).ok().unwrap();
+        let entry = session.link("effect").unwrap();
+        let mut meter = FrameMeter { budget: 0, fuel: 0 };
+        let mut frame = session.begin(3, vec![], &mut meter).unwrap();
+        faux_vm::count::start();
+        let Err(failure) = frame.enter_root(&entry).unwrap() else { panic!() };
+        assert_eq!(faux_vm::count::take().native_to_vm, 0);
+        assert_eq!((failure.kind, failure.site), (Fault::HostError, site("effect:0")));
+        assert!(frame.commit().is_err());
+    }
+}
+
+#[cfg(feature = "count")]
+#[test]
+fn vm_entry_counts_the_deferred_work_until_it_returns_or_faults() {
+    use std::cell::Cell;
+    thread_local! { static ALLOCATIONS: Cell<u64> = const { Cell::new(0) }; }
+    let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+    let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
+        (key("effect", Meter::Base), Binding::Signed("first".into())),
+        (key("echo", Meter::Base), Binding::Signed("second".into())),
+        (key("old", Meter::Base), Binding::Signed("last".into())),
+    ] };
+    for fails in [false, true] {
+        let target = Rc::new(std::cell::OnceCell::new());
+        let entry = target.clone();
+        let bridge = faux_vm::count::Bridge::link("effect", None, "echo", faux_vm::count::Direction::AotToJit, None);
+        let first: MixedNative = Rc::new(move |ctx, _| {
+            ALLOCATIONS.set(ALLOCATIONS.get() + 2);
+            ctx.measure_child(&bridge);
+            let args = vec![MixedArgument::Value(json!(1))];
+            Ok(ctx.defer_call(entry.get().unwrap(), args, false, Rc::new(|_, result| {
+                ALLOCATIONS.set(ALLOCATIONS.get() + 3);
+                Ok(MixedNativeOutcome::Returned(result))
+            })).unwrap())
+        });
+        let mut session = code.mixed_session_with_backend(&plan, |binding| match binding {
+            Binding::Signed(name) if name == "first" => Some(first.clone()),
+            Binding::Signed(name) if name == "second" => Some(Rc::new(move |ctx, _| {
+                ALLOCATIONS.set(ALLOCATIONS.get() + 5);
+                if fails { return Err(ctx.failure(Fault::HostError, site("echo:0"))); }
+                Ok(MixedNativeOutcome::Returned(json!(1)))
+            })),
+            _ => Some(Rc::new(|_, _| Ok(MixedNativeOutcome::Returned(json!(4))))),
+        }).unwrap();
+        target.set(session.link("echo").unwrap()).ok().unwrap();
+        let main = session.link("main").unwrap();
+        let mut run = || {
+            let mut meter = FrameMeter { budget: 2, fuel: 0 };
+            let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+            assert_eq!(frame.enter_root(&main).unwrap().is_err(), fails);
+            frame.rollback();
+        };
+        faux_vm::count::start();
+        run();
+        let stats = faux_vm::count::take();
+        let rows = faux_vm::count::measure_requests(&stats.bridges, || ALLOCATIONS.get(), run).unwrap();
+        assert_eq!(rows[0].key.target, "effect");
+        assert_eq!(rows[0].requests, Some(if fails { 2 } else { 5 }));
+        assert_eq!(rows[1].key.target, "echo");
+        assert_eq!(rows[1].requests, Some(5));
+    }
 }

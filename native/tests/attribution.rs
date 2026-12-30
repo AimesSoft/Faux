@@ -5,6 +5,9 @@
 //!
 //! 设 `FAUX_BLESS=1` 时改为写出期望文件（只在补丁形态集合变化时用，写出后须逐项审过）。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
     model::{Place, Root},
@@ -73,12 +76,12 @@ fn report(shape: &str, case: &str) -> Report {
     let mods = mods.iter().map(|path| source(path, true)).collect::<Vec<_>>();
     let out = std::env::temp_dir().join(format!("faux-attribution-{shape}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&out);
-    let mut hosts = vec![host.clone()];
+    let mut hosts = vec![support::runner(), host.clone()];
     if faux::emit::write(&hosts, &out.join("probe")).is_err() {
         hosts = ["std/core.fx", "std/shell.fx"]
             .iter()
             .map(|path| source(&root.join(path), false))
-            .chain([host])
+            .chain([support::runner(), host])
             .collect();
     }
     faux::emit::write(&hosts, &out.join("base")).unwrap();

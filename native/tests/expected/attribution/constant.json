@@ -18,7 +18,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "constants::read_interval": "table"
   }
 }

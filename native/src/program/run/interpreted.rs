@@ -204,8 +204,13 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                 | Op::OpenArray(dst, src, _)
                 | Op::RegistryLookup(dst, src, ..)
                 | Op::TakeLocal(dst, src)
-                | Op::TryRead(dst, src)
-                | Op::Adjust { dst, src, .. } => Some((dst, dispatch(slots[src], 0)?.unwrap())),
+                | Op::TryRead(dst, src) => Some((dst, dispatch(slots[src], 0)?.unwrap())),
+                Op::Adjust { dst, src, conditional, .. } => {
+                    let flags: Vec<_> = conditional.iter().map(|(flag, _)| slots[flag]).collect();
+                    let value = self.context.dispatch(index, pc as i64, slots[src], flags.len() as u64, ptr::null_mut(), flags.as_ptr())
+                        .map_err(|status| fault(status_kind(status), 0))?.unwrap();
+                    Some((dst, value))
+                }
                 Op::Index(dst, src, key)
                 | Op::Key(dst, src, key)
                 | Op::KeyPlace(dst, src, key)

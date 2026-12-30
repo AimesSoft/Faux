@@ -1,6 +1,8 @@
 //! 外壳在创建会话时登记的外部函数。有返回值的由外壳当场算出；没有返回值、也没人实现的记成请求；
 //! 有返回值却没人实现的是故障。
 
+mod support;
+
 use faux::code::Value;
 use faux::run::Session;
 use faux::vm::Native;
@@ -24,7 +26,7 @@ const PEN: &[(&str, Native)] = &[("t.view.Pen.of", |args| match args {
 
 fn frame(body: &str, natives: &[(&str, Native)]) -> Session {
     let text = format!("{HOST}\nsystem paint in draw {{\n    {body}\n}}\n");
-    let built = build(&[SourceFile { path: "t.fx".into(), text, is_mod: false }]).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let built = build(&[support::runner(), SourceFile { path: "t.fx".into(), text, is_mod: false }]).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     let mut session = Session::new(built.code, natives).unwrap();
     assert!(session.step(vec![]), "{:?}", session.fault());
     session

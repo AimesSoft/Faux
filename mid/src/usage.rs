@@ -48,8 +48,9 @@ pub fn usage(op: &Op) -> Usage<'_> {
         | Resource(dst, _)
         | Component(dst, ..)
         | Open(dst, _) => one(vec![], vec![dst]),
-        Adjust { dst, src, .. }
-        | Convert(dst, src)
+        Adjust { dst, src, conditional, .. } => one(std::iter::once(src)
+            .chain(conditional.iter().map(|(flag, _)| flag)).collect(), vec![dst]),
+        Convert(dst, src)
         | ProbeComponent(dst, src, _)
         | EntityComponent(dst, src, ..)
         | OpenArray(dst, src, _)

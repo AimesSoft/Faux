@@ -6,7 +6,7 @@ use crate::{
         format_expr, format_mode, format_pattern, trim_edges,
     },
     symbols::{
-        DeclCategory, DeclMeta, Item, LinkContext, ParsedModule, SymbolIndex, form_field_type,
+        DeclCategory, DeclMeta, Item, LinkContext, ParsedModule, SymbolIndex,
         impl_target, inline_code,
     },
 };
@@ -152,6 +152,7 @@ fn render_params_table(
 fn render_site(site: &Site, ctx: &LinkContext) -> String {
     match site {
         Site::Boundary => "声明边界".to_string(),
+        Site::Clause(index) => format!("第 {} 个子句入口", index + 1),
         Site::Anchor { name, whole } => {
             if *whole {
                 inline_code(&format!("expr #{name}"))
@@ -186,6 +187,10 @@ fn render_site(site: &Site, ctx: &LinkContext) -> String {
                 .collect::<Vec<_>>()
                 .join(" > ");
             inline_code(&text)
+        }
+        Site::Node { id, whole } => {
+            let prefix = if *whole { "expr " } else { "" };
+            inline_code(&format!("{prefix}node {}", id.0))
         }
         Site::Position(pos) => inline_code(&format!("@{}:{}", pos.line, pos.col)),
     }
@@ -341,6 +346,9 @@ fn render_implemented(out: &mut String, parsed: &ParsedModule, name: &str, index
 /// 目录和索引里跟在名字后面的说明。
 fn item_note(parsed: &ParsedModule, meta: &DeclMeta, index: &SymbolIndex) -> String {
     let mut notes = vec![];
+    if meta.private {
+        notes.push("`private`".to_string());
+    }
     if meta.external {
         notes.push("`extern`".to_string());
     }
@@ -358,7 +366,7 @@ fn item_note(parsed: &ParsedModule, meta: &DeclMeta, index: &SymbolIndex) -> Str
     }
 }
 
-fn render_form(out: &mut String, parsed: &ParsedModule, form: &Form, snippet: &str, ctx: &LinkContext) {
+fn render_form(out: &mut String, form: &Form, snippet: &str, ctx: &LinkContext) {
     out.push_str(&format!("\n- 登记到：{}\n", ctx.link_path(&form.registry)));
     code_block(out, snippet);
     if form.fields.is_empty() {
@@ -367,8 +375,7 @@ fn render_form(out: &mut String, parsed: &ParsedModule, form: &Form, snippet: &s
     out.push_str("\n| 子句 | 条目字段 | 类型 |\n| --- | --- | --- |\n");
     for (clause, field) in &form.fields {
         let clause = if clause == "body" { "函数体（`body`）".to_string() } else { inline_code(clause) };
-        let ty = form_field_type(parsed, form, field)
-            .map_or("—".to_string(), |ty| escape_table_cell(&ctx.render_type(ty)));
+        let ty = escape_table_cell(ctx.form_field_type(form, field).unwrap_or("—"));
         out.push_str(&format!("| {clause} | {} | {ty} |\n", inline_code(field)));
     }
 }
@@ -452,7 +459,7 @@ fn render_decl(
         Item::Form(idx) => {
             let form = &parsed.file.forms[idx];
             description(out, &source.docs(form.pos));
-            return render_form(out, parsed, form, source.snippet(part), &base_ctx);
+            return render_form(out, form, source.snippet(part), &base_ctx);
         }
         Item::Entry(idx) => {
             let app = &parsed.file.applications[idx].1;
@@ -838,7 +845,7 @@ fn render_decl(
             }
             out.push_str(&format!(
                 "- 目标（`on`）：{}\n",
-                base_ctx.link_path(&patch.target)
+                base_ctx.link_edit_target(&patch.target)
             ));
             out.push_str(&format!(
                 "- 落点（`at`）：{}\n",
@@ -1020,7 +1027,7 @@ pub fn render_index(modules: &[ParsedModule], index: &SymbolIndex) -> String {
                 inline_code(&meta.display_name),
                 mod_name,
                 meta.anchor,
-                if meta.external { String::new() } else { item_note(parsed, meta, index) },
+                if meta.external && !meta.private { String::new() } else { item_note(parsed, meta, index) },
                 inline_code(mod_name),
                 mod_name
             ));
@@ -1028,4 +1035,25 @@ pub fn render_index(modules: &[ParsedModule], index: &SymbolIndex) -> String {
     }
 
     out
+}
+
+#[test]
+fn structured_clause_sites_use_the_public_one_based_ordinal() {
+    let index = SymbolIndex::build(&[]);
+    let ctx = LinkContext::new(&index, "host", &[]);
+    assert_eq!(render_site(&Site::Clause(1), &ctx), "第 2 个子句入口");
+}
+
+#[test]
+fn generated_and_numbered_addresses_keep_their_source_spelling() {
+    let index = SymbolIndex::build(&[]);
+    let ctx = LinkContext::new(&index, "host", &[]);
+    let id = faux::ast::NodeId(42);
+    for (whole, text) in [(false, "node 42"), (true, "expr node 42")] {
+        assert_eq!(render_site(&Site::Node { id, whole }, &ctx), inline_code(text));
+    }
+    assert_eq!(
+        ctx.link_edit_target(&["quote".into(), "$Stock.item".into()]),
+        inline_code(r#"quote.#generated."$Stock.item""#)
+    );
 }

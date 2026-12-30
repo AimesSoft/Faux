@@ -1,0 +1,6 @@
+[
+  {
+    "path": "broken.fx",
+    "add": "module broken : sim; use stream.session.*\nfn fail(n:i32) -> i32 { 1 / n }\npatch broken_setup on setup { around() { next(); let broken = fail(0) } }"
+  }
+]

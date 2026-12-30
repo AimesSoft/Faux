@@ -15,10 +15,10 @@ const REPO_ROOT = path.resolve(VSCODE_DIR, '../..');
 
 function resolveFauxcPath() {
   const exe = process.platform === 'win32' ? '.exe' : '';
-  const candidates = [
-    path.join(REPO_ROOT, `compiler/target/release/fauxc${exe}`),
-    path.join(REPO_ROOT, `compiler/target/debug/fauxc${exe}`),
-  ];
+  const roots = [path.join(REPO_ROOT, 'compiler/target')];
+  if (process.env.CARGO_TARGET_DIR) roots.unshift(path.resolve(process.env.CARGO_TARGET_DIR));
+  const candidates = roots.flatMap(root => ['release', 'debug'].map(profile =>
+    path.join(root, profile, `fauxc${exe}`)));
   if (exe) {
     candidates.push(path.join(REPO_ROOT, 'compiler/target/release/fauxc'));
   }
@@ -141,9 +141,9 @@ async function testIndexerRealFiles() {
 
   const corePath = path.join(REPO_ROOT, 'std/core.fx');
   const gfxPath = path.join(REPO_ROOT, 'shell/wgpu/api/gfx.fx');
-  const modelPath = path.join(REPO_ROOT, 'demo/src/game/model.fx');
-  const dataPath = path.join(REPO_ROOT, 'demo/src/game/data.fx');
-  const commandsPath = path.join(REPO_ROOT, 'demo/src/game/commands.fx');
+  const modelPath = path.join(REPO_ROOT, 'bench/stream/base/model.fx');
+  const dataPath = path.join(REPO_ROOT, 'bench/stream/base/data.fx');
+  const commandsPath = path.join(REPO_ROOT, 'bench/stream/base/commands.fx');
   const shellPath = path.join(REPO_ROOT, 'std/shell.fx');
 
   for (const p of [corePath, gfxPath, modelPath, dataPath, commandsPath, shellPath]) {
@@ -170,9 +170,9 @@ async function testIndexerRealFiles() {
   assert.ok(drawBox && drawBox.signature.includes('face_mask: i32 = 63'));
   assert.ok(drawBox.doc.includes('3D 立方体'));
 
-  // demo/src/game/commands.fx
+  // bench/stream/base/commands.fx
   const cmdDoc = index.getDocument(commandsPath);
-  assert.equal(cmdDoc.moduleName, 'tidegarden.commands');
+  assert.equal(cmdDoc.moduleName, 'stream.commands');
   assert.equal(cmdDoc.domain, 'sim');
   assert.ok(cmdDoc.uses.some(u => u.path === 'std.shell' && u.kind === 'some' && u.names.includes('SaveSlot')));
   const cmdSymbols = index.getDocumentSymbols(commandsPath);
@@ -183,12 +183,12 @@ async function testIndexerRealFiles() {
   assert.ok(cmdSymbols.some(s => s.name === 'reserve' && s.kind === 'const'));
 
   // Go to definition on real demo file:
-  // 1) `Command.Plant` on line 58 (0-based 57)
+  // 1) `Command.Attach`
   const cmdLines = cmdDoc.lines;
-  const plantArmLine = cmdLines.findIndex(l => l.includes('Command.Plant'));
-  const plantCol = cmdLines[plantArmLine].indexOf('Plant') + 1;
-  const variantDefs = index.findDefinitions(commandsPath, plantArmLine, plantCol);
-  assertIncludes(variantDefs, d => d.filePath === commandsPath && d.symbol.name === 'Plant' && d.symbol.kind === 'variant', 'Enum.Variant 跳转失败');
+  const attachArmLine = cmdLines.findIndex(l => l.includes('Command.Attach'));
+  const attachCol = cmdLines[attachArmLine].indexOf('Attach') + 1;
+  const variantDefs = index.findDefinitions(commandsPath, attachArmLine, attachCol);
+  assertIncludes(variantDefs, d => d.filePath === commandsPath && d.symbol.name === 'Attach' && d.symbol.kind === 'variant', 'Enum.Variant 跳转失败');
 
   // 2) Cross-module `SaveSlot` imported via `use std.shell.{SaveSlot, SaveTicket}`
   const saveLine = cmdLines.findIndex(l => l.includes('Save(SaveSlot)'));
@@ -196,29 +196,206 @@ async function testIndexerRealFiles() {
   const saveSlotDefs = index.findDefinitions(commandsPath, saveLine, saveSlotCol);
   assertIncludes(saveSlotDefs, d => d.filePath === shellPath && d.symbol.name === 'SaveSlot', 'use {SaveSlot} 跨模块跳转失败');
 
-  // 3) Struct field `reef.cell` on line 18 (0-based 17)
-  const reefCellLine = cmdLines.findIndex(l => l.includes('reef.cell == cell'));
-  const cellFieldCol = cmdLines[reefCellLine].indexOf('cell') + 1;
-  const fieldDefs = index.findDefinitions(commandsPath, reefCellLine, cellFieldCol);
-  assertIncludes(fieldDefs, d => d.filePath === modelPath && d.symbol.name === 'cell' && d.symbol.kind === 'field', '结构体字段跳转失败');
+  // 3) Struct field `channel.key`
+  const channelKeyLine = cmdLines.findIndex(l => l.includes('channel.key == key'));
+  const keyFieldCol = cmdLines[channelKeyLine].indexOf('key') + 1;
+  const fieldDefs = index.findDefinitions(commandsPath, channelKeyLine, keyFieldCol);
+  assertIncludes(fieldDefs, d => d.filePath === modelPath && d.symbol.name === 'key' && d.symbol.kind === 'field', '结构体字段跳转失败');
 
-  // 4) 模块状态的字段 `economy.nutrients`
-  const econLine = cmdLines.findIndex(l => l.includes('economy.nutrients -= def.cost'));
-  const nutrCol = cmdLines[econLine].indexOf('nutrients') + 2;
-  const nutrDefs = index.findDefinitions(commandsPath, econLine, nutrCol);
-  assertIncludes(nutrDefs, d => d.filePath === modelPath && d.symbol.name === 'nutrients' && d.symbol.kind === 'field', 'economy.nutrients 跳转失败');
+  // 4) 模块状态的字段 `metrics.credit`
+  const metricsLine = cmdLines.findIndex(l => l.includes('metrics.credit -= cost'));
+  const creditCol = cmdLines[metricsLine].indexOf('credit') + 2;
+  const creditDefs = index.findDefinitions(commandsPath, metricsLine, creditCol);
+  assertIncludes(creditDefs, d => d.filePath === modelPath && d.symbol.name === 'credit' && d.symbol.kind === 'field', 'metrics.credit 跳转失败');
 
   // 5) Hover on module state, `query1`, `i32`, `fix`, `Entity`, `Array`, `Map`
-  const queryLine = cmdLines.findIndex(l => l.includes('query1::<Reef>()'));
+  const queryLine = cmdLines.findIndex(l => l.includes('query1::<Channel>()'));
   const queryHover = index.getHover(commandsPath, queryLine, cmdLines[queryLine].indexOf('query') + 1);
   assert.ok(queryHover && queryHover.contents.includes('```fx') && queryHover.contents.includes('组件'), 'query 悬停文档缺失');
 
-  const stateHover = index.getHover(commandsPath, econLine, cmdLines[econLine].indexOf('economy') + 1);
-  assert.ok(stateHover && stateHover.contents.includes('var economy: EconomyState = default'), '模块状态悬停文档缺失');
+  const stateHover = index.getHover(commandsPath, metricsLine, cmdLines[metricsLine].indexOf('metrics') + 1);
+  assert.ok(stateHover && stateHover.contents.includes('var metrics: Metrics = default'), '模块状态悬停文档缺失');
 
   const i32Line = cmdLines.findIndex(l => l.includes('const reserve: i32 = 4'));
   const i32Hover = index.getHover(commandsPath, i32Line, cmdLines[i32Line].indexOf('i32') + 1);
   assert.ok(i32Hover && i32Hover.contents.includes('32 位有符号整数'), 'i32 悬停文档缺失');
+}
+
+function testPrivateNames() {
+  const idx = new WorkspaceIndex();
+  const a = '/quote.fx', b = '/client.fx';
+  idx.updateDocument(a, [
+    'module quote : sim',
+    'private fn adjust(n:i32)->i32 { n+1 }',
+    'fn total(n:i32)->i32 { adjust(n) }',
+  ].join('\n'));
+  const lines = [
+    'module client : sim',
+    'use quote.*',
+    'fn bad()->i32 { quote.adjust(1) }',
+    'fn bad2()->i32 { adjust(1) }',
+    'patch edit on quote.adjust { map(x) { x+1 } }',
+  ];
+  idx.updateDocument(b, lines.join('\n'));
+  assert.ok(idx.findDefinitions(a, 2, 25)[0].symbol.private);
+  for (const line of [2, 3, 4]) {
+    const pos = lines[line].indexOf('adjust') + 2;
+    assert.equal(idx.findDefinitions(b, line, pos).length, line === 4 ? 1 : 0);
+    assert.equal(idx.getCompletions(b, line, pos).some(i => i.label === 'adjust'), line === 4);
+  }
+}
+
+function testPatchSelectors() {
+  const idx = new WorkspaceIndex();
+  const quote = '/quote.fx', client = '/client.fx', extra = '/extra.fx';
+  const adjust = 'private fn adjust(n:i32)->i32 { #base (n+1) }';
+  idx.updateDocument(quote, [
+    'module quote : sim',
+    adjust,
+    'fn total(n:i32)->i32 { #base adjust(n) }',
+    'fn more(n:i32)->i32 { #other total(n) }',
+  ].join('\n'));
+  const edit = 'patch edit on quote.adjust at expr #base { map(x) { #base weight(x) } }';
+  const premium = 'patch premium on client.edit at call weight { map(v) { weight(v) } }';
+  const local = 'fn weight(n:i32)->i32 { #base n+3 }';
+  const bad = 'fn bad()->i32 { quote.adjust(1) }';
+  const lookup = (file, line, col) => idx.findDefinitions(file, line, col)
+    .map(hit => [hit.symbol.moduleName, hit.symbol.parentName, hit.symbol.name]);
+  for (const imported of ['', 'use quote', 'use quote.*']) {
+    idx.updateDocument(client, [
+      'module client : sim',
+      imported,
+      'private fn weight(n:i32)->i32 { #base n*2 }',
+      edit,
+      bad,
+    ].join('\n'));
+    assert.deepEqual(lookup(client, 3, edit.indexOf('adjust')), [['quote', undefined, 'adjust']]);
+    assert.deepEqual(lookup(client, 4, bad.indexOf('adjust')), []);
+    assert.deepEqual(lookup(client, 3, edit.indexOf('#base')), [['quote', 'adjust', '#base']]);
+    assert.deepEqual(lookup(client, 3, edit.lastIndexOf('#base')), [['client', 'edit', '#base']]);
+    assert.deepEqual(idx.getCompletions(client, 3, edit.indexOf('#') + 1).map(i => i.label), ['base']);
+  }
+  const cross = line => idx.updateDocument(extra, ['module extra : sim', 'use client', local, line].join('\n'));
+  cross(premium);
+  assert.deepEqual(lookup(extra, 3, premium.indexOf('weight')), [['client', undefined, 'weight']]);
+  assert.deepEqual(lookup(extra, 3, premium.lastIndexOf('weight')), [['extra', undefined, 'weight']]);
+  assert.ok(idx.getHover(extra, 3, premium.indexOf('weight')).contents.includes('private fn weight'));
+  const weights = idx.getCompletions(extra, 3, premium.indexOf('weight') + 1).filter(i => i.label === 'weight');
+  assert.equal(weights.length, 1);
+  assert.ok(weights[0].detail.includes('private fn weight'));
+  const nested = 'patch tax on client.edit at expr #base { map(x) { x+3 } }';
+  cross(nested);
+  assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), [['client', 'edit', '#base']]);
+  cross(nested.replace('#base', '#absent'));
+  assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), []);
+  idx.updateDocument('/settings.fx', [
+    'module settings : sim',
+    'private fn ready(n:i32)->bool { n>0 }',
+    'patch activate when #status ready(1) on quote.total { map(x) { x+3 } }',
+  ].join('\n'));
+  const guard = 'patch test on settings.activate at when > call ready { replace(n){false} }';
+  const byAnchor = guard.replace('when > call ready', '#status');
+  for (const line of [guard, byAnchor]) {
+    idx.updateDocument(extra, ['module toggle : sim', 'fn ready(n:i32)->bool { n<0 }', line].join('\n'));
+    if (line === guard) assert.deepEqual(lookup(extra, 2, line.indexOf('ready')), [['settings', undefined, 'ready']]);
+    else assert.deepEqual(lookup(extra, 2, line.indexOf('#status')), [['settings', 'activate', '#status']]);
+  }
+  const alias = 'patch alias_edit on helpers.adjust { map(x) { x+1 } }';
+  idx.updateDocument(quote, 'module store.helpers : sim\n' + adjust);
+  idx.updateDocument(client, 'module client : sim\nuse store.helpers\n' + alias);
+  assert.deepEqual(lookup(client, 2, alias.indexOf('adjust')), []);
+  const full = alias.replace('helpers', 'store.helpers');
+  idx.updateDocument(client, 'module client : sim\nuse store.helpers\n' + full);
+  assert.deepEqual(lookup(client, 2, full.indexOf('adjust')), [['store.helpers', undefined, 'adjust']]);
+
+  // 调用选择器和匹配选择器按目标声明的模块与导入查找。
+  idx.updateDocument('/support.fx', 'module store.helpers : sim\nfn factor(n:i32)->i32 { n+1 }');
+  idx.updateDocument('/alternate.fx', 'module elsewhere.helpers : sim\nfn factor(n:i32)->i32 { n+2 }');
+  idx.updateDocument('/host.fx', [
+    'module hostproof : sim',
+    'use store.helpers',
+    'private enum State { Cold, Hot }',
+    'fn choose()->i32 { match State.Hot { State.Cold=>1, State.Hot=>2 } }',
+    'fn adjust_input(n:i32)->i32 { helpers.factor(n) }',
+  ].join('\n'));
+  const match = 'patch change on hostproof.choose at match State { map(x) { x+1 } }';
+  const call = 'patch twice on hostproof.adjust_input at call helpers.factor { map(x) { x*2 } }';
+  idx.updateDocument(extra, ['module local : sim', 'use elsewhere.helpers', 'enum State { Normal }', match, call].join('\n'));
+  assert.deepEqual(lookup(extra, 3, match.indexOf('State')), [['hostproof', undefined, 'State']]);
+  assert.deepEqual(lookup(extra, 4, call.indexOf('factor')), [['store.helpers', undefined, 'factor']]);
+}
+
+function testOptionalFramework() {
+  const index = new WorkspaceIndex();
+  const app = '/client.fx', protocol = '/runner.fx', other = '/other.fx';
+  const runner = [
+    'module std.game : sim',
+    'extern struct Entity',
+    'interface Component {}',
+    'interface Event {}',
+    'extern fn emit<T:Event>(value:T)',
+    'extern fn spawn()->Entity',
+  ].join('\n');
+  const load = (imports, body = '', call = 'spawn') => {
+    const text = ['module client : sim', ...imports, body, `fn run() { ${call}() }`].join('\n');
+    const doc = index.updateDocument(app, text);
+    const line = doc.lines.length - 1;
+    const col = doc.lines[line].lastIndexOf('spawn');
+    return {
+      labels: index.getCompletions(app, line, col).map(i => i.label),
+      hover: index.getHover(app, line, col + 1)?.contents,
+    };
+  };
+  for (const supplied of [false, true]) {
+    if (supplied) index.updateDocument(protocol, runner);
+    const plain = load([]);
+    for (const name of ['spawn', 'Entity', 'query1', 'emit', 'inputs', 'events']) {
+      assert.ok(!plain.labels.includes(name), name);
+    }
+    assert.equal(plain.hover, undefined);
+    const one = load(['use std.game.{Entity}']);
+    assert.ok(one.labels.includes('Entity') && !one.labels.includes('spawn'));
+    assert.equal(one.hover, undefined);
+    const named = load(['use std.game.spawn']);
+    assert.ok(named.labels.includes('spawn') && !named.labels.includes('Entity'));
+    assert.ok(named.hover.includes('extern fn spawn'));
+    const local = 'fn spawn()->i32 { 7 }';
+    const own = load(['use std.game.*'], local);
+    assert.ok(own.hover.includes('fn spawn()->i32'));
+    assert.equal(own.labels.filter(n => n === 'spawn').length, 1);
+    const alias = load(['use std.game'], local, 'game.spawn');
+    assert.ok(alias.hover.includes('extern fn spawn'));
+    assert.ok(alias.labels.includes('spawn'));
+    assert.equal(load(['use std.game']).hover, undefined);
+  }
+
+  const roles = () => index.getDocumentSymbols(app).filter(s => s.kind === 'struct').map(s => s.role);
+  const data = 'struct Sample {}\nimpl Event for Sample {}\nstruct Cell {}\nimpl Component for Cell {}';
+  load(['use std.game.*'], data);
+  assert.deepEqual(roles(), ['event', 'component']);
+  index.updateDocument(protocol, runner.replace('Event {}', 'Event { type Key }')
+    .replace('Component {}', 'Component { fn cost(self)->i32 }'));
+  assert.deepEqual(roles(), [undefined, undefined]);
+  index.updateDocument(protocol, runner.replace('T:Event', 'T:Event + Tagged'));
+  assert.deepEqual(roles(), [undefined, 'component']);
+  for (const [effect, expected] of [['nosuspend', 'event'], ['pure', undefined], ['touches last', undefined]]) {
+    index.updateDocument(protocol, runner.replace('(value:T)', '(value:T) ' + effect));
+    assert.deepEqual(roles(), [expected, 'component']);
+  }
+  index.updateDocument(protocol, 'module std.game : sim\nfn events()->i32 { 5 }');
+  assert.deepEqual(roles(), [undefined, undefined]);
+  assert.equal(load(['use std.game.*'], data).hover, undefined);
+  index.removeDocument(protocol);
+  assert.deepEqual(roles(), ['event', 'component']);
+  index.updateDocument(other, 'module api.game : sim\ninterface Event {}\ninterface Component {}');
+  load(['use std.game.*', 'use api.game.Event'], data);
+  assert.deepEqual(roles(), [undefined, 'component']);
+  load(['use api.game.*', 'use std.game.*'], data);
+  assert.deepEqual(roles(), [undefined, undefined]);
+  load(['use std.game.{Event,Component}'], 'interface Event {}\ninterface Component {}\n' + data);
+  assert.deepEqual(roles(), ['event', 'component']);
+  load(['use std.game', 'use api.game'], data.replaceAll('impl ', 'impl game.'));
+  assert.deepEqual(roles(), [undefined, undefined]);
 }
 
 async function testIndexerFullFeatures() {
@@ -289,6 +466,7 @@ async function testIndexerFullFeatures() {
 
     const srcB = [
       'module demo.app : sim',
+      'use std.game.*',
       'use demo.traits.Show',
       'use demo.traits.{Counter, Mode, calc_damage, config}',
       '',
@@ -591,7 +769,7 @@ async function testCheckDiagnosticsAndE2E() {
     fs.rmSync(emptyDir, { recursive: true, force: true });
   }
 
-  // 4. Real E2E with compiler/target/release/fauxc + unsaved dirty buffer
+  // 4. Real E2E with fauxc and an unsaved dirty buffer
   assert.ok(fs.existsSync(FAUXC_PATH), `找不到已编译的 fauxc：${FAUXC_PATH}`);
 
   const projDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-e2e-'));
@@ -713,6 +891,9 @@ async function main() {
   console.log('✓ 静态资产（package.json / 语法高亮 / 片段）校验通过');
   await testIndexerRealFiles();
   console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
+  testPrivateNames();
+  testPatchSelectors();
+  testOptionalFramework();
   await testIndexerFullFeatures();
   console.log('✓ 全语法特性索引、大纲、跳转定义、悬停、上下文补全与 providers 桥接校验通过');
   await testCheckDiagnosticsAndE2E();

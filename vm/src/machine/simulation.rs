@@ -13,6 +13,8 @@ pub struct Simulation<'a> {
     scheduled: Vec<(u64, Launch)>,
     roots: VecDeque<Launch>,
     root_events: Option<Vec<Event>>,
+    // 只在表现时交给执行器，独立调用不能观察上一帧输入。
+    view_inputs: Vec<(String, Rc<[Value]>)>,
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
@@ -33,6 +35,7 @@ impl Code {
             scheduled: vec![],
             roots: VecDeque::new(),
             root_events: None,
+            view_inputs: vec![],
             save_dir: None,
             output: vec![],
             log: vec![],
@@ -68,7 +71,7 @@ impl<'a> Simulation<'a> {
             return Err("只能在帧边界换字节码".into());
         }
         let Simulation {
-            driver, frame, sleeping, timers, scheduled, root_events, save_dir, output, log, overlay, host_requests, ..
+            driver, frame, sleeping, timers, scheduled, root_events, view_inputs, save_dir, output, log, overlay, host_requests, ..
         } = self;
         let mut next = code.driver_with(driver.world);
         next.frame = driver.frame;
@@ -91,6 +94,7 @@ impl<'a> Simulation<'a> {
             scheduled,
             roots: VecDeque::new(),
             root_events,
+            view_inputs,
             save_dir,
             output,
             log,
@@ -100,7 +104,7 @@ impl<'a> Simulation<'a> {
     }
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
-        self.driver.extern_handler = handler;
+        self.driver.extern_handler = handler.map(by_name);
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
@@ -116,16 +120,16 @@ impl<'a> Simulation<'a> {
     }
 
     pub fn export_save(&self) -> Result<SaveData, String> {
+        crate::save::require_drained(self.task_count())?;
         let mut timers = Vec::with_capacity(self.timers.len());
         for (due_frame, launch) in &self.timers {
             timers.push(self.driver.encode_launch_timer(*due_frame, launch)?);
         }
-        crate::save::capture_world_with_dropped(
+        crate::save::capture_world(
             self.driver.code,
             &self.driver.world,
             self.frame,
             &timers,
-            self.sleeping.len(),
             &self.driver.save_meta,
         )
     }
@@ -141,7 +145,13 @@ impl<'a> Simulation<'a> {
         let mut restored_timers = Vec::with_capacity(decoded.timers.len());
         for timer in &decoded.timers {
             let func = &self.driver.code.funcs[timer.target];
-            let mut args = Vec::with_capacity(timer.args.len());
+            // 到期提交会归还参数窗口。读档也从同一池借用，避免每次重放都多留一份。
+            let mut args = if timer.args.is_empty() {
+                vec![]
+            } else {
+                self.driver.launch_windows.pop().unwrap_or_default()
+            };
+            args.reserve_exact(timer.args.len());
             for (idx, (rt_val, layout_name)) in
                 timer.args.iter().zip(&timer.arg_layouts).enumerate()
             {
@@ -184,6 +194,7 @@ impl<'a> Simulation<'a> {
         self.scheduled.clear();
         self.roots.clear();
         self.root_events = None;
+        self.view_inputs.clear();
         self.driver.ready.clear();
         self.driver.started.clear();
         self.driver.suspended.clear();
@@ -356,11 +367,11 @@ impl<'a> Simulation<'a> {
         self.driver.visible_events = None;
         match result {
             Ok(sleeping) => {
-                if std::mem::take(&mut self.driver.event_pending) {
-                    events.extend(self.driver.world.pending_events(&self.driver.code.cfg));
-                }
+                self.driver.event_pending = false;
+                events.extend(self.driver.world.commit_root(
+                    sleeping.is_some() || !self.sleeping.is_empty(), &self.driver.code.cfg
+                ));
                 self.root_events = Some(events);
-                self.driver.world.commit(sleeping.is_some() || !self.sleeping.is_empty());
                 let mut launches = std::mem::take(&mut self.driver.launches);
                 for (due, launch) in launches.drain(..) {
                     if let Some(due) = due {
@@ -397,6 +408,7 @@ impl<'a> Simulation<'a> {
             return Ok(failures);
         }
         let mut visible = self.events();
+        std::mem::swap(&mut self.driver.inputs, &mut self.view_inputs);
         self.frame -= 1;
         let initial_serial = self.driver.serial;
         for (index, launch) in entries.into_iter().enumerate() {
@@ -422,6 +434,7 @@ impl<'a> Simulation<'a> {
             }
         }
         self.driver.serial = initial_serial;
+        std::mem::swap(&mut self.driver.inputs, &mut self.view_inputs);
         self.frame += 1;
         Ok(failures)
     }
@@ -453,13 +466,12 @@ impl<'a> Simulation<'a> {
         self.driver.world.expire_events();
         self.driver.inputs = group_inputs(inputs);
         let mut queue = std::mem::take(&mut self.driver.ready);
-        let code = &self.driver.code;
-        let world = &mut self.driver.world;
+        let driver = &mut self.driver;
         let restored = self
             .sleeping
             .iter()
             .cloned()
-            .map(|saved| code.resume(saved, world).unwrap())
+            .map(|saved| driver.code.resume_into(saved, &mut driver.world, driver.task_stacks.pop().unwrap_or_default()).unwrap())
             .collect::<Vec<_>>();
         if let Some(activation) = restored.iter().map(Stack::max_activation).max() {
             self.driver.serial = self.driver.serial.max(activation);
@@ -468,16 +480,13 @@ impl<'a> Simulation<'a> {
         let mut timers = std::mem::take(&mut self.timers);
         let frame = self.frame;
         self.driver.active_timers.clear();
-        if !timers.is_empty() {
-            for (due, launch) in timers.iter().filter(|(due, _)| *due > frame) {
-                if let Ok(encoded) = self.driver.encode_launch_timer(*due, launch) {
-                    self.driver.active_timers.push(encoded);
-                }
-            }
+        for (due, launch) in timers.iter().filter(|(due, _)| *due > frame) {
+            let encoded = self.driver.encode_launch_timer(*due, launch);
+            self.driver.active_timers.push(encoded);
         }
         self.driver.dropped_tasks = self.sleeping.len();
         let mut due = timers.iter().filter(|(due, _)| *due <= frame);
-        while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch))
+        while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch.target, launch))
             .or_else(|| roots
             .pop_front()
             .map(|launch| self.driver.launch(launch)))
@@ -507,9 +516,8 @@ impl<'a> Simulation<'a> {
             let mut launches = std::mem::take(&mut self.driver.launches);
             for (due, launch) in launches.drain(..) {
                 if let Some(due) = due {
-                    if let Ok(encoded) = self.driver.encode_launch_timer(due, &launch) {
-                        self.driver.active_timers.push(encoded);
-                    }
+                    let encoded = self.driver.encode_launch_timer(due, &launch);
+                    self.driver.active_timers.push(encoded);
                     self.scheduled.push((due, launch));
                 } else {
                     queue.push_back(self.driver.launch(launch));
@@ -519,7 +527,7 @@ impl<'a> Simulation<'a> {
             self.driver.dropped_tasks = self.next_sleeping.len() + queue.len();
             self.driver.segment += 1;
         }
-        self.driver.inputs.clear();
+        self.view_inputs = std::mem::take(&mut self.driver.inputs);
         self.driver.world.commit(!self.next_sleeping.is_empty());
         self.root_events = None;
         timers.retain_mut(|(due, launch)| {
@@ -595,6 +603,32 @@ impl<'a> Simulation<'a> {
 mod tests {
     use super::*;
     use faux_exec::reference::Session;
+
+    #[test]
+    fn repeatedly_loading_and_running_a_timer_reuses_its_argument_window() {
+        use crate::save::{EncodedValue, SavedTimer};
+        let code = crate::compile_text(r#"
+{"session":"timers","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{"last":["i32",0]},"components":{},"installed":[],"budget":8,"fuel":4}
+region root {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}}}
+root:0 - Int ["n",0]
+root:1 - Return "n"
+region tick {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"out":{"Inout":"i32"}}}
+tick:0 - Resource ["out","last"]
+tick:1 ! Write ["out","n"]
+tick:2 - Return "n"
+"#).unwrap();
+        let mut simulation = code.simulation();
+        let mut save = simulation.export_save().unwrap();
+        save.timers.push(SavedTimer { due_frame: 0, func: "tick".into(), args: vec![], metered: false });
+        for n in 1..=100 {
+            save.timers[0].args = vec![EncodedValue::Int(n.to_string())];
+            simulation.import_save(&save).unwrap();
+            simulation.step::<true>(&[], vec![], FrameMeter { budget: 8, fuel: 4 }).unwrap().unwrap();
+            assert_eq!(simulation.resources()["last"], n);
+        }
+        assert_eq!(simulation.driver.launch_windows.len(), 1);
+        assert!(simulation.driver.launch_windows[0].is_empty());
+    }
 
     #[test]
     fn restored_tasks_allocate_fresh_activations() {

@@ -1,24 +1,19 @@
-# 区域混合执行实验（`regionlab/`）
+# 区域拆分实验
 
-本目录研究同一个函数内部原生代码与解释器按区域混合执行的开销与代码体积，实测区域边界穿越成本及不同预编粒度下的体积膨胀。
+这个实验比较函数内不同粒度的代码拆分。它用四个通用内核和流处理中的六处编辑，检查把整数改为下一个值后，拆开的区域与完整函数是否产生相同状态和故障。流处理输入有 32 个通道。每次新建临时目录，历史实验数据保持原样。
 
-## 与其他目录的关系
+在仓库根目录执行 `bash regionlab/rebuild.sh`。需要离线 Cargo 缓存、Python 3、clang 和 nm。Linux 还使用 size，macOS 还使用 xcrun llvm-objdump。构建目录使用 `CARGO_TARGET_DIR`，未设置时为 `/tmp/regionlab-target`。脚本打印结果目录。
 
-- 依赖 `compiler/`（`fauxc emit`）、`pipeline/` 与 `native/`，从 `bench/` 和示范游戏生成核心形、多粒度区域变体与代码体积统计。
-- 对应的理论代价模型与版本数量下界在 `formal-cost/` 中用 Lean 证明。
+程序从本次编译的定义图和执行步选取修改位置，在生成的 LLVM IR 中应用同一处字面量修改。每组用 clang -O3 生成五份本机动态库。
 
-## 构建与运行
+|变体|生成方式|
+|---|---|
+|sealed|修改前的完整函数|
+|ideal|修改后的完整函数|
+|shared|沿定义图的父节点逐层拆分|
+|hybrid|同一循环内只有一个编辑时合并循环内的部分层次|
+|dedicated|只拆分所选位置|
 
-实验面向 Apple Silicon / macOS，Cargo 产物默认写入 `/tmp/regionlab-target`。在本目录执行：
+所有变体都以原生入口执行。正常预算时要求修改生效，另用预算 15 对照故障类别、语义位置与提交状态。结果目录中的 `nodes.csv` 和 `census.json` 记录本次生成的程序中有原生符号的应用函数、节点和按符号统计的机器码字节数。各修改目录的 `sizes.json` 记录拆分位置与动态库代码段大小，`results.jsonl` 和 `faults.jsonl` 记录执行结果。Rust 驱动使用开发构建，短运行的耗时仅供排错。
 
-```sh
-./rebuild.sh
-python3 measure.py
-python3 summary.py
-```
-
-`rebuild.sh` 依次编译工具、生成基准与示范游戏的核心形、构建各区域变体并统计节点与体积。
-
-## 当前状态
-
-实验已给出结论：区域边界穿越本身开销很低，但为每个可打补丁节点预编版本会导致代码体积大幅膨胀，不采用；改为仅在函数边界和具名锚点预编版本，其余位置的补丁让所在函数改由解释器执行。详细进度见 [docs/src/status.md](../docs/src/status.md)。
+`fixture-core`、`products`、`variants` 和 C19 相关记录保存早期实验的数据。旧的 Apple Silicon 量具与上述重建相互独立。两种交付配置的稳态和跨后端计数见[变更开销实验](../bench/evolution/README.md)。

@@ -160,6 +160,33 @@ pub struct RegionContextV2 {
     lookup: slots::Lookup,
 }
 
+impl RegionContextV2 {
+    /// 本进程内的 JIT 生成同步标量调用入口时使用。目标地址仅在两次回调之间有效。
+    pub const METER_OFFSETS: [usize; 2] = [
+        std::mem::offset_of!(Self, budget),
+        std::mem::offset_of!(Self, fuel),
+    ];
+
+    /// 仅用于同一同步区域中嵌套的原生入口，在不同 ABI 的两本账之间交接。
+    ///
+    /// # Safety
+    /// 当前上下文有效且独占两本账。回调前必须写回，返回后须重新读取。
+    #[inline]
+    pub unsafe fn meter(context: *const Self) -> [u64; 2] {
+        unsafe { [*(*context).budget, *(*context).fuel] }
+    }
+
+    /// # Safety
+    /// 同 `meter`，不得在宿主仍借用两本账时读写上下文。
+    #[inline]
+    pub unsafe fn set_meter(context: *const Self, [budget, fuel]: [u64; 2]) {
+        unsafe {
+            *(*context).budget = budget;
+            *(*context).fuel = fuel;
+        }
+    }
+}
+
 static PAGE_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: None,
     array_backup: backup_array, array_push: push_array };
 static HOST_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: Some(call_host),

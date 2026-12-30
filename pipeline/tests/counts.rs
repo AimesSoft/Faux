@@ -65,7 +65,7 @@ fn bench_fields_counts_match_the_committed_expectation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
         &[],
         300,
     );
@@ -78,7 +78,7 @@ fn three_around_patch_session_counts_match_the_committed_expectation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["bench/faux/common.fx", "bench/faux/patch.fx"],
+        &["std/game.fx", "bench/faux/common.fx", "bench/faux/patch.fx"],
         &[
             "bench/faux/first.fx",
             "bench/faux/second.fx",
@@ -95,13 +95,13 @@ fn counts_are_repeatable_and_leave_the_switch_off() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let first = counts(
         &root,
-        &["bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
         &[],
         17,
     );
     let second = counts(
         &root,
-        &["bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
         &[],
         17,
     );
@@ -115,7 +115,7 @@ fn shape_reports_root_and_projection_kinds_not_identities() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
         &[],
         5,
     );
@@ -137,7 +137,7 @@ fn steady_counts_subtract_the_kickoff() {
     // 稳态计数。带开局调用的样例上，稳态计数必须比整条脚本的计数小（少了开局那一份），
     // 且逐项非负。
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let sources = ["bench/faux/common.fx", "bench/faux/fields.fx"]
+    let sources = ["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"]
         .iter()
         .map(|path| source(&root, path, false))
         .collect::<Vec<_>>();
@@ -146,7 +146,7 @@ fn steady_counts_subtract_the_kickoff() {
         serde_json::from_value(json!({"frames": 300, "call": "bench.seed",
             "inputs": (0..300).map(|_| Vec::<serde_json::Value>::new()).collect::<Vec<_>>()}))
         .unwrap();
-    let mut loaded = load_modules(artifacts.clone(), 1, &script).unwrap();
+    let mut loaded = load_modules(artifacts.clone(), 2, &script).unwrap();
     let whole = loaded.count_operations(&script).unwrap();
     let steady = loaded.count_steady_operations(&script).unwrap();
     assert!(steady.total() > 0);

@@ -176,6 +176,7 @@ impl Lowering {
         emitter.phys.enabled = physical;
         emitter.callees = callees;
         // 展开进本入口的被调者：会话选版要求它们的执行形没被改过。
+        emitter.legacy.image.frames.clone_from(&emitter.function.frames);
         emitter.legacy.image.inlined = emitter.function.frames.iter().skip(1).map(|frame| frame.region.clone()).collect();
         if physical {
             emitter.phys.plan(emitter.function, &probe_physical);
@@ -261,11 +262,15 @@ impl<'a> OptimizedEmitter<'a> {
                 events: vec![],
                 externs: vec![],
                 calls: vec![],
+                call_sites: vec![],
+                guard_sites: vec![],
                 callee_facts: vec![],
                 guards: vec![],
+                stable_guard_locals: false,
                 buffers: vec![],
                 inputs: None,
                 inlined: BTreeSet::new(),
+                frames: vec![],
                 tabled,
                 data: vec![],
                 optional_tags: None,
@@ -1552,15 +1557,8 @@ impl OptimizedEmitter<'_> {
                 if self.callees.is_some_and(|callees| !callees.contains(callee)) {
                     return Err(format!("区域调用 {callee} 没有区域入口"));
                 }
-                let call_index = match self.legacy.image.calls.iter().position(|old| old == callee) {
-                    Some(index) => index,
-                    None => {
-                        let fact = callee_fact(self.legacy.program, callee).ok_or("被调者没有 Callee 事实")?;
-                        self.legacy.image.calls.push(callee.clone());
-                        self.legacy.image.callee_facts.push(fact);
-                        self.legacy.image.calls.len() - 1
-                    }
-                };
+                let call_index = self.legacy.image.call_slot(self.legacy.program, callee,
+                    end.at.as_ref().map(|at| (&at.site, at.frame)))?;
                 let region = &self.legacy.program.regions[callee];
                 let mut width = 0;
                 for (_, ty) in &region.header.signature.params {

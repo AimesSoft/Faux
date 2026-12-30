@@ -2,7 +2,12 @@
 #define FAUX_N3_V1_H
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__clang__) && !__STDC_HOSTED__
+#define N3_COPY __builtin_memcpy
+#else
 #include <string.h>
+#define N3_COPY memcpy
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -11,7 +16,11 @@ typedef struct N3Reference N3Reference;
 typedef struct N3Query N3Query;
 typedef struct N3Cursor N3Cursor;
 typedef struct N3Snapshot N3Snapshot;
+/* 所有 JSON 输入在长度为零时允许空指针，空输入返回 N3_INVALID_JSON。
+   失败时不写输出。 */
 uint32_t n3_v1_snapshot(const N3World *,const uint8_t *place,size_t,N3Snapshot **);
+/* 快照可写回布局相同的有效位置。布局或见证不同则返回 N3_INVALID_LOCATION，
+   原位置不变，快照仍归调用者所有。 */
 uint32_t n3_v1_assign(N3World *, const uint8_t *place,size_t,const N3Snapshot *);
 void n3_v1_snapshot_free(N3Snapshot *);
 typedef struct { uint8_t *data; size_t len; } N3Bytes;
@@ -92,10 +101,11 @@ static inline uint32_t n3_region_load_word(const N3RegionContext *ctx, N3RegionW
 }
 static inline void n3_region_backup_words(uint64_t *dirty, uint64_t bit, const N3RegionPage *page) {
     if (!(*dirty & bit)) {
-        memcpy(page->before, page->words, 64 * page->stride * sizeof(uint64_t));
+        N3_COPY(page->before, page->words, 64 * page->stride * sizeof(uint64_t));
         *dirty |= bit;
     }
 }
+#undef N3_COPY
 static inline void n3_region_backup(const N3RegionContext *ctx, size_t page_index, const N3RegionPage *page) {
     n3_region_backup_words(ctx->dirty + page_index / 64, UINT64_C(1) << (page_index % 64), page);
 }
@@ -160,6 +170,8 @@ void n3_v1_finish(N3World *, uint32_t rollback);
 uint32_t n3_v1_command(N3World *, const uint8_t *, size_t, N3Bytes *);
 void n3_v1_bytes_free(N3Bytes);
 uint32_t n3_v1_words(N3World *, N3Root, uint32_t has_side, uint32_t side, uint64_t **out);
+/* array 只借出单字标量数组，key 只读取单字标量值。
+   根种类、容器布局或位置见证不匹配时返回 N3_INVALID_LOCATION。 */
 uint32_t n3_v1_array(N3World *, N3Root, uint32_t has_side, uint32_t side, uint64_t **out,size_t *len);
 uint32_t n3_v1_key(const N3World *, N3Root, int32_t key, uint64_t *out);
 static inline uint64_t n3_load(const uint64_t *base,size_t offset){return base[offset];}

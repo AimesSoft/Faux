@@ -1,38 +1,7 @@
 use crate::code::*;
-use faux_exec::{abi::{Layout, Names, QueryAccess, Ty}, key::Keys};
+use faux_exec::abi::{Layout, QueryAccess, Ty};
+pub(crate) use faux_exec::check::fits;
 use std::collections::{BTreeSet, VecDeque};
-
-pub(crate) fn fits(
-    value: &serde_json::Value,
-    ty: &str,
-    layouts: &faux_exec::abi::Names<Layout>,
-) -> bool {
-    let Some(layout) = layouts.get(ty) else {
-        return false;
-    };
-    let item_fits = |value, ty: &str| fits(value, ty, layouts);
-    match layout {
-        Layout::I32 => value.as_i64().is_some_and(|num| i32::try_from(num).is_ok()),
-        Layout::I64 => value.as_i64().is_some(),
-        Layout::Entity => value.as_u64().is_some(),
-        Layout::Number(number) => number.fits(value),
-        Layout::Text => value.is_string(),
-        Layout::RegistryId(entries) => value.as_str().is_some_and(|key| entries.iter().any(|entry| entry == key)),
-        Layout::SaveTicket | Layout::Snapshot => false,
-        Layout::Bool => value.is_boolean(),
-        Layout::Array(item) | Layout::FixedArray(item, _) => value.as_array().is_some_and(|rows| {
-            !matches!(layout, Layout::FixedArray(_, len) if *len != rows.len())
-                && rows.iter().all(|row| item_fits(row, item))
-        }),
-        Layout::Record(fields) => value.as_object().is_some_and(|row| {
-            row.len() == fields.len() && fields.iter().all(|(key, ty)| row.get(key).is_some_and(|cell| item_fits(cell, ty)))
-        }),
-        Layout::Map(ty, item) => value.as_object().is_some_and(|rows| rows.iter().all(|(key, row)|
-            Keys::new(layouts, &Names::new()).parse(ty, key).is_some() && item_fits(row, item))),
-        Layout::Sum(cases) => value.as_object().is_some_and(|row| row.len() == 1
-            && row.iter().all(|(key, cell)| cases.get(key).is_some_and(|ty| item_fits(cell, ty)))),
-    }
-}
 
 impl Code {
     pub fn check_cache(&self, bytes: &[u8]) -> Result<(), String> {
@@ -41,6 +10,7 @@ impl Code {
     }
     pub(crate) fn check_stream(&self, image: &Code) -> Result<(), String> {
         if image.version != self.version
+            || image.fixed != self.fixed
             || image.cfg != self.cfg
             || image.root != self.root
             || image.before != self.before
@@ -51,6 +21,10 @@ impl Code {
         }
         let sites = self.inlinable_sites();
         for (index, (func, decl)) in image.funcs.iter().zip(&self.funcs).enumerate() {
+            if decl.ops.is_empty() {
+                if func != decl { return Err(format!("原生入口描述不符：{}", decl.name)); }
+                continue;
+            }
             if func.optimized {
                 self.check_optimized(func, decl, &sites[index])?;
                 continue;
@@ -75,7 +49,7 @@ impl Code {
             }
         }
         for func in &image.funcs {
-            image.flow(func)?
+            if !func.ops.is_empty() { image.flow(func)?; }
         }
         Ok(())
     }
@@ -709,12 +683,16 @@ impl Code {
                     expect(*right, &value("i64"))?;
                     set(*dst, value("i64"))?;
                 }
-                Adjust(dst, src, coefficients) => {
+                Adjust(dst, src, coefficients, conditional) => {
                     let Ty::Value(ty) = read(*src)? else {
                         return Err(bad());
                     };
                     use faux_exec::number::{Coefficient, Number};
                     let number = Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?).ok_or_else(bad)?;
+                    for (test, term) in conditional {
+                        expect(*test, &value("bool"))?;
+                        if term.parse(number).is_none() { return Err(bad()); }
+                    }
                     if coefficients[..2].iter().any(Option::is_none)
                         || coefficients.iter().flatten().any(|text| match number {
                             Number::Integer { .. } => text.parse::<num_bigint::BigInt>().is_err(),

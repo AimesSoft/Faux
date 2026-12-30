@@ -1,4 +1,4 @@
-name: TideGarden
+name: FauxStream
 options:
   deploymentTarget:
     iOS: '16.0'
@@ -8,15 +8,15 @@ settings:
   DEAD_CODE_STRIPPING: YES
   SWIFT_VERSION: '5.0'
   GENERATE_INFOPLIST_FILE: YES
-  INFOPLIST_KEY_CFBundleDisplayName: 潮庭
-  PRODUCT_BUNDLE_IDENTIFIER: org.faux.tidegarden
+  INFOPLIST_KEY_CFBundleDisplayName: Faux 流处理
+  PRODUCT_BUNDLE_IDENTIFIER: org.faux.stream
   SWIFT_OBJC_BRIDGING_HEADER: include/Faux.h
   OTHER_LDFLAGS: -lfaux_apple
   LIBRARY_SEARCH_PATHS[sdk=macosx*]: $(SRCROOT)/out/lib/aarch64-apple-darwin
   LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/out/lib/aarch64-apple-ios
   LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/out/lib/aarch64-apple-ios-sim
 targetTemplates:
-  Game:
+  Stream:
     type: application
     sources:
       - App
@@ -28,13 +28,13 @@ targetTemplates:
         buildPhase: resources
     scheme: {}
 targets:
-  TideMac:
-    templates: [Game]
+  StreamMac:
+    templates: [Stream]
     platform: macOS
     settings:
       ENABLE_HARDENED_RUNTIME: YES
-  TidePhone:
-    templates: [Game]
+  StreamPhone:
+    templates: [Stream]
     platform: iOS
     info:
       path: out/Phone.plist

@@ -1,8 +1,9 @@
+#[path = "program/delivery.rs"]
+mod delivery;
+
 use faux_exec::{
-    abi::Layout,
     ir::{Op, Program},
     model::{Place, Root},
-    number::Number,
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
@@ -12,7 +13,6 @@ use faux_native::program::{
 };
 use faux_pipeline::{
     Control, Script,
-    link::{key, link_modules, topo},
     load_modules,
 };
 use serde_json::{Value, json};
@@ -120,6 +120,7 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
             let (segments, emitted) = scheduler.step(input.to_vec(), &mut meter(), roots.len(), |frame, index| frame.enter_root(&roots[index]))?
                 .map_err(|error| mixed_fault(&error).to_string())?;
             effects.overlay.clear();
+            effects.requests.clear();
             effects.append(emitted, index, false);
             if !views.is_empty() {
                 let (emitted, _) = scheduler.present(&presentation, segments, input, meter)?;
@@ -133,11 +134,17 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
     Ok(())
 }
 
+enum Presentation {
+    Builtin(faux_vm::Overlay),
+    Host(usize),
+}
+
 #[derive(Default)]
 struct Effects {
     output: Vec<String>,
     log: Vec<String>,
-    overlay: Vec<faux_vm::Overlay>,
+    overlay: Vec<Presentation>,
+    requests: Vec<faux_vm::HostRequest>,
 }
 
 impl Effects {
@@ -150,20 +157,49 @@ impl Effects {
                 } else {
                     format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
                 }),
-                faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(value),
-                faux_vm::MixedEffect::Overlay(_) | faux_vm::MixedEffect::HostRequest(_) => (),
+                faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(Presentation::Builtin(value)),
+                faux_vm::MixedEffect::HostRequest(request) => {
+                    if view { self.overlay.push(Presentation::Host(self.requests.len())); }
+                    self.requests.push(request);
+                }
+                faux_vm::MixedEffect::Overlay(_) => (),
             }
         }
     }
 }
 
-fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script: &Script,
-    systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>], controls: Vec<Control>,
+/// 外部请求和内建表现效果在原生端分开保存。参考会话还把表现域请求复制进 overlay。
+fn compare_effects(
+    codec: &faux_vm::extern_json::JsonExtern,
+    requests: &[faux_vm::HostRequest],
+    overlay: impl Iterator<Item = Value>,
+    expected: &Oracle<'_>,
+    attempt: u64,
 ) -> Result<(), String> {
+    let decoded = requests.iter().map(|request| codec.request(request)).collect::<Result<Vec<_>, _>>()?;
+    if decoded != expected.host_requests {
+        return Err(format!("第 {attempt} 次尝试外部请求不同：{decoded:?} ≠ {:?}", expected.host_requests));
+    }
+    let intrinsic = expected.overlay.iter().filter(|item| {
+        matches!(item["call"].as_str(), Some(faux_exec::ir::OVERLAY_FILL_CELL | faux_exec::ir::OVERLAY_PANEL_TEXT))
+    });
+    if !overlay.eq(intrinsic.cloned()) {
+        return Err(format!("第 {attempt} 次尝试表现输出不同"));
+    }
+    Ok(())
+}
+
+fn compare_shared(session: faux_vm::MixedSession<'_>, loaded: &faux_pipeline::Loaded, script: &Script,
+    kickoff: Option<&str>, inputs: &[Vec<Event>], controls: &[Control], snapshot: bool,
+) -> Result<Value, String> {
+    let program = &loaded.program;
+    let systems = loaded.systems();
+    let views = loaded.views();
     let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
     let roots = link(systems)?;
     let presentation = link(views)?;
     let kickoff_entry = kickoff.map(|name| session.link(name)).transpose()?;
+    let codec = faux_vm::extern_json::JsonExtern::new(program, session.runtime_ids());
     let mut scheduler = MixedScheduler::new(session);
     let mut oracle = Oracle::new(program)?;
     let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
@@ -171,15 +207,23 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let check = |scheduler: &MixedScheduler<'_>, oracle: &mut Oracle<'_>, effects: &Effects, attempt| {
         let snapshot = scheduler.session().snapshot();
         if scheduler.frame() != oracle.frame { return Err(format!("第 {attempt} 次尝试帧号不同")); }
+        let resources = oracle.world.resource_snapshot();
+        if snapshot.resources.keys().ne(resources.keys()) {
+            return Err(format!("第 {attempt} 次尝试资源集合不同"));
+        }
         for (name, actual) in snapshot.resources {
-            let expected = oracle.world.read(&Place { root: Root::Resource(name.clone()), path: vec![] }).unwrap();
-            if actual != expected { return Err(format!("第 {attempt} 次尝试资源 {name}：{actual} ≠ {expected}")); }
+            let expected = &resources[&name];
+            if &actual != expected { return Err(format!("第 {attempt} 次尝试资源 {name}：{actual} ≠ {expected}")); }
         }
         if snapshot.entities != oracle.world.entity_snapshot() { return Err(format!("第 {attempt} 次尝试实体不同")); }
         if snapshot.events != oracle.events || scheduler.task_count() != oracle.task_count() {
             return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
         }
-        if effects.output != oracle.output || effects.log != oracle.log || effects.overlay != oracle.overlay {
+        let decoded = effects.requests.iter().map(|request| codec.request(request)).collect::<Result<Vec<_>, _>>()?;
+        if decoded != oracle.host_requests || effects.presentation(&decoded) != oracle.overlay {
+            return Err(format!("第 {attempt} 次尝试外部请求或表现输出顺序不同"));
+        }
+        if effects.output != oracle.output || effects.log != oracle.log {
             return Err(format!("第 {attempt} 次尝试外壳效果不同"));
         }
         Ok(())
@@ -197,7 +241,8 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
     let warmup = std::env::var("N6_WARMUP").ok().map(|value| value.parse::<u64>().map_err(|_| "预热帧数不合法")).transpose()?.unwrap_or(0);
     let (mut attempts, mut timed, mut native_ns, mut oracle_ns) = (0, 0, 0, 0);
     let mut failure = None;
-    let mut controls = controls.into_iter();
+    let mut view_errors = vec![];
+    let mut controls = controls.iter();
     loop {
         if failure.is_some() || attempts >= script.frames {
             match controls.next() {
@@ -224,6 +269,7 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
         match (actual, expected) {
             (Ok((actual, emitted)), Ok(expected)) if actual == expected => {
                 effects.overlay.clear();
+                effects.requests.clear();
                 effects.append(emitted, index, false);
                 if !views.is_empty() {
                     let start = Instant::now();
@@ -241,161 +287,36 @@ fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script:
                     if failures.iter().map(mixed_fault).collect::<Vec<_>>() != expected {
                         return Err(format!("第 {attempts} 次尝试表现域故障不同"));
                     }
+                    view_errors = failures;
                     oracle.output = presented.output;
                     oracle.log = presented.log;
                     oracle.overlay = presented.overlay;
+                    oracle.host_requests = presented.host_requests;
                 }
                 failure = None;
             }
-            (Err(actual), Err(expected)) if mixed_fault(&actual) == fault(&expected) => failure = Some(mixed_fault(&actual)),
+            (Err(actual), Err(expected)) if mixed_fault(&actual) == fault(&expected) => failure = Some(actual),
             (actual, expected) => return Err(format!("第 {attempts} 次尝试段数或故障不同：{:?} ≠ {:?}", actual.map(|(segments, _)| segments).map_err(|failure| mixed_fault(&failure)), expected.map_err(|failure| fault(&failure)))),
         }
         check(&scheduler, &mut oracle, &effects, attempts)?;
         if attempts % 100 == 0 { eprintln!("共享世界已核对 {attempts} 帧"); }
     }
-    println!("{}", json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}));
-    Ok(())
-}
-fn input_value(
-    program: &Program,
-    linked: &faux_pipeline::link::Linked,
-    layout: &str,
-    value: &Value,
-) -> Result<Option<Value>, String> {
-    let shape = &program.config.layouts[layout];
-    Ok(match shape {
-        Layout::Record(fields) if fields.contains_key("$tag") => {
-            let ordinal = linked.decls[layout]
-                .members
-                .iter()
-                .position(|member| Some(member.name.as_str()) == value["tag"].as_str());
-            ordinal.map(|index| json!({"$tag":index}))
-        }
-        Layout::Record(fields) if layout.starts_with("tuple<") => {
-            let Some(items) = value.as_array().filter(|items| items.len() == fields.len()) else {
-                return Ok(None);
-            };
-            let mut record = serde_json::Map::new();
-            for (index, item) in items.iter().enumerate() {
-                let name = index.to_string();
-                let Some(field) = input_value(program, linked, &fields[&name], item)? else {
-                    return Ok(None);
-                };
-                record.insert(name, field);
-            }
-            Some(Value::Object(record))
-        }
-        Layout::Record(fields) => {
-            let Some(record) = value.as_object() else {
-                return Ok(None);
-            };
-            if record.len() != fields.len() {
-                return Ok(None);
-            }
-            let mut normalized = serde_json::Map::new();
-            for (name, layout) in fields {
-                let Some(value) = record.get(name) else {
-                    return Ok(None);
-                };
-                let Some(value) = input_value(program, linked, layout, value)? else {
-                    return Ok(None);
-                };
-                normalized.insert(name.clone(), value);
-            }
-            Some(Value::Object(normalized))
-        }
-        Layout::Array(item) | Layout::FixedArray(item, _) => {
-            let Some(items) = value.as_array() else {
-                return Ok(None);
-            };
-            if matches!(shape,Layout::FixedArray(_,size) if items.len()!=*size) {
-                return Ok(None);
-            }
-            let mut normalized = vec![];
-            for value in items {
-                let Some(value) = input_value(program, linked, item, value)? else {
-                    return Ok(None);
-                };
-                normalized.push(value);
-            }
-            Some(Value::Array(normalized))
-        }
-        Layout::Entity => value.as_u64().map(|_| value.clone()),
-        Layout::RegistryId(names) => value
-            .as_str()
-            .filter(|name| names.iter().any(|item| item == name))
-            .map(|_| value.clone()),
-        Layout::Sum(tags) if layout.starts_with("optional<") => {
-            if value.is_null() {
-                Some(json!({"none":{}}))
-            } else if let Some(inner) = value.get("some") {
-                input_value(program, linked, &tags["some"], inner)?.map(|data| json!({"some":data}))
-            } else {
-                None
-            }
-        }
-        Layout::Sum(tags) => {
-            let (tag, payload) = if let Some(tag) = value["tag"].as_str() {
-                (tag, &value["args"])
-            } else if let Some(object) = value.as_object().filter(|object| object.len() == 1) {
-                let (tag, payload) = object.iter().next().unwrap();
-                (tag.as_str(), payload)
-            } else {
-                return Ok(None);
-            };
-            let Some(args) = payload.as_array() else {
-                return Ok(None);
-            };
-            let Some(ty) = tags.get(tag) else {
-                return Ok(None);
-            };
-            if ty == "unit" && args.is_empty() {
-                Some(json!({tag:{}}))
-            } else if ty.starts_with("tuple<") {
-                input_value(program, linked, ty, payload)?.map(|data| json!({tag:data}))
-            } else if let [inner] = args.as_slice() {
-                input_value(program, linked, ty, inner)?.map(|data| json!({tag:data}))
-            } else {
-                None
-            }
-        }
-        Layout::Map(key_ty, item) => {
-            let Some(rows) = value.as_array() else {
-                return Ok(None);
-            };
-            let mut output = serde_json::Map::new();
-            for row in rows {
-                let Some([key, data]) = row.as_array().map(Vec::as_slice) else {
-                    return Ok(None);
-                };
-                let Some(key) = input_value(program, linked, key_ty, key)? else {
-                    return Ok(None);
-                };
-                let Some(data) = input_value(program, linked, item, data)? else {
-                    return Ok(None);
-                };
-                if output.insert(faux_exec::key::name(&key), data).is_some() {
-                    return Ok(None);
-                }
-            }
-            Some(Value::Object(output))
-        }
-        Layout::Snapshot | Layout::SaveTicket => None,
-        Layout::Bool => value.as_bool().map(|_| value.clone()),
-        Layout::Text => value.as_str().map(|_| value.clone()),
-        _ => Number::of(shape)
-            .ok_or_else(|| format!("未支持外部输入布局：{layout}"))?
-            .from_literal(value),
-    })
+    let mut result = json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure.as_ref().map(mixed_fault),
+        "timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns});
+    if snapshot {
+        result["snapshot"] = delivery::snapshot(loaded, &scheduler, &codec, &effects, failure, view_errors)?;
+    }
+    Ok(result)
 }
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
-        return Err("用法：program audit|compare|compare-sealed|bench-sealed|compare-mixed|compare-shared|bench-shared|audit-shared|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]".into());
+        return Err("用法：program audit|compare|compare-sealed|bench-sealed|compare-mixed|compare-shared|bench-shared|audit-shared|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]\nprogram compare-delivery 源码目录 脚本 输出目录 [--control 控制脚本] 本体文件… [--required 必需包…] [--mods 追加包…]".into());
     };
     if !matches!(
         mode.as_str(),
         "audit"
+            | "compare-delivery"
             | "compare"
             | "compare-sealed" | "bench-sealed"
             | "compare-mixed"
@@ -422,6 +343,9 @@ fn run() -> Result<(), String> {
     } else {
         (vec![], modules)
     };
+    if mode == "compare-delivery" {
+        return delivery::compare(Path::new(directory), &script, Path::new(output), modules, &controls);
+    }
     let shared = matches!(mode.as_str(), "audit-shared" | "audit-entries" | "compare-mixed" | "compare-shared" | "bench-shared");
     let (baseline_dir, modules) = if shared {
         let [flag, dir, rest @ ..] = modules else {
@@ -460,7 +384,6 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
-    let linked = link_modules(artifacts.clone(), hosts, None)?;
     let mut loaded = load_modules(artifacts, hosts, &script)?;
     // 共享世界镜像导出全速版和读表版的全部入口，动态库与会话选了哪些无关。
     let mut exports = BTreeSet::new();
@@ -475,34 +398,13 @@ fn run() -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let base_hosts = base.len();
-        let base_link = link_modules(base.clone(), base_hosts, None)?;
         let baseline = load_modules(base, base_hosts, &script)?;
-        let mut roots: Vec<_> = base_link
-            .decls
-            .iter()
-            .filter(|(_, decl)| format!("{:?}", decl.kind) == "System")
-            .map(|(name, _)| name.clone())
-            .collect();
+        let mut roots: Vec<_> = baseline.systems().iter().chain(baseline.views()).cloned().collect();
         if let Some(call) = &script.call {
             let (pkg, name) = call.rsplit_once('.').ok_or("开局函数缺模块名")?;
             roots.push(format!("{pkg}::{name}"));
         }
-        let domains = linked
-            .domains
-            .clone()
-            .into_iter()
-            .filter_map(|(pkg, domain)| {
-                use faux_exec::abi::Domain;
-                let domain = match serde_json::to_value(domain).unwrap().as_str()? {
-                    "sim" => Domain::Sim,
-                    "view" => Domain::View,
-                    "gpu" => Domain::Gpu,
-                    "any" => return None,
-                    _ => unreachable!("未知模块域"),
-                };
-                Some((pkg, domain))
-            })
-            .collect();
+        let domains = loaded.execution_domains();
         // 镜像只从本体程序构建，区域入口代码也在这里一次编好；N6_HOSTED_ENTRY=none 时不带区域入口。
         let mut image = if std::env::var("N6_HOSTED_ENTRY").as_deref() == Ok("none") {
             lower_shared(&baseline.program, &roots, hosts != modules.len())?
@@ -518,11 +420,32 @@ fn run() -> Result<(), String> {
             &domains,
             shared,
         )?;
-        let fast: Vec<_> = audit.plan.entries.iter()
-            .filter(|(_, binding)| matches!(binding, faux_exec::abi::Binding::CheckedCode(_)))
-            .map(|(entry, _)| entry)
-            .collect();
+        use faux_exec::abi::Binding;
+        exports.extend(image.symbols.values().chain(table.image.symbols.values()).copied());
+        let rejected = image.bind_shared_plan(&loaded.program, &audit.plan, &table.image.symbols)?;
+        let hosted = image.hosted_entries().into_iter().collect::<BTreeSet<_>>();
+        let mut fast = Vec::new();
+        let mut bridges = Vec::new();
+        let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (key, binding) in &audit.plan.entries {
+            let route = match binding {
+                Binding::CheckedCode(_) => {
+                    fast.push(key);
+                    "fast_vm"
+                }
+                _ if hosted.contains(key.region.as_str()) => "region",
+                _ => {
+                    bridges.push(key);
+                    "native_bridge"
+                }
+            };
+            if key.domain == faux_exec::abi::Domain::Sim {
+                routes.entry(route).or_default().insert(&key.region);
+            }
+        }
         let mut report = serde_json::to_value(&audit).unwrap();
+        report["hosted"] = json!(hosted);
+        report["native_bridge"] = json!(bridges);
         report["fast_vm"] = json!(fast);
         report["exec"] = json!([]);
         let output = Path::new(output);
@@ -533,7 +456,8 @@ fn run() -> Result<(), String> {
         )
         .map_err(|error| format!("无法写入入口计划：{error}"))?;
         let text = audit.summary() + &format!(
-            "快速 VM（同一世界与帧事务）{}：{}\nexec（其余解释入口）0：\n",
+            "区域入口 {}，原生桥 {}\n快速 VM（同一世界与帧事务）{}：{}\nexec（其余解释入口）0：\n",
+            hosted.len(), bridges.len(),
             fast.len(), fast.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
         );
         fs::write(output.join("entries.txt"), &text)
@@ -542,74 +466,19 @@ fn run() -> Result<(), String> {
             print!("{text}");
             return Ok(());
         }
-        use faux_exec::abi::Binding;
-        let sealed_symbols = image.symbols.clone();
-        image.symbols = audit
-            .plan
-            .entries
-            .iter()
-            .filter_map(|(entry, binding)| match binding {
-                Binding::Signed(symbol) => {
-                    Some((entry.region.clone(), symbol[6..].parse().unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
-        let table_symbols = table.image.symbols.clone();
-        exports.extend(sealed_symbols.values().chain(table_symbols.values()).copied());
-        image.append_table(table.image);
-        // 只按发布结果挑构建时编好的区域入口，不生成代码。
-        let rejected = image.select_shared_hosted(&loaded.program, &audit.plan, &sealed_symbols, &table_symbols);
         if std::env::var("N6_HOSTED_ENTRY").as_deref() != Ok("none") {
-            eprintln!("{}", json!({"hosted": image.hosted_entries(),
+            eprintln!("{}", json!({"hosted": hosted,
                 "not_hosted": rejected.iter().map(|(name, reason)| format!("{name}：{reason}")).collect::<Vec<_>>()}));
         }
-        // 模拟域入口按函数计：区域路径、旧原生桥（全速或读表）、快速 VM。
-        let hosted = image.hosted_entries().into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
-        let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
-        for (key, binding) in &audit.plan.entries {
-            if key.domain != faux_exec::abi::Domain::Sim { continue; }
-            let route = match binding {
-                Binding::CheckedCode(_) => "fast_vm",
-                _ if hosted.contains(&key.region) => "region",
-                _ => "native_bridge",
-            };
-            routes.entry(route).or_default().insert(&key.region);
-        }
         eprintln!("{}", json!({"entries": routes.iter().map(|(route, names)| (*route, names.len())).collect::<BTreeMap<_, _>>()}));
+        image.append_table(table.image);
         Some(image)
     } else {
         None
     };
     let program = &loaded.program;
-    let graph = |kind: &str| {
-        linked
-            .order
-            .iter()
-            .filter(|id| format!("{:?}", linked.decls[*id].kind) == kind)
-            .map(|id| {
-                (
-                    id.clone(),
-                    linked.decls[id].after.iter().map(key).collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let stages = topo(&graph("Stage"), &BTreeSet::new())?;
-    let mut order = vec![];
-    let mut prior = BTreeSet::new();
-    for stage in std::iter::once(None).chain(stages.into_iter().map(Some)) {
-        let group = graph("System")
-            .into_iter()
-            .filter(|(id, _)| linked.decls[id].stage.as_ref().map(key) == stage)
-            .collect::<Vec<_>>();
-        let sorted = topo(&group, &prior)?;
-        prior.extend(sorted.iter().cloned());
-        order.extend(sorted);
-    }
-    let (views, systems): (Vec<_>, Vec<_>) = order
-        .into_iter()
-        .partition(|id| format!("{:?}", linked.domains[&linked.decls[id].id.pkg]) == "View");
+    let systems = loaded.systems();
+    let views = loaded.views();
     let kickoff = script
         .call
         .as_ref()
@@ -621,7 +490,7 @@ fn run() -> Result<(), String> {
         .transpose()?;
     let roots = systems
         .iter()
-        .chain(&views)
+        .chain(views)
         .chain(&kickoff)
         .cloned()
         .collect::<Vec<_>>();
@@ -632,36 +501,7 @@ fn run() -> Result<(), String> {
         println!("符合封闭筛选");
         return Ok(());
     }
-    let inputs = script
-        .inputs
-        .iter()
-        .map(|frame| {
-            let mut events = vec![];
-            for item in frame {
-                let (Some(name), Some(value)) =
-                    (item.get("type").and_then(Value::as_str), item.get("data"))
-                else {
-                    continue;
-                };
-                let Some((layout, _)) = linked
-                    .decls
-                    .iter()
-                    .find(|(id, decl)| id.as_str() == name || decl.id.name == name)
-                else {
-                    continue;
-                };
-                if program.config.layouts.contains_key(layout)
-                    && let Some(value) = input_value(program, &linked, layout, value)?
-                {
-                    events.push(Event {
-                        layout: layout.clone(),
-                        value,
-                    });
-                }
-            }
-            Ok::<_, String>(events)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = loaded.script_inputs(&script)?;
     let image = if let Some(image) = mixed_image {
         image
     } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
@@ -778,8 +618,8 @@ fn run() -> Result<(), String> {
             for index in 0..script.frames {
                 if index == warmup { start = Instant::now(); }
                 let input = frames.get(index as usize).unwrap_or(empty);
-                native.step_prepared(&systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
-                if let Some(failure) = native.views(&views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
+                native.step_prepared(systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
+                if let Some(failure) = native.views(views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
             }
             rounds.push(start.elapsed().as_nanos());
             if native.interpreted_segments != 0 { return Err("封闭计时进入了解释段".into()); }
@@ -791,7 +631,6 @@ fn run() -> Result<(), String> {
         // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
         // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
         let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
-        let plan = &image.interpret_bridged(plan);
         let mut code = match faux_vm::Passes::from_env() {
             Some(passes) => {
                 let start = Instant::now();
@@ -807,7 +646,7 @@ fn run() -> Result<(), String> {
                     "load_work": report.work, "load_cache_hit": hit, "load_ms": start.elapsed().as_millis()}));
                 code
             }
-            None => faux_vm::compile(program)?,
+            None => faux_vm::prepare_entries(program, &native_regions(plan))?,
         };
         // 会话编号本体段在前：本体身份沿用镜像构建时的编号，模组新增的接在后面。
         if let Some(base) = image.base_ids() {
@@ -815,11 +654,12 @@ fn run() -> Result<(), String> {
         }
         let table = MixedTable { program, image: &image, library: Rc::new(library), sites: image.sites.clone().into() };
         if mode == "bench-shared" {
-            return bench_shared(&code, &table, plan, &script, &systems, &views, kickoff.as_deref(), &inputs);
+            return bench_shared(&code, &table, plan, &script, systems, views, kickoff.as_deref(), &inputs);
         }
         let session = unsafe { table.session(&code, plan) }?;
         if matches!(mode.as_str(), "compare-shared" | "compare-mixed") {
-            return compare_shared(session, program, &script, &systems, &views, kickoff.as_deref(), &inputs, controls);
+            println!("{}", compare_shared(session, &loaded, &script, kickoff.as_deref(), &inputs, &controls, false)?);
+            return Ok(());
         }
         println!("共享世界冻结入口链接通过：{}", plan.entries.len());
         return Ok(());
@@ -827,6 +667,7 @@ fn run() -> Result<(), String> {
     let mut oracle = Oracle::new(program)?;
     let mut native = unsafe { Session::new(program, &image, &library) }?;
     let prepared = inputs.iter().map(|events| native.prepare_inputs(events)).collect::<Vec<_>>();
+    let codec = faux_vm::extern_json::JsonExtern::new(program, native.runtime_ids());
     let empty = native.prepare_inputs(&[]);
     let meter = || FrameMeter {
         budget: script.budget,
@@ -858,7 +699,7 @@ fn run() -> Result<(), String> {
     let mut native_view_ns = 0;
     let mut oracle_view_ns = 0;
     let mut failure = None;
-    let mut controls = controls.into_iter();
+    let mut controls = controls.iter();
     let mut advance = false;
     let mut snapshots = 0;
     'compare: loop {
@@ -868,10 +709,10 @@ fn run() -> Result<(), String> {
             let oracle_input = input.to_vec();
             let start = Instant::now();
             let frame = prepared.get(native.frame() as usize).unwrap_or(&empty);
-            let actual = native.step_prepared(&systems, frame, script.budget, script.fuel);
+            let actual = native.step_prepared(systems, frame, script.budget, script.fuel);
             let native_elapsed = start.elapsed().as_nanos();
             let start = Instant::now();
-            let expected = oracle.step(&systems, oracle_input, meter())?;
+            let expected = oracle.step(systems, oracle_input, meter())?;
             let oracle_elapsed = start.elapsed().as_nanos();
             if attempt > warmup {
                 native_ns += native_elapsed;
@@ -901,11 +742,12 @@ fn run() -> Result<(), String> {
                 }
                 oracle.output = view.output;
                 oracle.overlay = view.overlay;
+                oracle.host_requests = view.host_requests;
                 if attempt > warmup {
                     oracle_view_ns += start.elapsed().as_nanos();
                 }
                 let start = Instant::now();
-                let actual = native.views(&views, script.budget, script.fuel);
+                let actual = native.views(views, script.budget, script.fuel);
                 if attempt > warmup {
                     native_view_ns += start.elapsed().as_nanos();
                 }
@@ -942,10 +784,8 @@ fn run() -> Result<(), String> {
         if native.events != oracle.events || native.task_count() != oracle.task_count() {
             return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
         }
-        if native.output != oracle.output
-            || native.log != oracle.log
-            || native.overlay != oracle.overlay
-        {
+        compare_effects(&codec, &native.host_requests, native.overlay.iter().cloned(), &oracle, attempt)?;
+        if native.output != oracle.output || native.log != oracle.log {
             return Err(format!("第 {attempt} 次尝试含未接入的外壳观察"));
         }
         if advance && script.frames >= 100 && attempt % 100 == 0 {

@@ -12,7 +12,7 @@
 (body_keyword) @keyword
 (parameter_mode) @keyword
 ["let" "var" "if" "else" "guard" "alias" "match" "for" "in" "while" "loop" "break" "continue" "return" "defer" "start" "yield" "zzz" "with" "and" "or" "not" "move"] @keyword
-["module" "use" "extern" "unique" "struct" "enum" "interface" "impl" "type" "as" "was" "registry" "const" "stage" "fn" "task" "action" "form" "generate" "define" "extend" "patch" "🩹" "sim" "view" "any" "gpu" "on" "when" "optional" "order" "linear" "around" "replace" "before" "after" "map" "case" "add" "scale" "at_least" "at_most" "touches" "pure" "nosuspend" "escaping"] @keyword
+["module" "use" "private" "extern" "unique" "struct" "enum" "interface" "impl" "type" "as" "was" "registry" "const" "stage" "fn" "task" "action" "form" "generate" "define" "extend" "patch" "🩹" "sim" "view" "any" "gpu" "on" "when" "optional" "order" "linear" "around" "replace" "before" "after" "map" "case" "add" "scale" "at_least" "at_most" "touches" "pure" "nosuspend" "escaping"] @keyword
 
 ; 选择器、位置与锚点
 (selector "at" @keyword)

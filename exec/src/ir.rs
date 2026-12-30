@@ -38,6 +38,8 @@ pub enum Op {
         scale: String,
         floor: Option<String>,
         cap: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditional: Vec<(Id, crate::number::Adjustment<String>)>,
     },
     Add(Id, Id, Id),
     Add64(Id, Id, Id),
@@ -213,6 +215,10 @@ pub enum IntArithmetic {
     Rem,
 }
 
+/// 旧执行形的两种表现输出。新宿主可直接声明自己的外部函数。
+pub const OVERLAY_FILL_CELL: &str = "overlay.fill_cell";
+pub const OVERLAY_PANEL_TEXT: &str = "overlay.panel_text";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Builtin {
     ArrayPush,
@@ -279,12 +285,25 @@ pub struct Region {
     pub steps: Vec<Step>,
 }
 
+/// v1 存档使用的可移植身份。执行形目标键中没有泛型形参名，不能只按实参反推。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedClosureTargets {
+    pub origin: String,
+    pub targets: Names<(Value, Vec<(String, Value)>)>,
+    /// 仅用于 v1 存档。高阶签名的旧枚举名不区分内部回调能否逃逸。
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    pub v1_layouts: Names<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub session: Id,
     pub entry: Id,
     pub layouts: Names<Layout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_targets: Option<SavedClosureTargets>,
     /// 声明次序不同于名字序的和型：按声明次序列出分支。键序取声明次序。
     #[serde(default, skip_serializing_if = "Names::is_empty")]
     pub order: Names<Vec<Id>>,

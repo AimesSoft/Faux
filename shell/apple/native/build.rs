@@ -6,7 +6,10 @@ use std::{env, path::PathBuf, process::Command};
 const HOSTED_UNITS: usize = 8;
 
 fn main() {
-    let (sdk, target) = match env::var("TARGET").unwrap().as_str() {
+    let target = env::var("TARGET").unwrap();
+    let headless = env!("CARGO_PKG_NAME") == "faux-apple-headless";
+    let (sdk, target) = match target.as_str() {
+        host if headless && host == env::var("HOST").unwrap() => ("", host),
         "aarch64-apple-darwin" => ("macosx", "arm64-apple-macos13.0"),
         "aarch64-apple-ios" => ("iphoneos", "arm64-apple-ios16.0"),
         "aarch64-apple-ios-sim" => ("iphonesimulator", "arm64-apple-ios16.0-simulator"),
@@ -14,8 +17,8 @@ fn main() {
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-env-changed=FAUX_STATIC_DIR");
-    let source = if env::var_os("CARGO_FEATURE_GPU").is_some() {
-        PathBuf::from(env::var_os("FAUX_STATIC_DIR").expect("请先运行图形打包器"))
+    let source = if headless || env::var_os("CARGO_FEATURE_GPU").is_some() {
+        PathBuf::from(env::var_os("FAUX_STATIC_DIR").expect("请指定打包器生成的 Static 目录"))
     } else {
         PathBuf::from("../out/Static")
     }
@@ -29,34 +32,47 @@ fn main() {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
     let run = |args: &[&str]| {
-        let status = Command::new("xcrun")
-            .args(["--sdk", sdk])
-            .args(args)
+        let mut command = if headless {
+            Command::new(args[0])
+        } else {
+            let mut xcrun = Command::new("xcrun");
+            xcrun.args(["--sdk", sdk, args[0]]);
+            xcrun
+        };
+        let status = command
+            .args(&args[1..])
             .current_dir(&out)
             .status()
-            .expect("无法执行 xcrun");
+            .expect("无法启动静态工具链");
         assert!(status.success(), "构建静态入口失败：{args:?}");
     };
     let objects: Vec<String> = units.iter().map(|unit| format!("{unit}.o")).collect();
-    std::thread::scope(|scope| {
-        for (file, object) in units.iter().zip(&objects) {
-            let path = source.join(file).canonicalize().expect("请先运行打包器");
-            let run = &run;
-            scope.spawn(move || {
-                run(&[
-                    "clang",
-                    "-target",
-                    target,
-                    "-O3",
-                    "-Wno-override-module",
-                    "-c",
-                    path.to_str().unwrap(),
-                    "-o",
-                    object,
-                ]);
-            });
-        }
-    });
+    let jobs = env::var("NUM_JOBS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1usize)
+        .max(1);
+    for (files, targets) in units.chunks(jobs).zip(objects.chunks(jobs)) {
+        std::thread::scope(|scope| {
+            for (file, object) in files.iter().zip(targets) {
+                let path = source.join(file).canonicalize().expect("请先运行打包器");
+                let run = &run;
+                scope.spawn(move || {
+                    run(&[
+                        "clang",
+                        "-target",
+                        target,
+                        "-O3",
+                        "-Wno-override-module",
+                        "-c",
+                        path.to_str().unwrap(),
+                        "-o",
+                        object,
+                    ]);
+                });
+            }
+        });
+    }
     // 归档会留住旧成员，先删掉再重建。
     let _ = std::fs::remove_file(out.join("libfaux_base.a"));
     let mut archive = vec!["ar", "rcs", "libfaux_base.a"];

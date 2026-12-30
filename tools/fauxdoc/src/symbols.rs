@@ -222,6 +222,7 @@ pub struct DeclMeta {
     /// 例如 `extern unique struct`、`fn`、`impl` 等语法前缀标签；条目用它的形式名。
     pub kind_keyword: String,
     pub external: bool,
+    pub private: bool,
     /// 用于标题、目录和索引展示的名称（不会出现 `$impl.N`）。
     pub display_name: String,
     /// 注册进全局符号表的可引用名称；`extend` / `define` / 匿名 `impl` 为 `None`。
@@ -322,6 +323,7 @@ impl ParsedModule {
                 category,
                 kind_keyword,
                 external,
+                private: matches!(item, Item::Decl(idx) if file.decls[idx].private),
                 display_name,
                 symbol_name,
                 anchor,
@@ -468,6 +470,7 @@ fn classify_decl(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SymbolTarget {
+    private: bool,
     pub module: String,
     pub anchor: String,
     pub name: String,
@@ -500,6 +503,7 @@ type Key = (String, String);
 struct FormSchema {
     registry: Key,
     clauses: HashMap<String, Key>,
+    field_types: HashMap<String, String>,
 }
 
 pub struct SymbolIndex {
@@ -510,57 +514,58 @@ pub struct SymbolIndex {
     pub impls_by_interface: BTreeMap<(String, String), Vec<ImplRecord>>,
     /// `(类型所在模块, 类型名)` -> 它实现的接口。
     implemented: HashMap<Key, Vec<Implemented>>,
+    /// 没有给出运行器时按标准库导入解释，给出替代模块时遵循该模块的实际契约。
+    column_roles: HashMap<&'static str, &'static str>,
     forms: HashMap<Key, FormSchema>,
     /// 注册表 -> 条目名 -> 登记它的各处。
     entries: HashMap<Key, HashMap<String, Vec<SymbolTarget>>>,
 }
 
-/// 同一模块里的名字补上模块名，已限定的路径原样拆开。
-fn qualify(module: &str, path: &[String]) -> Key {
-    match path {
-        [name] => (module.to_string(), name.clone()),
-        _ => (path[..path.len() - 1].join("."), path[path.len() - 1].clone()),
-    }
-}
-
-/// 形式、注册表和条目类型在同一个模块里，按声明就能读出子句引用的注册表。
-fn form_schema(parsed: &ParsedModule, form: &Form) -> FormSchema {
-    let registry = qualify(&parsed.module_name, &form.registry);
-    let clauses = form
-        .fields
-        .iter()
-        .filter_map(|(clause, field)| {
-            let ty = match form_field_type(parsed, form, field)? {
-                Type::Array(item) => item,
-                ty => ty,
-            };
-            match ty {
-                Type::Named { path, args, .. } if path == &["Id"] => match args.as_slice() {
-                    [Type::Named { path, .. }] => {
-                        Some((clause.clone(), qualify(&parsed.module_name, path)))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
-        })
-        .collect();
-    FormSchema { registry, clauses }
-}
-
-/// 声明形式的一个字段在条目类型里写的类型。
-pub fn form_field_type<'a>(parsed: &'a ParsedModule, form: &Form, field: &str) -> Option<&'a Type> {
-    let registry = form.registry.last()?;
-    let record = parsed.file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Registry { name, entry: Type::Named { path, .. } } if name == registry => path.last(),
+/// 按各声明所在模块解析路径，最后把字段类型链接写回声明形式所在的页面。
+fn form_schema(
+    modules: &BTreeMap<&str, &ParsedModule>,
+    index: &SymbolIndex,
+    parsed: &ParsedModule,
+    form: &Form,
+) -> Option<FormSchema> {
+    let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses);
+    let registry = ctx.resolve_path(&form.registry)?;
+    let table = modules.get(registry.module.as_str())?;
+    let entry = table.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Registry { name, entry: Type::Named { path, .. } } if name == &registry.name => Some(path),
         _ => None,
     })?;
-    parsed.file.decls.iter().find_map(|decl| match &decl.kind {
-        DeclKind::Record { name, fields, .. } if name == record => {
-            fields.iter().find(|f| f.name == field).map(|f| &f.ty)
-        }
+    let mut schema = FormSchema {
+        registry: (registry.module, registry.name),
+        clauses: HashMap::new(),
+        field_types: HashMap::new(),
+    };
+    let table_ctx = LinkContext::new(index, &table.module_name, &table.file.uses);
+    // 输入可以只有注册表，没有条目记录的源码；此时仍为登记保留到注册表的链接。
+    let Some(record) = table_ctx.resolve_path(entry) else { return Some(schema) };
+    let owner = modules.get(record.module.as_str())?;
+    let Some(fields) = owner.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Record { name, fields, .. } if name == &record.name => Some(fields),
         _ => None,
-    })
+    }) else { return Some(schema) };
+    let mut ctx = LinkContext::new(index, &owner.module_name, &owner.file.uses);
+    ctx.output_module = &parsed.module_name;
+    for (clause, field) in &form.fields {
+        let Some(field) = fields.iter().find(|f| &f.name == field) else { continue };
+        schema.field_types.insert(field.name.clone(), ctx.render_type(&field.ty));
+        let ty = match &field.ty {
+            Type::Array(item) => item.as_ref(),
+            ty => ty,
+        };
+        if let Type::Named { path, args, .. } = ty
+            && path == &["Id"]
+            && let [Type::Named { path, .. }] = args.as_slice()
+            && let Some(target) = ctx.resolve_path(path)
+        {
+            schema.clauses.insert(clause.clone(), (target.module, target.name));
+        }
+    }
+    Some(schema)
 }
 
 impl SymbolIndex {
@@ -575,11 +580,13 @@ impl SymbolIndex {
             for meta in &parsed.decl_metas {
                 if let Some(sym_name) = &meta.symbol_name {
                     let target = SymbolTarget {
+                        private: meta.private,
                         module: parsed.module_name.clone(),
                         anchor: meta.anchor.clone(),
                         name: sym_name.clone(),
                     };
                     mod_entry.entry(sym_name.clone()).or_insert_with(|| target.clone());
+                    if meta.private { continue; }
                     unique_global
                         .entry(sym_name.clone())
                         .and_modify(|slot| *slot = None)
@@ -588,21 +595,28 @@ impl SymbolIndex {
             }
         }
 
+        let runner = modules.iter().find(|m| m.module_name == "std.game");
+        let column_roles = [("Component", "组件"), ("Event", "事件")]
+            .into_iter()
+            .filter(|(name, _)| runner.is_none_or(|m| faux::library::column_role(&m.file, name).is_some()))
+            .collect();
         let mut index = Self {
             modules: mod_set,
             by_module,
             unique_global,
             impls_by_interface: BTreeMap::new(),
             implemented: HashMap::new(),
+            column_roles,
             forms: HashMap::new(),
             entries: HashMap::new(),
         };
 
+        let sources = modules.iter().map(|m| (m.module_name.as_str(), m)).collect();
         for parsed in modules {
             for form in &parsed.file.forms {
-                index
-                    .forms
-                    .insert((parsed.module_name.clone(), form.name.clone()), form_schema(parsed, form));
+                if let Some(schema) = form_schema(&sources, &index, parsed, form) {
+                    index.forms.insert((parsed.module_name.clone(), form.name.clone()), schema);
+                }
             }
         }
         index.collect_entries(modules);
@@ -694,6 +708,7 @@ impl SymbolIndex {
                     Item::Form(_) => continue,
                 };
                 let target = SymbolTarget {
+                    private: false,
                     module: parsed.module_name.clone(),
                     anchor: meta.anchor.clone(),
                     name: name.clone(),
@@ -731,15 +746,24 @@ impl SymbolIndex {
 pub struct LinkContext<'a> {
     index: &'a SymbolIndex,
     current_module: &'a str,
+    output_module: &'a str,
     uses: &'a [Use],
     local_generics: HashSet<String>,
 }
+
+enum Binding {
+    Member(String),
+    Module(String),
+}
+
+const RUNNER: &str = "std.game";
 
 impl<'a> LinkContext<'a> {
     pub fn new(index: &'a SymbolIndex, current_module: &'a str, uses: &'a [Use]) -> Self {
         Self {
             index,
             current_module,
+            output_module: current_module,
             uses,
             local_generics: HashSet::new(),
         }
@@ -751,7 +775,8 @@ impl<'a> LinkContext<'a> {
     }
 
     fn lookup_in_module(&self, module: &str, name: &str) -> Option<SymbolTarget> {
-        self.index.by_module.get(module)?.get(name).cloned()
+        let target = self.index.by_module.get(module)?.get(name)?;
+        (!target.private || module == self.current_module).then(|| target.clone())
     }
 
     /// `name` 是否由 `use` 从 `module` 引入。
@@ -766,24 +791,53 @@ impl<'a> LinkContext<'a> {
         })
     }
 
-    /// 标准游戏库的标记接口。只看名字从哪里来，所以输入里没有 `std/game.fx` 时也认得出。
+    // 与解析器一致，同名点名引入最后一项生效，然后才是本模块和按顺序查找的通配引入。
+    // 文档输入可以省略标准调度库，此时保留对其标记接口的归属，不链接其他同名声明。
+    fn binding(&self, name: &str) -> Option<Binding> {
+        for u in self.uses.iter().rev() {
+            match &u.names {
+                Imported::Some(names) if names.iter().any(|n| n == name) => {
+                    return Some(Binding::Member(u.path.join(".")));
+                }
+                Imported::Itself if u.path.last().is_some_and(|last| last == name) => {
+                    let module = u.path.join(".");
+                    if self.index.modules.contains(&module)
+                        || module == RUNNER && self.lookup_in_module("std", "game").is_none()
+                    {
+                        return Some(Binding::Module(module));
+                    }
+                    return Some(Binding::Member(u.path[..u.path.len() - 1].join(".")));
+                }
+                _ => {}
+            }
+        }
+        if self.lookup_in_module(self.current_module, name).is_some() {
+            return Some(Binding::Member(self.current_module.to_owned()));
+        }
+        for u in self.uses {
+            if !matches!(u.names, Imported::All) { continue; }
+            let module = u.path.join(".");
+            if self.lookup_in_module(&module, name).is_some()
+                || module == RUNNER && !self.index.modules.contains(RUNNER) && self.index.column_roles.contains_key(name)
+            {
+                return Some(Binding::Member(module));
+            }
+        }
+        None
+    }
+
+    /// 标准游戏库的标记接口。提供了同名替代包时，还要核对接口对应的运行器签名。
     pub fn game_role(&self, iface: &[String]) -> Option<&'static str> {
-        const GAME: &str = "std.game";
         let (name, prefix) = iface.split_last()?;
         let from_game = match prefix {
-            [] => {
-                self.current_module == GAME
-                    || self.lookup_in_module(self.current_module, name).is_none()
-                        && self.imported(GAME, name)
-            }
-            [alias] => alias == "game" && self.imported("std", "game"),
-            _ => prefix.join(".") == GAME,
+            [] => matches!(self.binding(name), Some(Binding::Member(module)) if module == RUNNER),
+            [alias] => matches!(self.binding(alias), Some(Binding::Module(module)) if module == RUNNER),
+            _ => prefix.join(".") == RUNNER,
         };
-        match name.as_str() {
-            "Component" if from_game => Some("组件"),
-            "Event" if from_game => Some("事件"),
-            _ => None,
+        if !from_game {
+            return None;
         }
+        self.index.column_roles.get(name.as_str()).copied()
     }
 
     fn form(&self, name: &str) -> Option<&'a FormSchema> {
@@ -795,6 +849,10 @@ impl<'a> LinkContext<'a> {
                 .find(|((module, form), _)| form == name && self.imported(module, name))
                 .map(|(_, schema)| schema)
         })
+    }
+
+    pub fn form_field_type(&self, form: &Form, field: &str) -> Option<&str> {
+        self.form(&form.name)?.field_types.get(field).map(String::as_str)
     }
 
     /// 条目所用的形式和它登记到的注册表。
@@ -848,49 +906,26 @@ impl<'a> LinkContext<'a> {
             if name == "Self" || self.local_generics.contains(name) {
                 return None;
             }
-            // 1. 当前模块内声明
-            if let Some(hit) = self.lookup_in_module(self.current_module, name) {
-                return Some(hit);
+            match self.binding(name) {
+                Some(Binding::Member(module)) => return self.lookup_in_module(&module, name),
+                Some(Binding::Module(_)) => return None,
+                None => {}
             }
-            // 2. 显式点名导入：`use a.b.{Name}` 或 `use a.b.Name`
-            for u in self.uses {
-                match &u.names {
-                    Imported::Some(names) if names.iter().any(|n| n == name) => {
-                        let m = u.path.join(".");
-                        if let Some(hit) = self.lookup_in_module(&m, name) {
-                            return Some(hit);
-                        }
-                    }
-                    Imported::Itself if u.path.len() >= 2 && u.path.last().is_some_and(|l| l == name) => {
-                        let m = u.path[..u.path.len() - 1].join(".");
-                        if let Some(hit) = self.lookup_in_module(&m, name) {
-                            return Some(hit);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // 3. 通配导入：`use a.b.*`
-            for u in self.uses {
-                if matches!(u.names, Imported::All) {
-                    let m = u.path.join(".");
-                    if let Some(hit) = self.lookup_in_module(&m, name) {
-                        return Some(hit);
-                    }
-                }
-            }
-            // 4. 自动引入的标准库 `std.core`
+            // 自动引入的标准库 `std.core`
             if let Some(hit) = self.lookup_in_module("std.core", name) {
                 return Some(hit);
             }
-            // 5. 全局唯一符号兜底（避免跨模块歧义）
+            // 全局唯一符号兜底（避免跨模块歧义）
             if let Some(Some(hit)) = self.index.unique_global.get(name) {
                 return Some(hit.clone());
             }
             return None;
         }
 
-        // 多段路径：先尝试作为当前/导入模块内的带点符号名（例如 `SaveSlot.custom` / `Array.len`）
+        if let Some(Binding::Module(module)) = self.binding(&path[0]) {
+            return self.lookup_in_module(&module, &path[1..].join("."));
+        }
+        // 当前/导入模块内的带点符号名（例如 `SaveSlot.custom` / `Array.len`）
         let full = path.join(".");
         if let Some(hit) = self.lookup_in_module(self.current_module, &full) {
             return Some(hit);
@@ -907,20 +942,6 @@ impl<'a> LinkContext<'a> {
             return Some(hit);
         }
 
-        // 尝试按模块别名：`use std.shell` 后使用 `shell.SaveSlot` / `shell.write_save`
-        let head = &path[0];
-        let rest = path[1..].join(".");
-        for u in self.uses {
-            if matches!(u.names, Imported::Itself) && u.path.last() == Some(head) {
-                let mod_name = u.path.join(".");
-                if self.index.modules.contains(&mod_name)
-                    && let Some(hit) = self.lookup_in_module(&mod_name, &rest)
-                {
-                    return Some(hit);
-                }
-            }
-        }
-
         // 尝试按完整模块前缀切分：`a.b.Decl` 或 `a.b.Type.method`
         for split in (1..path.len()).rev() {
             let mod_name = path[..split].join(".");
@@ -934,8 +955,27 @@ impl<'a> LinkContext<'a> {
     }
 
     pub fn link_target(&self, label: &str, target: &SymbolTarget) -> String {
-        let href = SymbolIndex::href(self.current_module, target);
+        let href = SymbolIndex::href(self.output_module, target);
         format!("[{}]({})", inline_code(label), href)
+    }
+
+    pub fn link_edit_target(&self, path: &[String]) -> String {
+        if let [module @ .., name] = path
+            && name.starts_with('$')
+        {
+            return inline_code(&format!("{}.#generated.{name:?}", module.join(".")));
+        }
+        if self.resolve_path(path).is_none() {
+            for split in (1..path.len()).rev() {
+                if let Some(module) = self.index.by_module.get(&path[..split].join("."))
+                    && let Some(target) = module.get(&path[split..].join("."))
+                    && target.private
+                {
+                    return self.link_target(&path.join("."), target);
+                }
+            }
+        }
+        self.link_path(path)
     }
 
     pub fn link_path(&self, path: &[String]) -> String {
@@ -958,7 +998,7 @@ impl<'a> LinkContext<'a> {
             Type::Named { path, args, .. } => {
                 let label = path.join(".");
                 if let Some(target) = self.resolve_path(path) {
-                    out.push_link(&label, &SymbolIndex::href(self.current_module, &target));
+                    out.push_link(&label, &SymbolIndex::href(self.output_module, &target));
                 } else {
                     out.push_code(&label);
                 }

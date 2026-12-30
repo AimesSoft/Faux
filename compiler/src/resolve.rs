@@ -8,8 +8,18 @@ use crate::ast::*;
 use crate::lexer::Pos;
 use std::collections::{HashMap, HashSet};
 
+pub(crate) mod default_fields;
+
 pub struct Program {
     pub files: Vec<(String, File)>,
+}
+
+pub(crate) fn fallback_name(decl: &DeclKind, index: usize, tag: &str) -> String {
+    match decl {
+        DeclKind::Enum { name, .. } => format!("$variant.{name}.{tag}"),
+        DeclKind::Extend { .. } => format!("$extend.{index}.{tag}"),
+        _ => unreachable!(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +36,21 @@ pub struct Symbol {
     pub kind: SymKind,
     pub file: usize,
     pub decl: usize,
+    pub private: bool,
+}
+
+impl Symbol {
+    // 每个模块恰有一份源文件，重复模块在收集声明时即被拒绝。
+    pub(crate) fn visible_from(&self, file: usize) -> bool {
+        !self.private || self.file == file
+    }
+
+    pub(crate) fn fallback<'a>(&self, program: &'a Program) -> Option<&'a Expr> {
+        let SymKind::Fallback(index) = self.kind else { return None };
+        let (DeclKind::Enum { variants, .. } | DeclKind::Extend { variants, .. }) =
+            &program.files[self.file].1.decls[self.decl].kind else { return None };
+        variants[index].fallback.as_ref()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +67,8 @@ pub enum SymKind {
     Routine,
     Patch,
     Generate,
+    /// 枚举或扩展内第几项变体的回退体。只用作词法作用域，不是独立的可调用函数。
+    Fallback(usize),
 }
 
 /// 一个名字解析出来的结果。
@@ -90,6 +117,8 @@ pub struct Diagnostic {
 
 #[derive(Default)]
 pub struct Resolution {
+    pub(crate) runner: crate::framework::Bindings,
+    pub(crate) claims: std::collections::BTreeMap<usize, SourceClaim>,
     pub symbols: Vec<Symbol>,
     /// （文件，声明序号）对应的声明。
     pub decl_syms: HashMap<(usize, usize), SymId>,
@@ -110,39 +139,72 @@ pub struct Resolution {
     pub lambda_ids: HashMap<(usize, NodeId), crate::core::Id>,
     pub lambda_owners: HashMap<(usize, NodeId), SymId>,
     pub lambda_sites: HashMap<(usize, NodeId), NodeId>,
+    /// 同一声明的多条通知共用一份条件和一组语义位置。
+    pub(crate) condition_sites: HashMap<(usize, NodeId), NodeId>,
     /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
-    /// 每个声明（文件，位置）写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
-    pub orders: HashMap<(usize, Pos), Vec<(bool, SymId)>>,
-    /// 每个系统（文件，位置）所在的阶段。
-    pub phases: HashMap<(usize, Pos), SymId>,
+    /// 每个声明写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
+    pub orders: HashMap<SymId, Vec<(bool, SymId)>>,
+    /// 原声明、约束在源码中的序号、解析到的目标。缺席的可选项不挤占后续位置。
+    /// 生成器按这里的阶段声明排序，运行顺序图中的一条约束可以展开成多条边。
+    pub order_targets: Vec<(SymId, usize, SymId)>,
+    pub(crate) patch_orders: HashMap<SymId, Vec<crate::core::PatchOrder>>,
+    /// 每个系统或生成器所在的阶段。
+    pub phases: HashMap<SymId, SymId>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Default)]
+pub(crate) struct SourceClaim {
+    pub pure: bool,
+    pub touches: Option<Vec<SymId>>,
+}
+
+impl Resolution {
+    /// 显式 touches 声明所引用的状态，按书写顺序保留。
+    pub fn declared_touches(&self) -> impl Iterator<Item = (SymId, &[SymId])> {
+        self.claims.iter().filter_map(|(&owner, claim)| {
+            claim.touches.as_deref().map(|roots| (SymId(owner), roots))
+        })
+    }
+
+    /// 短名、模块名和完整路径都先绑定到声明，再取得原语的末段名字。
+    pub(crate) fn intrinsic_name<'a>(&self, file: usize, expr: &'a Expr) -> Option<&'a Name> {
+        if self.refs.get(&(file, expr.id)) != Some(&Target::Intrinsic) { return None; }
+        match &expr.kind {
+            ExprKind::Name(name) | ExprKind::Field { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 pub const INTRINSIC_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
     "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
 ];
-const INTRINSIC_VALUES: &[&str] = &["schedule", "todo"];
+const INTRINSIC_VALUES: &[&str] = &["todo"];
 
 /// 所有模块自动引入的模块。
 const PRELUDE: &str = "std.core";
 
+impl Resolution {
+    // 用已绑定的声明身份找先后约束。结构化编辑可以使多个声明拥有相同的行列。
+    pub(crate) fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
+        let indices: HashMap<_, _> = symbols.iter().enumerate().map(|(i, &sym)| (sym, i)).collect();
+        let mut edges = vec![];
+        for (index, sym) in symbols.iter().enumerate() {
+            for (after, other) in self.orders.get(sym).into_iter().flatten() {
+                if let Some(&other) = indices.get(other) {
+                    edges.push(if *after { (other, index) } else { (index, other) });
+                }
+            }
+        }
+        edges
+    }
+}
+
 pub fn resolve(program: &Program) -> Resolution {
-    let mut r = Resolver {
-        program,
-        out: Resolution::default(),
-        modules: HashMap::new(),
-        variants: HashMap::new(),
-        entries: HashMap::new(),
-        entry_values: HashMap::new(),
-        imports: vec![],
-        locals: 0,
-        structural_sites: program.files.iter().any(|(_, file)| file.decls.iter().any(|decl| {
-            matches!(&decl.kind, DeclKind::Patch(Patch { site: Site::Structure(_) | Site::Position(_), .. }))
-        })),
-    };
-    r.declare();
+    let mut r = declarations(program);
     if !r.out.diagnostics.is_empty() { return r.out; }
     r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
     r.members();
@@ -151,12 +213,64 @@ pub fn resolve(program: &Program) -> Resolution {
     r.out
 }
 
+/// 声明形式展开后，需先按正常的名字查找规则确定每条登记实际写入的表。
+/// 随后降级会替换或删除条目，最终的声明编号和诊断仍由 resolve 生成。
+pub(crate) fn top_level(program: &Program) -> impl Fn(usize, &Path) -> Option<(usize, usize)> {
+    let names = TopLevel::new(program);
+    move |file, path| names.declaration(file, path)
+}
+
+pub(crate) struct TopLevel<'a>(Resolver<'a>);
+
+impl<'a> TopLevel<'a> {
+    pub(crate) fn new(program: &'a Program) -> Self {
+        let mut r = declarations(program);
+        r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
+        Self(r)
+    }
+
+    pub(crate) fn declaration(&self, file: usize, path: &Path) -> Option<(usize, usize)> {
+        let Target::Sym(id) = self.0.lookup_path(&Ctx::new(file), path)? else { return None };
+        let sym = &self.0.out.symbols[id.0];
+        Some((sym.file, sym.decl))
+    }
+
+    pub(crate) fn module(&self, file: usize, path: &Path) -> Option<Path> {
+        match self.0.lookup_path(&Ctx::new(file), path) {
+            Some(Target::Module(name)) => Some(name.split('.').map(str::to_owned).collect()),
+            None if self.0.modules.contains_key(&path.join(".")) => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn declarations(program: &Program) -> Resolver<'_> {
+    let mut r = Resolver {
+        program,
+        out: Resolution::default(),
+        modules: HashMap::new(),
+        variants: HashMap::new(),
+        fallbacks: HashMap::new(),
+        entries: HashMap::new(),
+        entry_values: HashMap::new(),
+        imports: vec![],
+        locals: 0,
+        structural_sites: program.files.iter().any(|(_, file)| file.decls.iter().any(|decl| {
+            matches!(&decl.kind, DeclKind::Patch(Patch { site: Site::Structure(_) | Site::Position(_) | Site::Node { .. }, .. }))
+        })),
+    };
+    r.declare();
+    r.out.runner = crate::framework::Bindings::collect(program, &r.out);
+    r
+}
+
 struct Resolver<'a> {
     program: &'a Program,
     out: Resolution,
     /// 模块名到它声明的名字。
     modules: HashMap<String, HashMap<Name, SymId>>,
     variants: HashMap<SymId, Vec<Name>>,
+    fallbacks: HashMap<(SymId, Name), SymId>,
     entries: HashMap<SymId, HashSet<Name>>,
     /// 每个条目的内容由哪个函数算出。
     entry_values: HashMap<(SymId, Name), SymId>,
@@ -185,6 +299,7 @@ struct Ctx {
     has_self: bool,
     /// 在补丁里：`Some(这里能不能用 next)`。
     patch: Option<bool>,
+    condition: Option<NodeId>,
     anchors: HashSet<Name>,
     in_lambda: bool,
     owner: Option<crate::core::Id>,
@@ -194,7 +309,7 @@ struct Ctx {
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new(), in_lambda: false, owner: None, owner_sym: None, lambda: None }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, condition: None, anchors: HashSet::new(), in_lambda: false, owner: None, owner_sym: None, lambda: None }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -251,6 +366,11 @@ impl<'a> Resolver<'a> {
             }
             let mut names = HashMap::new();
             for (index, decl) in ast.decls.iter().enumerate() {
+                if decl.private && matches!(decl.kind, DeclKind::Define(_) | DeclKind::Extend { .. }
+                    | DeclKind::Patch(_) | DeclKind::Impl { .. } | DeclKind::Phase { .. })
+                {
+                    self.error(file, decl.pos, "`private` 只修饰具名的普通声明");
+                }
                 let (name, kind) = match &decl.kind {
                     DeclKind::Record { name, .. } => (name.clone(), SymKind::Record),
                     DeclKind::Enum { name, .. } => (name.clone(), SymKind::Enum),
@@ -267,7 +387,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Define(_) | DeclKind::Extend { .. } => continue,
                 };
                 let id = SymId(self.out.symbols.len());
-                self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index });
+                self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index, private: decl.private });
                 self.out.decl_syms.insert((file, index), id);
 
                 let on_type = matches!(&decl.kind, DeclKind::Routine(routine) if routine.name.len() > 1);
@@ -298,6 +418,18 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn fallback_scopes(&mut self, file: usize, decl: usize, owner: SymId, variants: &[Variant]) {
+        let ast = &self.program.files[file].1;
+        for (at, variant) in variants.iter().enumerate().filter(|(_, v)| v.fallback.is_some()) {
+            let scope = SymId(self.out.symbols.len());
+            let name = fallback_name(&ast.decls[decl].kind, decl, &variant.name);
+            self.out.symbols.push(Symbol {
+                module: ast.module.join("."), name, kind: SymKind::Fallback(at), file, decl, private: true,
+            });
+            self.fallbacks.insert((owner, variant.name.clone()), scope);
+        }
+    }
+
     /// 类型上的函数、扩展加的变体、`define` 登记的条目。它们要用到名字查找。
     fn members(&mut self) {
         let program = self.program;
@@ -311,8 +443,8 @@ impl<'a> Resolver<'a> {
                             Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
                                 Owner::Sym(id)
                             }
-                            Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&owner_path[0].as_str()) => {
-                                Owner::Intrinsic(owner_path[0].clone())
+                            Some(Target::Intrinsic) if owner_path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())) => {
+                                Owner::Intrinsic(owner_path.last().unwrap().clone())
                             }
                             _ => {
                                 self.error(file, decl.pos, format!("找不到类型 `{}`", owner_path.join(".")));
@@ -324,6 +456,7 @@ impl<'a> Resolver<'a> {
                             self.error(file, decl.pos, format!("`{}` 声明了两次", name.join(".")));
                         }
                     }
+                    DeclKind::Enum { variants, .. } => self.fallback_scopes(file, index, self.out.decl_syms[&(file, index)], variants),
                     DeclKind::Extend { target, variants, .. } => match self.lookup_path(&ctx, target) {
                         Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
                             self.out.extends.insert((file, index), id);
@@ -332,6 +465,7 @@ impl<'a> Resolver<'a> {
                                 for variant in variants {
                                     self.add_member(&mut all, &variant.name, file, decl.pos, "变体");
                                 }
+                                self.fallback_scopes(file, index, id, variants);
                                 self.variants.insert(id, all);
                             }
                         }
@@ -378,6 +512,8 @@ impl<'a> Resolver<'a> {
                         let found: Vec<_> = names.iter().map(|n| (n.clone(), module.get(n).copied())).collect();
                         for (name, sym) in found {
                             match sym {
+                                Some(id) if !self.out.symbols[id.0].visible_from(file) =>
+                                    self.error(file, pos, format!("`{path}.{name}` 是模块私有声明")),
                                 Some(id) => {
                                     imports.named.insert(name, Target::Sym(id));
                                 }
@@ -393,7 +529,11 @@ impl<'a> Resolver<'a> {
                     if self.modules.contains_key(&path) {
                         imports.named.insert(last.clone(), Target::Module(path));
                     } else if let Some(id) = in_parent {
-                        imports.named.insert(last.clone(), Target::Sym(id));
+                        if self.out.symbols[id.0].visible_from(file) {
+                            imports.named.insert(last.clone(), Target::Sym(id));
+                        } else {
+                            self.error(file, pos, format!("`{path}` 是模块私有声明"));
+                        }
                     } else {
                         self.error(file, pos, format!("找不到 `{path}`"));
                     }
@@ -420,8 +560,7 @@ impl<'a> Resolver<'a> {
         let imports = self.imports.get(ctx.file);
         if let Some(target) = imports.and_then(|i| i.named.get(name)) {
             if let Target::Sym(id) = target {
-                let sym = &self.out.symbols[id.0];
-                if self.runner(sym) {
+                if self.out.runner.primitives.contains(id) {
                     return Some(Target::Intrinsic);
                 }
             }
@@ -430,8 +569,8 @@ impl<'a> Resolver<'a> {
         let globs = imports.into_iter().flat_map(|i| i.globs.iter().map(String::as_str));
         for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
             if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
-                let sym = &self.out.symbols[id.0];
-                if self.runner(sym) {
+                if !self.out.symbols[id.0].visible_from(ctx.file) { continue; }
+                if self.out.runner.primitives.contains(id) {
                     return Some(Target::Intrinsic);
                 }
                 return Some(Target::Sym(*id));
@@ -441,33 +580,27 @@ impl<'a> Resolver<'a> {
         intrinsic.then_some(Target::Intrinsic)
     }
 
-    /// 由运行器直接执行的库声明，只在引入后可见。
-    fn runner(&self, sym: &Symbol) -> bool {
-        self.program.files[sym.file].1.decls[sym.decl].external
-            && (sym.module == "std.game" || sym.module == "std.shell" && sym.name == "snapshot")
-    }
-
     /// 名字链 `a.b.c`：先解析开头，再逐段取成员。开头是一个可见的名字，
     /// 或者一个整段写出的模块名（不必先引入）。
     fn lookup_path(&self, ctx: &Ctx, path: &Path) -> Option<Target> {
         let (first, rest) = path.split_first()?;
         if let Some(target) = self.lookup(ctx, first) {
-            return self.chain(target, first, rest);
+            return self.chain(ctx.file, target, first, rest);
         }
         let split = (1..path.len()).rev().find(|&split| self.modules.contains_key(&path[..split].join(".")))?;
-        self.chain(Target::Module(path[..split].join(".")), &path[split - 1], &path[split..])
+        self.chain(ctx.file, Target::Module(path[..split].join(".")), &path[split - 1], &path[split..])
     }
 
-    fn chain<'p>(&self, mut target: Target, mut name: &'p Name, rest: &'p [Name]) -> Option<Target> {
+    fn chain<'p>(&self, file: usize, mut target: Target, mut name: &'p Name, rest: &'p [Name]) -> Option<Target> {
         for member in rest {
-            target = self.member(&target, name, member).ok()??;
+            target = self.member(file, &target, name, member).ok()??;
             name = member;
         }
         Some(target)
     }
 
     /// `base.member`。`Ok(None)` 表示 base 是一个值，member 是它的字段，留给类型检查。
-    fn member(&self, base: &Target, base_name: &str, member: &str) -> Result<Option<Target>, String> {
+    fn member(&self, file: usize, base: &Target, base_name: &str, member: &str) -> Result<Option<Target>, String> {
         match base {
             Target::Sym(id) => match self.kind(*id) {
                 SymKind::Enum if self.variants[id].iter().any(|v| v == member) => {
@@ -483,7 +616,8 @@ impl<'a> Resolver<'a> {
                         .map(|(_, name)| Target::Method(self.modules[&symbol.module][name])))
                 }
                 SymKind::Record | SymKind::Enum => match self.out.methods.get(&(Owner::Sym(*id), member.into())) {
-                    Some(method) => Ok(Some(Target::Method(*method))),
+                    Some(method) if self.out.symbols[method.0].visible_from(file) => Ok(Some(Target::Method(*method))),
+                    Some(_) => Err(format!("`{base_name}.{member}` 是模块私有声明")),
                     None if self.kind(*id) == SymKind::Enum => Err(format!("枚举 `{base_name}` 没有变体 `{member}`")),
                     None => Err(format!("`{base_name}` 上没有函数 `{member}`")),
                 },
@@ -491,6 +625,8 @@ impl<'a> Resolver<'a> {
                 _ => Ok(None),
             },
             Target::Module(module) => match self.modules[module].get(member) {
+                Some(id) if !self.out.symbols[id.0].visible_from(file) => Err(format!("`{module}.{member}` 是模块私有声明")),
+                Some(id) if self.out.runner.primitives.contains(id) => Ok(Some(Target::Intrinsic)),
                 Some(id) => Ok(Some(Target::Sym(*id))),
                 None => Err(format!("模块 `{module}` 里没有 `{member}`")),
             },
@@ -510,6 +646,9 @@ impl<'a> Resolver<'a> {
                     let symbol = &self.out.symbols[id.0];
                     crate::core::Id::named(symbol.module.clone(), symbol.name.clone())
                 });
+                if let Some(owner) = &mut ctx.owner {
+                    default_fields::restore_scope(owner);
+                }
                 let pos = decl.pos;
                 match &decl.kind {
                     DeclKind::Record { fields, .. } => self.fields(ctx, fields, pos),
@@ -566,7 +705,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Generate { stage, order, body, .. } => {
                         self.expect(ctx, stage, SymKind::Stage, "数据阶段", pos);
                         if let Some(Target::Sym(id)) = self.lookup_path(ctx, stage) {
-                            self.out.phases.insert((file, pos), id);
+                            self.out.phases.insert(ctx.owner_sym.unwrap(), id);
                         }
                         self.stage_orders(ctx, order, pos);
                         self.block(ctx, body);
@@ -585,6 +724,11 @@ impl<'a> Resolver<'a> {
                     }
                     DeclKind::Routine(routine) => self.routine(ctx, routine, pos),
                     DeclKind::Extend { fields, variants, .. } => {
+                        // 扩展的匿名函数由引入该成员的模块持有，不能借用被扩展类型所在的包。
+                        if let Some(target) = self.out.extends.get(&(file, index)) {
+                            ctx.owner_sym = Some(*target);
+                            ctx.owner = Some(crate::core::Id::named(ast.module.join("."), format!("$extend.{index}")));
+                        }
                         self.fields(ctx, fields, pos);
                         self.variants(ctx, variants);
                     }
@@ -592,23 +736,30 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        for (file, (_, ast)) in program.files.iter().enumerate() {
-            for decl in &ast.decls {
-                let DeclKind::Generate { order, .. } = &decl.kind else { continue };
-                for constraint in order {
-                    let (stage, module) = constraint.target.split_last().unwrap();
-                    for (index, symbol) in self.out.symbols.iter().enumerate() {
-                        if symbol.kind != SymKind::Generate || program.files[symbol.file].1.module != module {
-                            continue;
-                        }
-                        let other = &program.files[symbol.file].1.decls[symbol.decl];
-                        if let Some(id) = self.out.phases.get(&(symbol.file, other.pos))
-                            && &self.out.symbols[id.0].name == stage
-                        {
-                            self.out.orders.entry((file, decl.pos)).or_default().push((constraint.after, SymId(index)));
-                        }
-                    }
-                }
+        // 等所有生成器都确定阶段后再连边。按阶段声明匹配，不能混用其他模块
+        // 的同名阶段。已安装模块没有相应贡献时，optional 也不能忽略（W-3）。
+        let mut contributors = HashMap::<_, Vec<SymId>>::new();
+        for (index, symbol) in self.out.symbols.iter().enumerate() {
+            if symbol.kind == SymKind::Generate && let Some(&stage) = self.out.phases.get(&SymId(index)) {
+                let module = program.files[symbol.file].1.module.as_slice();
+                contributors.entry((module, stage)).or_default().push(SymId(index));
+            }
+        }
+        for &(owner, index, stage) in &self.out.order_targets {
+            let symbol = &self.out.symbols[owner.0];
+            let decl = &program.files[symbol.file].1.decls[symbol.decl];
+            let DeclKind::Generate { order, .. } = &decl.kind else { continue };
+            let constraint = &order[index];
+            let (_, module) = constraint.target.split_last().unwrap();
+            if let Some(targets) = contributors.get(&(module, stage)) {
+                self.out.orders.entry(owner).or_default()
+                    .extend(targets.iter().map(|&id| (constraint.after, id)));
+            } else {
+                self.out.diagnostics.push(Diagnostic {
+                    file: symbol.file,
+                    pos: decl.pos,
+                    message: format!("先后约束里找不到数据生成器 `{}`", constraint.target.join(".")),
+                });
             }
         }
     }
@@ -655,7 +806,7 @@ impl<'a> Resolver<'a> {
 
     /// 先后约束的目标。`optional` 的目标所在的模块没装时，这条约束不生效。
     fn orders(&mut self, ctx: &Ctx, orders: &[Order], kind: SymKind, pos: Pos) {
-        for order in orders {
+        for (index, order) in orders.iter().enumerate() {
             // 函数里只有系统排先后。
             let target = match self.lookup_path(ctx, &order.target) {
                 Some(Target::Sym(id)) if self.kind(id) == kind && (kind != SymKind::Routine || self.is_system(id)) => Some(id),
@@ -663,10 +814,23 @@ impl<'a> Resolver<'a> {
             };
             let found = target.is_some();
             if let Some(id) = target {
-                self.out.orders.entry((ctx.file, pos)).or_default().push((order.after, id));
+                let owner = ctx.owner_sym.unwrap();
+                self.out.order_targets.push((owner, index, id));
+                self.out.orders.entry(owner).or_default().push((order.after, id));
             }
             let module = order.target[..order.target.len() - 1].join(".");
-            let absent = order.target.len() > 1 && !self.modules.contains_key(&module);
+            // use corp.rules 后写 optional rules.missing 仍指向已安装的模块。
+            let absent = order.target.len() > 1 && !self.modules.contains_key(&module)
+                && self.lookup(ctx, &order.target[0]).is_none();
+            if kind == SymKind::Patch {
+                let name = target.map(|id| {
+                    let sym = &self.out.symbols[id.0];
+                    crate::core::Id::named(sym.module.clone(), sym.name.clone())
+                }).unwrap_or_else(|| crate::core::Id::named(module, order.target.last().unwrap().clone()));
+                self.out.patch_orders.entry(ctx.owner_sym.unwrap()).or_default().push(crate::core::PatchOrder {
+                    after: order.after, optional: order.optional, target: name,
+                });
+            }
             if !(found || order.optional && absent) {
                 self.error(ctx.file, pos, format!("先后约束里找不到 `{}`", order.target.join(".")));
             }
@@ -675,10 +839,15 @@ impl<'a> Resolver<'a> {
 
     /// 数据生成器的先后约束写作 `模块.阶段`：那个模块在该阶段的全部贡献。
     fn stage_orders(&mut self, ctx: &Ctx, orders: &[Order], pos: Pos) {
-        for order in orders {
+        for (index, order) in orders.iter().enumerate() {
             let (stage, module) = order.target.split_last().unwrap();
             if self.modules.contains_key(&module.join(".")) {
-                self.expect(ctx, &vec![stage.clone()], SymKind::Stage, "数据阶段", pos);
+                match self.lookup(ctx, stage) {
+                    Some(Target::Sym(id)) if self.kind(id) == SymKind::Stage => {
+                        self.out.order_targets.push((ctx.owner_sym.unwrap(), index, id));
+                    }
+                    _ => self.error(ctx.file, pos, format!("找不到数据阶段 `{stage}`")),
+                }
             } else if !order.optional {
                 self.error(ctx.file, pos, format!("找不到模块 `{}`", module.join(".")));
             }
@@ -686,13 +855,32 @@ impl<'a> Resolver<'a> {
     }
 
     fn routine(&mut self, ctx: &mut Ctx, routine: &Routine, pos: Pos) {
+        let mut assertion = SourceClaim::default();
+        for claim in &routine.claims {
+            match claim {
+                Claim::Pure => assertion.pure = true,
+                Claim::Touches(paths) => {
+                    let roots = assertion.touches.get_or_insert_with(Vec::new);
+                    for path in paths {
+                        match self.lookup_path(ctx, path) {
+                            Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::State | SymKind::Record) => roots.push(id),
+                            _ => self.error(ctx.file, pos, format!("`touches` 找不到状态 `{}`", path.join("."))),
+                        }
+                    }
+                }
+                Claim::NoSuspend => (),
+            }
+        }
+        if assertion.pure || assertion.touches.is_some() {
+            self.out.claims.insert(ctx.owner_sym.unwrap().0, assertion);
+        }
         ctx.implementation = routine.implementation.as_ref().map(|name| self.modules[&self.module_name(ctx.file)][name]);
         self.generic_params(ctx, &routine.generics, &routine.const_generics, &routine.bounds, routine.name_pos);
         ctx.has_self = routine.name.len() > 1;
         if let Some(phase) = &routine.phase {
             self.expect(ctx, &vec![phase.clone()], SymKind::Phase, "阶段", pos);
             if let Some(Target::Sym(id)) = self.lookup(ctx, phase) {
-                self.out.phases.insert((ctx.file, pos), id);
+                self.out.phases.insert(ctx.owner_sym.unwrap(), id);
             }
         }
         self.orders(ctx, &routine.order, SymKind::Routine, pos);
@@ -805,7 +993,7 @@ impl<'a> Resolver<'a> {
                         self.error(ctx.file, *pos, format!("类型参数 `{name}` 不能再带类型参数"))
                     }
                     Some(Target::Generic) => {}
-                    Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&name.as_str()) => {}
+                    Some(Target::Intrinsic) if path.last().is_some_and(|name| INTRINSIC_TYPES.contains(&name.as_str())) => {}
                     Some(Target::Sym(sym)) if matches!(self.kind(*sym), SymKind::Record | SymKind::Enum) => {}
                     Some(_) => return self.error(ctx.file, *pos, format!("`{name}` 不是类型")),
                     None => return self.error(ctx.file, *pos, format!("找不到类型 `{name}`")),
@@ -843,16 +1031,24 @@ impl<'a> Resolver<'a> {
         self.expr(ctx, &define.value);
     }
 
+    fn record_scope(&mut self, ctx: &Ctx, node: NodeId) {
+        if let Some(lambda) = ctx.lambda {
+            self.out.lambda_sites.insert((ctx.file, node), lambda);
+        } else if let Some(root) = ctx.condition {
+            self.out.condition_sites.insert((ctx.file, node), root);
+        }
+    }
+
     fn block(&mut self, ctx: &mut Ctx, block: &Block) {
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, block.id), lambda); }
-        if self.structural_sites {
+        self.record_scope(ctx, block.id);
+        if self.structural_sites || ctx.patch.is_some() {
             self.out.visible.insert((ctx.file, block.id), ctx.visible());
         }
         self.scoped(ctx, |r, ctx| block.stmts.iter().for_each(|stmt| r.stmt(ctx, stmt)));
     }
 
     fn stmt(&mut self, ctx: &mut Ctx, stmt: &Stmt) {
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, stmt.id), lambda); }
+        self.record_scope(ctx, stmt.id);
         if let Some(label) = &stmt.label {
             if !ctx.anchors.insert(label.clone()) {
                 self.error(ctx.file, stmt.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
@@ -953,7 +1149,7 @@ impl<'a> Resolver<'a> {
                 self.error(ctx.file, expr.pos, "类型实参需要泛型状态根");
             }
         }
-        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert(key, lambda); }
+        self.record_scope(ctx, expr.id);
         if self.structural_sites {
             self.out.visible.insert(key, ctx.visible());
         }
@@ -962,6 +1158,10 @@ impl<'a> Resolver<'a> {
             ExprKind::Name(name) => match self.lookup(ctx, name) {
                 Some(target) => {
                     self.out.refs.insert(key, target);
+                }
+                // 旧定时器只在表达式找不到同名绑定时可见，不占用模块名或声明名。
+                None if name == "schedule" => {
+                    self.out.refs.insert(key, Target::Intrinsic);
                 }
                 None if ctx.patch.is_some() && (name == "host" || name == "next") => {
                     self.error(ctx.file, expr.pos, format!("`{name}` 不能用在这里"))
@@ -1015,9 +1215,13 @@ impl<'a> Resolver<'a> {
             ExprKind::Call { callee, const_args, args } => {
                 self.out.visible.insert(key, ctx.visible());
                 self.expr(ctx, callee);
-                let external = matches!(self.out.refs.get(&(ctx.file, callee.id)), Some(Target::Intrinsic) | None);
+                let columns = match self.out.refs.get(&(ctx.file, callee.id)) {
+                    Some(Target::Intrinsic) => crate::framework::column_args(callee),
+                    None => crate::framework::column_method(callee),
+                    _ => false,
+                };
                 for Arg { value: arg, .. } in const_args.iter().flatten() {
-                    if external && crate::framework::column_args(callee) {
+                    if columns {
                         self.expr(ctx, arg);
                         continue;
                     }
@@ -1142,7 +1346,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Name(name) | ExprKind::Field { name, .. } => name.as_str(),
             _ => return,
         };
-        match self.member(&target, base_name, name) {
+        match self.member(ctx.file, &target, base_name, name) {
             Ok(Some(member)) => {
                 self.out.refs.insert(key, member);
             }
@@ -1178,16 +1382,55 @@ impl<'a> Resolver<'a> {
 
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
-        let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
         // 对注册表条目打补丁，就是对算出这一项内容的函数打补丁。
-        let target = match self.lookup_path(ctx, &patch.target) {
+        // on 的完整定义名是编辑地址。既不把内部名字引入补丁模块，也不放宽通知体的名字查找。
+        // 结构化编辑的完整地址可区分同名方法与变体。字段默认值已在
+        // default_fields 中解析。普通表达式和文本选择器仍按原来的作用域查找。
+        let address = match patch.target.as_slice() {
+            [pkg @ .., name] if !pkg.is_empty() && name.starts_with('$') => {
+                self.modules.get(&pkg.join(".")).and_then(|names| names.get(name)).copied().map(Target::Sym)
+            }
+            [pkg @ .., marker, name] if marker == "#method" => {
+                let module = pkg.join(".");
+                self.out.methods.values().find_map(|&id| {
+                    let symbol = &self.out.symbols[id.0];
+                    (symbol.module == module && symbol.name == *name).then_some(Target::Method(id))
+                })
+            }
+            [pkg @ .., ty, marker, member] if marker == "#member" => {
+                self.modules.get(&pkg.join(".")).and_then(|names| names.get(ty))
+                    .and_then(|id| self.fallbacks.get(&(*id, member.clone())))
+                    .copied().map(Target::Sym)
+            }
+            _ => self.lookup_path(ctx, &patch.target),
+        }.or_else(|| {
+            let name = patch.target.join(".");
+            if let Some((tag, prefix)) = patch.target.split_last() {
+                let owner = prefix.join(".");
+                for ((id, member), scope) in &self.fallbacks {
+                    let sym = &self.out.symbols[id.0];
+                    if sym.private && member == tag && owner == format!("{}.{}", sym.module, sym.name) {
+                        return Some(Target::Sym(*scope));
+                    }
+                }
+            }
+            let mut matches = self.out.symbols.iter().enumerate().filter_map(|(index, sym)| {
+                (sym.private && name.strip_prefix(&sym.module)?.strip_prefix('.')? == sym.name)
+                    .then_some(SymId(index))
+            });
+            let id = matches.next()?;
+            if matches.next().is_some() { return None; }
+            Some(if self.out.runner.primitives.contains(&id) { Target::Intrinsic } else { Target::Sym(id) })
+        });
+        let target = match address {
             Some(Target::Entry(registry, key)) => self.entry_values.get(&(registry, key)).map(|id| Target::Sym(*id)),
+            Some(Target::Variant(owner, tag)) => self.fallbacks.get(&(owner, tag)).copied().map(Target::Sym),
             target => target,
         };
         match target {
             Some(Target::Intrinsic) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
-            Some(Target::Sym(id)) if self.runner(&self.out.symbols[id.0]) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
-            Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
+            Some(Target::Sym(id) | Target::Method(id)) if matches!(self.kind(id), SymKind::Routine
+                | SymKind::Const | SymKind::State | SymKind::Patch | SymKind::Generate | SymKind::Fallback(_)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);
                 let host = Ctx::new(self.out.symbols[id.0].file);
@@ -1229,13 +1472,23 @@ impl<'a> Resolver<'a> {
             .is_some_and(|target| {
                 let target = &self.out.symbols[target.0];
                 let mut found = false;
-                if let DeclKind::Routine(Routine { body: Some(body), .. }) = &self.program.files[target.file].1.decls[target.decl].kind {
+                let mut scan = |body: &Block| {
                     crate::walk::block(body, &mut |stmt| found |= stmt.label.as_ref() == Some(name), &mut |_| {});
+                };
+                match &self.program.files[target.file].1.decls[target.decl].kind {
+                    DeclKind::Routine(Routine { body: Some(body), .. }) => scan(body),
+                    DeclKind::Patch(patch) => patch.advice.iter().filter_map(Advice::body).for_each(scan),
+                    DeclKind::Extend { .. } | DeclKind::Enum { .. } => if let Some(expr) = target.fallback(self.program) {
+                        crate::walk::expr(expr, &mut |stmt| found |= stmt.label.as_ref() == Some(name), &mut |_| {});
+                    },
+                    _ => (),
                 }
                 found
             }));
         if let Some(when) = &patch.when {
+            ctx.condition = Some(when.id);
             self.expr(ctx, when);
+            ctx.condition = None;
         }
         for advice in &patch.advice {
             ctx.patch = Some(matches!(advice, Advice::Around { .. }) || statement && matches!(advice, Advice::Replace { .. }));

@@ -4,6 +4,9 @@
       "cause": "no_candidate",
       "facts": [
         {
+          "Region": "t::f"
+        },
+        {
           "Shape": "t::f"
         }
       ],
@@ -32,6 +35,9 @@
       "cause": "inlined",
       "facts": [
         {
+          "Region": "t::f"
+        },
+        {
           "Shape": "t::f"
         },
         {
@@ -54,7 +60,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::f": "interpreter",
     "t::s": "table"
   }

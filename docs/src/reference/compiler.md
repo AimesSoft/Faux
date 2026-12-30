@@ -57,8 +57,8 @@ fauxc report.fx --mod wide.fx
 分别运行原程序和加载扩展后的程序。
 
 ```sh
-fauxc run report.fx --call report.main --frames 0
-fauxc run report.fx --mod wide.fx --call report.main --frames 0
+fauxc run report.fx --call report.main
+fauxc run report.fx --mod wide.fx --call report.main
 ```
 
 第一次调用 `report.main` 返回 `80`，第二次返回 `120`。两条命令都在入口返回后结束。
@@ -70,13 +70,13 @@ fauxc run report.fx --mod wide.fx --call report.main --frames 0
 | `--mod <文件>` | 加载一个扩展。没有显式顺序约束时，先列出的扩展在外层。参见[顺序与冲突](../mods/ordering-and-conflicts.md)。 |
 | `--call <函数>` | 用全限定名指定一个无参函数，例如 `report.main`。在开始推进帧之前调用一次。 |
 | `--args <JSON>` | （开发版）按形参顺序提供同步函数的完整实参数组，需与 `--call` 同用，例如 `--args '["one"]'`。 |
-| `--frames <帧数>` | 参考执行器推进的帧数，默认 `60`。只需调用入口时指定 `0`。 |
+| `--frames <帧数>` | 程序有注册系统、排队的动作或任务、或指定输入时默认推进 `60` 帧。其他程序直接返回。指定 `0` 可跳过调度。 |
 | `--input <帧>:<类型>:<JSON>` | 在指定帧之前送入一条输入，可重复。帧号从 `0` 开始，类型可以写成 `Command` 或 `app.Command`。 |
 | `--save-dir <目录>` | 指定持久化目录。宿主将已提交的保存请求写入该目录中的 `.fauxsave.json` 文件。 |
 | `--load-save <槽名或路径>` | 从文件恢复会话状态。设置了 `--save-dir` 时也可以指定槽名。与 `--call` 同用时，先调用入口，再恢复状态。 |
 | `--dump` | 在输出的最后一行打印 JSON 状态快照。 |
 
-`fauxc run` 先打印检查摘要，随后按提交顺序打印 `print` 的输出。指定了 `--call` 时还会输出入口返回值的 JSON 表示。运行结束时，工具输出最终帧号、宿主日志和表现域错误。
+`fauxc run` 先打印检查摘要，随后按提交顺序打印 `print` 的输出。指定了 `--call` 时还会输出入口返回值的 JSON 表示。使用调度器时，工具还会输出最终帧号。宿主日志和表现域错误列在末尾。
 
 ## 导出与版本检查
 

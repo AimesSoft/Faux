@@ -17,6 +17,6 @@ for game in tide voxel; do
         voxel) set -- std.core std.shell wgpu.input mc.world;;
     esac
     C34_CAPTURE="$root/$game" C34_PROGRAM="$root/$game/program.exec" "$target/release/faux-pipeline" "$fixtures/$game" "$fixtures/$game/script.json" "$@" > "$root/$game/out.jsonl"
-    "$target/release/c34_replay" "$root/$game/program.exec" "$root/$game" "$root/$game/distance-edges.json" > "$root/$game/replay.jsonl"
+    C34_EDGE_REGION=tidegarden.model::distance "$target/release/c34_replay" "$root/$game/program.exec" "$root/$game" "$root/$game/distance-edges.json" > "$root/$game/replay.jsonl"
 done
 printf '%s\n' "$root"

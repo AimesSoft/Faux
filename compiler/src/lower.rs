@@ -6,7 +6,7 @@
 //! 所以 `host.x` 就是宿主的那个槽，补丁里的 `yield` 也和宿主自己写的没有区别。
 
 use crate::ast::*;
-use crate::check::{Access, Binding, Checked, Source as From};
+use crate::check::{Access, Binding, Checked, Source as From, peel};
 use crate::code::{DefaultSite, Func, Instr, InstructionSite, Num, Program as Code, RecordInfo, Slot, Source, System, Tag, Term, Value};
 use crate::lexer::Pos;
 use crate::number::num;
@@ -22,12 +22,42 @@ pub fn lower(
     checked: &Checked,
     mods: &[usize],
 ) -> Result<Code, Vec<Diagnostic>> {
+    let mut l = prepare(program, res, sigs, checked, mods)?;
+    l.declarations();
+    for implementation in sigs.implementations.values() {
+        for (_, method) in &implementation.methods {
+            let symbol = &res.symbols[method.0];
+            l.out.methods.insert((symbol.module.clone(), symbol.name.clone()), l.out.by_sym[method]);
+        }
+    }
+    l.resource_initializers();
+    l.extern_bodies();
+    if l.diagnostics.is_empty() && !l.out.closures.is_empty() {
+        // 直接调用 lower 和从文件构建时使用相同的闭包身份。只有能发射
+        // 完整制品时才可与执行形互读，否则按当前检查过的语法图绑定。
+        l.out.closure_origin = match crate::emit::artifacts(program, res, sigs, checked, false, None) {
+            Ok(artifacts) => crate::save::closure_origin(&artifacts, &l.out.mods),
+            Err(_) => crate::save::source_origin(program, &l.out.mods),
+        }.into();
+    }
+    if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
+}
+
+/// 校验声明顺序和调度约束。生成可编辑的制品无需生成源码解释器的指令。
+pub(crate) fn validate(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked) -> Result<(), Vec<Diagnostic>> {
+    let mut l = prepare(program, res, sigs, checked, &[])?;
+    l.data_schedule();
+    if l.diagnostics.is_empty() { Ok(()) } else { Err(l.diagnostics) }
+}
+
+fn prepare<'a>(program: &'a Program, res: &'a Resolution, sigs: &'a Signatures, checked: &'a Checked, mods: &[usize]) -> Result<Lower<'a>, Vec<Diagnostic>> {
     let mut l = Lower {
         program,
         res,
         sigs,
         checked,
         out: Code::default(),
+        save_actions: HashMap::new(),
         woven: HashMap::new(),
         defaults: HashMap::new(),
         default_types: vec![],
@@ -38,20 +68,12 @@ pub fn lower(
         file: 0,
         pos: Pos { line: 0, col: 0 },
     };
-    l.prepare(mods);
-    l.out.implementations = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
-    l.schedule();
+    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
+    l.prepare(mods, &rules);
+    l.out.implementations = rules;
+    if res.symbols.iter().any(|s| s.kind == SymKind::Phase) { l.schedule(); }
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
-    l.declarations();
-    for implementation in sigs.implementations.values() {
-        for (_, method) in &implementation.methods {
-            let symbol = &res.symbols[method.0];
-            l.out.methods.insert((symbol.module.clone(), symbol.name.clone()), l.out.by_sym[method]);
-        }
-    }
-    l.resource_initializers();
-    l.extern_bodies();
-    if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
+    Ok(l)
 }
 
 /// 包在一个节点外面的一层。
@@ -72,6 +94,14 @@ struct Exit {
     end: usize,
     ty: Ty,
     defers: usize,
+}
+
+/// 只有源码解释器需要把前驱序号变成函数号。发布时沿用同一份顺序检查。
+struct Generator<'a> {
+    file: usize,
+    sym: SymId,
+    body: &'a Block,
+    after: Vec<usize>,
 }
 
 struct Loop {
@@ -132,6 +162,7 @@ struct Lower<'a> {
     sigs: &'a Signatures,
     checked: &'a Checked,
     out: Code,
+    save_actions: HashMap<SymId, crate::save::protocol::Action>,
     /// 每个节点（文件，节点；`None` 是整个声明，用声明的符号区分）上的补丁，外层在前。
     woven: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>>,
     /// 字段的默认值写在哪里。
@@ -146,8 +177,17 @@ struct Lower<'a> {
     pos: Pos,
 }
 
+pub(crate) fn patch_declarations<'a>(res: &Resolution, checked: &'a Checked) -> Vec<&'a Binding> {
+    let mut bindings = checked.bindings.iter().collect::<Vec<_>>();
+    bindings.sort_by_key(|binding| {
+        let symbol = &res.symbols[binding.patch.0];
+        (symbol.file, symbol.decl)
+    });
+    bindings
+}
+
 /// 按约束排序：`edges` 里的 (a, b) 表示 a 在 b 前面；没有约束的保持原来的先后。
-fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
+pub(crate) fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
     let mut placed = vec![false; count];
     let mut order = vec![];
     while order.len() < count {
@@ -199,11 +239,14 @@ impl<'a> Lower<'a> {
 
     // ---- 准备：各种表 ----
 
-    fn prepare(&mut self, mods: &[usize]) {
+    fn prepare(&mut self, mods: &[usize], rules: &[crate::instances::Rule]) {
         let program = self.program;
         let res = self.res;
         for (file, (path, ast)) in program.files.iter().enumerate() {
             let module = ast.module.join(".");
+            if module == "std.shell" {
+                self.save_actions = crate::save::protocol::bindings(file, ast, res, self.sigs);
+            }
             if mods.contains(&file) && !self.out.mods.contains(&module) {
                 self.out.mods.push(module.clone());
             }
@@ -226,7 +269,46 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        let concrete = crate::check::concrete_types(program, res, self.sigs, rules);
+        let terms: Vec<_> = if self.checked.instances.is_empty() && self.checked.action_instances.is_empty()
+            && self.checked.closure_instances.is_empty()
+        {
+            vec![]
+        } else {
+            // 关联类型可能只出现在实现中，调用处和状态模板只提到了 T.Item。
+            self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
+                .chain(self.sigs.instance_rules.iter().flat_map(|(id, _)| {
+                    self.sigs.implementations[id].assoc.iter().map(|(_, ty)| ty)
+                }))
+                .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect()
+        };
+        for (site, target) in &res.lambda_ids {
+            let Some(ty @ Ty::Function { .. }) = self.checked.types.get(site) else { continue; };
+            let captures = &res.lambda_captures[site];
+            let names = self.sigs.routines.get(&res.lambda_owners[site])
+                .map_or(&[][..], |owner| owner.generics.as_slice());
+            let mut register = |actuals: &[crate::core::Ty]| {
+                let types: Vec<_> = names.iter().cloned().zip(actuals.iter().cloned()).collect();
+                let Some(args) = types.iter().map(|(name, ty)| {
+                    Some((name.clone(), state_argument(ty, &terms)?))
+                }).collect::<Option<Vec<_>>>() else { return; };
+                let ty = concrete(ty, &args);
+                self.out.closure_signatures.entry(target.clone()).or_default().push(crate::code::ClosureSignature {
+                    layout: crate::save::closure_layout(crate::emit::core_type(res, &ty)),
+                    types, ty,
+                    captures: captures.iter().map(|local| concrete(&self.checked.locals[local].0, &args)).collect(),
+                });
+            };
+            if names.is_empty() {
+                register(&[]);
+            } else {
+                for (id, actuals) in &self.checked.closure_instances {
+                    if id == target && actuals.len() == names.len() { register(actuals); }
+                }
+            }
+        }
         for (id, symbol) in res.symbols.iter().enumerate() {
+            if matches!(symbol.kind, SymKind::Fallback(_)) { continue; }
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
                 DeclKind::State { transient, param: Some((param, _)), .. } => {
@@ -234,14 +316,12 @@ impl<'a> Lower<'a> {
                         if *template != id { continue; }
                         let name = crate::core::Id::named(symbol.module.clone(), symbol.name.clone()).specialized(argument);
                         let root = SymId(res.symbols.len() + self.out.state_instances.len());
-                        let terms: Vec<_> = self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
-                            .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect();
                         let actual = state_argument(argument, &terms);
                         let Some(actual) = actual else {
                             self.error(format!("不能还原状态实参 `{}`", name.name));
                             continue;
                         };
-                        let ty = crate::check::instantiate(&self.sigs.states[&id], &[(param.clone(), actual)]);
+                        let ty = concrete(&self.sigs.states[&id], &[(param.clone(), actual)]);
                         self.out.qualified_names.insert(root, format!("{}.{}", symbol.module, name.name));
                         self.out.resources.push((root, name.name, self.zero(&ty)));
                         if *transient { self.out.transient.insert(root); }
@@ -256,10 +336,38 @@ impl<'a> Lower<'a> {
                     self.out.state_types.insert(id, ty.clone());
                     self.out.resources.push((id, symbol.name.clone(), self.zero(ty)));
                 }
+                DeclKind::Routine(routine) if routine.flavor == RoutineKind::Action
+                    && routine.body.is_some() && !self.checked.snapshot_functions.contains(&id) =>
+                {
+                    let signature = &self.sigs.routines[&id];
+                    let targets = self.out.timer_signatures.entry(self.out.by_sym[&id]).or_default();
+                    if signature.generics.is_empty() {
+                        targets.push(crate::code::TimerSignature {
+                            types: vec![],
+                            params: signature.params.iter().map(|p| p.ty.clone()).collect(),
+                        });
+                    } else {
+                        for (action, actuals) in &self.checked.action_instances {
+                            if action.pkg != symbol.module || action.name != symbol.name { continue; }
+                            let types: Vec<_> = signature.generics.iter().cloned().zip(actuals.iter().cloned()).collect();
+                            let Some(args) = types.iter().map(|(name, actual)| {
+                                Some((name.clone(), state_argument(actual, &terms)?))
+                            }).collect::<Option<Vec<_>>>() else {
+                                self.error(format!("不能还原定时动作 `{}` 的泛型实参", symbol.name));
+                                return;
+                            };
+                            targets.push(crate::code::TimerSignature {
+                                types,
+                                params: signature.params.iter().map(|p| concrete(&p.ty, &args)).collect(),
+                            });
+                        }
+                    }
+                }
                 DeclKind::Record { flavor, .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
                     let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
-                    let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component };
+                    let opaque = program.files[symbol.file].1.decls[symbol.decl].external && self.sigs.fields[&id].is_empty();
+                    let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component, opaque };
                     self.out.records.insert(id, info);
                     self.out.field_types.insert(id, self.sigs.fields[&id].iter().map(|f| f.ty.clone()).collect());
                 }
@@ -272,7 +380,9 @@ impl<'a> Lower<'a> {
                 }
                 DeclKind::Registry { .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
-                    if symbol.module != "std.game" { self.out.registries.push((id, symbol.name.clone())); }
+                    if !crate::framework::scheduler_registry(&program.files[symbol.file].1, symbol.decl) {
+                        self.out.registries.push((id, symbol.name.clone()));
+                    }
                 }
                 _ => {}
             }
@@ -280,29 +390,29 @@ impl<'a> Lower<'a> {
 
         // 同一个节点上的补丁排成一串。没有约束时，模组列表里靠前的在外面；
         // `order after X` 表示排在 X 之后进入，也就是在 X 里面。
-        let patches: Vec<_> = self.checked.bindings.iter().map(|binding| binding.patch).collect();
-        let edges = self.order_edges(&patches);
+        let bindings = patch_declarations(res, self.checked);
+        let patches: Vec<_> = bindings.iter().map(|binding| binding.patch).collect();
+        let edges = res.order_edges(&patches);
         let order = self.order(&patches, &edges);
         if !self.diagnostics.is_empty() { return; }
         let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
+        let mut replacements = std::collections::HashSet::new();
         for index in order {
-            let binding = &self.checked.bindings[index];
+            let binding = bindings[index];
+            let (file, decl) = self.symbol_decl(binding.patch);
+            let DeclKind::Patch(patch) = &decl.kind else { unreachable!() };
+            for advice in &patch.advice {
+                // 整个调用表达式和实参求好后的调用是两个独立位置。
+                if matches!(advice, Advice::Replace { .. })
+                    && patch.when.as_ref().and_then(|expr| crate::effects::known(self.program, res, self.checked, file, expr)) != Some(false)
+                    && !replacements.insert((binding.target, binding.node, binding.whole, matches!(patch.site, Site::Boundary | Site::Clause(_)))) {
+                    self.diagnostics.push(Diagnostic { file, pos: decl.pos,
+                        message: format!("互斥替换：{} @ {:?}", self.qualified(binding.target), patch.site) });
+                }
+            }
             groups.entry((binding.target, binding.node)).or_default().push(binding);
         }
         self.woven = groups;
-    }
-
-    fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
-        let mut edges = vec![];
-        for (index, &sym) in symbols.iter().enumerate() {
-            let (file, decl) = self.symbol_decl(sym);
-            for (after, other) in self.res.orders.get(&(file, decl.pos)).into_iter().flatten() {
-                if let Some(other) = symbols.iter().position(|sym| sym == other) {
-                    edges.push(if *after { (other, index) } else { (index, other) });
-                }
-            }
-        }
-        edges
     }
 
     fn note_defaults(&mut self, record: SymId, file: usize, fields: &'a [Field]) {
@@ -434,7 +544,6 @@ impl<'a> Lower<'a> {
     fn declarations(&mut self) {
         let program = self.program;
         let mut defines = vec![];
-        let mut generates = vec![];
         for (file, (_, ast)) in program.files.iter().enumerate() {
             for (index, decl) in ast.decls.iter().enumerate() {
                 self.pos = decl.pos;
@@ -465,7 +574,6 @@ impl<'a> Lower<'a> {
                         }
                     }
                     DeclKind::Define(define) => defines.push((file, define)),
-                    DeclKind::Generate { order, body, .. } => generates.push((file, sym.unwrap(), order, body)),
                     _ => {}
                 }
             }
@@ -490,10 +598,30 @@ impl<'a> Lower<'a> {
         self.end(func, outer, 0);
         self.out.stages.push((func, vec![]));
 
-        let stage_of = |sym| {
-            let (file, decl) = self.symbol_decl(sym);
-            self.res.phases[&(file, decl.pos)]
-        };
+        let mut functions = vec![];
+        for Generator { file, sym, body, after } in self.data_schedule() {
+            let after = after.into_iter().map(|index| functions[index]).collect();
+            let func = self.reserve(self.qualified(sym), file);
+            let outer = self.begin(file, 0, Ty::Unit);
+            let result = self.node(sym, None, true, vec![], None, &mut |l, _| l.block(body));
+            self.emit(Instr::Ret(result));
+            self.end(func, outer, file);
+            self.out.stages.push((func, after));
+            functions.push(func);
+        }
+    }
+
+    fn data_schedule(&mut self) -> Vec<Generator<'a>> {
+        let program = self.program;
+        let mut generates = vec![];
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                if let DeclKind::Generate { order, body, .. } = &decl.kind {
+                    generates.push((file, self.res.decl_syms[&(file, index)], order, body));
+                }
+            }
+        }
+        let stage_of = |sym| self.res.phases[&sym];
         // `after m.stage`：排在模块 m 在该阶段的生成器后面。
         let module_of = |file: usize| &program.files[file].1.module;
         let mut edges = vec![];
@@ -509,33 +637,27 @@ impl<'a> Lower<'a> {
         }
         let stages: Vec<_> = self.res.symbols.iter().enumerate().filter(|(_, sym)| sym.kind == SymKind::Stage)
             .map(|(index, _)| SymId(index)).collect();
-        let stage_edges = self.order_edges(&stages);
+        let stage_edges = self.res.order_edges(&stages);
         let generated_stages: Vec<_> = generates.iter().map(|(_, sym, ..)| stage_of(*sym)).collect();
         let stage_order = self.order(&stages, &stage_edges);
-        if !self.diagnostics.is_empty() { return; }
+        if !self.diagnostics.is_empty() { return vec![]; }
         let ranks: Vec<_> = generated_stages.iter().map(|stage| stage_order.iter().position(|index| stages[*index] == *stage).unwrap()).collect();
         for (index, rank) in ranks.iter().enumerate() {
             for (other, later) in ranks.iter().enumerate() {
                 if rank < later { edges.push((index, other)); }
             }
         }
-        let mut frozen = Vec::<(usize, usize)>::new();
-        for index in self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges) {
-            let (file, sym, order, body) = generates[index];
-            let after = frozen.iter().filter_map(|&(prior, func)| {
+        let order = self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges);
+        order.iter().enumerate().map(|(at, &index)| {
+            let (file, sym, constraints, body) = generates[index];
+            let after = order[..at].iter().enumerate().filter_map(|(slot, &prior)| {
                 let (file, ..) = generates[prior];
-                (ranks[prior] < ranks[index] || order.iter().any(|edge| edge.after &&
+                (ranks[prior] < ranks[index] || constraints.iter().any(|edge| edge.after &&
                     edge.target.split_last().is_some_and(|(stage, module)| module_of(file) == module && self.res.symbols[generated_stages[prior].0].name == *stage)))
-                    .then_some(func)
+                    .then_some(slot)
             }).collect();
-            let func = self.reserve(self.qualified(sym), file);
-            let outer = self.begin(file, 0, Ty::Unit);
-            let result = self.block(body);
-            self.emit(Instr::Ret(result));
-            self.end(func, outer, file);
-            self.out.stages.push((func, after));
-            frozen.push((index, func));
-        }
+            Generator { file, sym, body, after }
+        }).collect()
     }
 
     fn resource_initializers(&mut self) {
@@ -571,7 +693,19 @@ impl<'a> Lower<'a> {
 
     fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
         let func = self.out.by_sym[&sym];
-        let result_ty = self.sigs.routines[&sym].result.clone();
+        let signature = &self.sigs.routines[&sym];
+        if !self.res.symbols[sym.0].private && routine.implementation.is_none() && signature.generics.is_empty()
+            && signature.params.iter().all(|p| matches!(p.mode, Mode::Value | Mode::Own))
+            && !self.checked.snapshot_functions.contains(&sym)
+        {
+            let symbol = &self.res.symbols[sym.0];
+            self.out.entries.entry(symbol.module.clone()).or_default().insert(symbol.name.clone(), crate::code::Entry {
+                func,
+                params: signature.params.iter().map(|p| p.ty.clone()).collect(),
+                synchronous_function: routine.flavor == RoutineKind::Fn && !self.checked.effects[&sym].suspends,
+            });
+        }
+        let result_ty = signature.result.clone();
         let count = routine.params.len() as u32;
         let outer = self.begin(file, count, result_ty.clone());
         let incoming: Vec<Slot> = (0..count).collect();
@@ -602,29 +736,18 @@ impl<'a> Lower<'a> {
             for (index, decl) in ast.decls.iter().enumerate() {
                 let Some(&sym) = res.decl_syms.get(&(file, index)) else { continue };
                 match &decl.kind {
-                    DeclKind::Phase { .. } => phases.push((sym, file, decl.pos)),
-                    DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }) => systems.push((sym, file, decl.pos)),
+                    DeclKind::Phase { .. } => phases.push(sym),
+                    DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }) => systems.push(sym),
                     _ => {}
                 }
             }
         }
-        let edges = |items: &[(SymId, usize, Pos)]| {
-            let mut edges = vec![];
-            for (index, (_, file, pos)) in items.iter().enumerate() {
-                for (after, other) in res.orders.get(&(*file, *pos)).into_iter().flatten() {
-                    if let Some(other) = items.iter().position(|(sym, ..)| sym == other) {
-                        edges.push(if *after { (other, index) } else { (index, other) });
-                    }
-                }
-            }
-            edges
-        };
-        let phase_order = self.order(&phases.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&phases));
-        let system_order = self.order(&systems.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&systems));
+        let phase_order = self.order(&phases, &res.order_edges(&phases));
+        let system_order = self.order(&systems, &res.order_edges(&systems));
         for phase in phase_order {
             for &index in &system_order {
-                let (sym, file, pos) = systems[index];
-                if res.phases.get(&(file, pos)) != Some(&phases[phase].0) {
+                let sym = systems[index];
+                if res.phases.get(&sym) != Some(&phases[phase]) {
                     continue;
                 }
                 let symbol = &res.symbols[sym.0];
@@ -632,7 +755,7 @@ impl<'a> Lower<'a> {
                     func: self.out.by_sym[&sym],
                     name: symbol.name.clone(),
                     module: symbol.module.clone(),
-                    view: program.files[file].1.domain == "view",
+                    view: program.files[symbol.file].1.domain == "view",
                 });
             }
         }
@@ -673,6 +796,8 @@ impl<'a> Lower<'a> {
         for binding in chain.into_iter().filter(|b| whole.is_none_or(|whole| b.whole == whole)) {
             let symbol = &self.res.symbols[binding.patch.0];
             let DeclKind::Patch(patch) = &program.files[symbol.file].1.decls[symbol.decl].kind else { continue };
+            // 通知入口和通知体的块共用一个语法编号。入口在外层，还要接收本体的早退。
+            if node.is_some() && boundary != matches!(patch.site, Site::Boundary | Site::Clause(_)) { continue; }
             for (notice, advice) in patch.advice.iter().enumerate() {
                 let layer = Layer { notice, file: symbol.file, when: patch.when.as_ref(), advice, binding };
                 match advice {
@@ -897,7 +1022,14 @@ impl<'a> Lower<'a> {
     fn block_node(&mut self, block: &'a Block, want: Option<&Ty>) -> Slot {
         if let Some(target) = self.anchor_host(block.id) {
             let previous = std::mem::replace(&mut self.f.key, format!("b{}", block.id.0));
-            let value = self.node(target, Some(block.id), false, vec![], None, &mut |lower, _| lower.plain_block(block, want));
+            let mut body = |lower: &mut Self, _: &[Slot]| {
+                lower.node(target, Some(block.id), false, vec![], None, &mut |l, _| l.plain_block(block, want))
+            };
+            let value = if self.kind(target) == SymKind::Patch {
+                self.node(target, Some(block.id), true, vec![], None, &mut body)
+            } else {
+                body(self, &[])
+            };
             self.f.key = previous;
             value
         } else {
@@ -1089,18 +1221,7 @@ impl<'a> Lower<'a> {
                     None => self.constant(Value::Unit),
                 };
                 self.pos = stmt.pos;
-                match self.f.exits.last().cloned() {
-                    Some(exit) => {
-                        self.emit(Instr::Copy(exit.result, value));
-                        self.run_defers(exit.defers);
-                        self.leave(exit.depth);
-                        self.emit(Instr::Jump(exit.end));
-                    }
-                    None => {
-                        self.run_defers(0);
-                        self.emit(Instr::Ret(value));
-                    }
-                }
+                self.return_value(value);
             }
             StmtKind::Break | StmtKind::Continue => {
                 let Loop { brk, cont, depth, defers } = self.f.loops.last()?;
@@ -1112,9 +1233,7 @@ impl<'a> Lower<'a> {
             StmtKind::Defer(body) => self.defer(body, None),
             StmtKind::Yield { .. } => self.emit(Instr::Yield),
             StmtKind::Start(call) => {
-                if let Some((func, args)) = self.deferred_call(call) {
-                    self.emit(Instr::Start(func, args));
-                }
+                self.enqueue(call, None);
             }
             StmtKind::Expr(expr) => return Some(self.expr(expr)),
         }
@@ -1142,6 +1261,21 @@ impl<'a> Lower<'a> {
         self.emit(Instr::Back);
         self.mark(done);
         self.f.defers.push(enter);
+    }
+
+    fn return_value(&mut self, value: Slot) {
+        match self.f.exits.last().cloned() {
+            Some(exit) => {
+                self.emit(Instr::Copy(exit.result, value));
+                self.run_defers(exit.defers);
+                self.leave(exit.depth);
+                self.emit(Instr::Jump(exit.end));
+            }
+            None => {
+                self.run_defers(0);
+                self.emit(Instr::Ret(value));
+            }
+        }
     }
 
     fn run_defers(&mut self, from: usize) {
@@ -1285,8 +1419,7 @@ impl<'a> Lower<'a> {
     fn source(&mut self, iter: &'a Expr) -> (Source, Shape) {
         let row = |count: usize| Shape::Row((0..count).map(|_| Shape::Leaf).collect());
         if let ExprKind::Call { callee, .. } = &iter.kind
-            && let ExprKind::Name(name) = &callee.kind
-            && self.target(callee) == Some(&Target::Intrinsic)
+            && let Some(name) = self.res.intrinsic_name(self.file, callee)
         {
             match (name.as_str(), crate::framework::arguments(iter)) {
                 (name, terms) if crate::framework::query(name).is_some() => {
@@ -1296,7 +1429,7 @@ impl<'a> Lower<'a> {
                 }
                 ("pairs", [Arg { value, .. }]) => {
                     if let ExprKind::Call { callee, .. } = &value.kind
-                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some())
+                        && self.res.intrinsic_name(self.file, callee).is_some_and(|name| crate::framework::query(name).is_some())
                     {
                         let terms = self.terms(crate::framework::arguments(value));
                         let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
@@ -1394,6 +1527,13 @@ impl<'a> Lower<'a> {
 
     fn plain(&mut self, expr: &'a Expr) -> Slot {
         self.pos = expr.pos;
+        match &expr.kind {
+            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            _ => self.operand(expr),
+        }
+    }
+
+    fn operand(&mut self, expr: &'a Expr) -> Slot {
         if let Some(value) = self.checked.literals.get(&(self.file, expr.id)) {
             return self.constant(value.clone());
         }
@@ -1404,6 +1544,12 @@ impl<'a> Lower<'a> {
             let symbol = &self.res.symbols[id.0];
             let target = crate::core::Id::named(symbol.module.clone(), symbol.name.clone());
             self.out.closures.insert(target.clone(), self.out.by_sym[id]);
+            let signatures = self.out.closure_signatures.entry(target.clone()).or_default();
+            let signature = crate::code::ClosureSignature {
+                layout: crate::save::closure_layout(crate::emit::core_type(self.res, &ty)),
+                types: vec![], ty, captures: vec![],
+            };
+            if !signatures.contains(&signature) { signatures.push(signature); }
             let dst = self.slot();
             self.emit(Instr::MakeFn { target, types: vec![], captures: vec![], dst });
             return dst;
@@ -1477,6 +1623,22 @@ impl<'a> Lower<'a> {
                 self.emit(Instr::Some(dst, id));
                 dst
             }
+            ExprKind::Try(inner) if self.checked.propagations.contains_key(&(self.file, expr.id)) => {
+                let owner = self.checked.propagations[&(self.file, expr.id)];
+                let source = self.expr(inner);
+                let ok = self.slot();
+                self.emit(Instr::Is(ok, source, self.variant_index(owner, "Ok")));
+                let error = self.label();
+                let done = self.label();
+                self.emit(Instr::JumpUnless(ok, error));
+                let result = self.slot();
+                self.emit(Instr::Part(result, source, 0));
+                self.emit(Instr::Jump(done));
+                self.mark(error);
+                self.return_value(source);
+                self.mark(done);
+                result
+            }
             ExprKind::Try(inner) => {
                 let place = self.probe_place(inner);
                 let dst = self.slot();
@@ -1528,7 +1690,7 @@ impl<'a> Lower<'a> {
                 }
                 dst
             }
-            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            ExprKind::Binary { .. } => unreachable!(),
             ExprKind::Labeled { label, inner } => {
                 let previous = std::mem::replace(&mut self.f.key, label.clone());
                 let value = self.expr_node(inner);
@@ -1678,7 +1840,8 @@ impl<'a> Lower<'a> {
         if let Some(arg) = self.checked.state_args.get(&(self.file, expr.id))
             && let Some(Target::Sym(id)) = self.target(expr)
         {
-            self.emit(Instr::StateInstance(dst, *id, crate::emit::core_type(self.res, arg)));
+            let argument = self.in_default(crate::emit::core_type(self.res, arg));
+            self.emit(Instr::StateInstance(dst, *id, argument));
             return dst;
         }
         match &expr.kind {
@@ -1948,9 +2111,16 @@ impl<'a> Lower<'a> {
             }).collect();
             self.pos = call.pos;
             self.disjoint(&slots, &params.iter().map(|(mode, _)| *mode).collect::<Vec<_>>());
-            let dst = self.slot();
-            self.emit(Instr::CallFn { callee, args: slots, dst });
-            return dst;
+            let mut invoke = |l: &mut Self, slots: &[Slot]| {
+                let dst = l.slot();
+                l.pos = call.pos;
+                l.emit(Instr::CallFn { callee, args: slots.to_vec(), dst });
+                dst
+            };
+            return match self.host_of(call) {
+                Some(host) => self.weave(host, Some(call.id), Some(false), false, slots, None, &mut invoke),
+                None => invoke(self, &slots),
+            };
         }
         match self.target(callee) {
             Some(Target::Variant(owner, variant)) => {
@@ -1961,10 +2131,10 @@ impl<'a> Lower<'a> {
                 dst
             }
             Some(Target::Intrinsic) => {
-                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                let name = self.res.intrinsic_name(self.file, callee).unwrap();
                 self.intrinsic(call, name, args)
             }
-            Some(Target::Next) => self.next(args),
+            Some(Target::Next) => self.next(call, args),
             Some(_) => self.apply(call, None, args),
             None => match &callee.kind {
                 ExprKind::Field { base, name } => self.method(call, base, name, args),
@@ -2117,7 +2287,9 @@ impl<'a> Lower<'a> {
     fn emit_extern(&mut self, target: SymId, ty: &Ty, args: &[Slot], dst: Slot) {
         let result = num(ty).filter(|num| matches!(num, Num::Int { .. }));
         let unit = self.sigs.routines[&target].result == Ty::Unit;
-        self.emit(Instr::Extern { name: self.qualified(target), args: args.to_vec(), dst, result, unit });
+        let standard = self.save_actions.contains_key(&target)
+            || crate::standard::source(self.program, self.res, self.sigs, target);
+        self.emit(Instr::Extern { name: self.qualified(target), standard, args: args.to_vec(), dst, result, unit });
     }
 
     fn extern_boundary(&mut self, target: SymId, ty: &Ty) -> usize {
@@ -2166,16 +2338,35 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// `start f(…)` 和 `schedule(f(…), …)` 里的调用：只求实参，不调用。
-    fn deferred_call(&mut self, call: &'a Expr) -> Option<(usize, Vec<Slot>)> {
-        let ExprKind::Call { args, .. } = &peel(call).kind else { return None };
-        let (target, slots) = self.arguments(peel(call), None, args)?;
-        match self.out.by_sym.get(&target) {
-            Some(func) => Some((*func, slots)),
-            None => {
-                self.error("这里要一个有函数体的任务或动作");
-                None
+    /// 整式包括实参、默认值和延迟。调用阶段只排队，每一次 next 复用同一延迟。
+    fn enqueue(&mut self, call: &'a Expr, delay: Option<&'a Expr>) -> Slot {
+        let call = peel(call);
+        let host = self.host_of(call);
+        let mut whole = |l: &mut Self, _: &[Slot]| {
+            let ExprKind::Call { args, .. } = &call.kind else { unreachable!() };
+            let Some((target, slots)) = l.arguments(call, None, args) else { return l.constant(Value::Unit) };
+            let Some(&func) = l.out.by_sym.get(&target) else {
+                l.error("这里要一个有函数体的任务或动作");
+                return l.constant(Value::Unit);
+            };
+            let types = l.call_types(target, &l.checked.calls[&(l.file, call.id)].types);
+            let frames = delay.map(|delay| l.expr(delay));
+            let mut submit = |l: &mut Self, args: &[Slot]| {
+                l.pos = call.pos;
+                l.emit(match frames {
+                    Some(frames) => Instr::Schedule(func, args.to_vec(), frames, types.clone()),
+                    None => Instr::Start(func, args.to_vec(), types.clone()),
+                });
+                l.constant(Value::Unit)
+            };
+            match host {
+                Some(host) => l.weave(host, Some(call.id), Some(false), false, slots, None, &mut submit),
+                None => submit(l, &slots),
             }
+        };
+        match host {
+            Some(host) => self.weave(host, Some(call.id), Some(true), false, vec![], None, &mut whole),
+            None => whole(self, &[]),
         }
     }
 
@@ -2201,13 +2392,7 @@ impl<'a> Lower<'a> {
                 self.emit(Instr::Destroy(entity));
                 self.emit(Instr::Const(dst, Value::Unit));
             }
-            "schedule" => {
-                if let Some((func, slots)) = self.deferred_call(&args[0].value) {
-                    let frames = self.expr(&args[1].value);
-                    self.emit(Instr::Schedule(func, slots, frames));
-                }
-                self.emit(Instr::Const(dst, Value::Unit));
-            }
+            "schedule" => return self.enqueue(&args[0].value, Some(&args[1].value)),
             _ => match num(&self.ty(call)) {
                 Some(to) => {
                     let value = self.expr(&args[0].value);
@@ -2221,19 +2406,19 @@ impl<'a> Lower<'a> {
     }
 
     /// `next(…)`：实参放进下一层的参数槽，进去，回来取结果。
-    fn next(&mut self, args: &'a [Arg]) -> Slot {
+    fn next(&mut self, call: &Expr, args: &'a [Arg]) -> Slot {
         let Some(below) = self.f.nexts.last() else { return self.constant(Value::Unit) };
         let (params, enter, result, binding) = (below.params.clone(), below.enter, below.result, below.binding);
         // 先求完所有实参再放进去：后面的实参可能还要读前面的参数。
-        let values: Vec<Slot> = args
-            .iter()
-            .zip(&binding.params)
-            .map(|(arg, (ty, mode))| match mode {
+        let mut values = vec![0; params.len()];
+        for (arg, &index) in args.iter().zip(&self.checked.next_slots[&(self.file, call.id)]) {
+            let (ty, mode) = &binding.params[index];
+            values[index] = match mode {
                 Mode::Value => self.coerced(&arg.value, ty),
                 Mode::Ref | Mode::Inout => self.place(&arg.value),
                 Mode::Own => self.expr(&arg.value),
-            })
-            .collect();
+            };
+        }
         // 换了实参就是一次新的调用，可写的实参要重新过一遍重叠检查。
         let modes: Vec<Mode> = binding.params.iter().map(|(_, mode)| *mode).collect();
         self.disjoint(&values, &modes);
@@ -2272,11 +2457,4 @@ fn state_argument(ty: &crate::core::Ty, terms: &[(crate::core::Ty, Ty)]) -> Opti
         "tuple" => Ty::Tuple(args.into_iter().rev().collect()),
         _ => return None,
     })
-}
-
-fn peel(expr: &Expr) -> &Expr {
-    match &expr.kind {
-        ExprKind::Labeled { inner, .. } => peel(inner),
-        _ => expr,
-    }
 }

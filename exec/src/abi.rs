@@ -74,14 +74,36 @@ impl Layout {
     }
 }
 
+/// 编译器生成的只读环境，元素按整个记录存取。记录里的函数值可以再次
+/// 捕获该环境，因此编译物理布局时在这里停止，值校验仍按完整布局进行。
+pub fn closure_environment<'a>(layouts: &'a Names<Layout>, id: &str) -> Option<&'a Fields> {
+    let target = id.strip_prefix("$environment:")?;
+    let Layout::Array(item) = layouts.get(id)? else { return None };
+    if item.strip_prefix("$captures:")? != target { return None; }
+    let Layout::Record(fields) = layouts.get(item)? else { return None };
+    Some(fields)
+}
+
 /// 记录的成员表：按声明序排列（本体声明序在前，模组扩展字段按装载序接在后）。
 /// 平铺成字、字段偏移、逐字段比较都按这个顺序；按名查找与 `Names` 相同。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Fields(Vec<(Id, Id)>);
+pub struct Fields(Vec<(Id, Id)>, Option<Box<[Id]>>);
 
 impl Fields {
     pub fn new() -> Self {
-        Self(vec![])
+        Self::default()
+    }
+
+    /// 无负载枚举仍按只有一个 i32 字的记录传递。分支名和声明序属于值契约。
+    pub fn unit_enum(variants: impl IntoIterator<Item = Id>) -> Self {
+        Self(
+            vec![("$tag".into(), "i32".into())],
+            Some(variants.into_iter().collect()),
+        )
+    }
+
+    pub fn variants(&self) -> Option<&[Id]> {
+        self.1.as_deref()
     }
 
     pub fn get(&self, name: &str) -> Option<&Id> {
@@ -94,6 +116,7 @@ impl Fields {
 
     /// 已有同名成员时就地替换类型，否则接在末尾。
     pub fn insert(&mut self, name: Id, ty: Id) -> Option<Id> {
+        self.1 = None;
         if let Some((_, slot)) = self.0.iter_mut().find(|(key, _)| *key == name) {
             return Some(std::mem::replace(slot, ty));
         }
@@ -183,13 +206,17 @@ impl IntoIterator for Fields {
     }
 }
 
-/// 序列化成 JSON 对象，键按声明序写出；读回时按文本里的顺序。
+/// 普通成员按声明序写布局名。无负载枚举的 `$tag` 写分支列表，读回恢复物理字段。
 impl Serialize for Fields {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (name, ty) in &self.0 {
-            map.serialize_entry(name, ty)?;
+        if let Some(variants) = self.variants() {
+            map.serialize_entry("$tag", variants)?;
+        } else {
+            for (name, ty) in &self.0 {
+                map.serialize_entry(name, ty)?;
+            }
         }
         map.end()
     }
@@ -205,7 +232,23 @@ impl<'de> Deserialize<'de> for Fields {
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
                 let mut fields = Fields::new();
-                while let Some((name, ty)) = map.next_entry::<Id, Id>()? {
+                while let Some(name) = map.next_key::<Id>()? {
+                    let ty = if name == "$tag" {
+                        #[derive(Deserialize)]
+                        #[serde(untagged)]
+                        enum Tag { Layout(Id), Variants(Vec<Id>) }
+                        match map.next_value()? {
+                            Tag::Layout(ty) => ty,
+                            Tag::Variants(tags) => {
+                                if !fields.is_empty() || map.next_key::<Id>()?.is_some() {
+                                    return Err(serde::de::Error::custom("枚举布局只能有一个字段"));
+                                }
+                                return Ok(Fields::unit_enum(tags));
+                            }
+                        }
+                    } else {
+                        map.next_value()?
+                    };
                     if fields.insert(name, ty).is_some() {
                         return Err(serde::de::Error::custom("记录成员重名"));
                     }
@@ -311,6 +354,8 @@ pub enum Fact {
     Abi(Id),
     Handler(Id),
     Direct(EntryKey),
+    /// 区域本身是否位于 Call / Next 的同步调用环中，值为 "true" 或 "false"。
+    Recursive(Id),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Premise {

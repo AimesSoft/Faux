@@ -1,6 +1,9 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Fields, Layout, Names},
+    abi::{Fields, Layout},
     number::Number,
     reference::{FrameMeter, Session},
 };
@@ -74,6 +77,7 @@ fn register_wgpu_color_externs(session: &mut Session<'_>) {
 
 fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),
@@ -81,17 +85,17 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
         },
         SourceFile {
             path: "std/shell.fx".into(),
-            text: include_str!("../../std/shell.fx").into(),
+            text: support::fixture("std/shell.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/input.fx".into(),
-            text: include_str!("../../shell/wgpu/api/input.fx").into(),
+            text: support::fixture("shell/wgpu/api/input.fx"),
             is_mod: false,
         },
         SourceFile {
             path: "shell/wgpu/api/gfx.fx".into(),
-            text: include_str!("../../shell/wgpu/api/gfx.fx").into(),
+            text: support::fixture("shell/wgpu/api/gfx.fx"),
             is_mod: false,
         },
     ]
@@ -215,6 +219,76 @@ patch lift_rotated on wgpu.gfx.draw_box_rotated {
     assert_eq!(req.args[13], json!(21));
 }
 
+fn broken_patch() -> SourceFile {
+    SourceFile {
+        path: "fault/bad_mod.fx".into(),
+        is_mod: true,
+        text: r#"module mod_bad : sim
+patch zero_div on fault.world.compute {
+    around(d) -> i32 {
+        let _ = d
+        10 / 0
+    }
+}
+"#
+        .into(),
+    }
+}
+
+fn check_fault_source(
+    loaded: &faux_pipeline::Loaded,
+    fault: &faux_exec::reference::ExecutionFault,
+) {
+    let info = loaded.resolve_fault_info(fault);
+    assert_eq!(info.kind, "DivideZero");
+    assert_eq!(info.frame, 0);
+    assert_eq!(info.module, "mod_bad");
+    assert_eq!(info.function, "zero_div");
+    assert_eq!(info.file.as_deref(), Some("fault/bad_mod.fx"));
+    assert_eq!(info.line, Some(5));
+    assert!(info.col.is_some());
+    assert!(info.is_mod);
+}
+
+#[test]
+fn ordinary_call_recovers_fault_info_without_wgpu_or_a_schedule() {
+    let files = [
+        SourceFile {
+            path: "fault/world.fx".into(),
+            is_mod: false,
+            text: "module fault.world : sim
+            fn compute(d:i32)->i32 { 10 / d }
+            fn read()->i32 { compute(1) }"
+                .into(),
+        },
+        broken_patch(),
+    ];
+    let loaded = faux_pipeline::load_program(
+        faux::emit_artifacts(&files).unwrap(),
+        1,
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(loaded.systems().is_empty());
+    assert!(loaded.views().is_empty());
+    let mut session = Session::new(&loaded.program).unwrap();
+    let fault = session
+        .root(
+            "fault.world::read",
+            0,
+            false,
+            FrameMeter {
+                budget: 500,
+                fuel: 500,
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    check_fault_source(&loaded, &fault);
+}
+
 #[test]
 fn resolve_fault_info_recovers_source_location_and_mod_flag() {
     let mut sources = base_wgpu_sources();
@@ -233,20 +307,7 @@ system tick in update {
 "#
         .into(),
     });
-    sources.push(SourceFile {
-        path: "fault/bad_mod.fx".into(),
-        is_mod: true,
-        text: r#"module mod_bad : sim
-patch zero_div on fault.world.compute {
-    around(d) -> i32 {
-        let _ = d
-        10 / 0
-    }
-}
-"#
-        .into(),
-    });
-
+    sources.push(broken_patch());
     let hosts = sources.iter().filter(|s| !s.is_mod).count();
     let artifacts = faux::emit_artifacts(&sources).unwrap();
     let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
@@ -264,15 +325,7 @@ patch zero_div on fault.world.compute {
         )
         .unwrap()
         .unwrap_err();
-    let info = loaded.resolve_fault_info(&fault);
-    assert_eq!(info.kind, "DivideZero");
-    assert_eq!(info.frame, 0);
-    assert_eq!(info.module, "mod_bad");
-    assert_eq!(info.function, "zero_div");
-    assert_eq!(info.file.as_deref(), Some("fault/bad_mod.fx"));
-    assert_eq!(info.line, Some(5));
-    assert!(info.col.is_some());
-    assert!(info.is_mod);
+    check_fault_source(&loaded, &fault);
 }
 
 #[test]
@@ -280,17 +333,17 @@ fn voxel_example_and_sunset_mod_compile_load_and_render_requests() {
     let mut sources = base_wgpu_sources();
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/mods/sunset_retro.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/mods/sunset_retro.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fx"),
         is_mod: true,
     });
 

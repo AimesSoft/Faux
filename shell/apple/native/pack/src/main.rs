@@ -5,8 +5,9 @@ mod content;
 #[path = "../../../../wgpu/src/layout.rs"]
 mod layout;
 
-use faux::{SourceFile, emit_artifacts};
-use faux_native::bundle::StaticBundle;
+use faux::SourceFile;
+use faux_native::bundle::{StaticBundle, StaticEntry};
+use faux_pipeline::release::Release;
 use std::{
     error::Error,
     fs,
@@ -31,30 +32,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             layout::wgpu_load_options(),
         );
     }
-    let game = [
-        "data",
-        "model",
-        "currents",
-        "production",
-        "weather",
-        "rays",
-        "commands",
-        "render",
-        "setup",
-    ];
-    let files = game
-        .map(|name| format!("demo/src/game/{name}.fx"))
-        .into_iter()
-        .map(|path| root.join(path))
-        .collect();
-    let mods = fs::read_dir(root.join("demo/src/mods"))?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let files = |folder: &str| -> std::io::Result<Vec<PathBuf>> {
+        let mut paths = fs::read_dir(root.join("bench/stream").join(folder))?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        paths.retain(|path| path.extension().is_some_and(|ext| ext == "fx"));
+        paths.sort();
+        Ok(paths)
+    };
+    let dir = std::env::var_os("FAUX_PACK_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("shell/apple/out"));
     pack(
-        &root.join("shell/apple/out"),
-        files,
-        mods,
-        "tidegarden.setup::new_game",
+        &dir,
+        files("base")?,
+        files("mods")?,
+        "stream.session::setup",
         Default::default(),
     )
 }
@@ -92,12 +85,12 @@ fn pack(
         });
     }
     // 随包模组用到的标准库模块也放进本体，装上时才找得到。
-    let (addons, mut files): (Vec<_>, Vec<_>) = faux::library::complete(files)
+    let (addons, files): (Vec<_>, Vec<_>) = faux::library::complete(files)
         .into_iter()
         .partition(|file| file.is_mod);
-    let emit = |files: &[SourceFile]| emit_artifacts(files).map_err(|errors| errors.join("\n"));
-    let artifacts = emit(&files)?;
-    fs::write(out.join("base.json"), serde_json::to_vec(&artifacts)?)?;
+    let release = Release::compile(&files)?;
+    fs::write(out.join("base.release"), release.encode()?)?;
+    let artifacts = release.modules().to_vec();
     let mut combined = artifacts.clone();
     let (base, domains) = content::load(artifacts, files.len(), options.clone())?;
     if !base.program.regions.contains_key(setup) {
@@ -110,20 +103,21 @@ fn pack(
     // 份数固定，构建脚本照名字同时编译；份数多于入口时后面的是空文件。
     let units = image.hosted_units(HOSTED_UNITS);
     for index in 0..HOSTED_UNITS {
-        fs::write(out.join(format!("hosted{index}.c")), units.get(index).map_or("", String::as_str))?;
+        fs::write(
+            out.join(format!("hosted{index}.c")),
+            units.get(index).map_or("", String::as_str),
+        )?;
     }
     fs::write(out.join("base.ll"), image.ll)?;
 
     // 强引用使链接器保留所有候选；计时结束后的核对局可换用记录入口的静态包装。
     let mut bindings =
         String::from("fn symbol(name: &str, trace: bool) -> Option<*mut c_void> {\nmatch name {\n");
-    for name in bundle.symbols() {
-        let kind = if name.starts_with("region") {
-            "bridge"
-        } else if name.starts_with("n6_hosted_") {
-            "hosted"
-        } else {
-            "helper"
+    for (name, entry) in bundle.static_entries() {
+        let kind = match entry {
+            StaticEntry::Bridge => "bridge",
+            StaticEntry::Hosted => "hosted",
+            StaticEntry::Field => "helper",
         };
         bindings.push_str(&format!(
             "\"{name}\" => Some(address!({kind}, {name}, trace)),\n"
@@ -133,14 +127,19 @@ fn pack(
     fs::write(out.join("symbols.rs"), bindings)?;
 
     for addon in addons {
-        files.push(addon);
-        let module = emit(&files)?.pop().ok_or("没有生成模组制品")?;
+        let next = release.append(&[addon])?;
+        let module = next.modules().last().ok_or("没有生成模组制品")?;
+        let (path, syntax) = next.syntax().last().ok_or("扩展缺少语法图")?;
+        let change = release.change(&serde_json::json!([{"module":syntax,"path":path}]))?;
+        fs::write(
+            mods.join(format!("{}.change", module.pkg)),
+            serde_json::to_vec(&change)?,
+        )?;
         fs::write(
             mods.join(format!("{}.json", module.pkg)),
             serde_json::to_vec(&module)?,
         )?;
-        files.pop();
-        combined.push(module);
+        combined.push(module.clone());
     }
     if let Err(error) = content::load(combined, files.len(), options) {
         eprintln!("所有模组一起装载失败：{error}");

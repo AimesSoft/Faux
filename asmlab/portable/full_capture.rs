@@ -99,6 +99,7 @@ pub fn replay(program: &Program, dir: &Path, edge_output: Option<&Path>) {
     program.check().unwrap();
     let regions: Vec<Id> = serde_json::from_reader(BufReader::new(File::open(dir.join("regions.json")).unwrap())).unwrap();
     let addresses = addresses(program);
+    let edge_region = std::env::var("C34_EDGE_REGION").ok();
     for (index,region) in regions.iter().enumerate() {
         let entry_path = dir.join(format!("{index}.entry.json"));
         let exit_path = dir.join(format!("{index}.exit.json"));
@@ -110,7 +111,7 @@ pub fn replay(program: &Program, dir: &Path, edge_output: Option<&Path>) {
         assert_eq!(state.task.segments.len(),1);
         let expected: Exit = serde_json::from_reader(BufReader::new(File::open(exit_path).unwrap())).unwrap();
         let frame = state.frame-1;
-        if let Some(output) = edge_output.filter(|_| region == "tidegarden.model::distance") {
+        if let Some(output) = edge_output.filter(|_| Some(region) == edge_region.as_ref()) {
             let mut edges = Vec::new();
             for (edge_budget, edge_fuel) in [(0,0),(0,1),(1,0),(1,1),(2,1)] {
                 let mut state = state.clone();

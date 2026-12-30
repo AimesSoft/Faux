@@ -29,7 +29,7 @@ def run(case, trips, rounds, reps):
         binaries=clocked
         folder=Path('timed')/case/folder.name
         folder.mkdir(parents=True,exist_ok=True)
-    args = ['../native/generated/program/demo', 'products/demo', *ROOTS] if workload=='demo' else [
+    args = ['fixture-core', 'products/demo', *ROOTS] if workload=='demo' else [
         'bench-core/'+workload,'products/'+workload,name]
     if fixture:
         args=['fixture-core','products/fixture',*ROOTS,'lab::prepare','lab::shelter','lab::nearest']

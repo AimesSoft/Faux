@@ -59,6 +59,7 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -84,6 +85,7 @@ dependencies = [
 name = "faux-native"
 version = "0.1.0"
 dependencies = [
+ "faux",
  "faux-exec",
  "faux-mid",
  "faux-pipeline",

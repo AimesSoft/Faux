@@ -63,7 +63,7 @@ impl Operand {
     }
 }
 
-fn encode_word(layout: &Layout, value: &Value) -> u64 {
+pub(crate) fn encode_word(layout: &Layout, value: &Value) -> u64 {
     if *layout == Layout::Bool {
         return value.as_bool().unwrap().into();
     }
@@ -133,14 +133,18 @@ enum StepPlan {
     Host(Builtin, Vec<Operand>, String),
     ExternCall {
         name: String,
-        args: Vec<(String, Operand)>,
+        params: std::sync::Arc<[String]>,
+        args: Vec<Operand>,
         dst_layout: String,
         result: Operand,
         is_unit: bool,
     },
     TakeLocal(String, Operand),
     Snapshot,
-    EntityComponent(String, bool),
+    EntityComponent(String, bool, Option<u64>),
+    TryRead,
+    Adjust(Layout, Layout, Box<[Option<faux_exec::number::Coefficient>; 4]>,
+        Vec<faux_exec::number::Adjustment<faux_exec::number::Coefficient>>),
     ProbeComponent(String),
     Field {
         id: u32,
@@ -230,6 +234,10 @@ impl std::ops::Deref for Shapes {
 }
 
 impl Shapes {
+    fn new(program: &Program) -> Self {
+        Self { names: program.config.layouts.clone(), order: program.config.order.clone() }
+    }
+
     fn codec<'a>(&'a self, ids: &'a rt::RuntimeIds) -> Codec<'a, &'a rt::RuntimeIds> {
         Codec { layouts: &self.names, keys: Keys::new(&self.names, &self.order), ids }
     }
@@ -243,14 +251,17 @@ fn index(layout: &Layout, word: u64) -> Option<i32> {
 
 struct Linked {
     entry: Entry,
-    saved: Option<Vec<(Operand, Option<usize>)>>,
+    saved: Option<ResumeLayout>,
     params: Vec<Operand>,
     result: Operand,
     layouts: Rc<Shapes>,
     steps: Vec<StepPlan>,
     callees: OnceCell<Vec<Option<MixedEntry>>>,
+    jit: faux_vm::count::JitEntry,
+    machine_edges: Vec<Option<(Option<bool>, faux_vm::count::Bridge)>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
+    jit_sites: Option<std::sync::Arc<[Site]>>,
     step_sites: Vec<Site>,
     /// 本函数自己的冻结入口；原生调用者经 `_hosted` 桩直接调本函数时，回退沿它进入。
     itself: OnceCell<MixedEntry>,
@@ -266,60 +277,31 @@ struct RegionFields {
     load: rt::RegionEntry,
     store: rt::RegionEntry,
     pairs: super::super::region::PairFields,
-    distance: Option<Distance>,
+    distances: Names<Distance>,
 }
 
 struct Distance {
     entry: rt::RegionEntry,
-    component: u32,
-    field: u32,
     meters: [bool; 2],
     abs: [Site; 2],
 }
 
 impl Distance {
-    fn link(program: &Program, ids: &rt::RuntimeIds, plan: &SessionPlan, library: &Library) -> Result<Option<Self>, String> {
-        let Some(region) = program.regions.get(DISTANCE) else { return Ok(None) };
-        let cell = "tidegarden.model::Cell";
-        let reef = "tidegarden.model::Reef";
-        let layouts = &program.config.layouts;
-        let (Some(Layout::Record(cell_fields)), Some(Layout::Record(reef_fields))) = (layouts.get(cell), layouts.get(reef)) else { return Ok(None) };
-        if cell_fields.len() != 2 || cell_fields.get("x").map(String::as_str) != Some("i16")
-            || cell_fields.get("y").map(String::as_str) != Some("i16")
-            || reef_fields.get("cell").map(String::as_str) != Some(cell)
-            || program.config.components.get(reef).map(String::as_str) != Some(reef)
-            || layouts.get("i16").and_then(numeric) != Some(Num::Int(16, true, number::Mode::Check))
-            || layouts.get("i32") != Some(&Layout::I32)
-            || region.header.owner.is_some() || region.header.lower.is_some()
-            || region.header.signature.params != [("a".into(), Ty::Value(cell.into())), ("b".into(), Ty::Value(cell.into()))]
-            || region.header.signature.result != "i32"
-        { return Ok(None) }
-        // 仅融合这个无副作用的执行形；不凭名字假定改过的函数仍是同一算法。
-        let expected: Vec<Op> = serde_json::from_str(r#"[
-            {"Local":["%0","a"]}, {"Local":["%1","b"]},
-            {"Field":["%2","%0","x"]}, {"Read":["%3","%2"]}, {"Convert":["%4","%3"]},
-            {"Field":["%5","%1","x"]}, {"Read":["%6","%5"]}, {"Convert":["%7","%6"]},
-            {"Numeric":["%8","Sub","%4","%7"]}, {"Builtin":["%9","Abs",["%8"],true]},
-            {"Field":["%10","%0","y"]}, {"Read":["%11","%10"]}, {"Convert":["%12","%11"]},
-            {"Field":["%13","%1","y"]}, {"Read":["%14","%13"]}, {"Convert":["%15","%14"]},
-            {"Numeric":["%16","Sub","%12","%15"]}, {"Builtin":["%17","Abs",["%16"],true]},
-            {"Numeric":["%18","Add","%9","%17"]}, {"Return":"%18"}
-        ]"#).unwrap();
-        let slot_types = [Ty::Inout(cell.into()), Ty::Inout("i16".into()), Ty::Value("i16".into()), Ty::Value("i32".into())];
-        if !region.steps.iter().map(|step| &step.op).eq(&expected)
-            || [0, 0, 1, 2, 3, 1, 2, 3, 3, 3, 1, 2, 3, 1, 2, 3, 3, 3, 3].into_iter()
-                .enumerate().any(|(index, ty)| region.header.slots.get(&format!("%{index}")) != Some(&slot_types[ty]))
-        { return Ok(None) }
-        let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == DISTANCE
+    fn link(program: &Program, name: &str, region: &Region, plan: &SessionPlan, library: &Library) -> Result<Option<Self>, String> {
+        if distance_shape(program, region).is_none() { return Ok(None) }
+        let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == name
             && key.domain == Domain::Sim && key.kind == EntryKind::Call && key.meter == meter).map(|(_, binding)| binding);
         let base = binding(Meter::Base);
-        let native = |binding: Option<&Binding>| matches!(binding, Some(Binding::Signed(_) | Binding::Bridge(_)));
-        let meters = [native(base), native(binding(Meter::Inherited).or(base))];
+        // Signed 与 Bridge 都可能来自活跃的 JIT 批次。只有目标仍为 AOT 才能将调用
+        // 融合进同一镜像的字段读取，否则调用者要经过本版已链接的入口。
+        let aot = |binding: Option<&Binding>| {
+            let Some(Binding::Signed(symbol) | Binding::Bridge(symbol)) = binding else { return false };
+            !matches!(&library.0, Symbols::Overlay(_, machines) if machines.contains_key(symbol))
+        };
+        let meters = [aot(base), aot(binding(Meter::Inherited).or(base))];
         if !meters.into_iter().any(|enabled| enabled) { return Ok(None) }
         Ok(Some(Self {
             entry: unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_distance")?) },
-            component: ids.components.resolve(reef).unwrap(),
-            field: ids.fields.resolve("cell").unwrap(),
             meters,
             abs: [9, 17].map(|pc| {
                 let mut site = region.steps[pc].site.clone();
@@ -387,6 +369,12 @@ impl RegionFields {
                 Ok(())
             })?;
         }
+        let mut distances = Names::new();
+        for (name, region) in &program.regions {
+            if let Some(distance) = Distance::link(program, name, region, plan, library)? {
+                distances.insert(name.clone(), distance);
+            }
+        }
         Ok(Self {
             spans,
             load: unsafe {
@@ -402,7 +390,7 @@ impl RegionFields {
             pairs: super::super::region::PairFields::link(program, ids,
                 unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_read4")?) },
                 |component, path| session.link_field_span(component, path)),
-            distance: Distance::link(program, ids, plan, library)?,
+            distances,
         })
     }
 }
@@ -422,8 +410,7 @@ impl MixedTable<'_> {
             .map(|(name, index)| (format!("region{index}"), (name, *index)))
             .collect();
         for (key, binding) in &plan.entries {
-            if matches!(key.domain, Domain::Sim | Domain::View)
-                && matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction)
+            if matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction)
                 && let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding
                 && !names
                     .get(symbol)
@@ -433,10 +420,9 @@ impl MixedTable<'_> {
             }
         }
         let sleeping = sleepers(self.program);
-        let leaf_tasks = interpreted_tasks(self.program);
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
         let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
-        let layouts = Rc::new(Shapes { names: self.program.config.layouts.clone(), order: self.program.config.order.clone() });
+        let layouts = Rc::new(Shapes::new(self.program));
         let shared = self.image.shared.as_ref();
         // 区域代码按本体编号编成；会话编号表的本体段不一致时整份回退原生桥，不重新生成代码。
         let mut keeps = None;
@@ -456,7 +442,7 @@ impl MixedTable<'_> {
                         .get(symbol)
                         .ok_or_else(|| format!("读表镜像缺符号：{symbol}"))
                         .and_then(|(name, index)| {
-                            self.link(name, *index, ids, layouts.clone(), &sleeping, &leaf_tasks)
+                            self.link(name, *index, ids, layouts.clone(), &sleeping)
                         }) {
                         Ok(linked) => {
                             let linked = Rc::new(linked);
@@ -545,22 +531,95 @@ impl MixedTable<'_> {
         ids: &rt::RuntimeIds,
         layouts: Rc<Shapes>,
         sleeping: &BTreeSet<String>,
-        leaf_tasks: &BTreeSet<String>,
     ) -> Result<Linked, String> {
-        let program = self.program;
-        let region = &program.regions[name];
-        if sleeping.contains(name) && !leaf_tasks.contains(name) {
-            return Err(format!("混合字槽桥的原生入口不可让出：{name}"));
+        let plan = BridgePlan::prepare(self.program, name, ids, &layouts, sleeping, self.image.heap_calls.contains(name))?;
+        let sites = self.library.jit_sites(index);
+        let machine_edges = plan.steps.iter().enumerate().map(|(pc, step)| {
+            use faux_vm::count::{Bridge, Direction};
+            let StepPlan::Call { name: callee, .. } = step else { return None; };
+            let destination = self.image.symbols.get(callee).map(|i| self.library.jit_sites(*i).is_some());
+            let direction = match destination {
+                Some(jit) if jit == sites.is_some() => return None,
+                Some(true) => Direction::AotToJit,
+                Some(false) => Direction::JitToAot,
+                None if faux_vm::count::ENABLED => Direction::NativeToVm,
+                None => return None,
+            };
+            let site = &self.program.regions[name].steps[pc].site;
+            Some((destination, Bridge::link_call(name, site, callee, direction, None)))
+        }).collect();
+        Ok(Linked {
+            entry: self.library.entry(index)?,
+            jit: faux_vm::count::JitEntry::link(name, sites.is_some()),
+            machine_edges,
+            saved: plan.saved,
+            params: plan.params,
+            result: plan.result,
+            layouts,
+            steps: plan.steps,
+            callees: OnceCell::new(),
+            fields: OnceCell::new(),
+            sites: self.sites.clone(),
+            jit_sites: sites,
+            step_sites: self.program.regions[name].steps.iter().map(|step| step.site.clone()).collect(),
+            itself: OnceCell::new(),
+            hosted: OnceCell::new(),
+            _library: self.library.clone(),
+        })
+    }
+}
+
+/// 区域入口也要链接原生桥，供实体编号不一致时使用。发布前沿用链接时的
+/// 参数、保存槽和逐操作检查，实际的编号与库地址仍在创建会话时绑定。
+pub(crate) fn bridge_failures<'a>(
+    program: &Program,
+    names: impl Iterator<Item = &'a String>,
+) -> Names<String> {
+    let ids = runtime_ids(program);
+    let layouts = Shapes::new(program);
+    let sleeping = sleepers(program);
+    let recursive = faux_exec::live::recursive(program);
+    let mut failures = Names::new();
+    for name in names {
+        if let Err(reason) = BridgePlan::prepare(program, name, &ids, &layouts, &sleeping, recursive.contains(name)) {
+            failures.insert(name.clone(), reason);
         }
-        let private_fields = if sleeping.contains(name) { BTreeSet::new() } else { private_slots(region).1 };
-        let saved = leaf_tasks.contains(name).then(|| saved_slots(region).into_iter().map(|(slot, ty)| {
-            let param = region.header.signature.params.iter().position(|(key, _)| key == &slot);
-            Ok((Operand::link(program, &ty)?, param))
-        }).collect::<Result<Vec<_>, String>>()).transpose()?;
+    }
+    failures
+}
+
+struct BridgePlan {
+    saved: Option<ResumeLayout>,
+    params: Vec<Operand>,
+    result: Operand,
+    steps: Vec<StepPlan>,
+}
+
+impl BridgePlan {
+    fn prepare(
+        program: &Program,
+        name: &str,
+        ids: &rt::RuntimeIds,
+        layouts: &Shapes,
+        sleeping: &BTreeSet<String>,
+        recursive: bool,
+    ) -> Result<Self, String> {
+        let region = &program.regions[name];
+        let saved = if recursive {
+            let targets = region.steps.iter().filter_map(|step| match &step.op {
+                Op::Call(_, target, _) => Some(target.clone()),
+                Op::Next(..) => region.header.lower.clone(),
+                _ => None,
+            }).collect();
+            Some(ResumeLayout::new(program, region, &targets))
+        } else {
+            sleeping.contains(name).then(|| ResumeLayout::new(program, region, sleeping))
+        };
+        let private_fields = if saved.is_some() { BTreeSet::new() } else { private_slots(region).1 };
         let codec = layouts.codec(ids);
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
         let result = |layout: &str| Operand::link(program, &Ty::Value(layout.into()));
-        let map_key = |slot: &str| Ok::<_, String>(MapKey::link(layout_id(slot_type(region, slot)), &layouts, operand(slot)?));
+        let map_key = |slot: &str| Ok::<_, String>(MapKey::link(layout_id(slot_type(region, slot)), layouts, operand(slot)?));
         let typed = |slot: &str| match operand(slot)? {
             Operand::Word(layout) => Ok(layout),
             _ => Err(format!("混合桥需要数值字槽：{name} {slot}")),
@@ -631,18 +690,10 @@ impl MixedTable<'_> {
                             layouts.get(&dst_layout),
                             Some(Layout::Record(fields)) if fields.is_empty()
                         );
-                        let linked_args = args
-                            .iter()
-                            .map(|src| {
-                                Ok((
-                                    layout_id(slot_type(region, src)).to_owned(),
-                                    operand(src)?,
-                                ))
-                            })
-                            .collect::<Result<Vec<_>, String>>()?;
                         StepPlan::ExternCall {
                             name: name.clone(),
-                            args: linked_args,
+                            params: args.iter().map(|src| layout_id(slot_type(region, src)).to_owned()).collect(),
+                            args: args.iter().map(|src| operand(src)).collect::<Result<_, _>>()?,
                             result: result(&dst_layout)?,
                             dst_layout,
                             is_unit,
@@ -673,12 +724,24 @@ impl MixedTable<'_> {
                         }
                         StepPlan::AdvanceQuery(outputs, index / (1 + usize::from(*pairs)))
                     }
+                    Op::Component(_, born, name) => StepPlan::EntityComponent(name.clone(), false, Some(*born)),
+                    Op::TryRead(..) => StepPlan::TryRead,
+                    Op::Adjust { dst, src, delta, scale, floor, cap, conditional } => {
+                        let parse = |s: &String| s.parse().map_err(|_| format!("调整系数无效：{s}"));
+                        let number = Number::of(&typed(src)?).ok_or("调整目标不是数值")?;
+                        let terms = conditional.iter().map(|(_, term)| term.parse(number).ok_or("条件调整系数无效"))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        StepPlan::Adjust(typed(src)?, typed(dst)?, Box::new([
+                            Some(parse(delta)?), Some(parse(scale)?),
+                            floor.as_ref().map(parse).transpose()?, cap.as_ref().map(parse).transpose()?,
+                        ]), terms)
+                    }
                     Op::ProbeComponent(_, _, name) => StepPlan::ProbeComponent(name.clone()),
                     Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
                         ids.components
                             .resolve(name)
                             .ok_or_else(|| format!("未链接组件：{name}"))?;
-                        StepPlan::EntityComponent(name.clone(), matches!(step.op, Op::ProbeComponentPlace(..)))
+                        StepPlan::EntityComponent(name.clone(), matches!(step.op, Op::ProbeComponentPlace(..)), None)
                     }
                     Op::Field(dst, _, key) => StepPlan::Field {
                         id: ids
@@ -808,8 +871,7 @@ impl MixedTable<'_> {
                 })
             })
             .collect::<Result<_, String>>()?;
-        Ok(Linked {
-            entry: self.library.entry(index)?,
+        Ok(Self {
             saved,
             params: region
                 .header
@@ -819,15 +881,7 @@ impl MixedTable<'_> {
                 .map(|(_, ty)| Operand::link(program, ty))
                 .collect::<Result<_, _>>()?,
             result: result(&region.header.signature.result)?,
-            layouts,
             steps,
-            callees: OnceCell::new(),
-            fields: OnceCell::new(),
-            sites: self.sites.clone(),
-            step_sites: region.steps.iter().map(|step| step.site.clone()).collect(),
-            itself: OnceCell::new(),
-            hosted: OnceCell::new(),
-            _library: self.library.clone(),
         })
     }
 }
@@ -844,20 +898,58 @@ struct Call<'call, 'frame, 'code> {
     arrays: Vec<(usize, i32)>,
     failure: Option<Failure>,
     parked: Option<Vec<Parked>>,
+    child: Option<faux_vm::MixedVmContinuation>,
+    deferred: Option<(usize, Vec<MixedArgument>)>,
     meter: *mut [u64; 2],
 }
 
+// 对应 lower_plan 的参数、恢复位点、规范槽窗口。只捕获该位点实际活跃的槽。
+struct ResumeLayout {
+    slots: Vec<(Ty, Option<usize>)>,
+    points: BTreeMap<usize, (Vec<bool>, Option<usize>)>,
+}
+
+impl ResumeLayout {
+    fn new(program: &Program, region: &Region, targets: &BTreeSet<String>) -> Self {
+        let live = faux_exec::live::analyze_with_calls(program, region, targets);
+        let slots = saved_slots(region);
+        let points = region.steps.iter().enumerate().filter(|(pc, _)| live.suspends(*pc))
+            .map(|(pc, step)| {
+                let result = match &step.op {
+                    Op::Call(dst, ..) | Op::Next(dst, ..) => slots.keys().position(|name| name == dst),
+                    _ => None,
+                };
+                let mask = slots.keys().map(|key| live.saved(pc).contains(key)).collect();
+                (pc, (mask, result))
+            }).collect();
+        let slots = slots.into_iter().map(|(slot, ty)| {
+            let arg = region.header.signature.params.iter().position(|(name, _)| name == &slot);
+            (ty, arg)
+        }).collect();
+        Self { slots, points }
+    }
+}
+
+#[derive(Clone)]
 enum Parked {
     Word(u64),
     Value(rt::Value),
     Place(rt::Place),
+    Array(rt::Place, i32),
+    Query(MixedQuery),
+    Frozen(usize, usize),
+    Inputs(std::vec::IntoIter<rt::Value>),
 }
 
 type DispatchTable = Rc<OnceCell<BTreeMap<usize, Rc<Linked>>>>;
 
 enum Window<'a> {
     Fresh(Vec<MixedArgument>),
-    Resume(&'a [Parked]),
+    Restore {
+        saved: &'a [Parked],
+        returned: Option<(usize, Value)>,
+        suspended: bool,
+    },
 }
 
 impl Linked {
@@ -881,15 +973,36 @@ impl Linked {
             arrays: vec![],
             failure: None,
             parked: None,
+            child: None,
+            deferred: None,
             meter: &raw mut meter,
         };
         let args: Vec<_> = match window {
-            Window::Resume(saved) => saved.iter().map(|slot| match slot {
-                Parked::Word(word) => *word,
-                Parked::Value(value) => call.value(value.clone()),
-                Parked::Place(place) => call.place(place.clone()),
-            }).collect(),
+            Window::Restore { saved, returned, suspended } => {
+                // 同步子调用交回结果仍属原来的激活。仅恢复跨段工作才增加恢复次数。
+                if suspended { self.jit.visit(true); }
+                let mut args: Vec<u64> = saved.iter().map(|slot| match slot {
+                    Parked::Word(word) => *word,
+                    Parked::Value(value) => call.value(value.clone()),
+                    Parked::Place(place) => call.place(place.clone()),
+                    Parked::Query(query) => { call.queries.push(query.clone()); (call.queries.len()-1) as u64 }
+                    Parked::Inputs(input) => { call.inputs.push(input.clone()); (call.inputs.len()-1) as u64 }
+                    Parked::Frozen(origin, i) => { call.frozen.push((*origin, *i)); (call.frozen.len()-1) as u64 }
+                    Parked::Array(place, i) => {
+                        let handle = call.place(place.clone());
+                        call.arrays.push((handle as usize, *i));
+                        (call.arrays.len()-1) as u64
+                    }
+                }).collect();
+                if let Some((pc, value)) = returned {
+                    let StepPlan::Call { result, .. } = &self.steps[pc] else { unreachable!() };
+                    let dst = self.saved.as_ref().unwrap().points[&pc].1.unwrap();
+                    args[self.params.len() + 1 + dst] = call.encode(result, &value);
+                }
+                args
+            }
             Window::Fresh(args) => {
+                self.jit.visit(false);
                 let mut window: Vec<_> = self.params.iter().zip(args).map(|(ty, arg)| match (ty, arg) {
                     (ty, MixedArgument::Value(value)) => call.encode(ty, &value),
                     (Operand::Place, MixedArgument::Place(place)) => call.place(place),
@@ -897,7 +1010,7 @@ impl Linked {
                 }).collect();
                 if let Some(slots) = &self.saved {
                     window.push(0);
-                    for (_, param) in slots { window.push(param.map_or(u64::MAX, |index| window[index])); }
+                    for (_, param) in &slots.slots { window.push(param.map_or(u64::MAX, |index| window[index])); }
                 }
                 window
             }
@@ -906,6 +1019,7 @@ impl Linked {
         let activation = call.context.activation();
         let mut site = 0;
         let mut result = 0;
+
         let status = unsafe {
             (self.entry)(
                 ptr::from_mut(&mut call).cast(),
@@ -940,16 +1054,47 @@ impl Linked {
             super::super::MISSING_KEY => Fault::MissingKey,
             10 => {
                 let saved = call.parked.unwrap();
-                let linked = self.clone();
-                let dispatch = dispatch.clone();
-                return Ok(MixedNativeOutcome::Suspended(Rc::new(move |context| linked.invoke(context, Window::Resume(&saved), &dispatch))));
+                if let Some((pc, args)) = call.deferred {
+                    let linked = self.clone();
+                    let dispatch = dispatch.clone();
+                    let StepPlan::Call { next, .. } = self.steps[pc] else { unreachable!() };
+                    let entry = self.callees.get().unwrap()[pc].as_ref().unwrap();
+                    let resume = Rc::new(move |context: &mut MixedNativeContext<'_, '_>, value| {
+                        linked.invoke(context, Window::Restore { saved: &saved, returned: Some((pc, value)), suspended: false }, &dispatch)
+                    });
+                    return call.context.defer_call(entry, args, next, resume)
+                        .map_err(|_| call.context.failure(Fault::HostError, self.step_sites[pc].clone()));
+                }
+                return Ok(self.suspended(saved.into(), call.child, dispatch.clone()));
             }
             11 => return Err(call.failure.unwrap()),
             _ => unreachable!("混合桥收到未知退出状态：{status}"),
         };
         Err(call
             .context
-            .failure(kind, self.sites[site as usize].clone()))
+            .failure(kind, self.jit_sites.as_deref().unwrap_or(&self.sites)[site as usize].clone()))
+    }
+}
+
+impl Linked {
+    fn suspended(self: &Rc<Self>, saved: Rc<[Parked]>, child: Option<faux_vm::MixedVmContinuation>,
+                 dispatch: DispatchTable) -> MixedNativeOutcome {
+        let linked = self.clone();
+        MixedNativeOutcome::Suspended(Rc::new(move |context| {
+            let returned = if let Some(child) = &child {
+                let Parked::Word(next) = saved[linked.params.len()] else { unreachable!() };
+                let outcome = context.resume(child).map_err(|_| {
+                    context.failure(Fault::HostError, linked.step_sites[next as usize - 1].clone())
+                })?;
+                match outcome? {
+                    MixedVmOutcome::Returned(value) => Some((next as usize - 1, value)),
+                    MixedVmOutcome::Suspended(again) => {
+                        return Ok(linked.suspended(saved.clone(), Some(again), dispatch.clone()));
+                    }
+                }
+            } else { None };
+            linked.invoke(context, Window::Restore { saved: &saved, returned, suspended: true }, &dispatch)
+        }))
     }
 }
 
@@ -1040,7 +1185,7 @@ impl Call<'_, '_, '_> {
             let slot = self
                 .context
                 .world()
-                .entity_slot(born)
+                .component_slot(born)
                 .map_err(|_| rt::Fault::InvalidLocation)?;
             let mut data = super::super::region::FieldAccess {
                 binding: 0,
@@ -1073,7 +1218,7 @@ impl Call<'_, '_, '_> {
     }
 }
 
-// 短调用在栈上收集最多八个参数字，较宽的窗口复用会话缓冲组。
+// 短调用在栈上收集参数字，较宽的窗口复用会话缓冲组。
 const STACK_PARAMS: usize = 32;
 const STACK_RESULTS: usize = 16;
 
@@ -1182,6 +1327,79 @@ fn exec_status(fault: Fault) -> u32 {
     }
 }
 
+// 守卫只借固定宽度、无数组句柄的局部片段。写时复制已经结束，所有
+// 字地址只在这次同步转发期间有效。重叠的片段要恢复成同一格的不同
+// 投影，否则只读参数既看不到写入，返回时还可能把旧值覆盖回去。
+struct LocalArgument<'a> {
+    index: usize,
+    layout: &'a str,
+    words: *mut u64,
+    width: usize,
+    writable: bool,
+}
+
+impl LocalArgument<'_> {
+    fn projection(&self, child: &Self, codec: &Codec<'_, &rt::RuntimeIds>, mut value: &Value) -> Option<Vec<rt::Step>> {
+        let bytes = child.words.addr().checked_sub(self.words.addr())?;
+        let mut offset = bytes / size_of::<u64>();
+        if offset.checked_add(child.width)? > self.width || child.width == 0 { return None; }
+        let mut layout = self.layout;
+        let mut path = Vec::new();
+        while layout != child.layout || offset != 0 {
+            match &codec.layouts[layout] {
+                Layout::Record(fields) => {
+                    let (key, field) = fields.iter().find(|(_, ty)| {
+                        let width = codec.words(ty);
+                        if offset < width { return true; }
+                        offset -= width;
+                        false
+                    })?;
+                    path.push(rt::Step::Field(codec.field(key)));
+                    layout = field;
+                    value = value.get(key)?;
+                }
+                Layout::Sum(arms) => {
+                    let (key, payload) = value.as_object()?.iter().next()?;
+                    offset = offset.checked_sub(1)?;
+                    path.push(rt::Step::Case(codec.variant(key)));
+                    layout = arms.get(key)?;
+                    value = payload;
+                }
+                _ => return None,
+            }
+        }
+        Some(path)
+    }
+}
+
+fn share_locals(
+    locals: &mut Vec<LocalArgument<'_>>, args: &mut [faux_vm::MixedCodeArg<'_>], codec: &Codec<'_, &rt::RuntimeIds>,
+) {
+    use faux_vm::MixedCodeArg as Arg;
+    if locals.len() < 2 || locals.iter().all(|arg| arg.writable) { return; }
+    // 两层单字段记录和标量可能占用完全相同的字。选投影路径最长
+    // 的祖先；同一位置重复出现时，只保留参数序号最小的那一份。
+    for i in 0..locals.len() {
+        let arg = &locals[i];
+        let mut root = i;
+        let mut path = vec![];
+        for (j, parent) in locals.iter().enumerate() {
+            let Arg::Local(value) = &args[parent.index] else { continue };
+            if let Some(steps) = parent.projection(arg, codec, value)
+                && (steps.len() > path.len() || steps.len() == path.len() && j < root)
+            {
+                root = j;
+                path = steps;
+            }
+        }
+        if root != i {
+            args[arg.index] = Arg::LocalAlias { root: locals[root].index, path };
+            locals[root].writable |= arg.writable;
+        }
+    }
+    locals.retain(|arg| matches!(args[arg.index], Arg::Local(_)));
+}
+
 impl Structure for SharedStructure<'_, '_, '_, '_> {
     fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, places: Vec<PlaceArgument>, result: *mut u64,
         texts: &mut TextPool<'_>) -> Result<(), Failure>
@@ -1190,32 +1408,47 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         let mut from = 0;
         let mut places = places.into_iter();
         let mut locals = Vec::new();
-        let args: Vec<_> = target.params.iter().enumerate().map(|(index, (layout, width, place))| {
-            let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
-            if *place {
-                from += super::hosted::guards::PLACE_WORDS;
-                return match places.next().unwrap() {
-                    PlaceArgument::World(place) => Arg::Place(place),
-                    PlaceArgument::Local(words) => {
-                        let width = self.codec.words(layout);
-                        locals.push((layout, words, width));
-                        Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
-                    }
-                };
-            }
-            let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
-            from += width;
-            if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
-        }).collect();
         let (layout, width) = &target.result;
         let result = unsafe { std::slice::from_raw_parts_mut(result, *width) };
-        // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
+        // 从进入区域的上下文重新借出驱动，期间不使用原有的世界和账本。
         let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
-        let back = context.interpret(&target.code, metered, args.into_iter(), result)?;
+        let _span = (faux_vm::count::ENABLED && (target.jit || context.calls_vm(&target.code, metered)))
+            .then(|| target._data.profile.enter());
+        if target.jit { faux_vm::count::machine_edge(true); }
+        let back = match &target.params {
+            InterpretedParams::Words(n) => {
+                // SAFETY: 同步桩的输入窗口在返回前只读。链接已核对字数，零参数走通用路径。
+                let words = unsafe { std::slice::from_raw_parts(params, *n) };
+                context.interpret_words(&target.code, metered, words, result)?
+            }
+            InterpretedParams::General(list) => {
+                let mut args: Vec<_> = list.iter().enumerate().map(|(index, param)| {
+                    let layout = &param.layout;
+                    let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
+                    if param.place {
+                        from += super::hosted::guards::PLACE_WORDS;
+                        return match places.next().unwrap() {
+                            PlaceArgument::World(place) => Arg::Place(place),
+                            PlaceArgument::Local(words) => {
+                                let width = self.codec.words(layout);
+                                locals.push(LocalArgument { index, layout, words, width, writable: param.writable });
+                                Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
+                            }
+                        };
+                    }
+                    let words = unsafe { std::slice::from_raw_parts(params.add(from), param.width) };
+                    from += param.width;
+                    if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
+                }).collect();
+                share_locals(&mut locals, &mut args, self.codec);
+                context.interpret(&target.code, metered, args.into_iter(), result)?
+            }
+        };
         if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
         }
-        for ((layout, words, width), value) in locals.into_iter().zip(back.locals) {
+        for (LocalArgument { layout, words, width, writable, .. }, value) in locals.into_iter().zip(back.locals) {
+            if !writable { continue; }
             let words = unsafe { std::slice::from_raw_parts_mut(words, width) };
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), words, texts);
         }
@@ -1246,8 +1479,8 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
         self.codec.denormalize_for_native(layout, value)
     }
-    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
-        self.host.call_extern(name, args)
+    fn call_extern(&self, site: faux_exec::external::Call<'_>, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.host.call_extern(site, args)
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host.effect(MixedEffect::HostRequest(request));
@@ -1277,6 +1510,21 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
         let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
         let value = self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
         self.entities.attach(world, entity, name, &value).map_err(exec_status)
+    }
+}
+
+// 虚拟机在参数全部核对后才会发布任务。桥接错误同样经原生状态码
+// 退回当前调用点，由外层撤销本段的写入、排队和效果。
+fn enqueue(
+    context: &mut MixedNativeContext<'_, '_>,
+    entry: &MixedEntry,
+    args: Vec<MixedArgument>,
+    delay: Option<i32>,
+) -> u32 {
+    match context.enqueue(entry, args, delay) {
+        Ok(Ok(())) => 0,
+        Ok(Err(fault)) => bridge_fault(fault),
+        Err(_) => super::super::HOST_ERROR,
     }
 }
 
@@ -1326,7 +1574,7 @@ unsafe extern "C" fn bridge(
             };
             let roots = [&call.places[left as usize], &call.places[right as usize]];
             let slots = roots.map(|place| match place.root {
-                rt::Root::Component(born, ..) => call.context.world().entity_slot(born)
+                rt::Root::Component(born, ..) => call.context.world().component_slot(born)
                     .map_err(|_| rt::Fault::InvalidLocation),
                 _ => Err(rt::Fault::InvalidLocation),
             });
@@ -1336,9 +1584,12 @@ unsafe extern "C" fn bridge(
             let fields = call.linked.fields.get().unwrap();
             let metered = call.context.metered();
             let mut distance_slots = slots.clone().into_iter();
-            if distance_requested != 0 && let Some(distance) = &fields.distance
-                && id == distance.field && distance.meters[usize::from(metered)]
-                && let Some((status, value)) = fields.pairs.distance(roots, distance.component, id,
+            if distance_requested != 0
+                && let Some(StepPlan::Call { name, next: false, .. }) = linked.steps.get(start + 4)
+                && let Some(distance) = fields.distances.get(name)
+                && distance.meters[usize::from(metered)]
+                && let rt::Root::Component(_, component, _) = roots[0].root
+                && let Some((status, value)) = fields.pairs.distance(roots, component, id,
                     |_| distance_slots.next().unwrap(), metered,
                     |fields, data| call.context.with_region(fields, distance.entry, data))
             {
@@ -1401,10 +1652,11 @@ unsafe extern "C" fn bridge(
                 }
                 _ => {
                     let args = linked.params.iter().zip(window).map(|(ty, word)| ty.decode(*word, call)).collect();
-                    match call.context.enter(linked.itself.get().unwrap(), args).expect("已链接的混合入口参数不符") {
-                        Ok(MixedVmOutcome::Returned(value)) => Ok(call.encode(&linked.result, &value)),
-                        Ok(MixedVmOutcome::Suspended(_)) => unreachable!("同步调用入口不可让出"),
-                        Err(failure) => Err(failure),
+                    match call.context.enter(linked.itself.get().unwrap(), args) {
+                        Ok(Ok(MixedVmOutcome::Returned(value))) => Ok(call.encode(&linked.result, &value)),
+                        Ok(Err(failure)) => Err(failure),
+                        Err(_) | Ok(Ok(MixedVmOutcome::Suspended(_))) =>
+                            Err(call.context.failure(Fault::HostError, linked.step_sites[0].clone())),
                     }
                 }
             };
@@ -1421,7 +1673,7 @@ unsafe extern "C" fn bridge(
                 }
             };
         }
-        TABLE_CALL => {
+        FRAME_CALL | TABLE_CALL => {
             let StepPlan::Call {
                 name: _,
                 args,
@@ -1444,12 +1696,27 @@ unsafe extern "C" fn bridge(
             let entry = linked.callees.get().unwrap()[left as usize]
                 .as_ref()
                 .unwrap();
+            let defer = pc as i64 as i128 == FRAME_CALL;
+            let _span = linked.machine_edges[left as usize].as_ref().and_then(|(destination, profile)| {
+                if let Some(to_jit) = destination { faux_vm::count::machine_edge(*to_jit); }
+                if defer {
+                    call.context.measure_child(profile);
+                    None
+                } else {
+                    Some(profile.enter())
+                }
+            });
+            if defer {
+                call.deferred = Some((left as usize, args));
+                // 复用保存逻辑槽的出口。驱动收到 Call 而非 Suspended，工作仍在本段。
+                return 10;
+            }
             let outcome = if *next {
                 call.context.enter_next(entry, args)
             } else {
                 call.context.enter(entry, args)
             }
-            .expect("已链接的混合入口参数不符");
+            .unwrap_or_else(|_| Err(call.context.failure(Fault::HostError, linked.step_sites[left as usize].clone())));
             let (budget, fuel) = call.context.meter();
             *meter = [*budget, *fuel];
             return match outcome {
@@ -1457,7 +1724,10 @@ unsafe extern "C" fn bridge(
                     unsafe { out.write(call.encode(result, &value)) };
                     0
                 }
-                Ok(MixedVmOutcome::Suspended(_)) => unreachable!("混合字槽桥的内层不可让出"),
+                Ok(MixedVmOutcome::Suspended(child)) => {
+                    call.child = Some(child);
+                    10
+                }
                 Err(failure) => {
                     call.failure = Some(failure);
                     11
@@ -1467,20 +1737,31 @@ unsafe extern "C" fn bridge(
         _ => {}
     }
     let value = match &linked.steps[pc as usize] {
-        StepPlan::Yield => {
-            let slots = linked.saved.as_ref().unwrap();
-            let capture = |offset: usize, ty: &Operand| {
-                let word = unsafe { extra.add(offset).read() };
+        StepPlan::Yield | StepPlan::Call { .. } => {
+            let layout = linked.saved.as_ref().unwrap();
+            let (mask, _) = &layout.points[&(pc as usize)];
+            let window = linked.params.iter().enumerate().map(|(index, ty)| {
+                let word = unsafe { extra.add(layout.slots.len() + index).read() };
                 match ty {
                     Operand::Word(_) => Parked::Word(word),
-                    _ if word == u64::MAX => Parked::Word(word),
                     Operand::Composite(_) => Parked::Value(call.values[word as usize].clone()),
                     Operand::Place => Parked::Place(call.places[word as usize].clone()),
                 }
-            };
-            let window = linked.params.iter().enumerate().map(|(index, ty)| capture(slots.len() + index, ty))
-                .chain(std::iter::once(Parked::Word(pc + 1)))
-                .chain(slots.iter().enumerate().map(|(index, (ty, _))| capture(index, ty))).collect();
+            }).chain(std::iter::once(Parked::Word(pc + 1)))
+                .chain(layout.slots.iter().enumerate().map(|(index, (ty, _))| {
+                    if !mask[index] { return Parked::Word(u64::MAX); }
+                    let word = unsafe { extra.add(index).read() };
+                    let h = word as usize;
+                    match ty {
+                        Ty::Value(key) if scalar(&linked.layouts[key]) => Parked::Word(word),
+                        Ty::Value(_) | Ty::Maybe(_) => Parked::Value(call.values[h].clone()),
+                        Ty::Inout(_) | Ty::ReadOnly(_) => Parked::Place(call.places[h].clone()),
+                        Ty::InputCursor(_) => Parked::Inputs(call.inputs[h].clone()),
+                        Ty::FrozenCursor(_) => Parked::Frozen(call.frozen[h].0, call.frozen[h].1),
+                        Ty::ArrayCursor(..) => Parked::Array(call.places[call.arrays[h].0].clone(), call.arrays[h].1),
+                        Ty::EntityCursor(_) | Ty::QueryCursor(..) | Ty::Cursor(_) => Parked::Query(call.queries[h].clone()),
+                    }
+                })).collect();
             call.parked = Some(window);
             return 0;
         }
@@ -1606,8 +1887,8 @@ unsafe extern "C" fn bridge(
                     let value = if *kind == FillCell {
                         let color = decode(2, unsafe { extra.read() });
                         let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                        json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
-                    } else { json!({"call":"tidegarden.render.panel_text","args":[first,second]}) };
+                        json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[first,second,fields]})
+                    } else { json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[first,second]}) };
                     call.context.effect(MixedEffect::Overlay(faux_vm::Overlay::Call(value)));
                     json!({})
                 }
@@ -1639,18 +1920,20 @@ unsafe extern "C" fn bridge(
         }
         StepPlan::ExternCall {
             name,
+            params,
             args,
             dst_layout,
             result,
             is_unit,
         } => {
             let mut arg_values = Vec::with_capacity(args.len());
-            for (index, (arg_layout, operand)) in args.iter().enumerate() {
+            for (index, (arg_layout, operand)) in params.iter().zip(args).enumerate() {
                 let raw = unsafe { *extra.add(index) };
                 let value = call.read_value(operand, raw);
                 arg_values.push(call.codec().normalize_extern_value(arg_layout, value));
             }
-            match call.context.call_extern(name, &arg_values) {
+            let site = faux_exec::external::Call { name, params, result: dst_layout };
+            match call.context.call_extern(site, &arg_values) {
                 Some(Ok(val)) => {
                     if !call.context.value_fits(&val, dst_layout) {
                         return super::super::HOST_ERROR;
@@ -1671,10 +1954,9 @@ unsafe extern "C" fn bridge(
                 None => {
                     if *is_unit {
                         call.context
-                            .effect(MixedEffect::HostRequest(faux_vm::HostRequest {
-                                call: name.clone(),
-                                args: arg_values,
-                            }));
+                            .effect(MixedEffect::HostRequest(faux_vm::HostRequest::new(
+                                name.clone(), arg_values, params.clone(), dst_layout,
+                            )));
                         call.value(rt::Value::Record(BTreeMap::new()))
                     } else {
                         return super::super::HOST_ERROR;
@@ -1687,8 +1969,7 @@ unsafe extern "C" fn bridge(
                 operand.decode(unsafe { extra.add(index).read() }, call)
             }).collect();
             let entry = linked.callees.get().unwrap()[pc as usize].as_ref().unwrap();
-            return call.context.enqueue(entry, args, delayed.then_some(left as i32))
-                .expect("排队参数与执行形不符").err().map_or(0, bridge_fault);
+            return enqueue(call.context, entry, args, delayed.then_some(left as i32));
         }
         StepPlan::Emit(layout, operand) => {
             let MixedArgument::Value(value) = operand.decode(left, call) else { unreachable!() };
@@ -1772,9 +2053,15 @@ unsafe extern "C" fn bridge(
         StepPlan::Destroy => { call.context.world().destroy(left); return 0; }
         StepPlan::Attach(key, operand, entity) => {
             let MixedArgument::Value(value) = operand.decode(right, call) else { unreachable!() };
-            return call.context.world().attach(entity.unwrap_or(left), key, &value).err().map_or(0, bridge_fault);
+            return match entity {
+                Some(born) => call.context.world().install_fixed(*born, key, &value),
+                None => call.context.world().attach(left, key, &value),
+            }.err().map_or(0, bridge_fault);
         }
-        StepPlan::Detach(key, entity) => return call.context.world().detach(entity.unwrap_or(left), key).err().map_or(0, bridge_fault),
+        StepPlan::Detach(key, entity) => return match entity {
+            Some(born) => call.context.world().detach_fixed(*born, key),
+            None => call.context.world().detach(left, key),
+        }.err().map_or(0, bridge_fault),
         StepPlan::OpenFrozen(_) => {
             let handle = call.frozen.len();
             call.frozen.push((pc as usize, 0));
@@ -1792,7 +2079,25 @@ unsafe extern "C" fn bridge(
                 _ => unreachable!("冻结表值与执行形不符"),
             }
         }
-        StepPlan::EntityComponent(name, probe) => match call.context.world().component(left, name) {
+        StepPlan::Adjust(src, dst, terms, conditional) => {
+            // 原生 scratch 与解释器 flags 都由这条指令的条件表确定长度。
+            if right != conditional.len() as u64 || (right != 0 && extra.is_null()) {
+                return 5;
+            }
+            let [Some(delta), Some(scale), floor, cap] = terms.as_ref() else { unreachable!() };
+            let value = decode_word(src, left);
+            let active = conditional.iter().enumerate().filter(|(i, _)| unsafe { *extra.add(*i) } != 0)
+                .map(|(_, term)| term.clone());
+            match Number::of(src).unwrap().adjust_enabled(&value, delta, scale, floor.clone(), cap.clone(), active) {
+                Ok(value) => encode_word(dst, &value),
+                Err(_) => return 1,
+            }
+        }
+        StepPlan::TryRead => {
+            let value = call.context.world().read(&call.places[left as usize]).ok();
+            call.value(value.map_or_else(|| rt::Value::Record(Default::default()), |v| rt::Value::Case(0, Box::new(v))))
+        }
+        StepPlan::EntityComponent(name, probe, fixed) => match call.context.world().component(fixed.unwrap_or(left), name) {
             Ok(place) => call.place(place),
             Err(_) => return if *probe { 8 } else { 5 },
         },
@@ -1909,10 +2214,9 @@ unsafe extern "C" fn bridge(
             let MixedArgument::Value(value) = input.decode(left, call) else {
                 unreachable!("局部位置初始值不是值")
             };
-            let place = call
-                .context
-                .local_place(layout, &value)
-                .expect("局部值不合布局");
+            let Ok(place) = call.context.local_place(layout, &value) else {
+                return super::super::HOST_ERROR;
+            };
             call.place(place)
         }
         StepPlan::PackRecord(fields) => {
@@ -2010,3 +2314,6 @@ unsafe extern "C" fn bridge(
     unsafe { out.write(value) };
     0
 }
+
+#[cfg(test)]
+mod tests;

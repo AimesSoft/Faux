@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux_exec::abi::{
     Binding, Domain, EntryKey, EntryKind, Fact, Meter, Names, SessionPlan, Version,
 };
@@ -12,7 +15,7 @@ fn published_direct_edge_runs_in_native_image() {
     let directory =
         std::env::temp_dir().join(format!("faux-native-publication-{}", std::process::id()));
     fs::create_dir(&directory).unwrap();
-    faux::emit::write(&[faux::SourceFile { path: "base.fx".into(), is_mod: false,
+    faux::emit::write(&[support::runner(), faux::SourceFile { path: "base.fx".into(), is_mod: false,
         text: "module base : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn id(x: i32) -> i32 { x }\nsystem tick in p { out.n = id(3) }".into(),
     }], &directory).unwrap();
     let host =

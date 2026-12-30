@@ -1,10 +1,12 @@
+mod transfer;
+pub use transfer::PreparedCode;
 use faux_exec::{
     abi::{Names, QueryAccess, Ty},
     ir::{Builtin, Config, IntArithmetic, Op, Program, Site},
     number::NumericOp,
 };
 use serde::{Deserialize, Serialize};
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 pub(crate) type Reg = usize;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -21,7 +23,7 @@ pub(crate) enum WordLayout {
     Signed,
     Unsigned,
 }
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RegisterLayout {
     pub entries: Vec<Register>,
     pub words: usize,
@@ -107,7 +109,7 @@ pub(crate) enum Ins {
     Const(Reg, serde_json::Value),
     Add(Reg, Reg, Reg),
     Add64(Reg, Reg, Reg),
-    Adjust(Reg, Reg, [Option<String>; 4]),
+    Adjust(Reg, Reg, [Option<String>; 4], #[serde(default)] Vec<(Reg, faux_exec::number::Adjustment<String>)>),
     Arithmetic32(Reg, IntArithmetic, Reg, Reg),
     Numeric(Reg, NumericOp, Reg, Reg),
     Convert(Reg, Reg),
@@ -205,6 +207,15 @@ pub(crate) struct Function {
     #[serde(default)]
     pub resume: Vec<crate::opt::Resume>,
 }
+impl Function {
+    pub(crate) fn signature(&self) -> faux_exec::abi::Signature {
+        faux_exec::abi::Signature {
+            params: self.names.iter().cloned().zip(self.types.iter().cloned()).take(self.params).collect(),
+            result: self.result.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Code {
@@ -221,6 +232,9 @@ pub struct Code {
     /// 本体程序的身份编号；有值时会话编号表先放本体段、再放模组新增段。
     #[serde(skip)]
     pub(crate) base_ids: Option<faux_runtime::RuntimeIds>,
+    /// 原生入口的固定对象身份不能从解释指令恢复。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) fixed: BTreeSet<u64>,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) schemas: Names<String>,
@@ -232,7 +246,7 @@ impl PartialEq for Code {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(feature = "portable")]
         if self.portable_enabled != other.portable_enabled { return false; }
-        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.cfg == other.cfg && self.funcs == other.funcs && self.schemas == other.schemas
+        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.fixed == other.fixed && self.cfg == other.cfg && self.funcs == other.funcs && self.schemas == other.schemas
             && self.root == other.root && self.before == other.before && self.version == other.version
     }
 }
@@ -263,6 +277,11 @@ impl Code {
     pub fn set_leaf_cache(&mut self, enabled: bool) {
         self.leaf_cache = enabled;
     }
+    /// 只列实际生成解释指令的函数。原生入口只有调用窗口和签名。
+    pub fn bytecode_entries(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.funcs.iter().filter(|f| !f.ops.is_empty()).map(|f| (f.name.as_str(), f.ops.len()))
+    }
+
     /// 装载时优化过的区域。
     pub fn optimized(&self) -> impl Iterator<Item = &str> {
         self.funcs.iter().filter(|func| func.optimized).map(|func| func.name.as_str())
@@ -543,7 +562,7 @@ fn compile_base(text: &str) -> Result<Code, String> {
             core.push('\n');
         }
     }
-    let mut code = compile_inner(&core.parse()?, false)?;
+    let mut code = compile_inner(&core.parse()?, false, &BTreeSet::new())?;
     for func in &mut code.funcs {
         for (pc, site) in func.sites.iter().enumerate() {
             let key = format!("{} {site}", func.name);
@@ -648,6 +667,11 @@ pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
                 each(*key);
             }
         }
+        Adjust(left, right, _, conditional) => {
+            each(*left);
+            each(*right);
+            for (test, _) in conditional { each(*test); }
+        }
         EntityComponent(left, right, ..)
         | ProbeComponent(left, right, _)
         | AdvanceEntity(left, right)
@@ -656,7 +680,6 @@ pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
         | AdvanceArray(left, right, _)
         | RegistryLookup(left, right, _)
         | Convert(left, right)
-        | Adjust(left, right, _)
         | Copy(left, right)
         | Move(left, right)
         | Local(left, right)
@@ -780,9 +803,14 @@ fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     Ok(image)
 }
 pub fn compile(source: &Program) -> Result<Code, String> {
-    compile_inner(source, true)
+    compile_inner(source, true, &BTreeSet::new())
 }
-fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
+/// 构造共享世界和 ABI 元数据。冻结的原生函数不降级为指令。
+pub fn prepare_entries(source: &Program, native: &BTreeSet<String>) -> Result<Code, String> {
+    compile_inner(source, true, native)
+}
+
+fn compile_inner(source: &Program, _canonical: bool, native: &BTreeSet<String>) -> Result<Code, String> {
     source.check()?;
     let entries: Names<_> = source.regions.keys().cloned().zip(0..).collect();
     // 恢复表只需挂起点上的槽。普通函数不构造全区域的活跃槽和到达定义。
@@ -796,23 +824,13 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             .map(|(key, ty)| (key, ty))
             .chain(header.slots.iter())
             .collect();
-        let regs: Names<_> = slots
-            .iter()
-            .map(|(key, _)| (*key).clone())
-            .zip(0..)
-            .collect();
-        let targets: Names<_> = region
-            .steps
-            .iter()
-            .map(|step| step.site.to_string())
-            .zip(0..)
-            .collect();
-        let mut resume_slots = vec![vec![]; region.steps.len()];
-        let mut resume_points = vec![false; region.steps.len()];
+        let count = if native.contains(name) { 0 } else { region.steps.len() };
+        let mut resume_slots = vec![vec![]; count];
+        let mut resume_points = vec![false; count];
         let suspendable = suspending.contains(name);
-        if suspendable {
+        if suspendable && count != 0 {
             let live = faux_exec::live::analyze(source, region);
-            for pc in 0..region.steps.len() {
+            for pc in 0..count {
                 if live.suspends(pc) {
                     resume_points[pc + 1] = true;
                     resume_slots[pc + 1] = live.saved(pc).iter().cloned().collect();
@@ -831,13 +849,28 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             sites: vec![],
             labels: vec![],
             ops: vec![],
-            direct: vec![None; region.steps.len()],
+            direct: vec![None; count],
             resume_slots,
             resume_points,
             suspendable,
             optimized: false,
             resume: vec![],
         };
+        if count == 0 {
+            funcs.push(function);
+            continue;
+        }
+        let regs: Names<_> = slots
+            .iter()
+            .map(|(key, _)| (*key).clone())
+            .zip(0..)
+            .collect();
+        let targets: Names<_> = region
+            .steps
+            .iter()
+            .map(|step| step.site.to_string())
+            .zip(0..)
+            .collect();
         for (pc, step) in region.steps.iter().enumerate() {
             let reg = |key: &String| regs[key];
             let addr = |key: &String| targets[key];
@@ -893,10 +926,15 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         #[cfg(feature = "portable")]
         portable_enabled: true,
         #[cfg(feature = "portable")]
-        whole: if _canonical { crate::machine::whole::link(source) } else { vec![] },
+        whole: if _canonical && native.is_empty() { crate::machine::whole::link(source) } else { vec![] },
         base_ids: None,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
+        fixed: source.regions.iter().filter(|(name, _)| native.contains(*name))
+            .flat_map(|(_, region)| region.steps.iter().filter_map(|step| match &step.op {
+                Op::Install(id, ..) | Op::Component(_, id, _) | Op::Detach(id, _) => Some(*id),
+                _ => None,
+            })).collect(),
         cfg: source.config.clone(),
         funcs,
         schemas: source
@@ -934,6 +972,7 @@ pub(crate) fn instruction(
             scale,
             floor,
             cap,
+            conditional,
         } => Ins::Adjust(
             reg(dst),
             reg(src),
@@ -943,6 +982,7 @@ pub(crate) fn instruction(
                 floor.clone(),
                 cap.clone(),
             ],
+            conditional.iter().map(|(flag, term)| (reg(flag),term.clone())).collect(),
         ),
         Arithmetic32(dst, kind, left, right) => {
             Ins::Arithmetic32(reg(dst), *kind, reg(left), reg(right))

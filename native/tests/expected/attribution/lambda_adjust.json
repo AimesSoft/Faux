@@ -4,6 +4,9 @@
       "cause": "no_candidate",
       "facts": [
         {
+          "Region": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        },
+        {
           "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
         }
       ],
@@ -32,6 +35,9 @@
       "cause": "inlined",
       "facts": [
         {
+          "Region": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        },
+        {
           "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
         },
         {
@@ -57,6 +63,9 @@
       "cause": "inlined",
       "facts": [
         {
+          "Region": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        },
+        {
           "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
         },
         {
@@ -80,7 +89,9 @@
       "version": "full"
     }
   ],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}": "interpreter",
     "t::damage": "table",
     "t::s": "table"

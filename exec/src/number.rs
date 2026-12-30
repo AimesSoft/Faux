@@ -61,6 +61,32 @@ use crate::exact::Exact;
 #[derive(Clone, Debug)]
 pub struct Coefficient(pub Option<Exact>);
 
+/// 条件在本次求值中判定。常量系数仍在装载时确定。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Adjustment<T> {
+    Add(T),
+    Scale(T),
+    AtLeast(T),
+    AtMost(T),
+}
+
+impl Adjustment<String> {
+    pub fn parse(&self, number: Number) -> Option<Adjustment<Coefficient>> {
+        let parse = |text: &str| {
+            if matches!(number, Number::Integer { .. }) && text.parse::<BigInt>().is_err() {
+                return None;
+            }
+            text.parse().ok()
+        };
+        Some(match self {
+            Self::Add(n) => Adjustment::Add(parse(n)?),
+            Self::Scale(n) => Adjustment::Scale(parse(n)?),
+            Self::AtLeast(n) => Adjustment::AtLeast(parse(n)?),
+            Self::AtMost(n) => Adjustment::AtMost(parse(n)?),
+        })
+    }
+}
+
 impl std::str::FromStr for Coefficient {
     type Err = ();
     fn from_str(text: &str) -> Result<Self, ()> {
@@ -74,6 +100,39 @@ impl std::fmt::Display for Coefficient {
 }
 
 impl Number {
+    /// 只纳入条件为真的系数。各组精确归并后仍只做一次舍入和范围检查。
+    pub fn adjust_enabled(
+        self,
+        value: &Value,
+        delta: &Coefficient,
+        scale: &Coefficient,
+        mut floor: Option<Coefficient>,
+        mut cap: Option<Coefficient>,
+        enabled: impl IntoIterator<Item = Adjustment<Coefficient>>,
+    ) -> Outcome<Value> {
+        let mut enabled = enabled.into_iter().peekable();
+        if enabled.peek().is_none() {
+            return self.adjust_integer(value, delta, scale, floor, cap);
+        }
+        let mut delta = delta.clone();
+        let mut scale = scale.clone();
+        for item in enabled {
+            let exact = |n: Coefficient| n.0.ok_or(Fault::Overflow);
+            match item {
+                Adjustment::Add(n) => delta = Coefficient(Some(exact(delta)?.add(&exact(n)?))),
+                Adjustment::Scale(n) => scale = Coefficient(Some(exact(scale)?.mul(&exact(n)?))),
+                Adjustment::AtLeast(n) => {
+                    let min = exact(n)?;
+                    floor = Some(Coefficient(Some(if let Some(old) = floor { min.max(exact(old)?) } else { min })));
+                }
+                Adjustment::AtMost(n) => {
+                    let max = exact(n)?;
+                    cap = Some(Coefficient(Some(if let Some(old) = cap { max.min(exact(old)?) } else { max })));
+                }
+            }
+        }
+        self.adjust_integer(value, &delta, &scale, floor, cap)
+    }
     pub fn integer(bits: u8, signed: bool, overflow: Overflow) -> Self {
         Self::Integer {
             bits,

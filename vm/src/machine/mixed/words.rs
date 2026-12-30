@@ -21,7 +21,7 @@ impl MixedRegionContext<'_, '_> {
     pub fn meter(&mut self) -> (&mut u64, &mut u64) { (&mut self.driver.budget, &mut self.driver.fuel) }
     pub fn symbol(&self, name: &str) -> u32 { self.driver.world.resource_id(name) }
     pub fn world(&mut self) -> MixedWorld<'_> {
-        MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
+        self.driver.mixed_world()
     }
     pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
         self.driver.inputs.iter().filter(move |(name, _)| name == layout).flat_map(|(_, values)| values.iter())
@@ -35,11 +35,18 @@ impl MixedRegionContext<'_, '_> {
 pub struct MixedWords<'a> {
     regs: &'a mut Registers,
     call: &'a Call,
+    state: &'a Cell<WindowState>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowState { Open, Invalid, Returned }
 
 impl MixedWords<'_> {
     pub fn params(&self, out: &mut [u64]) {
-        assert_eq!(out.len(), self.call.width);
+        if out.len() != self.call.width {
+            self.state.set(WindowState::Invalid);
+            return;
+        }
         let mut rest = out;
         for param in &self.call.params {
             let (here, after) = rest.split_at_mut(param.width());
@@ -61,6 +68,7 @@ impl MixedWords<'_> {
     }
 
     pub fn finish(self, result: &[u64]) {
+        if self.state.get() != WindowState::Open || result.len() != self.call.result_width { return; }
         match &self.call.result {
             Output::Word(index) => self.regs.active().write_word(*index, result[0]),
             Output::Unit(reg, empty) => self.regs.set(*reg, Slot::Shared(empty.clone())),
@@ -68,6 +76,7 @@ impl MixedWords<'_> {
                 words: result.into(), shape: shape.clone(), value: Default::default(),
             }))),
         }
+        self.state.set(WindowState::Returned);
     }
 }
 
@@ -91,6 +100,16 @@ enum Output {
     Record(Reg, Rc<Shape>),
 }
 
+impl Output {
+    fn width(&self) -> usize {
+        match self {
+            Self::Word(_) => 1,
+            Self::Unit(..) => 0,
+            Self::Record(_, shape) => shape.width(),
+        }
+    }
+}
+
 struct Call {
     target: usize,
     owned: bool,
@@ -102,10 +121,12 @@ struct Call {
     /// 全部参数的字数。
     width: usize,
     result: Output,
+    result_width: usize,
+    bridge: crate::count::Bridge,
 }
 
 impl Call {
-    fn link(code: &Code, func: &Function, op: &Ins, routes: &[[Option<Route>; 2]]) -> Option<Self> {
+    fn link(code: &Code, func: &Function, pc: usize, op: &Ins, routes: &[[Option<Route>; 2]]) -> Option<Self> {
         let (dst, target, layer, args, charge) = match op {
             Ins::Invoke { dst, target, layer, args } => (*dst, *target, *layer, args, false),
             Ins::Enter { dst, target, layer, args } => (*dst, *target, *layer, args, true),
@@ -146,7 +167,15 @@ impl Call {
                 Output::Record(dst, Rc::new(Shape::record(&callee.result, &code.cfg)?)),
             _ => return None,
         };
-        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result })
+        use crate::count::{Bridge, Direction};
+        let result_width = result.width();
+        let words = Some((width, result_width));
+        let bridge = if charge {
+            Bridge::link_call(&func.name, func.sites.get(pc)?, &callee.name, Direction::VmToNative, words)
+        } else {
+            Bridge::link(&func.name, func.sites.get(pc), &callee.name, Direction::VmToNative, words)
+        };
+        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result, result_width, bridge })
     }
 }
 
@@ -155,7 +184,7 @@ pub(super) struct Calls(Vec<Vec<Option<Rc<Call>>>>);
 impl Calls {
     pub(super) fn link(code: &Code, routes: &[[Option<Route>; 2]]) -> Self {
         Self(code.funcs.iter().map(|func| {
-            func.ops.iter().map(|op| Call::link(code, func, op, routes).map(Rc::new)).collect()
+            func.ops.iter().enumerate().map(|(pc, op)| Call::link(code, func, pc, op, routes).map(Rc::new)).collect()
         }).collect())
     }
 }
@@ -187,11 +216,19 @@ impl Driver<'_> {
         if !call.layer { self.serial += 1; }
         self.copied += call.width as u64 * 8;
         let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited, owner: if call.owned { Some(call.target) } else { frame.owner } };
-        crate::count::native_call();
-        let previous = crate::count::switch(crate::count::Owner::Native);
-        let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
+        let _bridge = call.bridge.enter();
+        crate::count::crossing(true);
+        let previous = crate::count::enter_native(context.driver.count);
+        let state = Cell::new(WindowState::Open);
+        let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call, state: &state });
         crate::count::switch(previous);
         result?;
+        // 结果可能与调用前的参数共用寄存器。缺失或错宽不能读回旧字。
+        if state.get() != WindowState::Returned {
+            let callee = &context.driver.code.funcs[call.target];
+            let site = callee.sites.first().cloned().unwrap_or_else(|| Site { node: callee.name.clone(), ordinal: 0 });
+            return Err(context.failure(Fault::HostError, site));
+        }
         frame.pc += 1;
         Ok(true)
     }
@@ -211,7 +248,7 @@ fn link_checks_both_ends_of_the_word_window() {
     });
     let linked = |dst, target, src| {
         let op = Ins::Invoke { dst, target, args: vec![(0, src)], layer: false };
-        Call::link(&code, &caller, &op, &routes).is_some()
+        Call::link(&code, &caller, 0, &op, &routes).is_some()
     };
     assert!(linked(0, target, 0));
     assert!(!linked(1, target, 0));

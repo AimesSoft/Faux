@@ -3,6 +3,8 @@ use crate::{abi::*, ir::*};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod snapshot;
+
 type Check<T> = Result<T, String>;
 
 // Assign each local a dense number once per region. Initialization is a
@@ -70,7 +72,8 @@ pub(crate) fn data(ty: &Ty) -> &str {
     }
 }
 pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
-    match &layouts[ty] {
+    let Some(layout) = layouts.get(ty) else { return false };
+    match layout {
         Layout::I32 => value.as_i64().and_then(|n| i32::try_from(n).ok()).is_some(),
         Layout::I64 => value.as_i64().is_some(),
         Layout::Entity => value.as_u64().is_some(),
@@ -89,6 +92,9 @@ pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
         }),
         Layout::Record(fields) => value.as_object().is_some_and(|map| {
             map.len() == fields.len()
+                && fields.variants().is_none_or(|tags| {
+                    map.get("$tag").and_then(Value::as_u64).is_some_and(|tag| tag < tags.len() as u64)
+                })
                 && fields
                     .iter()
                     .all(|(k, t)| map.get(k).is_some_and(|v| fits(v, t, layouts)))
@@ -99,7 +105,11 @@ pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
             map.len() == 1
                 && map
                     .iter()
-                    .all(|(k, v)| tags.get(k).is_some_and(|t| fits(v, t, layouts)))
+                    .all(|(k, v)| tags.get(k).is_some_and(|t| {
+                        (closure_environment(layouts, t).is_none()
+                            || v.as_array().is_some_and(|items| items.len() == 1))
+                            && fits(v, t, layouts)
+                    }))
         }),
     }
 }
@@ -130,6 +140,16 @@ impl Program {
         )?;
         let known = |ty: &Id| require(cfg.layouts.contains_key(ty), "未知布局");
         for layout in cfg.layouts.values() {
+            if let Layout::Record(fields) = layout
+                && let Some(tags) = fields.variants()
+            {
+                require(
+                    fields.len() == 1 && fields.get("$tag").map(String::as_str) == Some("i32")
+                        && tags.len() <= i32::MAX as usize + 1
+                        && tags.iter().collect::<BTreeSet<_>>().len() == tags.len(),
+                    "无负载枚举的分支表无效",
+                )?;
+            }
             match layout {
                 Layout::Record(_) | Layout::Sum(_) => {
                     for ty in layout.member_types() {
@@ -254,6 +274,7 @@ impl Program {
             self.check_region(region)
                 .map_err(|error| format!("区域 {id}：{error}"))?;
         }
+        self.check_snapshots()?;
         if let Some(system) = &cfg.before_resume {
             let mut seen = BTreeSet::new();
             let mut pending = vec![system];
@@ -995,11 +1016,16 @@ impl Program {
                     scale,
                     floor,
                     cap,
+                    conditional,
                 } => {
                     let Ty::Value(layout) = read(src)? else {
                         return Err("调整需要数值".into());
                     };
                     let number = Number::of(&cfg.layouts[layout]).ok_or("调整布局不是数值")?;
+                    for (flag, term) in conditional {
+                        expect(flag, value("bool"))?;
+                        require(term.parse(number).is_some(), "条件调整系数与数值布局不符")?;
+                    }
                     for coefficient in [delta, scale].into_iter().chain(floor).chain(cap) {
                         require(
                             if matches!(number, Number::Integer { .. }) { coefficient.parse::<num_bigint::BigInt>().is_ok() }

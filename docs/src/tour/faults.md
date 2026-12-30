@@ -35,6 +35,28 @@ fn transfer(from: Text, to: Text, amount: i32) -> bool {
 
 浮点除零按 IEEE 规则产生无穷大或 NaN。
 
+## 保留错误负载
+
+调用者需要知道拒绝原因时，可以用带负载的枚举。枚举有一个带单项负载的 `Ok(T)` 和至少一个其他变体时，`value?` 在成功时得到 `T`，其他情况从当前函数、匿名函数或返回值子句提前返回完整的原始枚举值。返回类型必须是同一枚举。
+
+```fx
+module demo.outcome : sim
+enum Outcome { Ok(i32), Refused(i32), Retry(Text) }
+
+fn check(n: i32) -> Outcome {
+    if n < 0 { return Outcome.Refused(n) }
+    if n > 100 { return Outcome.Retry("limit") }
+    Outcome.Ok(n)
+}
+
+fn double(n: i32) -> Outcome {
+    let accepted = check(n)?
+    Outcome.Ok(accepted * 2)
+}
+```
+
+`double(-3)` 返回 `Outcome.Refused(-3)`。`check(n)` 只求值一次。提前返回会执行已经登记的 `defer`，正常完成的工作会提交此前的写入。下标和注册表条目后的 `?` 仍然只探测是否存在。
+
 ## 故障与回滚
 
 Faux 没有 `try / catch`。在 `sim` 域中，故障会中止当前执行步。运行时回滚本步的状态写入、位置见证历史、新投递的任务、事件和待提交请求。已经登记的 `defer` 不会执行。

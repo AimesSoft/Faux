@@ -1,6 +1,9 @@
 //! 世界里嵌套在数组元素中的位置：随机拼出的系统逐个执行，状态、故障种类与位点都与 exec 一致，
 //! 而且这些系统真的走原生入口。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, library::complete};
 use faux_exec::{model::{Place, Root}, reference::{FrameMeter, Session as Oracle}};
 use faux_native::aot::{AotModule, infer_domains};
@@ -182,7 +185,7 @@ fn check(seed: u64, patched: bool) {
     let (source, names) = program(seed, 40);
     let name = format!("nested-{seed}{}", if patched { "-patched" } else { "" });
     let dir = std::env::temp_dir().join(format!("faux-{name}-{}", std::process::id()));
-    let base = complete(vec![SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
+    let base = complete(vec![support::runner(), SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let mut all = base.clone();
     if patched { all.push(SourceFile { path: "addon.fx".into(), text: addon(seed), is_mod: true }); }

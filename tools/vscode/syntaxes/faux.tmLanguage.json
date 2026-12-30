@@ -111,7 +111,7 @@
       }
     },
     {
-      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*\\(|[^{}\"]*\\{)",
+      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|private|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*\\(|[^{}\"]*\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -188,7 +188,7 @@
       ]
     },
     {
-      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*(?:$|;|//|[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*))",
+      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|private|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*(?:$|;|//|[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*))",
       "beginCaptures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -436,7 +436,7 @@
       "name": "support.type.faux"
     },
     {
-      "match": "(?<!\\.)\\b(?:let|var|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|fn|define|alias|extern|unique|when|on|before|after|optional|around|linear|replace|case|map|add|scale|at_least|at_most|order|own|ref|inout|pure|nosuspend|touches|sim|view|any|gpu|as|was|escaping|interface|type|at(?=\\s*[#@]))\\b(?!\\s*:)",
+      "match": "(?<!\\.)\\b(?:let|var|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|fn|define|alias|private|extern|unique|when|on|before|after|optional|around|linear|replace|case|map|add|scale|at_least|at_most|order|own|ref|inout|pure|nosuspend|touches|sim|view|any|gpu|as|was|escaping|interface|type|at(?=\\s*[#@]))\\b(?!\\s*:)",
       "name": "keyword.control.faux"
     },
     {

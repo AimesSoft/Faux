@@ -1,16 +1,14 @@
+mod support;
+
 use faux::{SourceFile, build, run::Session};
 
+#[path = "round5/adapter.rs"]
+mod adapter;
+
 fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
-    let mut text = String::from("module t : sim; use std.game.*\n");
-    let (imports, body) = host.rsplit_once("\n\n").filter(|(imports, _)| imports.starts_with("use "))
-        .map_or(("", host), |parts| parts);
-    text.push_str(imports);
-    text.push_str("\nphase p\n");
-    text.push_str(body);
     let mut files = vec![
         SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
-        SourceFile { path: "shell.fx".into(), text: include_str!("../../std/shell.fx").into(), is_mod: false },
-        SourceFile { path: "host.fx".into(), text, is_mod: false },
+        SourceFile { path: "host.fx".into(), text: format!("module t : sim\n{host}"), is_mod: false },
     ];
     files.extend(modules.iter().enumerate().map(|(index, text)| SourceFile {
         path: format!("mod_{index}.fx"), text: (*text).into(), is_mod: true,
@@ -24,7 +22,11 @@ fn load(host: &str, modules: &[&str]) -> Session {
 }
 
 fn reject(host: &str, modules: &[&str]) -> String {
-    match build(&sources(host, modules)) {
+    rejection(&sources(host, modules))
+}
+
+fn rejection(files: &[SourceFile]) -> String {
+    match build(files) {
         Ok(_) => panic!("应当拒绝"),
         Err(errors) => errors.join("\n"),
     }
@@ -76,59 +78,6 @@ fn overlap_gate_does_not_read_the_stale_argument() {
 }
 
 #[test]
-fn events_use_actual_segment_positions() {
-    let mut session = load(r#"
-struct Ping { n: i32 }; impl Event for Ping {}
-struct OutState { early: i32, same: i32, late: i32 }; var out: OutState = default
-system early in p {
-    for event in events::<Ping>() { out.early += event.n }
-}
-system publisher in p {
-    for event in events::<Ping>() { out.same += event.n }
-    if out.same == 0 { emit(Ping { n: 3 }) }
-}
-system late in p {
-    for event in events::<Ping>() { out.late += event.n }
-}
-"#, &[r#"module view : view; use std.game.*
-use t.*
-system show in p { for event in events::<Ping>() { print(format(event.n)) } }
-"#]);
-    for _ in 0..3 { assert!(session.step(vec![])); }
-    assert!(session.snapshot().contains(r#""out":{"early":3,"same":3,"late":3}"#));
-    assert_eq!(session.output, ["3"]);
-    assert!(reject("struct Ping { n: i32 }; impl Event for Ping {}\nfn bad() { events::<Ping>() }", &[]).contains("只能用在"));
-}
-
-#[test]
-fn yielded_events_are_visible_but_faulting_frames_do_not_publish() {
-    let mut session = load(r#"
-struct Ping { n: i32 }; impl Event for Ping {}
-struct OutState { n: i32 }; var out: OutState = default
-task publish() {
-    emit(Ping { n: 1 })
-    yield
-    emit(Ping { n: 2 })
-}
-task observe() {
-    loop {
-        for event in events::<Ping>() { out.n += event.n }
-        if out.n == 3 { todo }
-        yield
-    }
-}
-fn setup() { start publish(); start observe() }
-"#, &[]);
-    call(&mut session, "t.setup");
-    assert!(session.step(vec![]));
-    assert!(session.snapshot().contains(r#""out":{"n":1}"#));
-    assert!(!session.step(vec![]));
-    let snapshot = session.snapshot();
-    assert!(snapshot.contains(r#""out":{"n":1}"#));
-    assert!(snapshot.contains(r#""events":[{"type":"Ping","data":{"n":1}}]"#));
-}
-
-#[test]
 fn generators_see_only_earlier_entries_and_explicit_predecessors() {
     let host = r#"
 stage seed
@@ -171,47 +120,85 @@ generate again in seed { define Stock["seed"] = Item { n: 6 } }
 }
 
 #[test]
-fn declaration_order_cycles_are_rejected() {
-    for host in ["stage alpha after beta\nstage beta after alpha", "phase alpha after beta\nphase beta after alpha",
-        "system alpha in p after beta {}\nsystem beta in p after alpha {}"] {
-        let diagnostic = reject(host, &[]);
-        assert!(diagnostic.contains("成环") && diagnostic.contains("alpha") && diagnostic.contains("beta"), "{diagnostic}");
+fn generator_order_requires_a_contributor_to_the_resolved_stage() {
+    let absent = "module reader : sim\nuse t.*\ngenerate follow in seed after optional producer.seed {}";
+    load("stage seed", &[absent]);
+    for direction in ["before", "after"] {
+        for required in ["", "optional "] {
+            let reader = format!("module reader : sim\nuse t.*\ngenerate follow in seed {direction} {required}producer.seed {{}}");
+            for producer in [
+                "module producer : sim\nfn unrelated() {}",
+                "module producer : sim\nstage seed\ngenerate supply in seed {}",
+            ] {
+                let files = sources("stage seed", &[&reader, producer]);
+                let reference = rejection(&files);
+                assert!(reference.contains("mod_0.fx:3:") && reference.contains("producer.seed"), "{reference}");
+                let syntax = faux::parse_sources(&files).unwrap();
+                assert_eq!(faux::emit_release(syntax).err().unwrap().join("\n"), reference);
+            }
+            let producer = "module producer : sim\nuse t.*\ngenerate supply in seed {}";
+            load("stage seed", &[&reader, producer]);
+        }
     }
+}
+
+#[test]
+fn declaration_order_cycles_are_rejected() {
+    let diagnostic = reject("stage alpha after beta\nstage beta after alpha", &[]);
+    assert!(diagnostic.contains("成环") && diagnostic.contains("alpha") && diagnostic.contains("beta"), "{diagnostic}");
     assert!(reject("fn target() {}", &["module m : sim\nuse t.*\npatch alpha on target { order after beta, before {} }\npatch beta on target { order after alpha, before {} }"]).contains("成环"));
     assert!(reject("stage seed", &["module a : sim\nuse t.*\ngenerate alpha in seed after b.seed {}",
         "module b : sim\nuse t.*\ngenerate beta in seed after a.seed {}" ]).contains("成环"));
 }
 
 #[test]
-fn optional_query_reads_the_component_when_reaching_the_row() {
-    let mut session = load(r#"
-struct Base { n: i32 }; impl Component for Base {}
-struct Tag { n: i32 }; impl Component for Tag {}
-fn sample() -> i32 {
-    let first = spawn(Base { n: 1 })
-    let second = spawn(Base { n: 2 })
-    var total = 0
-    for (entity, _, tag) in query2::<Base, Tag?>() {
-        if entity == first { second.add(Tag { n: 7 }) }
-        if let value = tag { total += value.n }
+fn data_order_diagnostics_match_when_emitting_a_release() {
+    for files in [
+        sources("stage start\nstage blocked after blocked", &[]),
+        sources("stage alpha after beta\nstage beta after alpha", &[]),
+        sources("stage seed", &[
+            "module a : sim\nuse t.*\ngenerate alpha in seed after b.seed {}",
+            "module b : sim\nuse t.*\ngenerate beta in seed after a.seed {}",
+        ]),
+    ] {
+        let reference = rejection(&files);
+        assert!(reference.contains("成环") && reference.contains(".fx:"), "{reference}");
+        let syntax = faux::parse_sources(&files).unwrap();
+        let errors = faux::emit_release(syntax).err().expect("发布时也必须检查数据顺序");
+        assert_eq!(errors.join("\n"), reference);
     }
-    total
-}
-"#, &[]);
-    assert_eq!(call(&mut session, "t.sample"), "7");
 }
 
 #[test]
-fn unique_values_cannot_escape_or_be_copied() {
-    let prelude = "use std.shell.{SaveSlot, SaveTicket, save_ticket}\n\n";
-    for (body, diagnostic) in [
-        ("fn leak(slot: SaveSlot) -> SaveTicket { save_ticket(slot) }", "不能由有函数体的函数返回"),
-        ("fn copy(slot: SaveSlot) { with ticket = save_ticket(slot) { let duplicate = ticket } }", "不能复制"),
-        ("fn pack(slot: SaveSlot) { let items = [save_ticket(slot)] }", "`unique struct`"),
+fn unique_values_stay_with_their_owner_without_a_shell() {
+    let api = "extern unique struct Permit
+               extern fn acquire(n:i32)->Permit
+               extern fn use_once(permit:own Permit)";
+    let transfer = "fn run() { with p=acquire(7) { use_once(move p) } }";
+    build(&sources(&format!("{api}\n{transfer}"), &[])).unwrap();
+    for (body, reason) in [
+        ("fn leak()->Permit { acquire(7) }", "不能由有函数体的函数返回"),
+        ("fn copy() { with p=acquire(7) { let duplicate=p } }", "不能复制"),
+        ("fn pack() { let permits=[acquire(7)] }", "`unique struct`"),
     ] {
-        let errors = reject(&format!("{prelude}{body}"), &[]);
-        assert!(errors.contains(diagnostic), "{errors}");
+        let errors = reject(&format!("{api}\n{body}"), &[]);
+        assert!(errors.contains(reason), "{errors}");
     }
+}
+
+#[test]
+fn load_and_calls_commit_output_without_a_frame() {
+    let mut session = load(r#"
+stage seed
+generate init in seed { print("load") }
+fn value() -> i32 { print("call"); 9 }
+fn fail() { print("discard"); todo }
+"#, &[]);
+    assert_eq!(session.output, ["load"]);
+    assert_eq!(call(&mut session, "t.value"), "9");
+    assert!(session.call("t.fail", vec![]).is_err());
+    assert_eq!(session.output, ["load", "call"]);
+    assert_eq!(session.frame(), 0);
 }
 
 #[test]
@@ -238,21 +225,11 @@ fn expression_patches_wrap_reads_without_recursion() {
 fn suspension_paths_include_woven_calls() {
     let errors = reject("fn helper() { yield }\nfn middle() {}\nfn boundary() nosuspend { middle() }",
         &["module m : sim\nuse t.*\npatch inject on middle { before { helper() } }"]);
-    assert!(errors.contains("t.boundary → t.middle → t.helper → yield"), "{errors}");
+    assert!(errors.contains("t.boundary → t.middle → m.inject → t.helper → yield"), "{errors}");
     assert!(reject("stage seed\nfn helper() { yield }\ngenerate data in seed { helper() }", &[]).contains("生成器不能让出"));
     assert!(reject("fn helper() -> bool { yield; true }\nconst value: bool = helper()", &[]).contains("初值不能让出"));
     assert!(reject("fn helper() -> bool { yield; true }\nfn target() {}",
         &["module m : sim\nuse t.*\npatch inject when helper() on target { before {} }"]).contains("`when`不能让出"));
-    assert!(reject("", &["module m : view; use std.game.*\nuse t.*\nsystem render in p { yield }"]).contains("系统不能让出"));
-}
-
-#[test]
-fn view_fault_records_the_start_of_the_frame() {
-    let mut session = load("", &["module m : view; use std.game.*\nuse t.*\nsystem render in p { let zero = 0; let bad = 1 / zero }"]);
-    assert!(session.step(vec![]));
-    assert_eq!((session.frame(), session.view_errors[0].frame), (1, 0));
-    assert!(session.step(vec![]));
-    assert_eq!((session.frame(), session.view_errors[0].frame), (2, 1));
 }
 
 #[test]
@@ -347,23 +324,6 @@ fn stale() -> i32 {
 "#, &[]);
     assert_eq!(call(&mut session, "t.operations"), "[2,12,1,6,true,false]");
     assert!(session.call("t.stale", vec![]).unwrap_err().message.contains("位置不存在"));
-}
-
-#[test]
-fn printing_commits_with_load_and_frames() {
-    let mut session = load(r#"
-stage seed
-generate init in seed { print("load") }
-struct OutState { n: i32 }; var out: OutState = default
-system say in p { print("frame"); out.n += 1 }
-system fail in p { if out.n == 2 { todo } }
-fn value() -> i32 { print("call"); 9 }
-"#, &[]);
-    assert_eq!(session.output, ["load"]);
-    assert_eq!(call(&mut session, "t.value"), "9");
-    assert!(session.step(vec![]));
-    assert!(!session.step(vec![]));
-    assert!(session.snapshot().contains(r#""output":["load","call","frame"]"#));
 }
 
 #[test]

@@ -17,5 +17,5 @@ def frame_events(frame):
 
 
 if __name__ == '__main__':
-    print(json.dumps(dict(call='mc.world.setup', frames=300, budget=200000000, fuel=5000000,
+    print(json.dumps(dict(call='voxel.world.setup', frames=300, budget=200000000, fuel=5000000,
                           depth=1024, inputs=[frame_events(frame) for frame in range(300)])))

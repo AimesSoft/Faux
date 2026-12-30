@@ -100,6 +100,7 @@ module.exports = grammar({
     was_clause: $ => seq('was', field('path', $.path)),
     _declaration: $ => choice(
       seq(
+        optional('private'),
         optional($.was_clause),
         choice(
           $.record,

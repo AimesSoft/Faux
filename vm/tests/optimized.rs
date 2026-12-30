@@ -5,10 +5,11 @@
 #[path = "../../mid/tests/common/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod common;
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
 
 use faux::SourceFile;
 use faux_exec::{
-    abi::Layout,
     ir::Program,
     reference::{Event, ExecutionFault, FrameMeter, Session},
     resume::Saved,
@@ -105,74 +106,14 @@ fn optimized_samples_pass_the_ledger_sweep() {
 
 // —— 演示程序 ——
 
-fn read_sorted_fx(dir: &std::path::Path, is_mod: bool) -> Vec<SourceFile> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|entry| {
-            let path = entry.unwrap().path();
-            (path.extension().and_then(|ext| ext.to_str()) == Some("fx")).then_some(path)
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| SourceFile {
-            path: path.file_name().unwrap().to_string_lossy().into_owned(),
-            text: fs::read_to_string(&path).unwrap(),
-            is_mod,
-        })
-        .collect()
-}
-
-/// 编译并装载演示程序，装上全部公开模组。
 fn demo_with_mods() -> Loaded {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let mut sources = read_sorted_fx(&root.join("demo/src/game"), false);
-    sources.extend(read_sorted_fx(&root.join("demo/src/mods"), true));
-    let sources = faux::library::complete(sources);
-    let hosts = sources.iter().filter(|source| !source.is_mod).count();
-    let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
-    load_modules(artifacts, hosts, &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
-}
-
-fn sample_value(program: &Program, layout: &str) -> Value {
-    match &program.config.layouts[layout] {
-        Layout::Record(fields) => Value::Object(
-            fields.iter().map(|(field, ty)| (field.clone(), sample_value(program, ty))).collect(),
-        ),
-        Layout::Array(_) => json!([]),
-        Layout::Map(..) => json!({}),
-        Layout::Sum(cases) => {
-            let (tag, payload) = cases.iter().next().unwrap();
-            json!({ tag: sample_value(program, payload) })
-        }
-        Layout::FixedArray(element, len) => Value::Array(vec![sample_value(program, element); *len]),
-        Layout::RegistryId(values) => json!(values.first().unwrap()),
-        Layout::I32 | Layout::I64 | Layout::Entity | Layout::Number(_) | Layout::Snapshot => json!(0),
-        Layout::Bool => json!(false),
-        Layout::Text | Layout::SaveTicket => json!("optimized"),
-    }
-}
-
-fn command(program: &Program, tag: &str) -> Event {
-    let layout = program
-        .config
-        .layouts
-        .iter()
-        .find_map(|(name, layout)| {
-            let Layout::Sum(cases) = layout else { return None };
-            (name.ends_with("::Command") && cases.contains_key("Plant") && cases.contains_key("Save")).then_some(name)
-        })
-        .unwrap();
-    let Layout::Sum(cases) = &program.config.layouts[layout] else { unreachable!() };
-    Event { layout: layout.clone(), value: json!({ tag: sample_value(program, &cases[tag]) }) }
+    common::compile_stream(&common::workload::MODS)
 }
 
 fn inputs(program: &Program, frame: usize) -> Vec<Event> {
     match frame {
-        5 | 40 => vec![command(program, "Plant")],
-        9 | 120 => vec![command(program, "Save")],
+        5 | 40 => vec![common::command_event(program, "Attach")],
+        9 | 120 => vec![common::command_event(program, "Save")],
         _ => vec![],
     }
 }
@@ -188,7 +129,7 @@ struct Demo<'a> {
 
 impl<'a> Demo<'a> {
     fn new(loaded: &'a Loaded) -> Self {
-        let setup = loaded.program.regions.keys().find(|name| name.ends_with("::new_game")).unwrap().clone();
+        let setup = loaded.program.regions.keys().find(|name| name.ends_with("::setup")).unwrap().clone();
         Self { loaded, setup }
     }
 
@@ -225,7 +166,16 @@ impl<'a> Demo<'a> {
             let actual_views: Vec<Fault> =
                 simulation.present::<true>(&views, segments, demo_meter()).unwrap().iter().map(vm_fault).collect();
             assert_eq!(actual_views, expected_views, "{label} 第 {frame} 帧表现故障");
-            assert_eq!(simulation.overlay, reference.overlay, "{label} 第 {frame} 帧叠加层");
+            // 无返回值的外部请求在 VM 中保留强类型参数，参考执行另导出规范 JSON。
+            let requests = simulation.host_requests.iter().map(|request| {
+                let args = request.args.iter().map(|arg| match arg {
+                    faux_runtime::Value::Word(bits) => *bits as i32,
+                    _ => panic!("publish 参数不是 i32"),
+                }).collect::<Vec<_>>();
+                json!({"call": request.call, "args": args})
+            });
+            let overlay: Vec<_> = simulation.overlay.iter().map(|v| v.value()).chain(requests).collect();
+            assert_eq!(overlay, reference.overlay, "{label} 第 {frame} 帧表现请求");
         }
         same(label, frame, simulation, reference);
         assert_eq!(simulation.log, reference.log, "{label} 第 {frame} 帧日志");
@@ -525,6 +475,14 @@ fn unoptimized_samples_match_exec_fault_kind_and_site() {
     }
 }
 
+fn load_probe(text: &str) -> Loaded {
+    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
+    let sources = faux::library::complete(vec![support::runner(), source]);
+    let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
+    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
+    load_modules(artifacts, sources.len(), &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
+}
+
 /// 和型载荷里带文本的值：构造、匹配、比较、跨循环传递、当实参和存进资源，
 /// 逐帧与参考执行器一致；再扫描预算，故障的种类与位点也一致。
 #[test]
@@ -564,10 +522,7 @@ system talk in update {
     }
 }
 "#;
-    let source = SourceFile { path: "probe.fx".into(), text: TEXT.into(), is_mod: false };
-    let artifacts = faux::emit_artifacts(&[source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
-    let loaded = load_modules(artifacts, 1, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let loaded = load_probe(TEXT);
     let program = &loaded.program;
     let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
     assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);
@@ -587,12 +542,7 @@ system talk in update {
 
 /// 编译一段程序，优化版与参考执行器逐帧对照；`budgets` 里每个预算各跑一遍。
 fn compare_source(text: &str, system: &str, frames: usize, budgets: impl Iterator<Item = u64>) {
-    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
-    let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../std/core.fx");
-    let core = SourceFile { path: "core.fx".into(), text: fs::read_to_string(core).unwrap(), is_mod: false };
-    let artifacts = faux::emit_artifacts(&[core, source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
-    let loaded = load_modules(artifacts, 2, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let loaded = load_probe(text);
     let program = &loaded.program;
     let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
     assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);

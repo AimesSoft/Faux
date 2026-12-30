@@ -1140,7 +1140,7 @@ main:1 - Return "n"
 /// 同一帧里两次捕获快照应给不同句柄（`Stepper` 跨步保留本帧快照表），跨帧后新帧的表从 0 重计。
 #[test]
 fn snapshots_share_a_per_frame_table() {
-    let program: Program = r#"{"session":"snap_frame","entry":"main","layouts":{"Snap":"Snapshot","Ticket":"SaveTicket","bool":"Bool","i32":"I32","text":"Text","unit":{"Record":{}}},"resources":{"n":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+    let source = r#"{"session":"snap_frame","entry":"main","layouts":{"Snap":"Snapshot","Ticket":"SaveTicket","bool":"Bool","i32":"I32","text":"Text","unit":{"Record":{}}},"resources":{"n":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"Snap"},"b":{"Value":"Snap"},"c":{"Value":"Snap"},"eq_ab":{"Value":"bool"},"eq_ac":{"Value":"bool"},"eq_bc":{"Value":"bool"},"name":{"Value":"text"},"out":{"Value":"i32"},"p":{"Inout":"i32"},"ticket":{"Value":"Ticket"},"two":{"Value":"i32"},"u":{"Value":"unit"}},"owner":"main","lower":null}
 m:0 ! Snapshot "a"
 m:1 - Resource ["p","n"]
@@ -1154,7 +1154,11 @@ save:2 ! Builtin ["u","WriteSave",["ticket","name","b"],false]
 m:5 - Equal ["eq_ab","a","b",false]
 m:6 - Branch ["eq_ab","bad:0","pause:0"]
 pause:0 - Yield
-resume:0 ! Snapshot "c"
+fresh:0 ! Snapshot "a"
+fresh:1 ! Snapshot "b"
+resume:0 - Copy ["c","a"]
+again:0 ! Builtin ["ticket","IssueTicket",["name"],false]
+again:1 ! Builtin ["u","WriteSave",["ticket","name","c"],false]
 resume:1 - Equal ["eq_ac","a","c",false]
 resume:2 - Branch ["eq_ac","check_bc:0","bad:0"]
 check_bc:0 - Equal ["eq_bc","b","c",false]
@@ -1165,14 +1169,39 @@ bad:0 - Int ["out",0]
 bad:1 - Return "out"
 region later {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
 later:0 - Return "value"
-"#
-    .parse()
-    .unwrap();
+"#;
+    // 原用例恢复后直接比较旧 a、b 和新 c，误把两张表的相同下标当作相同快照。
+    // 先确认构形拒绝旧用法，再用新一段的两个快照和其中一份的副本做差分。
+    let stale: Program = source
+        .replace(
+            "fresh:0 ! Snapshot \"a\"\nfresh:1 ! Snapshot \"b\"\nresume:0 - Copy [\"c\",\"a\"]",
+            "resume:0 ! Snapshot \"c\"",
+        )
+        .parse()
+        .unwrap();
+    let error = build::module(&stale).err().expect("构形不应接受过期快照");
+    assert!(error.contains("pause:0") && error.contains("世界快照"), "{error}");
+
+    let program: Program = source.parse().unwrap();
     let frames = matches_run("snap_frame", &program);
     assert_eq!(
         outcomes(&frames),
         vec![Ok(Status::Suspended), done(json!(1))]
     );
+
+    // 两帧的下标都从 0 开始。帧一的第二次捕获与帧二的第一次捕获均可写出。
+    let mut state = program.start().unwrap();
+    for (first, saved) in [(1, 1), (2, 0)] {
+        let mut meter = FrameMeter { budget: 64, fuel: 64 };
+        let (_, effects) = state
+            .advance_observed(&program, &mut Vec::new(), &mut meter, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(effects.snapshots.len(), 2);
+        assert_eq!(effects.snapshots.get(0).unwrap().world.resources["n"], first);
+        assert_eq!(effects.outbox.saves.len(), 1);
+        assert_eq!(effects.outbox.saves[0].snapshot.as_ref(), effects.snapshots.get(saved));
+    }
 
     let module = shape("定时溢出", &program);
     let mut differ = Differ::new(&program, &module).unwrap();

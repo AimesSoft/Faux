@@ -22,6 +22,22 @@ cargo test
 python3 compare.py
 ```
 
-## 当前状态
+## C 接口
 
-世界存储、位置见证、整帧回滚及 Rust/C 接口均已实现并通过测试；完整游戏场景下的热路径正在优化。详细进度见 [docs/src/status.md](../docs/src/status.md)。
+[坐标距离示例](examples/coordinate_distance.c) 从两个对象读取嵌套字段，分别用 v1、v2 验证有效的安装序号、过期引用和故障位置。[C11 测试](tests/native.c) 还检查空输入、失效位置和跨布局快照赋值的错误返回，以及失败后原值和输出参数不变。Linux 下在本目录执行
+
+```sh
+(
+set -eu
+cargo build --locked --offline --lib
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+for source in tests/native.c examples/coordinate_distance.c examples/region_v2.c; do
+  clang -std=c11 -Wall -Wextra -Werror -Iinclude "$source" \
+    "${CARGO_TARGET_DIR:-target}/debug/libfaux_runtime.a" -lpthread -ldl -lm -o "$out/check"
+  "$out/check"
+done
+)
+```
+
+完整程序的装载、调用和变更使用[宿主函数表](host/README.md)。

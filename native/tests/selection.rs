@@ -18,6 +18,7 @@ fn rejection_collects_changes_from_companion_facts() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -79,6 +80,7 @@ fn rejection_does_not_repeat_the_primary_fact_history() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -142,6 +144,7 @@ fn selection_observes_derived_backend_facts() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -205,6 +208,7 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
         decls: vec![],
         extensions: vec![],
         patches: vec![],
+        patch_groups: vec![],
     };
     let mut loaded = load(
         vec![artifact],
@@ -259,6 +263,16 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
         .collect();
     let fact = Fact::Constant("host::speed".into());
     let baseline = BTreeMap::from([(fact.clone(), "1".into())]);
+    // 基础镜像的声明已移除时，不能从历史事实里把它复活。
+    let missing = publish(&mut loaded, &candidates, &versions,
+        &Names::new(), &Names::new(), &baseline).unwrap();
+    assert!(missing.iter().any(|r| r.fact == fact && r.observed.is_none()));
+    loaded.changes.push(Change {
+        key: fact.clone(),
+        before: "0".into(),
+        after: "1".into(),
+        patch: "host::$initial".into(),
+    });
     assert!(
         publish(
             &mut loaded,
@@ -271,12 +285,6 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
         .unwrap()
         .is_empty()
     );
-    loaded.changes.push(Change {
-        key: fact.clone(),
-        before: "0".into(),
-        after: "1".into(),
-        patch: "host::$initial".into(),
-    });
     loaded.changes.push(Change {
         key: fact.clone(),
         before: "1".into(),

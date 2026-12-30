@@ -1,3 +1,6 @@
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, emit_artifacts};
 use faux_exec::abi::{Binding, Names};
 use faux_native::{
@@ -24,8 +27,10 @@ system right in tick { out.n += 2 }"
             .into(),
     };
     let script = serde_json::from_value(json!({"frames":1})).unwrap();
-    let artifacts = emit_artifacts(std::slice::from_ref(&base)).unwrap();
-    let baseline = load_modules(artifacts.clone(), 1, &script).unwrap();
+    let mut hosts = vec![support::runner(), base];
+    let host_count = hosts.len();
+    let artifacts = emit_artifacts(&hosts).unwrap();
+    let baseline = load_modules(artifacts.clone(), host_count, &script).unwrap();
     let domains = Names::new();
     let (bundle, _) = StaticBundle::build(&baseline, None, &domains).unwrap();
     let symbols = bundle.symbols();
@@ -49,9 +54,10 @@ patch replace_value on value { around() { changed() } }"
             .into(),
     };
     let mut modules = artifacts;
-    modules.push(emit_artifacts(&[base, extra]).unwrap().pop().unwrap());
-    for size in [1, 2] {
-        let load = || load_modules(modules[..size].to_vec(), 1, &script).unwrap();
+    hosts.push(extra);
+    modules.push(emit_artifacts(&hosts).unwrap().pop().unwrap());
+    for size in [host_count, modules.len()] {
+        let load = || load_modules(modules[..size].to_vec(), host_count, &script).unwrap();
         let mut current = load();
         let bundle: StaticBundle = serde_json::from_slice(&bytes).unwrap();
         let selected = bundle.publish(&mut current, &domains).unwrap();
@@ -70,7 +76,7 @@ patch replace_value on value { around() { changed() } }"
         let plan = current.backend_plan().unwrap();
         assert_eq!(json!(plan), json!(audit.plan));
         assert!(selected.symbols.contains_key("base::right"));
-        assert_eq!(selected.symbols.contains_key("base::value"), size == 1);
+        assert_eq!(selected.symbols.contains_key("base::value"), size == host_count);
         for (key, binding) in &plan.entries {
             if let Binding::Signed(symbol) = binding {
                 assert!(symbols.contains(symbol));

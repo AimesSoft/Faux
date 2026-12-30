@@ -47,7 +47,7 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
     if random.pick(6) == 0 {
         extras.push(source(
             "data.fx",
-            include_str!("../../demo/src/game/data.fx")
+            include_str!("../../bench/stream/base/data.fx")
                 .replace("value: 8", &format!("value: {}", random.pick(200))),
             false,
         ));

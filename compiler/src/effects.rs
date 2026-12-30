@@ -7,11 +7,14 @@ use crate::types::Ty;
 use crate::walk;
 use std::collections::{HashMap, HashSet};
 
+mod claims;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effect {
     pub reads_world: bool,
     pub writes_world: bool,
     pub suspends: bool,
+    pub external: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,6 +71,7 @@ impl Summary {
         self.world.reads_world |= other.world.reads_world;
         self.world.writes_world |= other.world.writes_world;
         self.world.suspends |= other.world.suspends;
+        self.world.external |= other.world.external;
         if let Some(args) = &edge.args {
             for &param in &other.writes {
                 if let Some(&location) = args.get(&param) {
@@ -112,15 +116,73 @@ struct Analysis<'src> {
     fallbacks: HashMap<SymId, Vec<Key>>,
 }
 
+/// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
+// 条件内逐个记下常量的值。表内已有条目但尚无结果时，引用回到了正在求值的初值。
+fn condition(program: &Program, res: &Resolution, checked: &Checked, file: usize, expr: &Expr) -> Result<Option<bool>, SymId> {
+    // 命中条件内任何位置后，需要实际执行组合，不能在织入前折叠条件。
+    if checked.bindings.iter().any(|b| res.symbols[b.target.0].file == file
+        && b.node.is_some_and(|node| res.condition_sites.get(&(file, node)) == Some(&expr.id))) {
+        return Ok(None);
+    }
+    // 常量也有开放的边界和内部节点。只有唯一、无条件、未再织入的
+    // 单表达式替换可以直接代入。其他组合必须读取装载后求出的值。
+    fn initializer<'a>(program: &'a Program, res: &Resolution, file: usize, id: SymId) -> Option<(usize, &'a Expr)> {
+        let symbol = &res.symbols[id.0];
+        if symbol.file != file { return None; }
+        let DeclKind::Const { value, .. } = &program.files[file].1.decls[symbol.decl].kind else { return None; };
+        let mut patches = res.patch_targets.iter().filter_map(|(at, target)| (*target == id).then_some(*at));
+        let Some((file, index)) = patches.next() else { return Some((file, value)); };
+        let DeclKind::Patch(patch) = &program.files[file].1.decls[index].kind else { return None; };
+        if patches.next().is_some() || patch.when.is_some() || !matches!(patch.site, Site::Boundary)
+            || res.patch_targets.values().any(|target| *target == res.decl_syms[&(file, index)]) {
+            return None;
+        }
+        let [Advice::Replace { body, .. }] = patch.advice.as_slice() else { return None; };
+        let [Stmt { kind: StmtKind::Expr(value), .. }] = body.stmts.as_slice() else { return None; };
+        Some((file, value))
+    }
+    fn eval(program: &Program, res: &Resolution, file: usize, expr: &Expr,
+            results: &mut HashMap<SymId, Option<Option<bool>>>) -> Result<Option<bool>, SymId> {
+        Ok(match &expr.kind {
+            ExprKind::Bool(value) => Some(*value),
+            ExprKind::Unary { op: UnOp::Not, operand } => eval(program, res, file, operand, results)?.map(|v| !v),
+            ExprKind::Binary { op: BinOp::And, left, right } => match eval(program, res, file, left, results)? {
+                Some(true) => eval(program, res, file, right, results)?,
+                other => other,
+            },
+            ExprKind::Binary { op: BinOp::Or, left, right } => match eval(program, res, file, left, results)? {
+                Some(false) => eval(program, res, file, right, results)?,
+                other => other,
+            },
+            _ => {
+                let Some(Target::Sym(id)) = res.refs.get(&(file, expr.id)) else { return Ok(None) };
+                let Some((file, value)) = initializer(program, res, file, *id) else { return Ok(None); };
+                if let Some(value) = results.get(id) { return value.ok_or(*id); }
+                results.insert(*id, None);
+                let known = eval(program, res, file, value, results)?;
+                results.insert(*id, Some(known));
+                known
+            }
+        })
+    }
+    eval(program, res, file, expr, &mut HashMap::new())
+}
+
+pub(crate) fn known(program: &Program, res: &Resolution, checked: &Checked, file: usize, expr: &Expr) -> Option<bool> {
+    condition(program, res, checked, file, expr).ok().flatten()
+}
+
 pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
     let mut analysis = Analysis {
         program, res, checked, aliases, expressions: HashMap::new(), parameters: HashSet::new(),
         captures: HashMap::new(), wrapped_calls: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
     };
     let mut graph = HashMap::<Key, Fragment>::new();
+    let mut woven = vec![];
     let mut parts = Vec::new();
     let mut consts = Vec::new();
     let mut guards = Vec::new();
+    let mut guard_diagnostics = Vec::new();
     let mut fallback_roots = Vec::new();
     let mut synchronous = Vec::new();
 
@@ -139,11 +201,14 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             match &decl.kind {
                 DeclKind::Routine(routine) => {
                     if routine.claims.iter().any(|claim| matches!(claim, Claim::NoSuspend))
-                        || (routine.flavor == RoutineKind::System && ast.domain == "view")
+                        || ast.domain == "view"
                     {
                         synchronous.push((Key::Decl(sym()), file, decl.pos, "这个函数或表现域系统"));
                     }
                     let node = graph.entry(Key::Decl(sym())).or_default();
+                    // 外部调用和会话状态是独立的效果。无 pure 契约的宿主操作不能借普通函数值隐藏。
+                    node.direct.world.external = routine.body.is_none() &&
+                        !res.claims.get(&sym().0).is_some_and(|claim| claim.pure);
                     for param in &routine.params {
                         if matches!(param.mode, Mode::Ref | Mode::Inout) {
                             let local = analysis.binder(file, &param.binder);
@@ -171,9 +236,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     parts.push((Key::Decl(sym()), file, Part::Block(body), None));
                 }
                 DeclKind::Record { fields, .. } => fields_for(sym(), fields),
-                DeclKind::Extend { fields, variants, .. } => {
-                    if let Some(&owner) = res.extends.get(&(file, index)) {
-                        fields_for(owner, fields);
+                DeclKind::Extend { variants, .. } | DeclKind::Enum { variants, .. } => {
+                    if let Some(&owner) = res.extends.get(&(file, index)).or_else(|| res.decl_syms.get(&(file, index))) {
+                        if let DeclKind::Extend { fields, .. } = &decl.kind { fields_for(owner, fields); }
                         for variant in variants {
                             if let Some(fallback) = &variant.fallback {
                                 fallback_roots.push((expr(fallback), file, fallback.pos));
@@ -187,18 +252,37 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 DeclKind::Patch(patch) => {
                     let Some(binding) = checked.bindings.iter().find(|binding| binding.patch == sym()) else { continue };
                     let host = res.symbols[binding.target.0].file;
-                    let key = if let Some(node) = binding.node && !binding.whole && checked.calls.contains_key(&(host, node)) {
+                    let key = if let Some(node) = binding.node && binding.call {
                         analysis.wrapped_calls.insert((host, node));
                         Key::Call(host, node)
                     } else if let Some(lambda) = binding.node.and_then(|node| res.lambda_sites.get(&(host, node))) {
                         Key::Expr(host, *lambda)
+                    } else if let Some(condition) = binding.node.and_then(|node| res.condition_sites.get(&(host, node))) {
+                        Key::Expr(host, *condition)
+                    } else if let Some(default) = binding.node.and_then(|node| analysis.default_owner(binding.target, node)) {
+                        default
+                    } else if let Some(fallback) = res.symbols[binding.target.0].fallback(program) {
+                        Key::Expr(host, fallback.id)
                     } else {
                         Key::Decl(binding.target)
                     };
+                    // 以补丁声明为词法宿主的节点变更也必须向外传播。
+                    graph.entry(key).or_default();
+                    let enabled = patch.when.as_ref().and_then(|expr| {
+                        condition(program, res, checked, file, expr).unwrap_or_else(|id| {
+                            guard_diagnostics.push(Diagnostic { file, pos: expr.pos,
+                                message: format!("补丁的 `when` 使用循环依赖的常量 `{}`", res.symbols[id.0].name) });
+                            None
+                        })
+                    });
+                    if enabled != Some(false) {
+                        woven.push((key, Key::Decl(sym())));
+                    }
+                    graph.entry(Key::Decl(sym())).or_default();
                     if let Some(when) = &patch.when {
                         synchronous.push((expr(when), file, when.pos, "补丁的 `when`"));
                         guards.push((expr(when), file, when.pos));
-                        graph.entry(key).or_default().edges.push(Edge { key: expr(when), args: None });
+                        woven.push((key, expr(when)));
                         parts.push((expr(when), file, Part::Expr(when), None));
                     }
                     for advice in &patch.advice {
@@ -207,7 +291,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                             | Advice::After { body, .. } | Advice::Map { body, .. } | Advice::Case { body, .. } => Part::Block(body),
                             Advice::Adjust { amount, .. } => Part::Expr(amount),
                         };
-                        parts.push((key, file, part, Some(binding)));
+                        parts.push((Key::Decl(sym()), file, part, Some(binding)));
                     }
                 }
                 _ => {}
@@ -254,7 +338,18 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
         analysis.bind_patch(binding);
     }
     for &(file, node) in &analysis.wrapped_calls {
-        let plan = &checked.calls[&(file, node)];
+        let Some(plan) = checked.calls.get(&(file, node)) else {
+            // 函数值的实际目标由分派决定。把可能的写归给本次调用的参数，
+            // 才能沿每次 next 的新实参追到它实际借用的位置。
+            let ExprKind::Call { callee, .. } = &analysis.expressions[&(file, node)].kind else { unreachable!() };
+            let Ty::Function { params, .. } = &checked.types[&(file, callee.id)] else { unreachable!() };
+            let direct = &mut graph.entry(Key::Call(file, node)).or_default().direct;
+            for (index, (mode, _)) in params.iter().enumerate() {
+                if *mode == Mode::Inout { direct.writes.insert(Parameter::Call(file, node, index)); }
+            }
+            continue;
+        };
+        if plan.queued { continue; }
         for target in analysis.call_targets(plan) {
             let (owner, DeclKind::Routine(routine)) = analysis.declaration(target) else { unreachable!() };
             let args = routine.params.iter().enumerate().map(|(index, param)| {
@@ -263,6 +358,9 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             graph.entry(Key::Call(file, node)).or_default().edges.push(Edge { key: Key::Decl(target), args: Some(args) });
         }
     }
+    let verify = res.claims.keys().any(|&id| matches!(analysis.declaration(SymId(id)).1,
+        DeclKind::Routine(r) if r.body.is_some()));
+    let mut accesses = HashMap::<Key, claims::Accesses>::new();
     for (key, file, part, binding) in parts {
         let fragment = graph.entry(key).or_default();
         part.walk(&mut |stmt| match &stmt.kind {
@@ -276,9 +374,17 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             }
             _ => {}
         }, &mut |_| {}, false);
-        part.walk(&mut |_| {}, &mut |expr| analysis.expression(fragment, file, expr, binding), false);
+        let mut access = verify.then(|| accesses.entry(key).or_default());
+        part.walk(&mut |_| {}, &mut |expr| {
+            analysis.expression(fragment, file, expr, binding, access.as_deref_mut());
+            if let Some(roots) = &mut access { roots.visit(&analysis, file, expr); }
+        }, false);
     }
 
+    let claim_diagnostics = claims::check(&analysis, &graph, &accesses);
+    for (from, key) in woven {
+        graph.get_mut(&from).unwrap().edges.push(Edge { key, args: None });
+    }
     let mut summaries: HashMap<_, _> = graph.iter().map(|(&key, part)| (key, part.direct.clone())).collect();
     loop {
         let mut changed = false;
@@ -292,6 +398,22 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             *prior = summary;
         }
         if !changed { break; }
+    }
+    let mut function_diagnostics = vec![];
+    for (&(file, node), ty) in &checked.types {
+        if let Ty::Function { sim, .. } = ty
+            && let Some(Target::Sym(id) | Target::Method(id)) = res.refs.get(&(file, node))
+            && res.symbols[id.0].kind == SymKind::Routine
+        {
+            let effect = summaries[&Key::Decl(*id)].world;
+            if effect.suspends {
+                let pos = analysis.expressions[&(file, node)].pos;
+                synchronous.push((Key::Decl(*id), file, pos, "具名函数超出函数值的效果上限，回调"));
+            } else if !sim && (effect.reads_world || effect.writes_world || effect.external) {
+                let pos = analysis.expressions[&(file, node)].pos;
+                function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
+            }
+        }
     }
     let mut suspension_diagnostics = vec![];
     for (key, file, pos, context) in synchronous {
@@ -321,33 +443,36 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 .map(|edge| (edge.key, path.clone())));
         }
     }
-    let mut function_diagnostics = vec![];
-    for (&(file, node), ty) in &checked.types {
-        if let Ty::Function { sim, .. } = ty
-            && let Some(Target::Sym(id) | Target::Method(id)) = res.refs.get(&(file, node))
-            && res.symbols[id.0].kind == SymKind::Routine
-        {
-            let effect = summaries[&Key::Decl(*id)].world;
-            if effect.suspends || !sim && (effect.reads_world || effect.writes_world) {
-                let pos = analysis.expressions[&(file, node)].pos;
-                function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
-            }
-        }
-    }
     checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
         .map(|(index, _)| (SymId(index), summaries[&Key::Decl(SymId(index))].world)).collect();
+    checked.diagnostics.extend(guard_diagnostics);
     checked.diagnostics.extend(suspension_diagnostics);
     checked.diagnostics.extend(function_diagnostics);
+    checked.diagnostics.extend(claim_diagnostics);
+    // 直接操作由类型检查器限制。沿调用、默认实参和子句传播后，还要复核入口所在域。
+    for (index, symbol) in res.symbols.iter().enumerate() {
+        if symbol.kind != SymKind::Routine { continue; }
+        let file = symbol.file;
+        let module = &program.files[file].1;
+        let effect = checked.effects[&SymId(index)];
+        if module.domain != "sim" && (effect.writes_world || effect.reads_world && module.domain != "view") {
+            checked.diagnostics.push(Diagnostic {
+                file,
+                pos: module.decls[symbol.decl].pos,
+                message: format!("域不允许效果：{}::{}", symbol.module, symbol.name),
+            });
+        }
+    }
     for (key, file, pos) in pure_lambdas {
         let effect = summaries[&key].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "纯匿名函数不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "纯匿名函数不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
     for (key, file, pos) in fallback_roots {
         let effect = summaries[&key].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "变体回退不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "变体回退不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
     for (key, file, pos) in guards {
@@ -357,13 +482,24 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
     for (id, file, pos) in consts {
         let effect = summaries[&Key::Decl(id)].world;
-        if effect.reads_world || effect.writes_world {
-            checked.diagnostics.push(Diagnostic { file, pos, message: "常量的初值不能读写世界".into() });
+        if effect.reads_world || effect.writes_world || effect.external {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "常量的初值不能读写世界或调用未声明 pure 的外部操作".into() });
         }
     }
 }
 
 impl<'src> Analysis<'src> {
+    /// 默认表达式的节点属于声明，但只有省略了该实参的调用才会执行其补丁。
+    fn default_owner(&self, owner: SymId, node: NodeId) -> Option<Key> {
+        let (file, DeclKind::Routine(routine)) = self.declaration(owner) else { return None };
+        for default in routine.params.iter().filter_map(|p| p.default.as_ref()) {
+            let mut found = false;
+            walk::expr_in(default, &mut |_| {}, &mut |expr| found |= expr.id == node, false);
+            if found { return Some(Key::Expr(file, default.id)); }
+        }
+        None
+    }
+
     fn declaration(&self, id: SymId) -> (usize, &'src DeclKind) {
         let symbol = &self.res.symbols[id.0];
         (symbol.file, &self.program.files[symbol.file].1.decls[symbol.decl].kind)
@@ -396,34 +532,26 @@ impl<'src> Analysis<'src> {
             _ => {}
         }
         match &expr.kind {
-            ExprKind::Index { base, .. } if self.entity(file, base) => Some(Alias::World),
+            ExprKind::Index { .. } if self.checked.column(file, expr).is_some() => Some(Alias::World),
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) | ExprKind::Try(base)
             | ExprKind::Labeled { inner: base, .. } | ExprKind::Unary { op: UnOp::Place, operand: base } => self.place(file, base),
             _ => None,
         }
     }
 
-    fn entity(&self, file: usize, expr: &Expr) -> bool {
-        self.checked.types.get(&(file, expr.id)) == Some(&Ty::Entity)
-    }
-
-
-    fn call_expr(&self, binding: &Binding) -> Option<(usize, &'src Expr, &'src CallPlan)> {
+    fn call_expr(&self, binding: &Binding) -> Option<(usize, NodeId)> {
         let file = self.res.symbols[binding.target.0].file;
-        let id = binding.node?;
-        if binding.whole { return None; }
-        let plan = self.checked.calls.get(&(file, id))?;
-        Some((file, self.expressions[&(file, id)], plan))
+        binding.call.then_some((file, binding.node?))
     }
 
     fn bind_patch(&mut self, binding: &Binding) {
         let (file, DeclKind::Patch(patch)) = self.declaration(binding.patch) else { unreachable!() };
         for advice in &patch.advice {
             let (Advice::Around { params, .. } | Advice::Replace { params, .. }) = advice else { continue };
-            if let Some((host_file, call, plan)) = self.call_expr(binding) {
-                for (index, (param, slot)) in params.iter().zip(&plan.slots).enumerate() {
-                    if matches!(slot.mode, Mode::Ref | Mode::Inout) {
-                        let origin = Alias::Parameter(Parameter::Call(host_file, call.id, index));
+            if let Some((host_file, call)) = self.call_expr(binding) {
+                for (index, (param, (_, mode))) in params.iter().zip(&binding.params).enumerate() {
+                    if matches!(mode, Mode::Ref | Mode::Inout) {
+                        let origin = Alias::Parameter(Parameter::Call(host_file, call, index));
                         self.aliases.insert(self.binder(file, param), origin);
                     }
                 }
@@ -450,7 +578,8 @@ impl<'src> Analysis<'src> {
         }
     }
 
-    fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>) {
+    fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>,
+        mut accesses: Option<&mut claims::Accesses>) {
         if matches!(self.place(file, expr), Some(Alias::World)) {
             part.direct.world.reads_world = true;
         }
@@ -481,45 +610,58 @@ impl<'src> Analysis<'src> {
                                 part.edges.push(Edge { key: Key::Expr(owner, default.id), args: Some(positions.clone()) });
                             }
                         }
-                        if !wrapped {
+                        // 排队时实参与默认值立即求值，任务体由后续工作调用。
+                        if !wrapped && !plan.queued {
                             part.edges.push(Edge { key: Key::Decl(target), args: Some(positions) });
                         }
                     }
                 } else if let Some(Ty::Function { params, sim, .. }) = self.checked.types.get(&(file, callee.id)) {
                     part.direct.world.reads_world |= *sim;
                     part.direct.world.writes_world |= *sim;
-                    for (arg, (mode, _)) in args.iter().zip(params) {
-                        if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
-                            part.direct.write(location);
+                    part.direct.world.external |= *sim;
+                    if *sim && let Some(roots) = accesses { roots.record(None); }
+                    if self.wrapped_calls.contains(&key) {
+                        let positions = args.iter().enumerate().filter_map(|(index, arg)| {
+                            self.place(file, &arg.value).map(|place| (Parameter::Call(file, expr.id, index), place))
+                        }).collect();
+                        part.edges.push(Edge { key: Key::Call(file, expr.id), args: Some(positions) });
+                    } else {
+                        for (arg, (mode, _)) in args.iter().zip(params) {
+                            if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
+                                part.direct.write(location);
+                            }
                         }
                     }
                 } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {
                     if !args.is_empty() && let Some(binding) = binding {
-                        if let Some((host, call, _)) = self.call_expr(binding) {
-                            let positions = args.iter().enumerate().filter_map(|(index, arg)| {
-                                self.place(file, &arg.value).map(|place| (Parameter::Call(host, call.id, index), place))
+                        let slots = &self.checked.next_slots[&key];
+                        if let Some((host, call)) = self.call_expr(binding) {
+                            let positions = slots.iter().zip(args).filter_map(|(&index, arg)| {
+                                self.place(file, &arg.value).map(|place| (Parameter::Call(host, call, index), place))
                             }).collect();
-                            part.edges.push(Edge { key: Key::Call(host, call.id), args: Some(positions) });
+                            part.edges.push(Edge { key: Key::Call(host, call), args: Some(positions) });
                         } else if binding.node.is_none() {
                             let (owner, DeclKind::Routine(routine)) = self.declaration(binding.target) else { return };
-                            let positions = routine.params.iter().zip(args).filter_map(|(param, arg)| {
-                                self.place(file, &arg.value).map(|place| (self.parameter(owner, param), place))
+                            let positions = slots.iter().zip(args).filter_map(|(&index, arg)| {
+                                self.place(file, &arg.value).map(|place| (self.parameter(owner, &routine.params[index]), place))
                             }).collect();
                             part.edges.push(Edge { key: Key::Decl(binding.target), args: Some(positions) });
                         }
                     }
-                } else if let ExprKind::Name(name) = &callee.kind && self.res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic) {
-                    part.direct.world.reads_world |= crate::framework::query(name).is_some() || matches!(name.as_str(), "pairs" | "inputs" | "events" | "snapshot");
-                    part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule" | "emit");
-                } else if let ExprKind::Field { base, name } = &callee.kind {
-                    let entity = self.entity(file, base);
-                    if name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
-                        && let Some(location) = self.place(file, base)
-                    {
-                        part.direct.write(location);
+                } else if self.res.intrinsic_name(file, callee).is_some_and(|name| name == "schedule") {
+                    part.direct.world.writes_world = true;
+                } else if let Some(access) = crate::framework::call_access(self.res, self.checked, file, expr, |root| {
+                    if let Some(roots) = &mut accesses { roots.record(root); }
+                }) {
+                    match access {
+                        crate::framework::Access::Read => part.direct.world.reads_world = true,
+                        crate::framework::Access::Write => part.direct.world.writes_world = true,
                     }
-                    part.direct.world.reads_world |= entity && name == "has";
-                    part.direct.world.writes_world |= entity && matches!(name.as_str(), "add" | "remove");
+                } else if let ExprKind::Field { base, name } = &callee.kind
+                    && name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
+                    && let Some(location) = self.place(file, base)
+                {
+                    part.direct.write(location);
                 }
             }
             ExprKind::Record { fields, .. } => {
@@ -552,7 +694,7 @@ fn has_type_parameter(ty: &Ty) -> bool {
     }
 }
 
-fn argument(call: &Expr, source: Source) -> Option<&Expr> {
+pub(crate) fn argument(call: &Expr, source: Source) -> Option<&Expr> {
     let ExprKind::Call { callee, args, .. } = &call.kind else { unreachable!() };
     match source {
         Source::Receiver => {

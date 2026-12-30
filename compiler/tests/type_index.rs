@@ -54,3 +54,20 @@ impl TypeIndex<Count> for Text {
     assert!(build(&input).err().unwrap().join("").contains("既是类型又是值"));
     assert!(build(&files(&defs.replace("table.cells", "make().cells"))).is_err());
 }
+
+#[test]
+fn generated_store_access_cannot_wrap_the_file_node_counter() {
+    let source = files("struct Table { cells: Map<Text, i32> }
+struct Count {}
+var table: Table = default
+impl TypeIndex<Count> for Text {
+    type Store = Map<Text, i32>
+    alias store = table.cells
+}
+fn save(k: Text) { k[Count] = 1 }");
+    let mut files = faux::parse_sources(&source).unwrap();
+    faux::emit_syntax(files.clone()).unwrap();
+    files[1].1.nodes = u32::MAX - 1;
+    let err = faux::emit_syntax(files).err().unwrap().join("\n");
+    assert!(err.contains("节点号耗尽"), "{err}");
+}

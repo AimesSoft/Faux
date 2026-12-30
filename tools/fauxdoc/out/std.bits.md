@@ -137,10 +137,10 @@ impl Bits for u64
 逐位与、或、异或。负数按二进制补码看，结果总在原类型的范围里：`bit_and(-1, 6)` 是 6。
 
 ```fx
-extern fn bit_and<T: Bits>(a: T, b: T) -> T
+extern fn bit_and<T: Bits>(a: T, b: T) -> T pure
 ```
 
-- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits)
+- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits) · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
@@ -153,10 +153,10 @@ extern fn bit_and<T: Bits>(a: T, b: T) -> T
 ### `extern fn` `bit_or`
 
 ```fx
-extern fn bit_or<T: Bits>(a: T, b: T) -> T
+extern fn bit_or<T: Bits>(a: T, b: T) -> T pure
 ```
 
-- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits)
+- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits) · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
@@ -169,10 +169,10 @@ extern fn bit_or<T: Bits>(a: T, b: T) -> T
 ### `extern fn` `bit_xor`
 
 ```fx
-extern fn bit_xor<T: Bits>(a: T, b: T) -> T
+extern fn bit_xor<T: Bits>(a: T, b: T) -> T pure
 ```
 
-- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits)
+- 外部声明：`extern` · 泛型：`T`: [`Bits`](#interface-bits) · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
@@ -187,10 +187,10 @@ extern fn bit_xor<T: Bits>(a: T, b: T) -> T
 定点数底下的整数，也就是它乘以 2 的 32 次方。
 
 ```fx
-extern fn fix_to_bits(x: fix) -> i64
+extern fn fix_to_bits(x: fix) -> i64 pure
 ```
 
-- 外部声明：`extern`
+- 外部声明：`extern` · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |
@@ -204,10 +204,10 @@ extern fn fix_to_bits(x: fix) -> i64
 `fix_to_bits` 的反面：每个 `i64` 都对应一个定点数。
 
 ```fx
-extern fn fix_from_bits(bits: i64) -> fix
+extern fn fix_from_bits(bits: i64) -> fix pure
 ```
 
-- 外部声明：`extern`
+- 外部声明：`extern` · 断言：`pure`
 
 | 参数 | 传递 | 类型 | 默认值 |
 | --- | --- | --- | --- |

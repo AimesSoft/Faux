@@ -3,15 +3,14 @@
 //! 面向宿主（例如 `shell/wgpu`），将 `clang -O3` 编译（带内容哈希缓存、Windows `/EXPORT:`
 //! 与 LLVM 默认安装路径探测）及共享世界 `MixedTable` / `MixedScheduler` 封装为几行即可接入的高层句柄。
 
-use crate::bundle::{BundleMode};
+use crate::bundle::{BundleMode, SourceImage};
 pub use crate::bundle::{
     BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta,
 };
 use crate::program::{
-    Image, interpreted_tasks, lower_shared_hosted,
-    publication::{Audit, audit_session_tables_with_regions, lower_session_tables},
+    Image, lower_fixed_hosted, lower_shared_hosted, native_regions,
+    publication::{Audit, audit_session_tables_with_regions, verify_full_aot, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable},
-    native_regions, sleepers,
 };
 use faux_exec::{
     abi::{Binding, Domain, EntryKey, EntryKind, Meter, Names, SessionPlan},
@@ -43,8 +42,8 @@ pub struct AotArtifact {
 /// 2. 其次系统 `PATH` 中的 `clang`；
 /// 3. Windows 下自动探测 `C:\Program Files\LLVM\bin\clang.exe` 兜底。
 pub fn find_clang() -> Result<PathBuf, String> {
-    if cfg!(target_os = "ios") {
-        return Err("iOS 仅支持构建时静态链接的原生镜像".into());
+    if cfg!(faux_static_runtime) {
+        return Err("此目标仅支持构建时静态链接的原生镜像".into());
     }
     if let Some(custom) = std::env::var_os("FAUX_CLANG")
         && !custom.is_empty()
@@ -107,8 +106,8 @@ pub fn compile_image(
     exports: &[usize],
     shared_region_symbols: bool,
 ) -> Result<AotArtifact, String> {
-    if cfg!(target_os = "ios") {
-        return Err("iOS 不在设备上编译或缓存原生镜像".into());
+    if cfg!(faux_static_runtime) {
+        return Err("此目标不在设备上编译或缓存原生镜像".into());
     }
     fs::create_dir_all(cache_dir).map_err(|err| format!("无法创建 AOT 缓存目录：{err}"))?;
     let mut sorted_exports: Vec<usize> = exports.to_vec();
@@ -144,16 +143,29 @@ pub fn compile_image(
     let short_key = &key[..key.len().min(24)];
     let dylib_path = cache_dir.join(format!("faux_aot_{short_key}.{}", std::env::consts::DLL_EXTENSION));
 
-    if dylib_path.exists() {
+    let cached = || -> Result<AotArtifact, String> {
         let canonical = dylib_path
             .canonicalize()
             .map_err(|err| format!("无法解析缓存动态库路径：{err}"))?;
         let library = unsafe { Library::open(&canonical) }?;
-        return Ok(AotArtifact {
+        Ok(AotArtifact {
             library: Rc::new(library),
             path: canonical,
             cache_hit: true,
-        });
+        })
+    };
+    if dylib_path.exists() {
+        return cached();
+    }
+
+    // 同一进程的多个实例和不同进程都可能同时首次请求同一份代码。
+    // 每个内容键只允许一个构建者，命中已发布文件的读者不需要缓存写权限。
+    let writer = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(cache_dir.join(format!(".faux_aot_{short_key}.lock")))
+        .map_err(|err| format!("无法打开 AOT 缓存锁：{err}"))?;
+    writer.lock().map_err(|err| format!("无法锁定 AOT 缓存项：{err}"))?;
+    if dylib_path.exists() {
+        return cached();
     }
 
     let clang_bin = find_clang()?;
@@ -231,18 +243,16 @@ pub fn compile_image(
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("clang 编译原生程序失败：{stderr}"));
         }
-        if let Err(err) = fs::rename(&tmp_dylib, &dylib_path) {
-            if !dylib_path.exists() {
-                fs::copy(&tmp_dylib, &dylib_path)
-                    .map_err(|copy_err| format!("无法落盘 AOT 动态库：{err} / {copy_err}"))?;
-            }
-        }
+        // 临时目录就在缓存目录中。只有完整库可以出现在读者使用的路径上。
+        fs::rename(&tmp_dylib, &dylib_path)
+            .map_err(|err| format!("无法发布 AOT 动态库：{err}"))?;
         dylib_path
             .canonicalize()
             .map_err(|err| format!("无法找到已生成的动态库：{err}"))
     })();
     let _ = fs::remove_dir_all(&build_dir);
     let canonical = result?;
+    drop(writer);
     let library = unsafe { Library::open(&canonical) }?;
     Ok(AotArtifact {
         library: Rc::new(library),
@@ -278,25 +288,9 @@ fn collect_reachable(program: &Program, roots: &[String]) -> BTreeSet<String> {
     visited
 }
 
-/// 根据 `Loaded` 的系统与表现入口自动推断各模块的域（供 `compile_with_mods` 使用）。
+/// 使用声明的域。普通函数不需要注册任何系统才能获得正确的入口键。
 pub fn infer_domains(loaded: &Loaded) -> Names<Domain> {
-    let mut domains = Names::new();
-    for id in loaded.systems() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.insert(pkg.to_owned(), Domain::Sim);
-        }
-    }
-    for id in loaded.views() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.insert(pkg.to_owned(), Domain::View);
-        }
-    }
-    for id in loaded.program.regions.keys() {
-        if let Some((pkg, _)) = id.split_once("::") {
-            domains.entry(pkg.to_owned()).or_insert(Domain::Sim);
-        }
-    }
-    domains
+    loaded.execution_domains()
 }
 
 /// 已编译、已加载并准备就绪的共享世界 AOT 模块；可反复创建独立的 [`AotSession`]。
@@ -304,31 +298,39 @@ pub struct AotModule {
     program: Program,
     image: Image,
     artifact: AotArtifact,
+    pub(crate) source: SourceImage,
     code: faux_vm::Code,
     plan: SessionPlan,
     mode: BundleMode,
 }
 
 /// 入口选择和内联是两个维度。VM 装载时也可能内联，实际跨后端次数由 faux_vm::count 统计。
-fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, String)]) {
+fn report_selection(image: &Image, plan: &SessionPlan, rejected: &[(String, String)], unavailable: &Names<String>) {
     if std::env::var_os("FAUX_AOT_REPORT").is_none() { return; }
     for name in image.hosted_entries() { eprintln!("{name}：独立原生区域入口"); }
-    for (caller, callee) in image.hosted_inlines() { eprintln!("{caller}：原生内联 {callee}"); }
-    let native = native_regions(&image.interpret_bridged(plan));
+    let mut inlines = Names::new();
+    match image.selected_frames(&mut inlines) {
+        Ok(_) => for (caller, callees) in inlines {
+            for callee in callees { eprintln!("{caller}：原生内联 {callee}"); }
+        }
+        Err(reason) => eprintln!("无法核对展开帧：{reason}"),
+    }
+    let native = native_regions(plan);
     for (name, reason) in rejected {
         let route = if native.contains(name) { "原生桥" } else { "VM" };
+        let reason = unavailable.get(name).unwrap_or(reason);
         eprintln!("{name}：没有区域入口，独立调用路径 {route}，{reason}");
     }
 }
 
-/// 会话里由解释器执行的部分：装载时优化过的字节码。原生执行的区域只供内联。
-fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
-    let native = native_regions(&image.interpret_bridged(plan));
-    let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
+/// 共享世界的签名和布局始终存在。只给计划中的解释入口生成指令。
+pub(crate) fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<(faux_vm::Code, faux_vm::Report), String> {
+    let native = native_regions(plan);
+    let (mut code, report) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
     if let Some(base) = image.base_ids() {
         code.set_base_ids(base.clone());
     }
-    Ok(code)
+    Ok((code, report))
 }
 
 impl AotModule {
@@ -337,7 +339,7 @@ impl AotModule {
     /// - `roots`：所有入口区域名（含模拟系统、表现视图与开局函数）；
     /// - `views`：表现域入口区域名（用于区分 `Domain::View` 与 `Domain::Sim` 冻结路由）；
     /// - 可原生执行的函数全部走 `clang -O3` 编译的机器码（纯模拟函数自动启用 Region v2），
-    ///   不可原生降级的函数（如复杂可让出协程）自动在共享世界回退到 `faux_vm`。
+    ///   缺少原生实现时报告入口与原因，不能在执行时改选解释器。
     pub fn compile_program(
         program: &Program,
         roots: &[String],
@@ -345,9 +347,31 @@ impl AotModule {
         cache_dir: &Path,
     ) -> Result<Self, String> {
         program.check()?;
-        let mut image = lower_shared_hosted(program, roots, true)?;
+        let image = lower_shared_hosted(program, roots, true)?;
+        Self::finish_program(program, roots, views, cache_dir, image)
+    }
+
+    /// 固定程序只构建封闭优化形。用于在相同运行 ABI 上测量保留换版能力的代价。
+    /// 不发射替代候选。封闭优化形不能表达的操作仍由同一份程序的原生桥执行。
+    pub fn compile_fixed(
+        program: &Program,
+        roots: &[String],
+        views: &[String],
+        cache_dir: &Path,
+    ) -> Result<Self, String> {
+        program.check()?;
+        let image = lower_fixed_hosted(program, roots)?;
+        Self::finish_program(program, roots, views, cache_dir, image)
+    }
+
+    fn finish_program(
+        program: &Program,
+        roots: &[String],
+        views: &[String],
+        cache_dir: &Path,
+        mut image: Image,
+    ) -> Result<Self, String> {
         image.attach_region_fields();
-        let sealed_symbols = image.symbols.clone();
 
         let view_set: BTreeSet<&str> = views.iter().map(String::as_str).collect();
         let sim_roots: Vec<String> = roots
@@ -358,17 +382,11 @@ impl AotModule {
         let sim_reachable = collect_reachable(program, &sim_roots);
         let view_reachable = collect_reachable(program, views);
 
-        let sleeping = sleepers(program);
-        let leaf_tasks = interpreted_tasks(program);
+        verify_full_aot(program, roots, &image)?;
         let mut entries = BTreeMap::new();
         for name in program.regions.keys() {
-            let can_native = image.symbols.contains_key(name)
-                && (!sleeping.contains(name) || leaf_tasks.contains(name));
-            let binding = if can_native {
-                Binding::Signed(format!("region{}", image.symbols[name]))
-            } else {
-                Binding::CheckedCode(name.clone())
-            };
+            let index = image.symbols[name];
+            let binding = Binding::Signed(format!("region{index}"));
             let in_view = view_reachable.contains(name);
             let in_sim = sim_reachable.contains(name) || !in_view;
             if in_sim {
@@ -400,14 +418,15 @@ impl AotModule {
             session: program.config.session.clone(),
             entries: entries.into_iter().collect(),
         };
-        let rejected = image.select_shared_hosted(program, &plan, &sealed_symbols, &BTreeMap::new());
-        report_selection(&image, &plan, &rejected);
-        let exports: Vec<usize> = sealed_symbols.values().copied().collect();
+        let rejected = image.bind_shared_plan(program, &plan, &BTreeMap::new())?;
+        report_selection(&image, &plan, &rejected, &Names::new());
+        let exports: Vec<usize> = image.symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let code = interpreter_code(program, &image, &plan)?;
+        let (code, _) = interpreter_code(program, &image, &plan)?;
         Ok(Self {
             program: program.clone(),
             image,
+            source: SourceImage::open(&artifact.path)?,
             artifact,
             code,
             plan,
@@ -443,40 +462,21 @@ impl AotModule {
             domains,
             true,
         )?;
-        let sealed_symbols = image.symbols.clone();
-        let table_symbols = table.image.symbols.clone();
-        let mut exports: Vec<usize> = sealed_symbols
+        let exports: Vec<usize> = image.symbols
             .values()
-            .chain(table_symbols.values())
+            .chain(table.image.symbols.values())
             .copied()
             .collect();
-        exports.sort_unstable();
-        exports.dedup();
-        image.symbols = audit
-            .plan
-            .entries
-            .iter()
-            .filter_map(|(entry, binding)| match binding {
-                Binding::Signed(symbol) => {
-                    Some((entry.region.clone(), symbol[6..].parse().unwrap()))
-                }
-                _ => None,
-            })
-            .collect();
+        let rejected = image.bind_shared_plan(&current.program, &audit.plan, &table.image.symbols)?;
         image.append_table(table.image);
-        let rejected = image.select_shared_hosted(
-            &current.program,
-            &audit.plan,
-            &sealed_symbols,
-            &table_symbols,
-        );
-        report_selection(&image, &audit.plan, &rejected);
+        report_selection(&image, &audit.plan, &rejected, &audit.unavailable);
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let code = interpreter_code(&current.program, &image, &audit.plan)?;
+        let (code, _) = interpreter_code(&current.program, &image, &audit.plan)?;
         Ok((
             Self {
                 program: current.program.clone(),
                 image,
+                source: SourceImage::open(&artifact.path)?,
                 artifact,
                 code,
                 plan: audit.plan.clone(),
@@ -490,6 +490,7 @@ impl AotModule {
         program: Program,
         image: Image,
         artifact: AotArtifact,
+        source: SourceImage,
         code: faux_vm::Code,
         plan: SessionPlan,
         mode: BundleMode,
@@ -498,6 +499,7 @@ impl AotModule {
             program,
             image,
             artifact,
+            source,
             code,
             plan,
             mode,
@@ -532,10 +534,15 @@ impl AotModule {
         &self.program
     }
 
-    /// 由解释器执行的区域，及它的字节码是否经过装载时优化。
+    /// 实际生成字节码的函数及各自的指令数。
+    pub fn bytecode_entries(&self) -> BTreeMap<&str, usize> {
+        self.code.bytecode_entries().collect()
+    }
+
+    /// 由解释器执行的独立入口，及其字节码是否经过装载时优化。
     pub fn interpreted_entries(&self) -> BTreeMap<&str, bool> {
         let optimized: BTreeSet<&str> = self.code.optimized().collect();
-        let native = native_regions(&self.image.interpret_bridged(&self.plan));
+        let native = native_regions(&self.plan);
         self.program.regions.keys().filter(|name| !native.contains(*name))
             .map(|name| (name.as_str(), optimized.contains(name.as_str()))).collect()
     }
@@ -548,7 +555,7 @@ impl AotModule {
             library: self.artifact.library.clone(),
             sites: self.image.sites.clone().into(),
         };
-        let mut session = unsafe { table.session(&self.code, &self.image.interpret_bridged(&self.plan)) }?;
+        let mut session = unsafe { table.session(&self.code, &self.plan) }?;
         session.set_extern_handler(extern_handler);
         Ok(AotSession::from_mixed(session))
     }
@@ -556,7 +563,8 @@ impl AotModule {
 
 /// 共享世界 AOT + VM 混合执行会话句柄：直接推进 `root` / `step` / `present` 并产出强类型 `HostRequest`。
 pub struct AotSession<'a> {
-    scheduler: MixedScheduler<'a>,
+    pub(crate) deferred_saves: Option<Vec<(String, String, Option<Box<SaveData>>)>>,
+    pub(crate) scheduler: MixedScheduler<'a>,
     entries: BTreeMap<String, MixedEntry>,
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
@@ -573,6 +581,7 @@ impl<'a> AotSession<'a> {
             scheduler: MixedScheduler::new(session),
             entries: BTreeMap::new(),
             save_dir: None,
+            deferred_saves: None,
             output: Vec::new(),
             log: Vec::new(),
             overlay: Vec::new(),
@@ -583,6 +592,10 @@ impl<'a> AotSession<'a> {
 
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.scheduler.session_mut().set_extern_handler(handler);
+    }
+
+    pub fn set_typed_handler(&mut self, handler: Option<faux_exec::external::TypedHandler<faux_runtime::Value>>) {
+        self.scheduler.session_mut().set_typed_handler(handler);
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
@@ -674,6 +687,10 @@ impl<'a> AotSession<'a> {
             match effect {
                 MixedEffect::Print(text) => self.output.push(text),
                 MixedEffect::Save(issued, slot, snap) => {
+                    if let Some(outbox) = &mut self.deferred_saves {
+                        outbox.push((issued, slot, snap));
+                        continue;
+                    }
                     let message = if issued == slot {
                         if let Some(dir) = &self.save_dir {
                             let data = match snap {
@@ -712,11 +729,34 @@ impl<'a> AotSession<'a> {
         let frame = self.scheduler.frame();
         match self.scheduler.kickoff(linked, &mut meter)? {
             Ok(effects) => {
-                self.commit_effects(effects, frame, false);
+                self.commit_effects(effects, frame, linked.view_only());
                 Ok(Ok(()))
             }
             Err(failure) => Ok(Err(failure)),
         }
+    }
+
+    /// 以一次普通工作调用任意值签名，返回 None 表示工作已挂起。
+    pub fn invoke(&mut self, entry: &str, args: &[serde_json::Value], meter: FrameMeter)
+        -> Result<Result<Option<serde_json::Value>, Failure>, String>
+    {
+        self.invoke_guarded(entry, args, meter, None, || false)
+    }
+
+    pub(crate) fn invoke_guarded(&mut self, entry: &str, args: &[serde_json::Value],
+        mut meter: FrameMeter, child: Option<i64>, cancelled: impl FnOnce() -> bool)
+        -> Result<Result<Option<serde_json::Value>, Failure>, String>
+    {
+        self.ensure_entry(entry)?;
+        let linked = &self.entries[entry];
+        let view = linked.view_only();
+        let frame = self.scheduler.frame();
+        let result = self.scheduler.work(linked, args, &mut meter, child, cancelled)?;
+        Ok(result.map(|(value, effects)| {
+            // 同步根不建立新帧，尚未交给宿主的请求依序累积。
+            self.commit_effects(effects, frame, view);
+            value
+        }))
     }
 
     /// 推进一帧模拟域系统。提交后清理上一帧的 `overlay` 与 `host_requests`，并收集本帧模拟域副作用。
@@ -724,17 +764,27 @@ impl<'a> AotSession<'a> {
         &mut self,
         systems: &[String],
         inputs: Vec<Event>,
+        meter: FrameMeter,
+    ) -> Result<Result<u64, Failure>, String> {
+        self.step_with_progress(systems, inputs, meter, |_, _| {})
+    }
+
+    pub(crate) fn step_with_progress(
+        &mut self,
+        systems: &[String],
+        inputs: Vec<Event>,
         mut meter: FrameMeter,
+        progress: impl FnMut(Option<usize>, Option<usize>),
     ) -> Result<Result<u64, Failure>, String> {
         for name in systems {
             self.ensure_entry(name)?;
         }
         let entries = &self.entries;
         let frame = self.scheduler.frame();
-        let result = self.scheduler.step(inputs, &mut meter, systems.len(), |mixed_frame, idx| {
+        let result = self.scheduler.step_with_progress(inputs, &mut meter, systems.len(), |mixed_frame, idx| {
             let entry = &entries[&systems[idx]];
             mixed_frame.enter_root(entry)
-        })?;
+        }, progress)?;
         match result {
             Ok((segments, effects)) => {
                 self.last_segments = segments;

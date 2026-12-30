@@ -1,11 +1,9 @@
 mod common;
 
-use common::programs;
-use faux::SourceFile;
+use common::{programs, compile_demo, command_event};
 use faux_exec::{
-    abi::Layout,
     ir::{Op as ExecOp, Program},
-    reference::{Event, FrameMeter},
+    reference::FrameMeter,
 };
 use faux_mid::{
     build,
@@ -16,13 +14,8 @@ use faux_mid::{
     ir::*,
     verify,
 };
-use faux_pipeline::{Loaded, Script, load_modules};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeMap;
 
 fn shape(program: &Program) -> Module {
     let module = build::module(program).unwrap();
@@ -275,95 +268,6 @@ fn public_query_and_tasks_replay_after_each_pass() {
     }
 }
 
-fn read_sorted_fx(dir: &Path, is_mod: bool) -> Vec<SourceFile> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap()
-        .filter_map(|entry| {
-            let path = entry.unwrap().path();
-            (path.extension().and_then(|ext| ext.to_str()) == Some("fx")).then_some(path)
-        })
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| SourceFile {
-            path: path.file_name().unwrap().to_string_lossy().into_owned(),
-            text: fs::read_to_string(&path).unwrap(),
-            is_mod,
-        })
-        .collect()
-}
-
-fn compile_demo() -> Loaded {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let game = read_sorted_fx(&root.join("demo/src/game"), false);
-    let count = game.len();
-    let sources = faux::library::complete(game);
-    let hosts = sources.len() - count;
-    let artifacts =
-        faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
-    let script: Script =
-        serde_json::from_value(json!({ "frames": 1, "budget": 400_000, "fuel": 40_000 })).unwrap();
-    load_modules(artifacts, hosts, &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
-}
-
-fn sample_value(program: &Program, layout: &str) -> Value {
-    match &program.config.layouts[layout] {
-        Layout::Record(fields) => Value::Object(
-            fields
-                .keys()
-                .map(|field| (field.clone(), sample_value(program, &fields[field])))
-                .collect(),
-        ),
-        Layout::Array(_) => json!([]),
-        Layout::Map(..) => json!({}),
-        Layout::Sum(cases) => {
-            let (tag, payload) = cases.iter().next().unwrap();
-            json!({ tag: sample_value(program, payload) })
-        }
-        Layout::FixedArray(element, len) => {
-            Value::Array(vec![sample_value(program, element); *len])
-        }
-        Layout::RegistryId(values) => json!(values.first().unwrap()),
-        Layout::I32 | Layout::I64 | Layout::Entity | Layout::Number(_) | Layout::Snapshot => {
-            json!(0)
-        }
-        Layout::Bool => json!(false),
-        Layout::Text | Layout::SaveTicket => json!("replay"),
-    }
-}
-
-fn command_event(program: &Program, tag: &str) -> Event {
-    let layout = program
-        .config
-        .layouts
-        .iter()
-        .find_map(|(name, layout)| {
-            let Layout::Sum(cases) = layout else {
-                return None;
-            };
-            (name.ends_with("::Command")
-                && cases.contains_key("Plant")
-                && cases.contains_key("Save"))
-            .then_some(name)
-        })
-        .unwrap();
-    let Layout::Sum(cases) = &program.config.layouts[layout] else {
-        panic!("Command 布局不是和类型");
-    };
-    let payload_layout = cases
-        .get(tag)
-        .unwrap_or_else(|| panic!("Command 缺少变体 {tag}"));
-    let payload = sample_value(program, payload_layout);
-    Event {
-        layout: layout.into(),
-        value: json!({ tag: payload }),
-    }
-}
-
 #[test]
 fn demo_hot_regions_replay_after_each_pass() {
     let loaded = compile_demo();
@@ -377,7 +281,7 @@ fn demo_hot_regions_replay_after_each_pass() {
         .program
         .regions
         .keys()
-        .find(|name| name.ends_with("::new_game"))
+        .find(|name| name.ends_with("::setup"))
         .unwrap();
     differ.root(setup, 0, false, meter()).unwrap().unwrap();
     differ.tested.record_entries();
@@ -385,7 +289,7 @@ fn demo_hot_regions_replay_after_each_pass() {
     let views = loaded.views().to_vec();
     for frame in 0..12u64 {
         let inputs = match frame {
-            5 => vec![command_event(&loaded.program, "Plant")],
+            5 => vec![command_event(&loaded.program, "Attach")],
             9 => vec![command_event(&loaded.program, "Save")],
             _ => vec![],
         };
@@ -673,7 +577,11 @@ view:1 - Return "v"
     let mut differ = SessionDiffer::new(&program, &module).unwrap();
     differ.tested.record_entries();
     differ.root("main", 0, false, meter()).unwrap().unwrap();
-    differ.views(&["view".into()], 1, meter()).unwrap();
+    assert!(differ.views(&["view".into()], 1, meter()).is_err());
+    let segments = differ.step(&[], vec![], meter()).unwrap().unwrap();
+    let views = differ.views(&["view".into()], segments, meter()).unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].is_ok());
     let recording = differ.tested.take_recording().unwrap();
     assert_eq!(recording.count("main"), 1);
     assert_eq!(recording.count("view"), 0);

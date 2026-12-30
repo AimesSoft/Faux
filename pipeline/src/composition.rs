@@ -2,6 +2,8 @@ use crate::link::{Check, Linked, key};
 use faux::core::*;
 use std::collections::BTreeSet;
 
+mod callbacks;
+
 fn binding(name: &str) -> Check<()> {
     if name.is_empty() || name.starts_with('$') || name.contains('.') {
         Err(format!("槽身份不合法：{name}"))
@@ -27,9 +29,23 @@ fn valid_type(ty: &Ty) -> Check<()> {
 fn slot(item: &Slot) -> Check<()> { binding(&item.key)?; valid_type(&item.ty) }
 
 pub(crate) fn interface(api: &Interface) -> Check<()> {
+    patch_interface(api, None)
+}
+
+fn patch_interface(api: &Interface, owner: Option<&Patch>) -> Check<()> {
     valid_type(&api.result)?;
     api.params.iter().try_for_each(slot)?;
-    api.captures.iter().try_for_each(slot)?;
+    for capture in &api.captures {
+        // 后置通知和映射的结果是其体内唯一可捕获的合成槽。
+        if capture.key == "$result" && owner.is_some_and(|patch| {
+            matches!(patch.advice, Advice::After | Advice::Map) && capture.ty == patch.api.result
+                && capture.mode == Mode::Ref && capture.default_root.is_none()
+        }) {
+            valid_type(&capture.ty)?;
+        } else {
+            slot(capture)?;
+        }
+    }
     Ok(())
 }
 
@@ -136,7 +152,16 @@ fn disjoint(nodes: &[Node], node: &Node, children: impl IntoIterator<Item=usize>
     Ok(())
 }
 
-fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
+fn signature<'a>(nodes: &'a [Node], call: &Node) -> Check<&'a FunctionType> {
+    let callee = &call.edges.first().ok_or("函数值调用缺目标")?.child;
+    let Ty::Fn(signature) = &crate::stage::node(nodes, callee)?.ty else { return Err("调用目标不是函数值".into()) };
+    if signature.params.len() + 1 != call.edges.len() || *signature.result != call.ty {
+        return Err("函数值调用签名不符".into());
+    }
+    Ok(signature)
+}
+
+fn tree(linked: &Linked, nodes: &[Node], api: Option<&Interface>, root: Option<&str>) -> Check<()> {
     for node in nodes {
         valid_type(&node.ty)?;
         match &node.op {
@@ -161,6 +186,11 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
                 };
                 if crate::stage::node(nodes, &edge.child)?.ty != pack(linked, plan)? { return Err("施用的实参包类型不符".into()); }
             }
+            Op::CallFn => {
+                let signature = signature(nodes, node)?;
+                disjoint(nodes, node, signature.params.iter().enumerate()
+                    .filter_map(|(i, param)| (param.mode == Mode::Inout).then_some(i + 1)))?;
+            }
             Op::Bind { slot: item } | Op::Alias { slot: item } => slot(item)?,
             Op::AdvanceRow { pattern, slots } => { names(pattern, &mut BTreeSet::new())?; slots.iter().try_for_each(slot)?; }
             Op::MatchOn { patterns } => { for pattern in patterns { names(pattern, &mut BTreeSet::new())?; } }
@@ -170,124 +200,71 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
             _ => (),
         }
     }
-    Ok(())
-}
-
-fn linear_binding(body: &Body) -> Check<bool> {
-    const ZERO: u8 = 1;
-    const ONE: u8 = 2;
-    const MANY: u8 = 4;
-    fn flow(body: &Body, key: &str, incoming: u8, exits: &mut u8, loops: &mut Vec<(u8, u8)>) -> Check<u8> {
-        if incoming == 0 { return Ok(0); }
-        let node = crate::stage::node(&body.nodes, key)?;
-        let edges = &node.edges;
-        let child = |index: usize| -> Check<&Node> {
-            crate::stage::node(&body.nodes, &edges.get(index).ok_or("通知节点缺子节点")?.child)
-        };
-        match &node.op {
-            Op::Branch => {
-                let test = child(0)?;
-                let counts = flow(body, &test.key, incoming, exits, loops)?;
-                let yes = if test.op == (Op::Lit { v: false.into() }) { 0 } else { flow(body, &child(1)?.key, counts, exits, loops)? };
-                let no = if test.op == (Op::Lit { v: true.into() }) { 0 } else { flow(body, &child(2)?.key, counts, exits, loops)? };
-                return Ok(yes | no);
-            }
-            Op::Conditions { checks } => {
-                let mut counts = incoming;
-                let mut missed = 0;
-                for index in 0..checks.len() {
-                    let test = child(index)?;
-                    counts = flow(body, &test.key, counts, exits, loops)?;
-                    if test.op != (Op::Lit { v: true.into() }) { missed |= counts; }
-                    if test.op == (Op::Lit { v: false.into() }) { counts = 0; }
-                }
-                return Ok(flow(body, &child(checks.len())?.key, counts, exits, loops)?
-                    | flow(body, &child(checks.len() + 1)?.key, missed, exits, loops)?);
-            }
-            Op::MatchOn { .. } => {
-                let counts = flow(body, &child(0)?.key, incoming, exits, loops)?;
-                let mut branches = 0;
-                for edge in &edges[1..] { branches |= flow(body, &edge.child, counts, exits, loops)?; }
-                return Ok(branches);
-            }
-            Op::Loop => {
-                let mut pending = incoming;
-                let mut seen = 0;
-                let mut result = 0;
-                let inner = child(0)?;
-                while pending != 0 {
-                    seen |= pending;
-                    loops.push((0, 0));
-                    let normal = flow(body, &inner.key, pending, exits, loops)?;
-                    let (broken, continued) = loops.pop().unwrap();
-                    result |= broken;
-                    pending = (normal | continued) & !seen;
-                }
-                return Ok(result);
-            }
-            Op::Brk { depth } | Op::Cont { depth } => {
-                let index = loops.len().checked_sub(1 + *depth as usize).ok_or("循环出口越界")?;
-                let (broken, continued) = &mut loops[index];
-                if matches!(node.op, Op::Brk { .. }) { *broken |= incoming; } else { *continued |= incoming; }
-                return Ok(0);
-            }
-            Op::AdvanceRow { pattern, .. } => {
-                let counts = flow(body, &child(0)?.key, incoming, exits, loops)?;
-                return Ok(flow(body, &child(1)?.key, counts, exits, loops)?
-                    | flow(body, &child(2)?.key, counts, exits, loops)?
-                    | if matches!(pattern, Pattern::Any | Pattern::Bind { .. }) { 0 } else { counts });
-            }
-            Op::DeferScope { .. } => {
-                let mut pending = vec![child(1)?.key.as_str()];
-                while let Some(key) = pending.pop() {
-                    let nested = crate::stage::node(&body.nodes, key)?;
-                    if matches!(nested.op, Op::Next { .. }) { *exits |= MANY; }
-                    pending.extend(nested.edges.iter().map(|edge| edge.child.as_str()));
-                }
-                return flow(body, &child(0)?.key, incoming, exits, loops);
-            }
-            Op::Miss => return Ok(0),
-            _ => {}
-        }
-        let mut counts = incoming;
-        for edge in edges { counts = flow(body, &edge.child, counts, exits, loops)?; }
-        if matches!(node.op, Op::Next { .. }) {
-            if counts & (ONE | MANY) != 0 { *exits |= MANY; }
-            counts = ((counts & ZERO) << 1) | (*exits & MANY);
-        } else if node.op == Op::Ret {
-            *exits |= counts;
-            counts = 0;
-        }
-        Ok(counts)
-    }
-    let mut exits = 0;
-    let fallthrough = flow(body, &body.root, ZERO, &mut exits, &mut Vec::new())?;
-    Ok((exits | fallthrough) & (ZERO | MANY) == 0)
+    callbacks::check(linked, nodes, api, root)
 }
 
 pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
-    for import in artifacts.iter().flat_map(|artifact| &artifact.imports) { interface(&import.api)?; }
+    for import in artifacts.iter().flat_map(|artifact| &artifact.imports) {
+        let owner = linked.patches.iter().find(|patch| patch.id == import.target);
+        patch_interface(&import.api, owner)?;
+    }
     for decl in linked.decls.values() {
         interface(&decl.api)?;
-        tree(linked, &decl.default_nodes)?;
-        if let Some(body) = &decl.body { tree(linked, &body.nodes)?; }
+        tree(linked, &decl.default_nodes, Some(&decl.api), None)?;
+        if let Some(body) = &decl.body { tree(linked, &body.nodes, Some(&decl.api), Some(&body.root))?; }
         for member in &decl.members {
             if let Some(api) = &member.api { interface(api)?; }
             valid_type(&member.ty)?;
             if let Some(fallback) = &member.fallback_tree {
                 fallback.payload.iter().flatten().try_for_each(slot)?;
-                tree(linked, &fallback.body.nodes)?;
+                tree(linked, &fallback.body.nodes, None, Some(&fallback.body.root))?;
             }
         }
     }
+    let fallbacks = linked.decls.values().flat_map(|decl| &decl.members)
+        .filter_map(|member| member.fallback_tree.as_ref())
+        .map(|tree| (&tree.decl, tree.body.nodes.as_slice())).collect::<std::collections::BTreeMap<_, _>>();
+    let mut bindings = BTreeSet::new();
     for patch in &linked.patches {
-        interface(&patch.api)?;
+        let clause = linked.patches.iter().find(|other| other.id == patch.target.decl);
+        patch_interface(&patch.api, clause)?;
         if matches!(patch.advice, Advice::Add { .. } | Advice::Scale { .. } | Advice::AtLeast { .. } | Advice::AtMost { .. }) {
-            if patch.body.is_some() { return Err("调整通知不能带函数体".into()); }
+            if let Some(body) = &patch.body && (Some(&body.root) != patch.when.as_ref()
+                || crate::link::guard_nodes(patch)?.len() != body.nodes.len()) {
+                return Err("调整通知不能带函数体".into());
+            }
             crate::lower::adjustments(&[patch]).map_err(|error| format!("{}：{error}", key(&patch.id)))?;
         }
+        if matches!(patch.advice, Advice::Computed { .. }) {
+            let body = patch.body.as_ref().ok_or("调整通知缺少常量表达式")?;
+            let guard = crate::link::guard_nodes(patch)?;
+            if linked.patches.iter().any(|other| other.target.decl == patch.id && !guard.contains(other.target.key.as_str())) {
+                return Err("调整量只能修订为常量表达式，不能织入运行时通知".into());
+            }
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![body.root.as_str()];
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) { return Err("调整量不是独立的表达式树".into()); }
+                let node = crate::stage::node(&body.nodes, id)?;
+                let number = crate::lower::number(&node.ty).ok_or("调整量要求数值类型")?;
+                if node.ty != patch.api.result { return Err("调整量类型不符".into()); }
+                match (&node.op, node.edges.len()) {
+                    (Op::Lit { v }, 0) if number.from_literal(v).is_some() => (),
+                    (Op::Constant { id }, 0) if id == &patch.target.decl =>
+                        return Err(format!("{} 的调整量依赖其自身调整的常量", key(&patch.id))),
+                    (Op::Constant { id }, 0) if linked.decls.get(&key(id))
+                        .is_some_and(|d| d.kind == Kind::Constant && d.api.result == node.ty) => (),
+                    (Op::Binary { name }, 2) if matches!(name.as_str(), "add" | "sub" | "mul" | "div") => (),
+                    _ => return Err(format!("{} 的调整量不是常量表达式", key(&patch.id))),
+                }
+                pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+            }
+            if !seen.is_disjoint(&guard) || seen.len() + guard.len() != body.nodes.len() {
+                return Err("调整量与条件重叠或有多余节点".into());
+            }
+        }
         if let Some(body) = &patch.body {
-            tree(linked, &body.nodes)?;
+            tree(linked, &body.nodes, Some(&patch.api), Some(&body.root))?;
             for node in &body.nodes {
                 if let Op::Next { replace } = &node.op {
                     let mut seen = BTreeSet::new();
@@ -296,43 +273,63 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
                     for (index, (name, edge)) in replace.iter().zip(&node.edges).enumerate() {
                         let param = patch.api.params.iter().find(|slot| &slot.key == name).ok_or("下层替换参数不存在")?;
                         let source = crate::stage::node(&body.nodes, &edge.child)?;
-                        if !seen.insert(name) || source.ty != param.ty { return Err("下层替换重复或类型不符".into()); }
+                        if !seen.insert(name) || !callbacks::accepts(param, &source.ty) { return Err("下层替换重复或类型不符".into()); }
                         if param.mode == Mode::Inout { positions.push(index); }
-                        if param.mode == Mode::Own && (edge.r#use != Use::Consume || source.access != Access::Write ||
-                            !matches!(&source.op, Op::LocalPos { slot } if !slot.starts_with("host."))) {
-                            return Err(format!("{}#{}：移交 {name} 需要消耗整个拥有槽", key(&patch.id), node.key));
+                        if param.mode == Mode::Own {
+                            let owned = match &source.op {
+                                Op::LocalPos { slot } => !slot.starts_with("host.") && (
+                                    patch.api.params.iter().any(|s| &s.key == slot && matches!(s.mode, Mode::Own | Mode::Val))
+                                    || body.nodes.iter().any(|n| matches!(&n.op, Op::Bind { slot: s } if &s.key == slot))),
+                                Op::Local { .. } => false,
+                                _ => source.access == Access::Value,
+                            };
+                            if edge.r#use != Use::Consume || !owned {
+                                return Err(format!("{}#{}：移交 {name} 需要消耗整个拥有槽或新求出的值", key(&patch.id), node.key));
+                            }
                         }
                         if edge.r#use == Use::Consume && param.mode != Mode::Own { return Err("下层非拥有参数不能消耗槽".into()); }
                     }
                     disjoint(&body.nodes, node, positions)?;
                 }
             }
-            for param in patch.api.params.iter().filter(|param| param.mode == Mode::Own) { crate::ownership::check(patch, body, param)?; }
-            crate::ownership::check_locals(patch, body)?;
+        }
+        let host = linked.decls.get(&key(&patch.target.decl));
+        if let Some(owner) = host.map(faux::lineage::Scope::from).or_else(|| clause.map(Into::into)) {
+            callbacks::captures(patch, owner)?;
         }
         if patch.target.key == "$entry" { continue; }
-        let host = &linked.decls[&key(&patch.target.decl)];
-        let (nodes, anchor) = std::iter::once(host.default_nodes.as_slice())
-            .chain(host.body.iter().map(|body| body.nodes.as_slice()))
+        let (nodes, anchor) = host.into_iter().flat_map(|decl| {
+                std::iter::once(decl.default_nodes.as_slice())
+                    .chain(decl.body.iter().map(|body| body.nodes.as_slice()))
+            }).chain(clause.and_then(|p| p.body.as_ref()).map(|body| body.nodes.as_slice()))
+            .chain(fallbacks.get(&patch.target.decl).copied())
             .find_map(|nodes| nodes.iter().find(|node| node.key == patch.target.key)
                 .map(|node| (nodes, node)))
             .ok_or("锚点不存在")?;
-        if matches!(anchor.op, Op::Bind { .. } | Op::Alias { .. }) {
+        if matches!(anchor.op, Op::Bind { .. } | Op::Alias { .. })
+            && faux::lineage::temporary_projection(anchor, |id| crate::stage::node(nodes, id).ok()).is_none() {
             if patch.api.result != (Ty::Prim { name: "unit".into() }) || !patch.api.params.is_empty() {
                 return Err("绑定整句锚点没有参数或结果".into());
             }
             if patch.advice == Advice::Around {
-                let body = patch.body.as_ref().ok_or("绑定整句的包围通知缺少通知体")?;
-                if !linear_binding(body)? {
-                    return Err("绑定整句的包围通知必须恰好执行一次 `next()`".into());
-                }
+                bindings.insert(patch.id.clone());
             } else if !matches!(patch.advice, Advice::Before | Advice::After) {
                 return Err("绑定整句锚点只接受前后通知或恰好执行一次 `next()` 的包围通知".into());
             }
+        } else if matches!(anchor.op, Op::Mark { .. }) {
+            // Mark 的内部值可能是 return 交给函数的值。整句本身只交出 unit。
+            if patch.api.result != (Ty::Prim { name: "unit".into() }) || !patch.api.params.is_empty()
+                || !matches!(patch.advice, Advice::Before | Advice::After | Advice::Around | Advice::Replace) {
+                return Err("语句锚点没有参数或结果".into());
+            }
         } else if patch.api.result != anchor.ty { return Err("补丁结果与锚点类型不同".into()); }
+        callbacks::call(linked, patch, nodes, anchor)?;
+        if anchor.op == Op::CallFn && patch.api.params != signature(nodes, anchor)?.call_slots() {
+            return Err("补丁参数与函数值调用签名不同".into());
+        }
         if let Advice::Replace = patch.advice {
             let body = patch.body.as_ref().ok_or("替换缺少补丁体")?;
-            if crate::stage::node(&body.nodes, &body.root)?.ty != anchor.ty { return Err("替换体与锚点类型不同".into()); }
+            if crate::stage::node(&body.nodes, &body.root)?.ty != patch.api.result { return Err("替换体与锚点类型不同".into()); }
         }
         if let Advice::ExtraCase { pattern } = &patch.advice {
             if !matches!(anchor.op, Op::MatchOn { .. }) { return Err("新增分支的目标不是匹配".into()); }
@@ -341,5 +338,6 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
             case(linked, pattern, &crate::stage::node(nodes, &subject.child)?.ty)?;
         }
     }
-    Ok(())
+    faux::check_ownership(linked.decls.values(), &linked.patches)?;
+    faux::check_linear(&linked.patches, &bindings)
 }

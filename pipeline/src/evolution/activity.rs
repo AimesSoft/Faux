@@ -1,0 +1,141 @@
+//! 宿主持有的活引用与排空。最后一份租约释放后，引用记录即可删除。
+use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    Task,
+    Callback,
+    Borrow,
+    Resource,
+    Closure,
+}
+
+#[derive(Debug)]
+struct Reference {
+    kind: Hold,
+    origin: String,
+}
+
+#[derive(Debug, Clone)]
+#[must_use = "持有到工作、借用或回调结束"]
+pub struct Lease(Arc<Reference>);
+
+impl Lease {
+    pub fn kind(&self) -> Hold {
+        self.0.kind
+    }
+    pub fn origin(&self) -> &str {
+        &self.0.origin
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Activity(Mutex<Vec<Weak<Reference>>>);
+
+impl Activity {
+    pub fn hold(&self, kind: Hold, origin: impl Into<String>) -> Lease {
+        let lease = Lease(Arc::new(Reference {
+            kind,
+            origin: origin.into(),
+        }));
+        let mut active = self.0.lock().unwrap();
+        active.retain(|item| item.strong_count() != 0);
+        active.push(Arc::downgrade(&lease.0));
+        lease
+    }
+
+    pub fn blockers(&self) -> Vec<String> {
+        Self::collect(&mut self.0.lock().unwrap())
+    }
+
+    /// 隔离迁移期间其他线程仍可能登记资源。发布前在同一把锁下复核引用，
+    /// 持有到状态和代次都已切换，避免在最后一次检查与发布之间取得旧布局借用。
+    pub fn publication(&self) -> Result<impl Drop + '_, super::Error> {
+        let mut active = self.0.lock().unwrap();
+        let blockers = Self::collect(&mut active);
+        if blockers.is_empty() {
+            Ok(active)
+        } else {
+            Err(super::Error::Blocked(blockers))
+        }
+    }
+
+    fn collect(active: &mut Vec<Weak<Reference>>) -> Vec<String> {
+        let mut paths = Vec::new();
+        active.retain(|item| {
+            if let Some(item) = item.upgrade() {
+                paths.push(format!("{:?} → {}", item.kind, item.origin));
+                true
+            } else {
+                false
+            }
+        });
+        paths
+    }
+
+    /// 记录实际解析到的声明和投影。重命名后新借用显示当前声明。
+    pub fn borrow<'a>(
+        &self,
+        origin: impl Into<String>,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'a faux_exec::model::Projection>,
+    ) -> Lease {
+        let mut label = origin.into();
+        label.push_str(" → ");
+        Self::append_location(&mut label, entity, name, path);
+        self.hold(Hold::Borrow, label)
+    }
+
+    pub(super) fn append_location<'a>(
+        label: &mut String,
+        entity: Option<u64>,
+        name: &str,
+        path: impl IntoIterator<Item = &'a faux_exec::model::Projection>,
+    ) {
+        use faux_exec::model::Projection;
+        use std::fmt::Write;
+        if let Some(id) = entity {
+            write!(label, "{id}.").unwrap();
+        }
+        label.push_str(name);
+        for step in path {
+            match step {
+                Projection::Field(field) | Projection::Case(field) => {
+                    write!(label, ".{field}")
+                }
+                Projection::Index(index) => write!(label, "[{index}]"),
+                Projection::Key(key) => write!(label, "[{key:?}]"),
+            }
+            .unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_registration_and_publication_share_one_critical_section() {
+        let activity = Arc::new(Activity::default());
+        assert!(activity.blockers().is_empty());
+        let publisher = activity.publication().unwrap();
+        let other = activity.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        let registering = std::thread::spawn(move || {
+            assert!(other.0.try_lock().is_err());
+            send.send(()).unwrap();
+            other.hold(Hold::Resource, "reader")
+        });
+        recv.recv().unwrap();
+        drop(publisher);
+        let reader = registering.join().unwrap();
+        assert!(
+            matches!(activity.publication(), Err(crate::evolution::Error::Blocked(paths))
+            if paths == ["Resource → reader"])
+        );
+        drop(reader);
+        drop(activity.publication().unwrap());
+    }
+}

@@ -2,6 +2,9 @@
 //! 故障种类与位点都一致；没有模组时还核对不带区域入口的两种镜像：封闭会话和共享世界的逐操作桥。
 //! 跑完的世界存档后换一个会话读回来也一致。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, library::complete};
 use faux_exec::{abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan}, ir::Program,
     model::{Place, Root}, reference::{FrameMeter, Session as Oracle}};
@@ -198,7 +201,7 @@ fn check(seed: u64, patched: bool) {
     if let Some(path) = std::env::var_os("KEYED_SOURCE") { std::fs::write(path, &source).unwrap(); }
     let name = format!("keyed-{seed}{}", if patched { "-patched" } else { "" });
     let dir = std::env::temp_dir().join(format!("faux-{name}-{}", std::process::id()));
-    let base = complete(vec![SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
+    let base = complete(vec![support::runner(), SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let mut all = base.clone();
     if patched { all.push(SourceFile { path: "addon.fx".into(), text: ADDON.into(), is_mod: true }); }
@@ -345,7 +348,7 @@ fn saves_with_every_key_type_interchange_with_the_interpreter() {
         writeln!(source, "    for (k, v) in w{kind}.order {{ v += 3; mix(i64(v)); if w{kind}.held.has(k) {{ w{kind}.dict[k] += v }} }}").unwrap();
     }
     source.push_str("}\n");
-    let files = complete(vec![SourceFile { path: "base.fx".into(), text: source, is_mod: false }]);
+    let files = complete(vec![support::runner(), SourceFile { path: "base.fx".into(), text: source, is_mod: false }]);
     let built = faux::build(&files).unwrap_or_else(|errors| panic!("{}", errors.iter().map(|error| format!("{error}\n")).collect::<String>()));
     let mut interpreter = faux::run::Session::new(built.code, &[]).unwrap();
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();

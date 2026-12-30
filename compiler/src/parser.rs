@@ -5,6 +5,8 @@
 
 use crate::ast::*;
 use crate::lexer::{Pos, Tok, Token};
+use crate::SourceRanges;
+use std::ops::Range;
 
 #[derive(Debug)]
 pub struct Error {
@@ -15,12 +17,45 @@ pub struct Error {
 type Parse<T> = Result<T, Error>;
 
 pub fn parse(tokens: Vec<Token>) -> Parse<File> {
-    Parser { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }.file()
+    Parser::new(tokens).file()
+}
+
+pub(crate) fn parse_with_ranges(tokens: Vec<Token>, spans: Vec<Range<usize>>) -> Parse<(File, SourceRanges)> {
+    let mut parser = Parser::new(tokens);
+    parser.tracking = Some(Box::new(Tracking { spans, ranges: SourceRanges::default() }));
+    let file = parser.file()?;
+    Ok((file, parser.tracking.unwrap().ranges))
+}
+
+pub(crate) fn imports(tokens: Vec<Token>) -> Parse<(Path, Vec<Use>)> {
+    let (module, _, uses) = Parser::new(tokens).header()?;
+    Ok((module, uses))
+}
+
+/// 在原文件剩余的节点号空间中解析一个新块。调用者负责插回原声明并复查整个程序。
+pub fn parse_body(tokens: Vec<Token>, file: &mut File) -> Parse<Block> {
+    let mut parser = Parser { nodes: file.nodes, ..Parser::new(tokens) };
+    parser.skip_newlines();
+    let body = parser.block()?;
+    parser.skip_newlines();
+    if *parser.tok() != Tok::Eof { return parser.fail("块后面还有输入"); }
+    if parser.nodes == u32::MAX { return parser.fail("节点号耗尽"); }
+    file.nodes = parser.nodes;
+    file.state_args.extend(parser.state_args);
+    Ok(body)
+}
+
+struct Tracking {
+    spans: Vec<Range<usize>>,
+    ranges: SourceRanges,
 }
 
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
+    /// 当前记号是已读掉第一个尖括号的 `>>`。试读类型后可以原样回退。
+    pending_angle: bool,
+    tracking: Option<Box<Tracking>>,
     nodes: u32,
     state_args: std::collections::HashMap<NodeId, Type>,
     /// 名字后面跟 `{` 是否读作结构字面量。在 `if x {` 这类位置上不是。
@@ -57,8 +92,31 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
 impl Parser {
     // ---- 记号 ----
 
+    fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens, at: 0, pending_angle: false, tracking: None, nodes: 0, record_ok: true, state_args: Default::default() }
+    }
+
+    /// 止于刚刚读完的记号。省略的语法项在该处留下空区间。
+    fn mark(&mut self, start: usize, record: impl FnOnce(&mut SourceRanges, Range<usize>)) {
+        if let Some(tracking) = &mut self.tracking {
+            let end = if self.pending_angle { tracking.spans[self.at].start + 1 } else { tracking.spans[self.at - 1].end };
+            let begin = if start == self.at { end } else { tracking.spans[start].start };
+            record(&mut tracking.ranges, begin..end);
+        }
+    }
+
+    fn marked_id(&mut self, start: usize) -> NodeId {
+        let id = self.id();
+        self.mark(start, |r, span| { r.nodes.insert(id, span); });
+        id
+    }
+
+    fn mark_member(&mut self, start: usize) {
+        self.mark(start, |r, span| r.members.entry(r.decls.len()).or_default().push(span));
+    }
+
     fn tok(&self) -> &Tok {
-        &self.tokens[self.at].tok
+        if self.pending_angle { &Tok::Sym(">") } else { &self.tokens[self.at].tok }
     }
 
     fn pos(&self) -> Pos {
@@ -71,7 +129,8 @@ impl Parser {
     }
 
     fn bump(&mut self) -> Tok {
-        let tok = self.tokens[self.at].tok.clone();
+        let tok = self.tok().clone();
+        self.pending_angle = false;
         if self.at + 1 < self.tokens.len() {
             self.at += 1;
         }
@@ -113,7 +172,8 @@ impl Parser {
     }
 
     fn binder(&mut self) -> Parse<Binder> {
-        Ok(Binder { name: self.name()?, id: self.id() })
+        let start = self.at;
+        Ok(Binder { name: self.name()?, id: self.marked_id(start) })
     }
 
     fn skip_newlines(&mut self) {
@@ -146,7 +206,7 @@ impl Parser {
     }
 
     fn id(&mut self) -> NodeId {
-        self.nodes += 1;
+        self.nodes = self.nodes.saturating_add(1);
         NodeId(self.nodes)
     }
 
@@ -194,7 +254,7 @@ impl Parser {
 
     // ---- 文件与声明 ----
 
-    fn file(mut self) -> Parse<File> {
+    fn header(&mut self) -> Parse<(Path, Name, Vec<Use>)> {
         self.skip_newlines();
         self.expect("module")?;
         let module = self.path()?;
@@ -207,14 +267,21 @@ impl Parser {
 
         let mut uses = vec![];
         while self.eat("use") {
+            let start = self.at - 1;
             uses.push(self.use_()?);
+            self.mark(start, |r, span| r.uses.push(span));
             self.end_of_statement()?;
         }
+        Ok((module, domain, uses))
+    }
 
+    fn file(&mut self) -> Parse<File> {
+        let (module, domain, uses) = self.header()?;
         let mut decls = vec![];
         let mut forms = vec![];
         let mut applications = vec![];
         while *self.tok() != Tok::Eof {
+            let start = self.at;
             if self.is("form") {
                 let pos = self.pos();
                 self.bump();
@@ -227,18 +294,24 @@ impl Parser {
                     Ok((clause, p.name()?))
                 })?;
                 forms.push(Form { pos, name, registry, fields });
+                self.mark(start, |r, span| r.forms.push(span));
             } else if self.is("impl") {
+                let index = decls.len();
                 self.implementation(&mut decls)?;
+                self.mark(start, |r, span| r.decls.insert(index, span));
             } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
-                "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
+                "private" | "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
                 "stage" | "define" | "generate" | "transient" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
                 applications.push((decls.len(), self.application()?));
+                self.mark(start, |r, span| r.applications.push(span));
             } else {
                 decls.push(self.decl()?);
+                self.mark(start, |r, span| r.decls.push(span));
             }
             self.end_of_statement()?;
         }
-        Ok(File { implicit: false, module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args: self.state_args })
+        let state_args = std::mem::take(&mut self.state_args);
+        Ok(File { implicit: false, module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args })
     }
 
     fn application(&mut self) -> Parse<Application> {
@@ -314,8 +387,10 @@ impl Parser {
                 if as_path(&path).is_none() { return self.fail("关联位置只能是状态根和静态字段投影"); }
                 store = Some(path);
             } else {
+                let start = self.at;
                 self.expect("fn")?;
                 let mut routine = self.routine(RoutineKind::Fn, true)?;
+                self.mark(start, |r, span| r.decls.push(span));
                 if routine.name.len() != 1 || !routine.generics.is_empty() || !routine.order.is_empty()
                     || routine.params.iter().any(|param| param.default.is_some())
                 {
@@ -329,18 +404,19 @@ impl Parser {
                 routine.name.push(symbol.clone());
                 routine.implementation = Some(name.clone());
                 methods.push((method, symbol));
-                routines.push(Decl { pos: routine.name_pos, was: None, external: false, kind: DeclKind::Routine(routine) });
+                routines.push(Decl { pos: routine.name_pos, was: None, private: false, external: false, kind: DeclKind::Routine(routine) });
             }
             self.end_of_statement()?;
         }
         if indexed && store.is_none() { return self.fail("实现缺少关联位置 store"); }
-        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
+        decls.push(Decl { pos, was: None, private: false, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
         decls.extend(routines);
         Ok(())
     }
 
     fn decl(&mut self) -> Parse<Decl> {
         let pos = self.pos();
+        let private = self.eat("private");
         let was = if self.eat("was") { Some(self.path()?) } else { None };
         let transient = self.eat("transient");
         if transient && !self.is("var") { return self.fail("`transient` 只能修饰模块级 `var`"); }
@@ -389,8 +465,10 @@ impl Parser {
                         self.expect("Store")?;
                         alias = true;
                     } else {
+                        let start = self.at;
                         self.expect("fn")?;
                         let method = self.routine(RoutineKind::Fn, false)?;
+                        self.mark_member(start);
                         if method.name.len() != 1 || !method.generics.is_empty() || !method.claims.is_empty()
                             || !method.order.is_empty() || method.params.iter().any(|param| param.default.is_some())
                         {
@@ -428,7 +506,9 @@ impl Parser {
                 self.expect(":")?;
                 let ty = self.type_()?;
                 self.expect("=")?;
+                let start = self.at;
                 let value = if self.eat("default") { None } else { Some(self.expr()?) };
+                self.mark(start, |r, span| { r.initializers.insert(r.decls.len(), span); });
                 DeclKind::State { name, transient, param, ty, value }
             }
             "const" => {
@@ -436,7 +516,10 @@ impl Parser {
                 self.expect(":")?;
                 let ty = self.type_()?;
                 self.expect("=")?;
-                DeclKind::Const { name, ty, value: self.expr()? }
+                let start = self.at;
+                let value = self.expr()?;
+                self.mark(start, |r, span| { r.initializers.insert(r.decls.len(), span); });
+                DeclKind::Const { name, ty, value }
             }
             "fn" => DeclKind::Routine(self.routine(RoutineKind::Fn, true)?),
             "task" => DeclKind::Routine(self.routine(RoutineKind::Task, true)?),
@@ -448,7 +531,7 @@ impl Parser {
         if was.is_some() && matches!(kind, DeclKind::Define(_) | DeclKind::Extend { .. } | DeclKind::Patch(_)) {
             return Err(Error { pos, message: "这一项没有可迁移的声明身份".into() });
         }
-        Ok(Decl { pos, was, external, kind })
+        Ok(Decl { pos, was, private, external, kind })
     }
 
     fn record(&mut self, flavor: Record) -> Parse<DeclKind> {
@@ -456,15 +539,18 @@ impl Parser {
     }
 
     fn field(&mut self) -> Parse<Field> {
+        let start = self.at;
         let name = self.name()?;
         let was = if self.eat("was") { Some(self.path()?) } else { None };
         self.expect(":")?;
         let ty = self.type_()?;
         let default = if self.eat("=") { Some(self.expr()?) } else { None };
+        self.mark_member(start);
         Ok(Field { name, was, ty, default })
     }
 
     fn variant(&mut self) -> Parse<Variant> {
+        let start = self.at;
         let name = self.name()?;
         let payload = if self.is("(") {
             self.list("(", ")", |p| {
@@ -487,15 +573,18 @@ impl Parser {
         } else {
             None
         };
+        self.mark_member(start);
         Ok(Variant { name, payload, fallback })
     }
 
     fn orders(&mut self) -> Parse<Vec<Order>> {
         let mut orders = vec![];
         while self.is("before") || self.is("after") {
+            let start = self.at;
             let after = self.bump() == Tok::Ident("after".into());
             let optional = self.eat("optional");
             orders.push(Order { after, optional, target: self.path()? });
+            self.mark(start, |r, span| r.orders.entry(r.decls.len()).or_default().push(span));
         }
         Ok(orders)
     }
@@ -539,15 +628,18 @@ impl Parser {
     }
 
     fn param(&mut self) -> Parse<Param> {
+        let start = self.at;
         let binder = self.binder()?;
         if binder.name == "self" && !self.is(":") {
-            let ty = Type::Named { id: self.id(), pos: self.pos(), path: vec!["Self".into()], args: vec![] };
+            let ty = Type::Named { id: self.marked_id(self.at), pos: self.pos(), path: vec!["Self".into()], args: vec![] };
+            self.mark(start, |r, span| { r.params.insert(binder.id, span); });
             return Ok(Param { binder, mode: Mode::Value, ty, default: None });
         }
         self.expect(":")?;
         let mode = self.parameter_mode();
         let ty = self.type_()?;
         let default = if self.eat("=") { Some(self.expr()?) } else { None };
+        self.mark(start, |r, span| { r.params.insert(binder.id, span); });
         Ok(Param { binder, mode, ty, default })
     }
 
@@ -599,17 +691,55 @@ impl Parser {
 
     fn patch(&mut self) -> Parse<Patch> {
         let name = self.name()?;
+        let start = self.at;
         let when = if self.eat("when") { Some(self.with_records(false, Self::expr)?) } else { None };
+        self.mark(start, |r, span| { r.patch_conditions.insert(r.decls.len(), span); });
         self.expect("on")?;
-        let target = self.path()?;
+        let start = self.at;
+        let mut target = self.path()?;
+        // 只有 on 接受显式的编辑地址。与结构化补丁共用同一条目标路径。
+        if self.eat(".") {
+            self.expect("#")?;
+            if self.eat("member") {
+                if target.len() < 2 {
+                    return self.fail("字段或变体的地址需要包含模块和类型名");
+                }
+                self.expect(".")?;
+                target.extend(["#member".into(), self.name()?]);
+            } else if self.eat("method") {
+                self.expect(".")?;
+                let method = self.path()?;
+                if method.len() < 2 {
+                    return self.fail("方法地址需要包含类型和方法名");
+                }
+                target.extend(["#method".into(), method.join(".")]);
+            } else if self.eat("generated") {
+                self.expect(".")?;
+                let Tok::Str(symbol) = self.bump() else { return self.fail("生成的符号名须写成字符串") };
+                // 生成声明名中的点属于同一段。例如 "$Stock.item" 和 "$impl.0.apply"。
+                if !symbol.strip_prefix('$').is_some_and(|name| name.contains('.')
+                    && name.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c == '_' || c.is_alphanumeric())))
+                {
+                    return self.fail("生成的符号名须以 `$` 开头并包含以点分隔的名字");
+                }
+                target.push(symbol);
+            } else {
+                return self.fail("补丁目标只支持 #member、#method 或 #generated");
+            }
+        }
+        self.mark(start, |r, span| { r.patch_targets.insert(r.decls.len(), span); });
+        let start = self.at;
         let site = if self.eat("at") { self.site()? } else { Site::Boundary };
+        self.mark(start, |r, span| { r.patch_sites.insert(r.decls.len(), span); });
 
         let (mut order, mut advice) = (vec![], vec![]);
         self.list("{", "}", |p| {
             if p.eat("order") {
                 order.extend(p.orders()?);
             } else {
+                let start = p.at;
                 advice.push(p.advice()?);
+                p.mark(start, |r, span| r.advice.entry(r.decls.len()).or_default().push(span));
             }
             Ok(())
         })?;
@@ -621,8 +751,15 @@ impl Parser {
         if self.eat("#") {
             return Ok(Site::Anchor { name: self.name()?, whole });
         }
+        if self.eat("node") {
+            // 指向目标文件的节点。不能在补丁所在文件分配新号。
+            return Ok(Site::Node { id: NodeId(self.selector_number()?), whole });
+        }
         if whole {
-            return self.fail("`at expr` 后面应当是 `#名`");
+            return self.fail("`at expr` 后面应当是 `#名` 或 `node 编号`");
+        }
+        if self.eat("clause") {
+            return Ok(Site::Clause((self.selector_number()? - 1) as usize));
         }
         if self.eat("@") {
             let line = self.selector_number()?;
@@ -695,7 +832,7 @@ impl Parser {
             "if" | "then" | "else" | "cond" | "loop" | "body" | "return" | "fn" | "block"
             | "array" | "tuple" | "record" | "update" | "index" | "unary" | "try" | "force"
             | "assign" | "alias" | "guard" | "with" | "break" | "continue" | "yield" | "defer"
-            | "emit" | "start" | "define" | "default" => String::new(),
+            | "emit" | "start" | "define" | "default" | "when" => String::new(),
             _ => return self.fail(format!("不认识的选择器步骤 `{kind}`")),
         };
         let name = if detail.is_empty() { kind } else { format!("{kind} {detail}") };
@@ -763,6 +900,7 @@ impl Parser {
         } else if self.is("(") {
             Type::Tuple(self.list("(", ")", Self::type_)?)
         } else {
+            let start = self.at;
             let pos = self.pos();
             let path = self.path()?;
             let mut args = vec![];
@@ -777,7 +915,7 @@ impl Parser {
                 self.skip_newlines();
                 self.close_angle()?;
             }
-            Type::Named { id: self.id(), pos, path, args }
+            Type::Named { id: self.marked_id(start), pos, path, args }
         };
         while self.eat("?") {
             ty = Type::Optional(Box::new(ty));
@@ -788,7 +926,7 @@ impl Parser {
     /// 类型实参的右尖括号。`Map<K, Id<V>>` 末尾的 `>>` 是两个。
     fn close_angle(&mut self) -> Parse<()> {
         if self.is(">>") {
-            self.tokens[self.at].tok = Tok::Sym(">");
+            self.pending_angle = true;
             Ok(())
         } else {
             self.expect(">")
@@ -798,6 +936,7 @@ impl Parser {
     // ---- 语句 ----
 
     fn block(&mut self) -> Parse<Block> {
+        let start = self.at;
         let pos = self.pos();
         self.expect("{")?;
         self.with_records(true, |p| {
@@ -807,11 +946,12 @@ impl Parser {
                 stmts.push(p.stmt()?);
                 p.end_of_statement()?;
             }
-            Ok(Block { id: p.id(), pos, stmts })
+            Ok(Block { id: p.marked_id(start), pos, stmts })
         })
     }
 
     fn stmt(&mut self) -> Parse<Stmt> {
+        let start = self.at;
         let pos = self.pos();
         let id = self.id();
         let label = if self.is("#") && matches!(self.next_tok(), Tok::Ident(_))
@@ -916,6 +1056,7 @@ impl Parser {
         {
             return Err(Error { pos, message: "这里不能标记整条语句".into() });
         }
+        self.mark(start, |r, span| { r.nodes.insert(id, span); });
         Ok(Stmt { id, pos, label, kind })
     }
 
@@ -956,9 +1097,10 @@ impl Parser {
         if !matches!(self.next_tok(), Tok::Sym("." | "(")) {
             return Ok(Pattern::Bind(self.binder()?));
         }
+        let start = self.at;
         let name = self.path()?;
         let args = if self.is("(") { self.list("(", ")", Self::pattern)? } else { vec![] };
-        Ok(Pattern::Variant { id: self.id(), name, args })
+        Ok(Pattern::Variant { id: self.marked_id(start), name, args })
     }
 
     // ---- 表达式 ----
@@ -967,12 +1109,13 @@ impl Parser {
         self.binary(0)
     }
 
-    fn node(&mut self, pos: Pos, kind: ExprKind) -> Expr {
-        Expr { id: self.id(), pos, kind }
+    fn node(&mut self, start: usize, pos: Pos, kind: ExprKind) -> Expr {
+        Expr { id: self.marked_id(start), pos, kind }
     }
 
     fn binary(&mut self, level: usize) -> Parse<Expr> {
         let Some(ops) = LEVELS.get(level) else { return self.unary() };
+        let start = self.at;
         let mut left = self.binary(level + 1)?;
         loop {
             // 下一行以这一层的运算符开头时延续。`-` 也可以是下一条语句的开头，不算。
@@ -984,7 +1127,7 @@ impl Parser {
             self.bump();
             self.skip_newlines();
             let right = self.binary(level + 1)?;
-            left = self.node(pos, ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) });
+            left = self.node(start, pos, ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) });
             if level == 2 {
                 // 比较不结合：`a < b < c` 不合法。
                 return Ok(left);
@@ -993,6 +1136,7 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Parse<Expr> {
+        let start = self.at;
         let pos = self.pos();
         let op = if self.eat("-") {
             UnOp::Neg
@@ -1006,10 +1150,11 @@ impl Parser {
             return self.postfix();
         };
         let operand = Box::new(self.unary()?);
-        Ok(self.node(pos, ExprKind::Unary { op, operand }))
+        Ok(self.node(start, pos, ExprKind::Unary { op, operand }))
     }
 
     fn postfix(&mut self) -> Parse<Expr> {
+        let start = self.at;
         let mut expr = self.primary()?;
         loop {
             let pos = self.pos();
@@ -1021,13 +1166,28 @@ impl Parser {
                 && self.tokens[self.at-1].pos.col + name.chars().count() as u32 == pos.col
                 && !self.state_args.contains_key(&expr.id)
             {
-                let saved = (self.at, self.nodes);
+                let saved = (self.at, self.nodes, self.state_args.len());
                 self.bump();
                 if let Ok(ty) = self.type_() && self.eat(">") {
                     self.state_args.insert(expr.id, ty);
+                    self.mark(start, |r, span| { r.nodes.insert(expr.id, span); });
                     continue;
                 }
-                (self.at, self.nodes) = saved;
+                // 定长数组的长度表达式也可能引入状态实参和匿名函数参数。
+                self.at = saved.0;
+                self.pending_angle = false;
+                if self.nodes != saved.1 {
+                    self.nodes = saved.1;
+                    if self.state_args.len() != saved.2 {
+                        self.state_args.retain(|id, _| id.0 <= self.nodes);
+                    }
+                    if let Some(tracking) = &mut self.tracking {
+                        let next = NodeId(self.nodes + 1);
+                        tracking.ranges.nodes.split_off(&next);
+                        tracking.ranges.params.split_off(&next);
+                        tracking.ranges.argument_labels.split_off(&next);
+                    }
+                }
             }
             let kind = if self.eat(".") {
                 ExprKind::Field { base: Box::new(expr), name: self.name()? }
@@ -1053,7 +1213,7 @@ impl Parser {
             } else {
                 return Ok(expr);
             };
-            expr = self.node(pos, kind);
+            expr = self.node(start, pos, kind);
         }
     }
 
@@ -1068,6 +1228,7 @@ impl Parser {
     }
 
     fn arg(&mut self) -> Parse<Arg> {
+        let start = self.at;
         let labeled = matches!(self.tok(), Tok::Ident(_)) && matches!(self.next_tok(), Tok::Sym(":"));
         let label = if labeled {
             let name = self.name()?;
@@ -1076,10 +1237,15 @@ impl Parser {
         } else {
             None
         };
-        Ok(Arg { label, value: self.expr()? })
+        let value = self.expr()?;
+        if labeled && let Some(tracking) = &mut self.tracking {
+            tracking.ranges.argument_labels.insert(value.id, tracking.spans[start].clone());
+        }
+        Ok(Arg { label, value })
     }
 
     fn primary(&mut self) -> Parse<Expr> {
+        let start = self.at;
         let pos = self.pos();
         let kind = match self.tok().clone() {
             Tok::Int(text) => {
@@ -1127,10 +1293,12 @@ impl Parser {
                 "fn" => {
                     self.bump();
                     let params = self.list("(", ")", |parser| {
+                        let start = parser.at;
                         let binder = parser.binder()?;
                         parser.expect(":")?;
                         let mode = parser.parameter_mode();
                         let ty = parser.type_()?;
+                        parser.mark(start, |r, span| { r.params.insert(binder.id, span); });
                         Ok(Param { binder, mode, ty, default: None })
                     })?;
                     let result = if self.eat("->") { Some(self.type_()?) } else { None };
@@ -1151,10 +1319,11 @@ impl Parser {
             },
             other => return self.fail(format!("这里应当是一个表达式，实际是 {other}")),
         };
-        Ok(self.node(pos, kind))
+        Ok(self.node(start, pos, kind))
     }
 
     fn if_(&mut self) -> Parse<Expr> {
+        let start = self.at;
         let pos = self.pos();
         self.expect("if")?;
         let conds = self.conds(false)?;
@@ -1164,14 +1333,15 @@ impl Parser {
             Some(Box::new(if self.is("if") {
                 self.if_()?
             } else {
+                let start = self.at;
                 let pos = self.pos();
                 let block = self.block()?;
-                self.node(pos, ExprKind::Block(block))
+                self.node(start, pos, ExprKind::Block(block))
             }))
         } else {
             None
         };
-        Ok(self.node(pos, ExprKind::If { conds, then, otherwise }))
+        Ok(self.node(start, pos, ExprKind::If { conds, then, otherwise }))
     }
 
     fn arm(&mut self) -> Parse<Arm> {

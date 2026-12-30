@@ -88,7 +88,54 @@ static void region_scratch_reuse(void) {
     for (unsigned index = 0; index < REGION_COLUMNS; ++index) n3_v1_field_free(fields[index]);
     n3_v1_free(world);
 }
+static void invalid_input(void) {
+    N3World *world = n3_v1_new();
+    N3Reference *reference = n3_v1_reference_new();
+    N3Bytes reply = {NULL, 77};
+    N3Query *query = NULL;
+    N3Snapshot *snapshot = NULL;
+    assert(n3_v1_command(world, NULL, 0, &reply) == N3_INVALID_JSON);
+    assert(n3_v1_reference_command(reference, NULL, 0, &reply) == N3_INVALID_JSON);
+    assert(n3_v1_query(NULL, 0, &query) == N3_INVALID_JSON);
+    assert(n3_v1_snapshot(world, NULL, 0, &snapshot) == N3_INVALID_JSON);
+    assert(!query && !snapshot && !reply.data && reply.len == 77);
+    n3_v1_reference_free(reference);
+
+    command(world, "{\"Declare\":[{\"Resource\":7},{\"base\":\"Word\",\"extensions\":[]}]}");
+    command(world, "{\"Resource\":[7,{\"Word\":42}]}");
+    command(world, "{\"Declare\":[{\"Resource\":8},{\"base\":{\"Array\":\"Word\"},\"extensions\":[]}]}");
+    command(world, "{\"Resource\":[8,{\"Array\":[{\"Word\":9}]}]}");
+    command(world, "{\"Declare\":[{\"Resource\":9},{\"base\":{\"Map\":\"Word\"},\"extensions\":[]}]}");
+    command(world, "{\"Resource\":[9,{\"Map\":{\"1\":{\"Word\":13}}}]}");
+    N3Root invalid = {0, 0, 7, 99}, scalar = {0, 0, 7, N3_RESOURCE};
+    N3Root array = {0, 0, 8, N3_RESOURCE}, map = {0, 0, 9, N3_RESOURCE};
+    uint64_t *words = NULL, word = 55;
+    size_t len = 42;
+    assert(n3_v1_words(world, invalid, 0, 0, &words) == N3_INVALID_LOCATION);
+    assert(n3_v1_array(world, invalid, 0, 0, &words, &len) == N3_INVALID_LOCATION);
+    assert(n3_v1_key(world, invalid, 1, &word) == N3_INVALID_LOCATION);
+    assert(n3_v1_array(world, scalar, 0, 0, &words, &len) == N3_INVALID_LOCATION);
+    assert(n3_v1_key(world, scalar, 1, &word) == N3_INVALID_LOCATION);
+    assert(n3_v1_array(world, map, 0, 0, &words, &len) == N3_INVALID_LOCATION);
+    assert(n3_v1_key(world, array, 1, &word) == N3_INVALID_LOCATION);
+    assert(!words && len == 42 && word == 55);
+    assert(n3_v1_array(world, array, 0, 0, &words, &len) == N3_OK);
+    assert(len == 1 && words[0] == 9);
+    assert(n3_v1_key(world, map, 1, &word) == N3_OK && word == 13);
+    const uint8_t missing[] = "{\"root\":{\"Resource\":99},\"path\":[]}";
+    const uint8_t source[] = "{\"root\":{\"Resource\":8},\"path\":[]}";
+    const uint8_t destination[] = "{\"root\":{\"Resource\":7},\"path\":[]}";
+    assert(n3_v1_snapshot(world, missing, sizeof(missing) - 1, &snapshot) == N3_INVALID_LOCATION);
+    assert(!snapshot);
+    assert(n3_v1_snapshot(world, source, sizeof(source) - 1, &snapshot) == N3_OK);
+    assert(n3_v1_assign(world, destination, sizeof(destination) - 1, snapshot) == N3_INVALID_LOCATION);
+    assert(n3_v1_words(world, scalar, 0, 0, &words) == N3_OK && words[0] == 42);
+    assert(n3_v1_assign(world, source, sizeof(source) - 1, snapshot) == N3_OK);
+    n3_v1_snapshot_free(snapshot);
+    n3_v1_free(world);
+}
 static void typed(void) {
+    invalid_input();
     N3World *world = n3_v1_new();
     uint32_t width = 2;
     N3FrameSchema *schema = n3_v1_frame_schema(&width, 1);

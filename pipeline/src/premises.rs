@@ -44,7 +44,8 @@ impl faux_mid::facts::Facts for Session<'_> {
                     .map(|rows| serde_json::to_string(rows).ok())?
             }),
             Fact::Body(_) | Fact::Layers(_) | Fact::Effects(_) => self.latest(key),
-            Fact::Callee(_)
+            Fact::Recursive(_)
+            | Fact::Callee(_)
             | Fact::Variants(_)
             | Fact::Field(_, _)
             | Fact::Offset(_, _)
@@ -166,6 +167,9 @@ pub(crate) fn intrinsic_callees(loaded: &super::Loaded) -> Names<BTreeSet<Id>> {
             scan(&key(&patch.id), &body.nodes);
         }
     }
+    for tree in loaded.linked.decls.values().flat_map(|d| &d.members).filter_map(|m| m.fallback_tree.as_ref()) {
+        scan(&key(&tree.decl), &tree.body.nodes);
+    }
     let mut out = Names::<BTreeSet<Id>>::new();
     for (name, region) in &loaded.program.regions {
         for step in &region.steps {
@@ -202,9 +206,17 @@ fn scan_nodes(owner: &str, nodes: &[faux::core::Node], out: &mut BTreeMap<(Strin
     }
 }
 
+// 已删除的区域没有事实值，不能作为“仍在环外”的证据复用旧机器码。
+fn recursive_value(program: &Program, region: &Id, cycles: &mut Option<BTreeSet<Id>>) -> Option<Id> {
+    program.regions.get(region)?;
+    let cycles = cycles.get_or_insert_with(|| faux_exec::live::recursive(program));
+    Some(cycles.contains(region).to_string())
+}
+
 /// 设计事实表中由执行形直接决定的值。
 pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
     match key {
+        Fact::Recursive(region) => recursive_value(program, region, &mut None),
         Fact::Whole(layout) => serde_json::to_string(&expanded_layout(program, layout)?).ok(),
         Fact::Offset(layout, field) => {
             let (offset, ty) = offset_of(program, layout, field)?;
@@ -224,6 +236,7 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
         }
         Fact::Variants(sum) => match program.config.layouts.get(sum)? {
             Layout::Sum(arms) => serde_json::to_string(&arms.keys().collect::<Vec<_>>()).ok(),
+            Layout::Record(fields) => serde_json::to_string(fields.variants()?).ok(),
             _ => None,
         },
         Fact::Field(layout, field) => match program.config.layouts.get(layout)? {
@@ -235,31 +248,46 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
 }
 
 fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> {
+    expand_layout(program, layout, &mut BTreeSet::new())
+}
+
+fn expand_layout<'a>(
+    program: &'a Program,
+    layout: &'a Id,
+    path: &mut BTreeSet<&'a Id>,
+) -> Option<serde_json::Value> {
     use serde_json::json;
-    Some(match program.config.layouts.get(layout)? {
+    // 同签名的闭包可能捕获另一个闭包。只在本条路径上回指已有布局，
+    // 首次出现的全部字段和所有兄弟分支仍参与机器码失效判定。
+    if !path.insert(layout) {
+        return Some(json!({"Ref": layout}));
+    }
+    let value = match program.config.layouts.get(layout)? {
         // 记录按声明序平铺，成员表按声明序写成有序对，顺序变了值也变。
         Layout::Record(fields) => json!({
             "Record": fields
                 .iter()
-                .map(|(name, ty)| json!([name, expanded_layout(program, ty)]))
+                .map(|(name, ty)| json!([name, expand_layout(program, ty, path)]))
                 .collect::<Vec<_>>()
         }),
         Layout::Sum(arms) => json!({
             "Sum": arms
                 .iter()
-                .map(|(name, ty)| (name.clone(), expanded_layout(program, ty)))
+                .map(|(name, ty)| (name.clone(), expand_layout(program, ty, path)))
                 .collect::<BTreeMap<_, _>>()
         }),
-        Layout::Array(item) => json!({"Array": expanded_layout(program, item)}),
-        Layout::Map(key, item) => json!({"Map": [expanded_layout(program, key), expanded_layout(program, item)]}),
+        Layout::Array(item) => json!({"Array": expand_layout(program, item, path)}),
+        Layout::Map(key, item) => json!({"Map": [expand_layout(program, key, path), expand_layout(program, item, path)]}),
         Layout::FixedArray(item, len) => {
-            json!({"FixedArray": [expanded_layout(program, item), len]})
+            json!({"FixedArray": [expand_layout(program, item, path), len]})
         }
         // 注册表编号占一字，本体条目的编号在会话里不变；条目清单的变化由折叠位点的
         // `Registry` 前提承担，不算布局变化。
         Layout::RegistryId(_) => json!("RegistryId"),
         other => serde_json::to_value(other).ok()?,
-    })
+    };
+    path.remove(layout);
+    Some(value)
 }
 
 /// 值字段的字偏移，顺序与当前记录平铺一致。
@@ -682,11 +710,24 @@ pub fn version_premises(
         .collect()
 }
 
+/// 当前版本的语义前提可能来自新增声明，也可能因撤销而消失。
+/// 不能用旧版本事实覆盖空缺，或仅回放本次发布物里的织入差异。
+pub fn semantic_values(
+    loaded: &super::Loaded,
+    versions: &Names<Version>,
+) -> BTreeMap<Fact, Id> {
+    let current = session(loaded, Some(&Names::new()));
+    let keys = versions.values().flat_map(|v| &v.requires)
+        .map(|p| &p.key).filter(|k| !crate::backend_fact(k)).collect::<BTreeSet<_>>();
+    keys.into_iter().filter_map(|k| current.get(k).map(|v| (k.clone(), v))).collect()
+}
+
 pub(crate) fn backend_values(
     loaded: &super::Loaded,
     versions: &Names<Version>,
 ) -> BTreeMap<Fact, Id> {
     let mut shapes = None;
+    let mut recursive = None;
     let mut out = BTreeMap::new();
     for version in versions.values() {
         for premise in &version.requires {
@@ -708,6 +749,7 @@ pub(crate) fn backend_values(
                     let shapes = shapes.get_or_insert_with(|| shape_values(loaded));
                     shapes.get(region).cloned()
                 }
+                Fact::Recursive(region) => recursive_value(&loaded.program, region, &mut recursive),
                 key => fact_value(&loaded.program, key),
             };
             if let Some(value) = value {

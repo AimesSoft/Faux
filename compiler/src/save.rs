@@ -4,11 +4,16 @@
 //! R-6（原子读档与卸载扩展字段容错）与 R-9（外壳履行与失败不回滚）。
 //! 遵循 `spec/10-未定与未展开.md`，不直接持久化物理字节码调用栈 `tasks`。
 
+pub mod protocol;
+mod closure;
+pub use closure::{closure_origin, layout as closure_layout};
+pub(crate) use closure::source_origin;
+
 use crate::code::{Float, FunctionTypes, Program, Tag, Value};
 use crate::number::bounds;
 use crate::resolve::SymId;
 use crate::types::Ty;
-use crate::vm::{State, World};
+use crate::vm::{State, Timer, World};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,6 +26,13 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 pub const SAVE_FORMAT_VERSION: u32 = 1;
 /// 存档文件统一后缀。
 pub const SAVE_FILE_EXTENSION: &str = ".fauxsave.json";
+
+pub(crate) fn require_drained(tasks: usize) -> Result<(), String> {
+    if tasks != 0 {
+        return Err(format!("存档不含任务栈，请先排空 {tasks} 个排队或挂起的任务"));
+    }
+    Ok(())
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -139,11 +151,15 @@ pub enum EncodedValue {
         fields: Vec<(String, EncodedValue)>,
     },
     Variant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         enum_name: String,
         variant: String,
         args: Vec<EncodedValue>,
     },
     Function {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
         target: crate::core::Id,
         types: Vec<(String, crate::core::Ty)>,
         captures: Vec<EncodedValue>,
@@ -184,13 +200,13 @@ impl PartialEq for EncodedValue {
                 na == nb && fa == fb
             }
             (
-                Self::Variant { enum_name: ea, variant: va, args: aa },
-                Self::Variant { enum_name: eb, variant: vb, args: ab },
-            ) => ea == eb && va == vb && aa == ab,
+                Self::Variant { origin: oa, enum_name: ea, variant: va, args: aa },
+                Self::Variant { origin: ob, enum_name: eb, variant: vb, args: ab },
+            ) => oa == ob && ea == eb && va == vb && aa == ab,
             (
-                Self::Function { target: ta, types: tya, captures: ca },
-                Self::Function { target: tb, types: tyb, captures: cb },
-            ) => ta == tb && tya == tyb && ca == cb,
+                Self::Function { origin: oa, target: ta, types: tya, captures: ca },
+                Self::Function { origin: ob, target: tb, types: tyb, captures: cb },
+            ) => oa == ob && ta == tb && tya == tyb && ca == cb,
             _ => false,
         }
     }
@@ -239,7 +255,7 @@ fn resource_name(code: &Program, id: SymId) -> String {
         .unwrap_or_else(|| format!("{id:?}"))
 }
 
-fn find_record(code: &Program, name: &str) -> Result<Option<SymId>, String> {
+pub(crate) fn find_record(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     let mut qualified_hits = code
         .records
         .keys()
@@ -326,7 +342,7 @@ fn find_registry(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     Ok(None)
 }
 
-fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
+pub(crate) fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
     let mut qualified_hits = code
         .resources
         .iter()
@@ -338,9 +354,7 @@ fn find_resource(code: &Program, name: &str) -> Result<Option<SymId>, String> {
         }
         return Ok(Some(id));
     }
-    if name.contains('.') {
-        return Ok(None);
-    }
+    // 泛型状态的短名本身可能含有点分类型参数，只按完整短名匹配。
     let mut short_hits = code
         .resources
         .iter()
@@ -460,14 +474,16 @@ pub fn encode_value(
             for arg in args {
                 encoded_args.push(encode_value(code, registries, arg)?);
             }
-            EncodedValue::Variant { enum_name: name, variant, args: encoded_args }
+            EncodedValue::Variant { origin: None, enum_name: name, variant, args: encoded_args }
         }
-        Value::Function { target, types, captures } => {
+        Value::Function { origin, target, types, captures } => {
+            closure::validate(code, value, None, &target.key_name())?;
             let mut encoded_captures = Vec::with_capacity(captures.len());
             for capture in captures {
                 encoded_captures.push(encode_value(code, registries, capture)?);
             }
             EncodedValue::Function {
+                origin: Some(origin.to_string()),
                 target: target.clone(),
                 types: types.0.clone(),
                 captures: encoded_captures,
@@ -627,7 +643,10 @@ fn decode_value_inner(
             }
             Value::Record(sym, decoded_fields)
         }
-        EncodedValue::Variant { enum_name: name, variant, args } => {
+        EncodedValue::Variant { origin, enum_name: name, variant, args } if name.starts_with("$fn:") => {
+            return closure::execution(code, registries, origin, name, variant, args, warnings, max_tag);
+        }
+        EncodedValue::Variant { enum_name: name, variant, args, .. } => {
             let sym = find_enum(code, name)?
                 .ok_or_else(|| format!("当前程序中不存在枚举类型 `{name}`"))?;
             let (short, variants) = &code.enums[&sym];
@@ -635,7 +654,14 @@ fn decode_value_inner(
                 .iter()
                 .position(|known| known == variant)
                 .ok_or_else(|| format!("枚举 `{short}` 中不存在变体 `{variant}`"))?;
-            let payload_tys = code.payload_types.get(&sym).and_then(|all| all.get(index));
+            // 执行形把多参数和单个元组参数存为同一种展开布局。只在声明
+            // 恰好是单个元组时按元素校验，之后还原为源码调用所需的一项。
+            let declared = code.payload_types.get(&sym).and_then(|all| all.get(index));
+            let (payload_tys, pack_tuple) = match declared.map(Vec::as_slice) {
+                Some([Ty::Tuple(items)]) if args.len() > 1 && args.len() == items.len() =>
+                    (Some(items.as_slice()), true),
+                types => (types, false),
+            };
             if let Some(tys) = payload_tys
                 && tys.len() != args.len()
             {
@@ -653,22 +679,28 @@ fn decode_value_inner(
                 }
                 decoded_args.push(val);
             }
+            if pack_tuple {
+                decoded_args = vec![Value::Tuple(decoded_args)];
+            }
             Value::Variant(sym, index as u32, decoded_args)
         }
-        EncodedValue::Function { target, types, captures } => {
-            if !code.closures.contains_key(target) {
-                return Err(format!(
-                    "当前程序中找不到函数值目标 `{}.{}`",
-                    target.pkg, target.name
-                ));
+        EncodedValue::Function { origin, target, types, captures } => {
+            // 旧源码 v1 仅含目标、实参和捕获；执行形从未写过缺来源的 Function。
+            if origin.is_some() && origin.as_deref() != Some(&code.closure_origin) {
+                return Err(format!("函数值 `{}::{}` 的程序版本不匹配", target.pkg, target.key_name()));
+            }
+            let signature = closure::signature(code, target, types, None)?;
+            if captures.len() != signature.captures.len() {
+                return Err(format!("函数值 `{}::{}` 的捕获数量不符", target.pkg, target.key_name()));
             }
             let mut decoded_captures = Vec::with_capacity(captures.len());
-            for capture in captures {
-                decoded_captures.push(decode_value_inner(
-                    code, registries, capture, warnings, max_tag,
-                )?);
+            for (index, (capture, ty)) in captures.iter().zip(&signature.captures).enumerate() {
+                let value = decode_value_inner(code, registries, capture, warnings, max_tag)?;
+                validate_value_type(code, &value, ty, &format!("{}.capture{index}", target.key_name()))?;
+                decoded_captures.push(value);
             }
             Value::Function {
+                origin: code.closure_origin.clone(),
                 target: target.clone(),
                 types: FunctionTypes(types.clone()),
                 captures: decoded_captures,
@@ -677,7 +709,7 @@ fn decode_value_inner(
     })
 }
 
-fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) -> Result<(), String> {
+pub(crate) fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) -> Result<(), String> {
     match ty {
         Ty::Int { bits, signed } => match value {
             Value::Int(v) => {
@@ -723,17 +755,25 @@ fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) ->
             Value::Id(actual, _) if actual == reg => {}
             _ => return Err(format!("`{context}` 期望匹配的注册表编号")),
         },
-        Ty::Record(id) => {
-            // 空字段外部结构（如 Color、SaveSlot）允许承载外壳不透明值。
-            if code.field_types.get(id).is_some_and(|fields| !fields.is_empty()) {
-                match value {
-                    Value::Record(actual, _) if actual == id => {}
-                    _ => return Err(format!("`{context}` 期望记录 `{}`", code.records[id].name)),
+        Ty::Record(id) => match value {
+            Value::Record(actual, fields) if actual == id && fields.len() == code.field_types[id].len() => {
+                for (field, ty) in fields.iter().zip(&code.field_types[id]) {
+                    validate_value_type(code, field, ty, context)?;
                 }
             }
-        }
+            // 空字段外部结构（如 Color、SaveSlot）允许承载外壳不透明值。
+            _ if code.records[id].opaque => {}
+            _ => return Err(format!("`{context}` 期望记录 `{}`", code.records[id].name)),
+        },
         Ty::Enum(id) => match value {
-            Value::Variant(actual, _, _) if actual == id => {}
+            Value::Variant(actual, tag, args) if actual == id => {
+                let types = code.payload_types[id].get(*tag as usize)
+                    .filter(|types| types.len() == args.len())
+                    .ok_or_else(|| format!("`{context}` 的枚举分支或参数数量错误"))?;
+                for (arg, ty) in args.iter().zip(types) {
+                    validate_value_type(code, arg, ty, context)?;
+                }
+            }
             _ => return Err(format!("`{context}` 期望枚举 `{}`", code.enums[id].0)),
         },
         Ty::Array(inner) => match value {
@@ -795,11 +835,7 @@ fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) ->
                 return Err(format!("`{context}` 期望区间 `Range`"));
             }
         }
-        Ty::Function { .. } => {
-            if !matches!(value, Value::Function { .. }) {
-                return Err(format!("`{context}` 期望函数值"));
-            }
-        }
+        Ty::Function { .. } => closure::validate(code, value, Some(ty), context)?,
         Ty::Length(_)
         | Ty::NumericConst(..)
         | Ty::Param(_)
@@ -812,6 +848,15 @@ fn validate_value_type(code: &Program, value: &Value, ty: &Ty, context: &str) ->
 }
 
 // ---- 状态快照与恢复 ----
+
+/// 与执行形的专化入口共用声明顺序和实参表示。形参改名不改变入口。
+fn specialized_name(name: &str, types: &[(String, crate::core::Ty)]) -> String {
+    if types.is_empty() {
+        return name.to_owned();
+    }
+    let args: Vec<_> = types.iter().map(|(_, ty)| ty).collect();
+    format!("{name}#{}", serde_json::json!(args))
+}
 
 /// 捕获当前运行状态为版本化 `SaveData`。
 pub fn capture_snapshot(
@@ -849,20 +894,20 @@ pub fn capture_snapshot(
     }
 
     let mut timers = Vec::with_capacity(state.timers.len());
-    for (due_frame, func_idx, args, metered) in &state.timers {
+    for timer in &state.timers {
         let func = code
             .funcs
-            .get(*func_idx)
-            .ok_or_else(|| format!("定时器引用了未知函数索引 {func_idx}"))?;
-        let mut encoded_args = Vec::with_capacity(args.len());
-        for arg in args {
+            .get(timer.func)
+            .ok_or_else(|| format!("定时器引用了未知函数索引 {}", timer.func))?;
+        let mut encoded_args = Vec::with_capacity(timer.args.len());
+        for arg in &timer.args {
             encoded_args.push(encode_value(code, registries, arg)?);
         }
         timers.push(SavedTimer {
-            due_frame: *due_frame,
-            func: func.name.clone(),
+            due_frame: timer.due,
+            func: specialized_name(&func.name, &timer.types),
             args: encoded_args,
-            metered: *metered,
+            metered: timer.metered,
         });
     }
 
@@ -1004,20 +1049,55 @@ pub(crate) fn restore_with_defaults(
         if saved_timer.func.is_empty() {
             return Err("定时器目标函数名不能为空".into());
         }
-        let Some(func_idx) = code.funcs.iter().position(|f| f.name == saved_timer.func) else {
+        let name = saved_timer.func.split_once('#').map_or(saved_timer.func.as_str(), |(name, _)| name);
+        let Some(func_idx) = code.funcs.iter().position(|f| f.name == name) else {
             warnings.push(format!(
                 "定时器目标函数 `{}` 在当前程序中不存在，已取消",
                 saved_timer.func
             ));
             continue;
         };
+        let signatures = code.timer_signatures.get(&func_idx)
+            .ok_or_else(|| format!("定时器目标 `{}` 不是可恢复的动作", saved_timer.func))?;
         let mut decoded_args = Vec::with_capacity(saved_timer.args.len());
         for arg in &saved_timer.args {
-            decoded_args.push(decode_value_inner(
-                code, registries, arg, &mut warnings, &mut max_tag,
-            )?);
+            decoded_args.push(decode_value_inner(code, registries, arg, &mut warnings, &mut max_tag)?);
         }
-        restored_timers.push((saved_timer.due_frame, func_idx, decoded_args, saved_timer.metered));
+        // 早期源码存档仅有声明名。实参必须能唯一确定目标，不能按遍历顺序选。
+        let signature = match signatures.as_slice() {
+            [only] if saved_timer.func == name => only,
+            _ if saved_timer.func == name => {
+                let mut matching = signatures.iter().filter(|s| {
+                    s.params.len() == decoded_args.len() && s.params.iter().zip(&decoded_args)
+                        .all(|(ty, value)| validate_value_type(code, value, ty, name).is_ok())
+                });
+                match (matching.next(), matching.next()) {
+                    (Some(one), None) => one,
+                    _ => return Err(format!("无法唯一确定定时器动作 `{name}` 的泛型实参")),
+                }
+            }
+            _ => signatures.iter()
+                .find(|s| specialized_name(name, &s.types) == saved_timer.func)
+                .ok_or_else(|| format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func))?,
+        };
+        let params = &signature.params;
+        // 入队时已求出默认值。读档只检查实参，不调用当前版本的默认表达式。
+        if params.len() != saved_timer.args.len() {
+            return Err(format!(
+                "定时器动作 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
+                saved_timer.func, params.len(), saved_timer.args.len()
+            ));
+        }
+        for (index, (value, ty)) in decoded_args.iter().zip(params).enumerate() {
+            validate_value_type(code, value, ty, &format!("{}[{index}]", saved_timer.func))?;
+        }
+        restored_timers.push(Timer {
+            due: saved_timer.due_frame,
+            func: func_idx,
+            args: decoded_args,
+            metered: saved_timer.metered,
+            types: signature.types.clone(),
+        });
     }
 
     let state = State {
@@ -1164,6 +1244,7 @@ pub(crate) fn write_slot_to_dir(
 ) -> Result<PathBuf, String> {
     // 先验证槽名语法，避免非法槽名触发创建目录。
     let segments = parse_slot_segments(slot)?;
+    require_drained(save.dropped_tasks)?;
 
     if !save_dir.exists() {
         std::fs::create_dir_all(save_dir)
@@ -1240,6 +1321,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(save)
         .map_err(|e| format!("序列化存档 JSON 失败：{e}"))?;
 
+    crate::document::save_depth(&bytes, "存档")?;
     let base_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1316,7 +1398,7 @@ pub fn write_save_file(path: &Path, save: &SaveData) -> Result<(), String> {
 pub fn read_save_file(path: &Path) -> Result<SaveData, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("无法读取存档文件 `{}`：{e}", path.display()))?;
-    let save: SaveData = serde_json::from_str(&text)
+    let save: SaveData = crate::document::decode_save(text.as_bytes(), "存档")
         .map_err(|e| format!("存档文件 `{}` JSON 格式损坏：{e}", path.display()))?;
     if save.version != SAVE_FORMAT_VERSION {
         return Err(format!(

@@ -4,7 +4,7 @@
 //! `fixtures/library/` 里每个程序自己检查性质，全都成立时只打印一行“全部通过”；
 //! `examples/` 里的示范程序也在这里跑，输出和旁边的 `.txt` 逐行相同。
 
-use faux::{SourceFile, library::complete};
+use faux::{SourceFile, library};
 use faux_exec::reference::{FrameMeter, Session};
 use faux_pipeline::{Script, load_modules};
 use serde_json::json;
@@ -26,6 +26,18 @@ fn inline(name: &str, text: &str, is_mod: bool) -> SourceFile {
 
 fn module(source: &SourceFile) -> String {
     source.text.lines().find_map(|line| line.strip_prefix("module ")).unwrap().split([' ', ':']).next().unwrap().into()
+}
+
+// 在只内嵌通用库的构建中，示范程序从源码目录显式提供自己引入的其余模块。
+fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
+    let extra: Vec<_> = ["voxel", "worldgen", "motion", "canvas", "rig", "cloth", "toys"]
+        .into_iter()
+        .filter(|name| !library::MODULES.iter().any(|(module, _)| module == name))
+        .map(|name| (name, fs::read_to_string(root().join(format!("std/{name}.fx"))).unwrap()))
+        .collect();
+    let mut modules = library::MODULES.to_vec();
+    modules.extend(extra.iter().map(|(name, source)| (*name, source.as_str())));
+    library::complete_from(sources, &modules)
 }
 
 fn meter(budget: u64) -> FrameMeter {
@@ -253,12 +265,5 @@ fn only_used_modules_are_added() {
     assert_eq!(all.iter().map(|source| (module(source), source.is_mod)).collect::<Vec<_>>(), [
         ("std.core".into(), false), ("std.bits".into(), false), ("std.text".into(), false), ("plain".into(), false), ("addon".into(), true),
     ]);
-
-    let mut listed = faux::library::MODULES.iter().map(|(name, _)| format!("{name}.fx")).collect::<Vec<_>>();
-    let mut present = fs::read_dir(root().join("std")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".fx")).collect::<Vec<_>>();
-    listed.sort();
-    present.sort();
-    assert_eq!(listed, present, "std/ 里的模块没有都列进 library.rs");
 }
 

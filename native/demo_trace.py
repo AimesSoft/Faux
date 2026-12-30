@@ -1,12 +1,11 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import struct
 import subprocess
 
-from demo_verify import compiler_frames, equal, run
-from program_verify import ROOT, OUTPUT, modules
+from demo_verify import WEB_LIB, compiler_frames, equal, run, stream_sources
+from program_verify import TARGET, OUTPUT, modules
 
 
 def main():
@@ -15,8 +14,8 @@ def main():
     parser.add_argument('--image', default='sealed-only')
     args = parser.parse_args()
     out = OUTPUT / 'demo-with-tasks'
-    target = Path(os.environ.get('CARGO_TARGET_DIR', '/tmp/N6-program-target')) / 'release'
-    sources = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'shell', 'tide')] + sorted((ROOT / 'demo/src/game').glob('*.fx'))
+    target = TARGET
+    sources = stream_sources()
     names = modules(sources)
     config = json.loads(json.loads((out / 'static/linked.json').read_text())['program'].splitlines()[0])
     decls = {f'{module}::{decl["id"]["name"]}': decl for module in names
@@ -64,8 +63,11 @@ def main():
                                text=True, env=dict(os.environ, N6_TRACE='1'))
     count = 0
     try:
-        for expected in compiler_frames(target / 'libfaux_web.dylib', sources, args.frames):
+        for expected in compiler_frames(target / WEB_LIB, sources, args.frames):
             actual = json.loads(process.stdout.readline())
+            for request in actual['overlay']:
+                # 执行形分隔符为 ::，源码和参考会话使用模块点号。
+                request['call'] = request['call'].replace('::', '.')
             actual['registries'] = registries
             actual['mods'] = []
             actual['resources'] = {decls[key]['id']['name']: dump(config['resources'][key][0], val)

@@ -132,7 +132,6 @@ mod tests {
     use super::*;
 
     const CORE: &str = include_str!("../../../std/core.fx");
-    const GAME: &str = include_str!("../../../std/game.fx");
 
     #[test]
     fn source_positions_and_crlf_unicode() {
@@ -350,7 +349,8 @@ patch tune_pos on helper at @12:5 {
     around { next() }
 }
 "#;
-        let docs = render_sources(&[("game.fx", GAME), ("demo.fx", src)]).unwrap();
+        let game = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/game.fx")).unwrap();
+        let docs = render_sources(&[("game.fx", &game), ("demo.fx", src)]).unwrap();
         let page = &docs.pages["full.demo"];
 
         // 全部细分分组标题
@@ -522,6 +522,25 @@ patch more on inc { map(v) { v } }
     }
 
     #[test]
+    fn imported_table_and_clause_links_follow_the_declarations() {
+        let inputs = [
+            ("shape.fx", "module shape : sim\nstruct Entry { deps:[Id<api.Items>] }"),
+            ("tables.fx", "module api : sim\nuse shape.Entry\nregistry Items:Entry"),
+            ("bind.fx", "module ui : sim\nuse api.Items\nform command for Items { after:deps }"),
+            ("item.fx", "module menu : sim\nuse ui.command\ncommand checkout after optional login\ndefine api.Items.login = shape.Entry { deps:[] }"),
+        ];
+        let docs = render_sources(&inputs).unwrap();
+        let form = &docs.pages["ui"];
+        assert!(form.contains("[`api.Items`](api.md#registry-items)"), "{form}");
+        let page = &docs.pages["menu"];
+        assert!(page.contains("- 登记到：[`Items`](api.md#registry-items)"), "{page}");
+        assert!(page.contains("- `after`：`optional` [`login`](#define-api-items-login)"), "{page}");
+        let partial = render_sources(&inputs[1..]).unwrap();
+        assert!(partial.pages["menu"].contains("api.md#registry-items"));
+        assert!(partial.pages["ui"].contains("| `after` | `deps` | — |"));
+    }
+
+    #[test]
     fn component_role_needs_only_the_import() {
         // 输入里没有 std/game.fx 时，仍按引入关系认出组件；同名的本地接口不算。
         let game = "module a : sim\nuse std.game.*\nstruct Hp { n: i32 }\nimpl Component for Hp {}\n";
@@ -529,6 +548,79 @@ patch more on inc { map(v) { v } }
         let docs = render_sources(&[("a.fx", game), ("b.fx", local)]).unwrap();
         assert!(docs.pages["a"].contains("[`Hp`](#struct-hp)（组件）"), "{}", docs.pages["a"]);
         assert!(!docs.pages["b"].contains("（组件）"), "{}", docs.pages["b"]);
+        assert!(!docs.pages["a"].contains("b.md#interface-component"));
+        assert!(!docs.pages["b"].contains("a.md#impl-component-for-hp"));
+    }
+
+    #[test]
+    fn links_and_column_labels_follow_the_compilers_choice_of_interface() {
+        let runner = "module std.game : sim\nextern struct Entity\ninterface Component {}";
+        let other = "module api.game : sim\ninterface Component {}";
+        for (imports, local, iface, owner) in [
+            ("use std.game.*\nuse api.game.Component", "", "Component", "api.game"),
+            ("use api.game.*\nuse std.game.*", "", "Component", "api.game"),
+            ("use std.game.*", "interface Component {}", "Component", "client"),
+            ("use std.game.Component", "interface Component {}", "Component", "std.game"),
+            ("use api.game.Component\nuse std.game.{Component}", "", "Component", "std.game"),
+            ("use std.game\nuse api.game", "", "game.Component", "api.game"),
+            ("use api.game\nuse std.game", "", "game.Component", "std.game"),
+        ] {
+            let source = format!("module client : sim\n{imports}\n{local}\nstruct Reading {{ n:i32 }}\nimpl {iface} for Reading {{}}");
+            let inputs = [("runner.fx", runner), ("api.fx", other), ("client.fx", source.as_str())];
+            let files = inputs.map(|(path, text)| faux::SourceFile {
+                path: path.into(), text: text.into(), is_mod: false,
+            });
+            let built = faux::build(&files).unwrap();
+            let (bound, _) = built.resolution.impls.values().next().unwrap();
+            assert_eq!(built.resolution.symbols[bound.0].module, owner, "{source}");
+            let docs = render_sources(&inputs).unwrap();
+            let page = &docs.pages["client"];
+            assert_eq!(page.contains("（组件）"), owner == "std.game", "{source}\n{page}");
+            for (module, page) in &docs.pages {
+                assert_eq!(page.contains("（目标类型："), module == owner, "{source}\n{page}");
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_the_protocol_changes_documented_roles() {
+        let source = "module sensor : sim
+            use std.game.*
+            struct Sample { n:i32 }
+            impl Event for Sample {}
+            struct Reading { n:i32 }
+            impl Component for Reading {}";
+        let protocol = "module std.game : sim
+            interface Event {}
+            interface Component {}
+            interface Stamped {}";
+        for (extension, column, event) in [
+            ("", false, false),
+            ("extern struct Entity", true, false),
+            ("extern fn emit<T:Event>(v:T)", false, true),
+            ("extern fn emit<T:Event>(v:T) nosuspend", false, true),
+            ("extern fn emit<T:Event>(v:T) pure", false, false),
+            ("var last:i32=0\nextern fn emit<T:Event>(v:T) touches last", false, false),
+            ("extern fn emit<T:Event + Stamped>(v:T)", false, false),
+        ] {
+            let replacement = format!("{protocol}\n{extension}");
+            let docs = render_sources(&[("lib.fx", &replacement), ("sensor.fx", source)]).unwrap();
+            let page = &docs.pages["sensor"];
+            assert_eq!(page.contains("（组件）"), column, "{page}");
+            assert_eq!(page.contains("（事件）"), event, "{page}");
+        }
+    }
+
+    #[test]
+    fn private_names_are_documented_and_linkable_as_edit_targets() {
+        let docs = render_sources(&[
+            ("lib.fx", "module lib : sim\nprivate struct Secret {}\nprivate fn inner()->i32 { 2 }"),
+            ("app.fx", "module app : sim\nuse lib.*\nfn bad(a:Secret) {}\npatch edit on lib.inner { add 3 }"),
+        ]).unwrap();
+        assert!(docs.index.contains("[`inner`](lib.md#fn-inner)（`private`）"), "{}", docs.index);
+        let page = &docs.pages["app"];
+        assert!(page.contains("[`lib.inner`](lib.md#fn-inner)"), "{page}");
+        assert!(!page.contains("lib.md#struct-secret"), "{page}");
     }
 
     #[test]

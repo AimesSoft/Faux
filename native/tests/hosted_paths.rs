@@ -1,10 +1,13 @@
 //! 从 Faux 源码走共享世界 AOT。既检查独立入口，也逐次对照 VM 的状态和故障。
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, library::complete};
 use faux_exec::reference::FrameMeter;
 use faux_native::aot::AotModule;
 
 fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
-    let files = complete(vec![SourceFile { path: "test.fx".into(), text: source.into(), is_mod: false }]);
+    let files = complete(vec![support::runner(), SourceFile { path: "test.fx".into(), text: source.into(), is_mod: false }]);
     let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let artifacts = faux::emit_artifacts(&files).unwrap_or_else(|errors| {
         panic!("{}", errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
@@ -28,18 +31,8 @@ fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
         let actual = native.step(&roots, vec![], meter()).unwrap();
         let stats = faux_vm::count::take();
         // 以 --features faux-vm/count 运行时还检查循环体没有反复进入 VM。
-        if hosted.contains(&name) {
-            assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
-        }
-        if name.starts_with("vm_") {
-            assert!(module.interpreted_entries().contains_key(roots[0].as_str()));
-            if stats.ops != 0 {
-                assert!(stats.native_calls > 0, "{name} 没有从解释器进入原生代码 {stats:?} {actual:?}");
-                for callee in hosted {
-                    assert!(!stats.regions.contains_key(&format!("t::{callee}")), "{:?}", stats.regions);
-                }
-            }
-        }
+        assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
+        assert!(module.bytecode_entries().is_empty());
         assert_eq!(expected.is_ok(), success, "{name}: {expected:?}");
         assert_eq!(actual.err(), expected.err(), "{name}");
         assert_eq!(native.snapshot().resources, vm.resources(), "{name}");
@@ -278,7 +271,7 @@ system vm_lost in p { start pause(); stale(&grid[0]) }
 #[test]
 fn borrowed_parameters_follow_the_selected_mod_session() {
     use faux_native::aot::infer_domains;
-    let files = complete(vec![SourceFile {
+    let files = complete(vec![support::runner(), SourceFile {
         path: "base.fx".into(),
         text: include_str!("../../conformance/functions/pass-modes/host.fx").into(),
         is_mod: false,
@@ -319,7 +312,7 @@ fn forwarding_two_writable_map_entries_compares_their_witnesses() {
 #[test]
 fn numeric_patches_round_once_across_the_native_vm_boundary() {
     use faux_native::aot::infer_domains;
-    let mut files = complete(vec![SourceFile {
+    let mut files = complete(vec![support::runner(), SourceFile {
         path: "host.fx".into(), is_mod: false,
         text: include_str!("../../conformance/patches/adjust-exact/host.fx").into(),
     }]);

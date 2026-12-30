@@ -157,8 +157,14 @@ impl<'a> Keys<'a> {
                 }
                 json!(String::from_utf8(text).ok()?)
             }
-            Layout::Record(fields) => Value::Object(fields.iter()
-                .map(|(field, ty)| Some((field.clone(), self.read(ty, rest)?))).collect::<Option<_>>()?),
+            Layout::Record(fields) => {
+                let record = Value::Object(fields.iter()
+                    .map(|(field, ty)| Some((field.clone(), self.read(ty, rest)?))).collect::<Option<_>>()?);
+                if let Some(tags) = fields.variants() {
+                    tags.get(usize::try_from(record["$tag"].as_u64()?).ok()?)?;
+                }
+                record
+            }
             Layout::Sum(arms) => {
                 let rank = usize::try_from(word(rest)?).ok()?;
                 let tag = match self.order.get(ty) { Some(order) => order.get(rank)?, None => arms.keys().nth(rank)? };

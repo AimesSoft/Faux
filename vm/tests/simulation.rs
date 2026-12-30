@@ -15,6 +15,30 @@ present:3 - Return "unit"
 "#;
 
 #[test]
+fn queued_calls_share_layouts_at_each_instruction() {
+    let source = SOURCE.to_owned() + r#"
+region post {"signature":{"params":[],"result":"unit"},"slots":{"n":{"Value":"i32"},"ping":{"Value":"Ping"},"unit":{"Value":"unit"}}}
+post:0 - Int ["n",7]
+post:1 - PackRecord ["ping",{"n":"n"}]
+post:2 ! ExternCall ["unit","host::post",["n"],true]
+post:5 ! ExternCall ["unit","host::post",["ping"],true]
+post:8 - Return "unit"
+"#;
+    let code = faux_vm::compile_text(&source).unwrap();
+    let mut session = code.simulation();
+    let meter = || FrameMeter { budget: 10, fuel: 10 };
+    session.root::<false>("post", meter()).unwrap().unwrap();
+    session.root::<true>("post", meter()).unwrap().unwrap();
+    let calls = session.take_host_requests();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(&*calls[0].params, &["i32"]);
+    assert_eq!(&*calls[1].params, &["Ping"]);
+    for i in 0..2 {
+        assert!(std::sync::Arc::ptr_eq(&calls[i].params, &calls[i + 2].params));
+    }
+}
+
+#[test]
 fn root_events_and_view_effects() {
     let program: Program = SOURCE.parse().unwrap();
     let code = faux_vm::compile(&program).unwrap();
@@ -36,6 +60,7 @@ fn root_events_and_view_effects() {
     assert!(actual.present::<true>(&["present".into()], segments, meter()).unwrap().is_empty());
     assert_eq!(actual.overlay, view.overlay);
     assert_eq!(actual.overlay.len(), 1);
+    assert_eq!(actual.overlay[0].value()["call"], "overlay.panel_text");
     assert_eq!(actual.events(), before);
     assert_eq!(actual.frame(), reference.frame);
 }
@@ -77,5 +102,10 @@ worker:3 - Return "n"
         }
         assert_eq!(actual.events(), reference.events);
         assert_eq!(actual.task_count(), reference.task_count());
+        assert!(actual.export_save().unwrap_err().contains("排空"));
     }
+    for _ in 0..2 {
+        actual.step::<true>(&[], vec![], FrameMeter { budget: 10, fuel: 10 }).unwrap().unwrap();
+    }
+    assert_eq!(actual.export_save().unwrap().dropped_tasks, 0);
 }

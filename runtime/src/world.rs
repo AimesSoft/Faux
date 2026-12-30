@@ -999,6 +999,13 @@ impl<S: Storage> World<S> {
         self.mail.active = true;
     }
     pub fn finish(&mut self, rollback: bool) {
+        self.close(rollback, !rollback);
+    }
+    /// 提交两帧之间的一次根调用，保持上一帧事件的可见窗口。
+    pub fn commit_root(&mut self) {
+        self.close(false, false);
+    }
+    fn close(&mut self, rollback: bool, advance_frame: bool) {
         let old = self.start.take().expect("没有打开帧");
         self.windows.finish(rollback);
         self.pages.finish(rollback);
@@ -1010,7 +1017,7 @@ impl<S: Storage> World<S> {
         if rollback {
             self.numbers = old;
             self.revision = self.start_revision;
-        } else {
+        } else if advance_frame {
             self.numbers.frame += 1
         }
     }
@@ -1903,6 +1910,7 @@ fn matches_shape(shape: &AbiShape, value: &Value) -> bool {
         }
         (Plan::Set, Value::Set(_)) => true,
         (Plan::Text, Value::Text(_)) => true,
+        (Plan::Captures(ids), Value::Record(fields)) => ids.iter().eq(fields.keys()),
         (Plan::Large(ty), value) => matches_shape(ty, value),
         _ => false,
     }
@@ -2629,9 +2637,9 @@ impl<S: Storage> World<S> {
 }
 impl Fast {
     pub fn snapshot(&self, place: &Place) -> Result<Packed> {
+        let cols = self.columns.get(&place.root.address().0).ok_or(InvalidLocation)?;
         let (side, path) = self.route(place);
-        if place.path.is_empty() && !self.columns[&place.root.address().0].sides.is_empty() {
-            let cols = &self.columns[&place.root.address().0];
+        if place.path.is_empty() && !cols.sides.is_empty() {
             let base = self.cell(place.root, None)?;
             let sides: Vec<_> = cols.sides.keys().map(|&id| {
                 (cols.merged.field(id).0, self.cell(place.root, Some(id)).unwrap())
@@ -2640,14 +2648,24 @@ impl Fast {
         }
         self.cell(place.root, side)?.snapshot(path)
     }
+    /// 在可写借用触发页备份之前检查宿主指定列的容器布局。
+    pub(crate) fn column_plan(&self, root: Root, side: Option<Id>) -> Option<&Plan> {
+        let columns = self.columns.get(&root.address().0)?;
+        Some(match side {
+            None => &columns.base.plan,
+            Some(id) => &columns.sides.get(&id)?.0.plan,
+        })
+    }
     pub fn direct(&mut self, root: Root, side: Option<Id>) -> Result<Direct<'_>> {
         self.checked_cell(root, side)?;
         let (page, index) = self.page_mut(root, side);
         Ok(page.direct(index))
     }
     pub fn write_snapshot(&mut self, place: &Place, source: &Packed) -> Result<()> {
+        // 拆分侧列或借出可写页之前，先检查整个源值的布局和目标的动态见证。
+        self.check_place_shape(place, source.snapshot_shape())?;
+        self.check_place(place)?;
         let (side, path) = self.route(place);
-        self.cell(place.root, side)?;
         let cols = &self.columns[&place.root.address().0];
         let mut clock = self.numbers.witness;
         if place.path.is_empty() && !cols.sides.is_empty() {

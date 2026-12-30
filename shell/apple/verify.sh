@@ -4,24 +4,25 @@ cd "$(dirname "$0")"
 export CARGO_TARGET_DIR="$(cd ../.. && pwd)/target"
 export PATH="$PATH:/opt/homebrew/opt/llvm/bin"
 ./prepare.sh
+export FAUX_STATIC_RUNTIME=1 FAUX_STRUCTURED_ONLY=1
 nice -n 10 cargo test --locked --release -j 5 --manifest-path native/Cargo.toml --lib
 build() {
-  nice -n 10 xcodebuild -jobs 5 -project TideGarden.xcodeproj -scheme "$1" -sdk "$2" -destination "$3" \
+  nice -n 10 xcodebuild -jobs 5 -project FauxStream.xcodeproj -scheme "$1" -sdk "$2" -destination "$3" \
     -configuration Release -derivedDataPath "$PWD/out/build" CODE_SIGNING_ALLOWED=NO build >"out/$2.log" 2>&1 || {
     tail -40 "out/$2.log"; return 1;
   }
   tail -2 "out/$2.log"
 }
-build TideMac macosx 'platform=macOS,arch=arm64'
-build TidePhone iphonesimulator 'generic/platform=iOS Simulator'
-build TidePhone iphoneos 'generic/platform=iOS'
+build StreamMac macosx 'platform=macOS,arch=arm64'
+build StreamPhone iphonesimulator 'generic/platform=iOS Simulator'
+build StreamPhone iphoneos 'generic/platform=iOS'
 products="$PWD/out/build/Build/Products"
-app="$products/Release/TideMac.app"
-phone="$products/Release-iphoneos/TidePhone.app"
-sim="$products/Release-iphonesimulator/TidePhone.app/TidePhone"
-file "$phone/TidePhone" | grep arm64
+app="$products/Release/StreamMac.app"
+phone="$products/Release-iphoneos/StreamPhone.app"
+sim="$products/Release-iphonesimulator/StreamPhone.app/StreamPhone"
+file "$phone/StreamPhone" | grep arm64
 plutil -extract UIFileSharingEnabled raw "$phone/Info.plist" | grep -qx true
-nm "$phone/TidePhone" > out/iphoneos-linked.log
+nm "$phone/StreamPhone" > out/iphoneos-linked.log
 grep -Eq ' [Tt] _region[0-9]+$' out/iphoneos-linked.log
 grep -Eq ' [Tt] _n6_hosted_[0-9]+$' out/iphoneos-linked.log
 nm -A -u out/lib/aarch64-apple-ios/libfaux_apple.a > out/iphoneos-symbols.log 2>/dev/null
@@ -48,7 +49,7 @@ device="${FAUX_SIMULATOR:-$(xcrun simctl list devices available -j | node -e '
 ')}"
 work="$PWD/out"
 mac_run() {
-  FAUX_APP_DATA="$work/mac-data" nice -n 10 "$app/Contents/MacOS/TideMac" "$@"
+  FAUX_APP_DATA="$work/mac-data" nice -n 10 "$app/Contents/MacOS/StreamMac" "$@"
 }
 sim_run() {
   SIMCTL_CHILD_FAUX_APP_DATA="$work/sim-data" nice -n 10 xcrun simctl spawn --standalone "$device" "$sim" "$@"

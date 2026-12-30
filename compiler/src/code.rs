@@ -93,7 +93,7 @@ pub enum Instr {
     CallFn { callee: Slot, args: Vec<Slot>, dst: Slot },
     CallMethod { receiver: crate::core::Ty, iface: crate::core::Id, method: String, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
-    Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
+    Extern { name: String, standard: bool, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
     Ret(Slot),
     /// 函数内部的跳转，`Back` 回到跳出的地方。织入后的 `next` 就是它。
     Sub(usize),
@@ -114,8 +114,8 @@ pub enum Instr {
     Detach(Slot, SymId),
     Has(Slot, Slot, SymId),
     Emit(Slot),
-    Start(usize, Vec<Slot>),
-    Schedule(usize, Vec<Slot>, Slot),
+    Start(usize, Vec<Slot>, Vec<(String, crate::core::Ty)>),
+    Schedule(usize, Vec<Slot>, Slot, Vec<(String, crate::core::Ty)>),
     Yield,
     /// 往注册表里登记一项：注册表，名字，值。
     Define(Slot, SymId, Slot, Slot),
@@ -183,15 +183,41 @@ pub struct RecordInfo {
     pub name: String,
     pub fields: Vec<String>,
     pub component: bool,
+    pub opaque: bool,
+}
+
+/// 只有源码中有独立声明、可按值传参的例程才能供外壳直接调用。
+pub(crate) struct Entry {
+    pub func: usize,
+    pub params: Vec<crate::types::Ty>,
+    pub synchronous_function: bool,
+}
+
+pub(crate) struct TimerSignature {
+    pub types: Vec<(String, crate::core::Ty)>,
+    pub params: Vec<crate::types::Ty>,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct ClosureSignature {
+    pub layout: String,
+    pub types: Vec<(String, crate::core::Ty)>,
+    pub ty: crate::types::Ty,
+    pub captures: Vec<crate::types::Ty>,
 }
 
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
+    pub(crate) entries: HashMap<String, HashMap<String, Entry>>,
+    /// 能从定时器恢复的动作，含模块私有动作。实参在入队前已补全。
+    pub(crate) timer_signatures: HashMap<usize, Vec<TimerSignature>>,
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,
     pub closures: BTreeMap<crate::core::Id, usize>,
+    pub(crate) closure_origin: std::sync::Arc<str>,
+    pub(crate) closure_signatures: BTreeMap<crate::core::Id, Vec<ClosureSignature>>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
     /// 记录、枚举、注册表和资源的模块全限定名（`模块.符号名`），供存档双向稳定映射。
@@ -279,7 +305,7 @@ pub enum Value {
     Map(Tag, BTreeMap<Value, (Tag, Value)>),
     Set(BTreeSet<Value>),
     Range(i128, i128),
-    Function { target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
+    Function { origin: std::sync::Arc<str>, target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
     /// `world.snapshot()` 在调用时刻捕获的完整世界快照。
     Snapshot(Box<crate::save::SaveData>),
     // 下面这些只在槽里出现，不是语言里的值。

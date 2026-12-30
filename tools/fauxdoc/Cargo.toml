@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-faux = { path = "../../compiler" }
+faux = { path = "../../compiler", default-features = false }

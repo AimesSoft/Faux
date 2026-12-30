@@ -1,4 +1,5 @@
 use crate::code::*;
+use faux_exec::external::{Call as ExternalCall, TypedHandler, by_name};
 use crate::runtime::World;
 use faux_exec::{
     abi::{Layout, QueryAccess, Ty},
@@ -30,6 +31,28 @@ use std::sync::Arc;
 pub struct HostRequest {
     pub call: String,
     pub args: Vec<faux_runtime::Value>,
+    /// 产生本次请求的执行形。泛型外调以调用点的实例化参数为准。
+    #[serde(default)]
+    pub params: Arc<[String]>,
+    /// 早期请求缺少结果布局。只有签名唯一时才能从程序补全。
+    #[serde(default)]
+    pub result: std::borrow::Cow<'static, str>,
+}
+
+impl HostRequest {
+    pub fn new(
+        call: String,
+        args: Vec<faux_runtime::Value>,
+        params: Arc<[String]>,
+        result: &str,
+    ) -> Self {
+        // 常见的无返回值通知不需要为结果布局分配字符串。
+        let result = match result {
+            "unit" => std::borrow::Cow::Borrowed("unit"),
+            other => std::borrow::Cow::Owned(other.to_owned()),
+        };
+        Self { call, args, params, result }
+    }
 }
 
 /// 通用同步外部函数回调（按全限定函数名分发，返回 `None` 表示未拦截）。
@@ -54,7 +77,7 @@ impl Overlay {
         match self {
             Self::FillCell { layer, index, color } => {
                 let color = color.map(|value| Value::from(if value.is_finite() { value } else { 0.0 }));
-                json!({"call": "tidegarden.render.fill_cell", "args": [layer, index, color]})
+                json!({"call": faux_exec::ir::OVERLAY_FILL_CELL, "args": [layer, index, color]})
             }
             Self::Call(value) => value.clone(),
         }
@@ -1000,8 +1023,11 @@ impl Code {
         parked
     }
     fn resume(&self, saved: Saved, world: &mut World) -> Result<Stack, String> {
+        self.resume_into(saved, world, Vec::new())
+    }
+    fn resume_into(&self, saved: Saved, world: &mut World, mut frames: Vec<Frame>) -> Result<Stack, String> {
         let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
-        let mut frames: Vec<Frame> = Vec::with_capacity(task.segments.len());
+        frames.reserve(task.segments.len());
         for (index, segment) in task.segments.into_iter().enumerate() {
             let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             frames.push(Frame::from_segment(self, world, segment, parent)?);
@@ -1026,6 +1052,8 @@ fn inputs_of(inputs: &[(String, Rc<[Value]>)], layout: &str) -> Rc<[Value]> {
 struct Driver<'a> {
     routes: Option<mixed::Routes>,
     mixed_identity: Option<Rc<()>>,
+    // 程序入口随会话复用。位置、任务和查询跟随当前世界，读档后失效。
+    mixed_world_id: Option<std::sync::Arc<()>>,
     mixed_commit: Option<Rc<std::cell::Cell<bool>>>,
     #[cfg(feature = "portable")]
     portable: Vec<portable::VerifiedImage>,
@@ -1051,6 +1079,8 @@ struct Driver<'a> {
     started: Vec<Stack>,
     ready: std::collections::VecDeque<Stack>,
     suspended: Vec<Stack>,
+    /// 同一函数只留一个空闲帧。按编号找到它，不在恢复深调用栈时反复扫描。
+    task_frame_index: Vec<Option<usize>>,
     task_frames: Vec<Frame>,
     /// 原生入口的帧用的空寄存器组。
     bare: Registers,
@@ -1067,9 +1097,10 @@ struct Driver<'a> {
     effects: Vec<Effect>,
     snapshots: Vec<crate::save::SaveData>,
     save_meta: crate::save::SaveMeta,
-    active_timers: Vec<crate::save::SavedTimer>,
+    // 编码错误只影响实际拍照，不能丢掉该项或阻止业务定时动作继续执行。
+    active_timers: Vec<Result<crate::save::SavedTimer, String>>,
     dropped_tasks: usize,
-    extern_handler: Option<ExternHandler>,
+    extern_handler: Option<TypedHandler<faux_runtime::Value>>,
 }
 enum Effect {
     Print(String),
@@ -1223,7 +1254,7 @@ impl Driver<'_> {
     }
 
     fn capture_snapshot(&mut self) -> Result<u64, String> {
-        let mut timers = self.active_timers.clone();
+        let mut timers = self.active_timers.iter().cloned().collect::<Result<Vec<_>, _>>()?;
         for (due, launch) in &self.launches {
             if let Some(due_frame) = due {
                 timers.push(self.encode_launch_timer(*due_frame, launch)?);
@@ -1279,11 +1310,15 @@ impl Driver<'_> {
     }
     fn reuse_frame(&mut self, target: usize, activation: u64, owner: Option<usize>, layer: bool) -> Frame {
         let func = &self.code.funcs[target];
-        // 优先取同一个函数用过的帧：寄存器组大小相同，不必重新分配。
-        let known = self.task_frames.iter().rposition(|frame| Rc::ptr_eq(&frame.regs.layout, &func.registers));
-        let mut frame = known.map(|index| self.task_frames.swap_remove(index)).unwrap_or_else(|| Frame::new(
-            self.code, target, activation, None, None, layer, vec![],
-        ));
+        let mut frame = if let Some(index) = self.task_frame_index[target].take() {
+            let frame = self.task_frames.swap_remove(index);
+            if let Some(moved) = self.task_frames.get(index) {
+                self.task_frame_index[moved.func] = Some(index);
+            }
+            frame
+        } else {
+            Frame::new(self.code, target, activation, None, None, layer, vec![])
+        };
         frame.func = target;
         frame.pc = 0;
         frame.activation = activation;
@@ -1301,6 +1336,24 @@ impl Driver<'_> {
         frame.regs.reset(func);
         frame
     }
+    // 取消挂起子树或从同一续体重试时，可能归还没有从池里取过的帧。
+    fn recycle_frame(&mut self, mut frame: Frame) {
+        let RegisterStorage::Active(banks) = &mut frame.regs.storage else { return };
+        if self.task_frame_index[frame.func].is_some() { return; }
+        // 只留容量。参数窗口可能与停放的续体共享，不能清空续体里的值。
+        banks.side.clear();
+        frame.regs.query_places.clear();
+        frame.blocks.clear();
+        if let Some(window) = &mut frame.window {
+            if let Some(slots) = Rc::get_mut(window) {
+                slots.clear();
+            } else {
+                frame.window = None;
+            }
+        }
+        self.task_frame_index[frame.func] = Some(self.task_frames.len());
+        self.task_frames.push(frame);
+    }
     /// 任务在混合会话里挂起。游标的候选按世界当时的索引取，跨帧须换成规范形。
     fn sleep(&mut self, mut stack: Stack) -> mixed::VmStack {
         if stack.has_native() { return mixed::VmStack::Runtime(stack); }
@@ -1309,7 +1362,7 @@ impl Driver<'_> {
         if parked.iter().any(|frame| frame.slots.iter().any(|(_, slot)| cursor(slot))) {
             return mixed::VmStack::Canonical(self.code.suspend(stack, &self.world));
         }
-        self.task_frames.append(&mut stack.frames);
+        for frame in stack.frames.drain(..) { self.recycle_frame(frame); }
         self.task_stacks.push(stack.frames);
         mixed::VmStack::Parked(parked.into())
     }
@@ -1348,9 +1401,9 @@ impl Driver<'_> {
             regs: self.bare.clone(), blocks: vec![], native: Some(native) };
         self.stack_with(frame)
     }
-    fn launch_borrowed(&mut self, launch: &Launch) -> Stack {
+    fn launch_borrowed(&mut self, target: usize, launch: &Launch) -> Stack {
         self.serial += 1;
-        let mut frame = self.reuse_frame(launch.target, self.serial, launch.owner, false);
+        let mut frame = self.reuse_frame(target, self.serial, launch.owner, false);
         if let Some(window) = &mut frame.window {
             Rc::make_mut(window).clone_from(&launch.args);
         }
@@ -1482,9 +1535,14 @@ impl Driver<'_> {
         stack: &mut Stack,
     ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
+        // 只有刚退回原生调用者的这一轮持有结果。真实挂起时尚未返回，
+        // 工作栈只需保存可重复调用的 AfterCall。
+        let mut native_result = None;
+        #[cfg(feature = "count")]
+        let mut spans = crate::count::PendingSpans::default();
         loop {
             #[cfg(feature = "portable")]
-            let canonical_stack = stack.has_suspendable(self.code);
+            let canonical_stack = self.mixed_identity.is_none() && stack.has_suspendable(self.code);
             let frame = stack.last_mut().unwrap();
             crate::count::seen(self.code, frame.func, self.count);
             let func = &self.code.funcs[frame.func];
@@ -1507,10 +1565,26 @@ impl Driver<'_> {
                     }
                     continue;
                 }
-                self.task_frames.push(exited);
+                self.recycle_frame(exited);
                 return Ok(SegmentExit::Native(value.value()));
             }
             if let Some(native) = frame.native.take() {
+                let crossing = frame.result.is_some() && matches!(native, mixed::NativeState::Enter(_));
+                if crossing { crate::count::crossing(true); }
+                #[cfg(feature = "count")]
+                let span = if matches!(native, mixed::NativeState::AfterCall(_)) {
+                    spans.resume(stack.frames.len())
+                } else {
+                    crossing.then(|| {
+                        let parent = stack.frames.iter().rev().nth(1)?;
+                        let caller = &self.code.funcs[parent.func];
+                        let pc = parent.pc.checked_sub(1)?;
+                        let unsplit = matches!(caller.ops.get(pc), Some(Ins::Enter { .. }));
+                        Some(crate::count::enter_value(&caller.name, caller.sites.get(pc), unsplit, &func.name))
+                    }).flatten()
+                };
+                #[cfg(feature = "count")]
+                let frame = stack.last_mut().unwrap();
                 let args = match &native {
                     mixed::NativeState::Enter(_) => Some(func.types[..func.params].iter().enumerate().map(|(reg, ty)| {
                         let value = frame.regs.get(reg);
@@ -1520,35 +1594,66 @@ impl Driver<'_> {
                             _ => unreachable!(),
                         }
                     }).collect()),
-                    mixed::NativeState::Resume(_) => None,
+                    mixed::NativeState::Resume(..) | mixed::NativeState::AfterCall(_) => None,
                 };
-                let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func };
-                crate::count::native_call();
-                let previous = crate::count::switch(crate::count::Owner::Native);
+                let mut context = MixedNativeContext {
+                    driver: self, activation: frame.activation, owner: frame.owner, target: frame.func,
+                    suspended: None, child: None,
+                    #[cfg(feature = "count")]
+                    child_span: None,
+                };
+                let previous = if matches!(native, mixed::NativeState::AfterCall(_)) {
+                    crate::count::flush(context.driver.count);
+                    crate::count::switch(crate::count::Owner::Native)
+                } else {
+                    crate::count::enter_native(context.driver.count)
+                };
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
-                    mixed::NativeState::Resume(resume) => resume(&mut context),
+                    mixed::NativeState::Resume(resume, _) => resume(&mut context),
+                    mixed::NativeState::AfterCall(resume) => resume(&mut context, native_result.take().unwrap()),
                 };
                 crate::count::switch(previous);
                 let result = result?;
-                match result {
-                    MixedNativeOutcome::Suspended(resume) => {
-                        frame.native = Some(mixed::NativeState::Resume(resume));
+                // 同步入口的调用方没有恢复点。宿主若违反已发布的返回契约，此次工作须回滚。
+                let invalid = || Failure {
+                    kind: Fault::HostError,
+                    frame: context.driver.frame - 1,
+                    segment: context.driver.segment,
+                    site: func.sites.first().cloned().unwrap_or_else(|| Site { node: func.name.clone(), ordinal: 0 }),
+                };
+                match (result, context.child) {
+                    (MixedNativeOutcome::Call(resume), Some(child)) => {
+                        if child.native.is_none() { crate::count::crossing(false); }
+                        frame.native = Some(mixed::NativeState::AfterCall(resume));
+                        #[cfg(feature = "count")]
+                        spans.save(stack.frames.len(), span, context.child_span);
+                        stack.frames.push(child);
+                        continue;
+                    }
+                    (MixedNativeOutcome::Suspended(resume), None) => {
+                        if !func.suspendable { return Err(invalid()); }
+                        frame.native = Some(mixed::NativeState::Resume(resume, context.suspended));
                         return Ok(SegmentExit::Suspended);
                     }
-                    MixedNativeOutcome::Returned(value) => {
-                        assert!(self.fits.value(&value, &func.result), "原生入口返回值不合布局");
+                    (MixedNativeOutcome::Returned(value), None) => {
+                        if !context.driver.fits.internal(&value, &func.result, context.driver.snapshots.len()) { return Err(invalid()); }
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {
-                            if FAST && !TRACE && exited.regs.len() != 0 && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
-                                self.task_frames.push(exited);
+                            if FAST && !TRACE && exited.regs.len() != 0 {
+                                self.recycle_frame(exited);
                             }
                             return Ok(SegmentExit::Native(value));
                         };
-                        parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
+                        if let Some(dst) = exited.result {
+                            parent.regs.set(dst, Slot::data(value, &Ty::Value(func.result.clone())));
+                        } else {
+                            native_result = Some(value);
+                        }
                         continue;
                     }
+                    _ => return Err(invalid()),
                 }
             }
             if func.optimized {
@@ -1957,11 +2062,11 @@ impl Driver<'_> {
                                 let color = val!(color);
                                 let fields =
                                     ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]}))));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":faux_exec::ir::OVERLAY_FILL_CELL,"args":[val!(layer),val!(index),json!(fields)]}))));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]}))));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":faux_exec::ir::OVERLAY_PANEL_TEXT,"args":[val!(panel),val!(text)]}))));
                                 json!({})
                             }
                             (ArrayLength, [array]) => {
@@ -2076,11 +2181,14 @@ impl Driver<'_> {
                             };
                             arg_values.push(val);
                         }
-                        let handled = self
-                            .extern_handler
-                            .as_ref()
-                            .and_then(|handler| handler(name, &arg_values));
+                        let params = &self.hot.external_params[self.hot.symbols[frame.func][pc] as usize];
                         let dst_layout = layout(*dst);
+                        let site = ExternalCall { name, params, result: dst_layout };
+                        let handled = self.extern_handler.as_ref().and_then(|handler| {
+                            // 外调期间宿主可以同步启动另一实例，其累计指令数独立。
+                            crate::count::flush(self.count);
+                            handler(site, &arg_values)
+                        });
                         match handled {
                             Some(Ok(value)) => {
                                 if !self.world.value_fits(&value, cfg, dst_layout) {
@@ -2126,10 +2234,9 @@ impl Driver<'_> {
                             None => {
                                 if matches!(cfg.layouts.get(dst_layout), Some(Layout::Record(fields)) if fields.is_empty())
                                 {
-                                    self.effects.push(Effect::HostRequest(HostRequest {
-                                        call: name.clone(),
-                                        args: arg_values,
-                                    }));
+                                    self.effects.push(Effect::HostRequest(HostRequest::new(
+                                        name.clone(), arg_values, params.clone(), dst_layout,
+                                    )));
                                     store!(dst, Slot::object(Value::Object(Default::default())));
                                 } else {
                                     return Err(Fault::HostError);
@@ -2319,8 +2426,19 @@ impl Driver<'_> {
                             .ok_or(Fault::Overflow)?;
                         store_word!(dst, sum as u64);
                     }
-                    Adjust(dst, src, coefficients) => {
-                        let result = numeric::adjust(number(*src), &val!(src), coefficients)?;
+                    Adjust(dst, src, coefficients, conditional) => {
+                        let number = number(*src);
+                        let result = if conditional.is_empty() {
+                            numeric::adjust(number, &val!(src), coefficients)?
+                        } else {
+                            let [Some(delta), Some(scale), floor, cap] = coefficients else { unreachable!() };
+                            let exact = |text: &String| text.parse().unwrap();
+                            number.adjust_enabled(
+                                &val!(src), &exact(delta), &exact(scale), floor.as_ref().map(exact), cap.as_ref().map(exact),
+                                conditional.iter().filter(|(flag, _)| regs.integer(*flag) != 0)
+                                    .map(|(_, n)| n.parse(number).unwrap()),
+                            )?
+                        };
                         store!(dst, Slot::data(result, &func.types[*dst]));
                     }
                     Arithmetic32(dst, kind, left, right) => {
@@ -3269,7 +3387,14 @@ impl Driver<'_> {
                     self.world.leave(exited.activation);
                 }
                 if let Some(parent) = stack.last_mut() {
-                    parent.regs.set(exited.result.unwrap(), value);
+                    if let Some(dst) = exited.result {
+                        parent.regs.set(dst, value);
+                    } else {
+                        native_result = Some(value.value(&func.types[src]));
+                        // defer_call 与独立入口同样使用 reuse_frame，没有从 call_slots 借寄存器。
+                        self.recycle_frame(exited);
+                        continue;
+                    }
                     if FAST && !TRACE && !exited.layer && exited.window.is_none() {
                         if let RegisterStorage::Active(mut slots) = exited.regs.storage {
                             slots.side.clear();
@@ -3278,9 +3403,7 @@ impl Driver<'_> {
                     }
                 } else {
                     let status = SegmentExit::Returned(value, exited.func, src);
-                    if FAST && !TRACE && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
-                        self.task_frames.push(exited);
-                    }
+                    if FAST && !TRACE { self.recycle_frame(exited); }
                     return Ok(status);
                 }
             } else if let Some(child) = enter {
@@ -3362,6 +3485,7 @@ impl Code {
         Driver {
             routes: None,
             mixed_identity: None,
+            mixed_world_id: None,
             mixed_commit: None,
             #[cfg(feature = "portable")]
             portable,
@@ -3387,6 +3511,7 @@ impl Code {
             started: vec![],
             ready: std::collections::VecDeque::new(),
             suspended: vec![],
+            task_frame_index: vec![None; self.funcs.len()],
             task_frames: vec![],
             bare: Registers { layout: Rc::new(RegisterLayout { entries: vec![], words: 0, sides: 0 }),
                 storage: RegisterStorage::Active(Banks::default()), copied: 0, query_places: vec![] },

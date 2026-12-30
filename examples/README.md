@@ -1,5 +1,7 @@
 # Faux 示例
 
+[`evolving/`](evolving/) 演示长连接服务和动态组件界面如何选择换版和重建时机。
+
 [`checkout/`](checkout/) 包含一个调用点补丁及其版本兼容性测试。
 
 本目录根部收录六个使用标准库编写的独立程序，`mods/` 下有三个直接给标准库函数打补丁的模组。这些标准库示例的实际运行输出保存在同名 `.txt` 文件中。
@@ -27,7 +29,7 @@
 
 ## 运行方式
 
-在仓库根目录直接用 `fauxc run` 运行，工具会按 `use` 自动补齐用到的标准库模块，不必手列 `std/` 下的文件：
+以下六个程序使用可选的展示库。用默认特性构建 `fauxc` 后，在仓库根目录执行下列命令，工具按 `use` 自动补齐内嵌的标准库模块。关闭默认特性时，可在命令行显式提供用到的可选模块，例如 `fauxc run std/canvas.fx examples/names.fx --call names.main --frames 0`。
 
 ```sh
 fauxc run examples/cave.fx --call cave.main --frames 0

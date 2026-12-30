@@ -1,26 +1,49 @@
 #![forbid(unsafe_code)]
 pub mod link;
 pub mod compat;
+pub mod evolution;
+pub mod release;
+pub mod program;
 pub mod premises;
 mod lower;
 pub mod resume;
 mod stage;
+mod runner;
 mod composition;
-mod ownership;
 mod relocate;
-use faux::core::{Artifact, Body, Domain, Kind, Node};
+use faux::core::{Artifact, Body, Kind, Node};
 use faux_exec::{
     abi::{self, BackendFacts, Change, Fact, Names, SessionPlan},
     ir::Program,
     model::{Place, Root},
-    reference::{Event, ExecutionFault, FrameMeter, Session},
+    reference::{ExecutionFault, FrameMeter, Session},
 };
 use link::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+/// 每次工作的执行上限。装载程序不需要提供入口或调度脚本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionLimits {
+    pub budget: u64,
+    pub fuel: u64,
+}
+
+impl Default for ExecutionLimits {
+    fn default() -> Self {
+        Self { budget: budget(), fuel: fuel() }
+    }
+}
+
+impl From<&Script> for ExecutionLimits {
+    fn from(script: &Script) -> Self {
+        Self { budget: script.budget, fuel: script.fuel }
+    }
+}
+
+/// 标准调度器的输入。普通函数也可以直接通过 evolution::Instance 调用。
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Script {
     pub frames: u64,
@@ -87,6 +110,8 @@ pub struct SourceLoc {
 pub struct FaultMap {
     pub mods: Vec<String>,
     pub sources: BTreeMap<String, BTreeMap<String, SourceLoc>>,
+    #[serde(default, rename = "projectRevision", skip_serializing_if = "Option::is_none")]
+    pub project_revision: Option<String>,
 }
 
 /// 一个源节点降低成几处操作时，锚点在源节点键后面带后缀；报告故障时只用源节点键。
@@ -147,10 +172,13 @@ impl FaultMap {
 pub struct Loaded {
     pub program: Program,
     pub changes: Vec<Change>,
+    diagnostic_sources: Option<release::DiagnosticSources>,
     systems: Vec<String>,
     views: Vec<String>,
     linked: Linked,
     tables: stage::Tables,
+    local_handles: std::collections::BTreeSet<String>,
+    qualified_snapshot: std::sync::OnceLock<std::collections::HashSet<String>>,
     backend: Option<(SessionPlan, BackendFacts)>,
 }
 pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
@@ -191,54 +219,79 @@ pub fn load_modules_with_options(
     ledger: Option<&dyn IdentityLedger>,
     options: &LoadOptions,
 ) -> Check<Loaded> {
+    load_program(artifacts, hosts, script.into(), ledger, options)
+}
+
+/// 装配有序的基础模块与扩展。外部布局、身份账本和执行预算独立于调度方式。
+pub fn load_program(
+    artifacts: Vec<Artifact>,
+    hosts: usize,
+    limits: ExecutionLimits,
+    ledger: Option<&dyn IdentityLedger>,
+    options: &LoadOptions,
+) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
-    let tables = stage::freeze(&mut linked)?;
-    stage::initials(&mut linked, &tables, true)?;
+    let (tables, stages) = stage::freeze(&mut linked)?;
     let pool = lower::config(
         &linked,
         &tables,
-        script.budget,
-        script.fuel,
+        limits.budget,
+        limits.fuel,
         &options.extern_layouts,
     )?;
     let mut fallback_uses = BTreeMap::new();
-    let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
-    let stages = topo(&stage::graph(&linked, Kind::Stage), &BTreeSet::new())?;
-    let mut systems = vec![];
-    let mut done = BTreeSet::new();
-    for stage in std::iter::once(None).chain(stages.into_iter().map(Some)) {
-        let group = stage::graph(&linked, Kind::System)
-            .into_iter()
-            .filter(|(id, _)| linked.decls[id].stage.as_ref().map(key) == stage)
-            .collect::<Vec<_>>();
-        let ordered = topo(&group, &done)?;
-        done.extend(ordered.clone());
-        systems.extend(ordered);
+    let mut v1_layouts = Names::new();
+    let mut program = lower::lower(&linked, &tables, pool, &mut fallback_uses, &mut v1_layouts)?;
+    // 存档元数据不参与执行形会话摘要。账本翻译或定制外部布局时，源码端
+    // 没有同一份装载信息，闭包仅能在相同执行形内恢复。
+    if !linked.closures.is_empty() {
+        let origin = if options.extern_layouts.is_empty() && artifacts.iter().all(|a| a.base == artifacts[0].base) {
+            faux::save::closure_origin(&artifacts, &linked.mods)
+        } else {
+            format!("execution:{}", program.config.session)
+        };
+        let targets = linked.closures.iter().map(|(name, (id, types))| {
+            let params = &linked.decls[&key(id)].generics;
+            let args = params.iter().zip(types).map(|(param, ty)| (param.name().to_owned(), json!(ty))).collect();
+            (name.clone(), (json!(id), args))
+        }).collect();
+        program.config.closure_targets = Some(faux_exec::ir::SavedClosureTargets { origin, targets, v1_layouts });
     }
-    if systems.len() != stage::graph(&linked, Kind::System).len() {
-        return Err("系统阶段缺失".into());
-    }
-    let (views, systems) = systems
-        .into_iter()
-        .partition(|id| linked.domains[&linked.decls[id].id.pkg] == Domain::View);
+    let (systems, views) = runner::schedule(&linked, stages)?;
     let mut changes = linked.changes.clone();
+    let roots = faux::core::patch_roots(&linked.patches)?;
     for id in &linked.order {
         let decl = &linked.decls[id];
         let mut by_anchor = BTreeMap::<_, Vec<_>>::new();
         let mut layers = Vec::new();
         let mut overlay = Vec::new();
-        for patch in linked.patches.iter().filter(|patch| key(&patch.target.decl) == *id) {
+        let used = fallback_uses.get(id).into_iter().flatten().filter_map(|(_, _, variant, tag)| {
+            let member = linked.decls[variant].members.iter().find(|member| &member.name == tag)?;
+            Some(&member.fallback_tree.as_ref()?.decl)
+        }).collect::<BTreeSet<_>>();
+        let active = |root: &faux::core::Id| *root == decl.id || used.contains(root);
+        for patch in linked.patches.iter().filter(|patch| active(roots[&patch.id])) {
             let patch_id = key(&patch.id);
             if patch.target.key != "$entry" && matches!(patch.advice,
                 faux::core::Advice::Around | faux::core::Advice::Before | faux::core::Advice::After
                     | faux::core::Advice::Replace | faux::core::Advice::Map
             ) {
-                by_anchor.entry(&patch.target.key).or_default().push(patch_id.clone());
+                by_anchor.entry((key(&patch.target.decl), &patch.target.key)).or_default().push(patch_id.clone());
             }
             layers.push(patch_id);
-            overlay.push(json!([patch.id, patch.target.key, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
+            let anchor = if patch.target.decl == decl.id { json!(patch.target.key) } else { json!(patch.target) };
+            overlay.push(json!([patch.id, anchor, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
+            if let Some(test) = &patch.when { overlay.push(json!(["when", patch.id, test])); }
         }
         let mut causes = layers.iter().cloned().collect::<BTreeSet<_>>();
+        // 区域形状已包含实际调用目标，此处保留派发变化与修改来源的对应。
+        for choice in &linked.dispatch {
+            let owner = &choice.site.decl;
+            if active(roots.get(owner).copied().unwrap_or(owner)) {
+                causes.insert(key(&choice.implementation));
+                overlay.push(json!(["dispatch", choice]));
+            }
+        }
         for (source, anchor, variant, tag) in fallback_uses.get(id).into_iter().flatten() {
             let member = linked.decls[variant].members.iter().find(|member| &member.name == tag).unwrap();
             let (cause, fallback) = if let Some(tree) = &member.fallback_tree {
@@ -270,9 +323,9 @@ pub fn load_modules_with_options(
                 patch: layers.join(","),
             })
         }
-        for (anchor, layers) in by_anchor {
+        for ((owner, anchor), layers) in by_anchor {
             changes.push(Change {
-                key: Fact::Layers(format!("{id}/{anchor}")),
+                key: Fact::Layers(format!("{owner}/{anchor}")),
                 before: "[]".into(),
                 after: json!(layers).to_string(),
                 patch: layers.join(","),
@@ -280,12 +333,15 @@ pub fn load_modules_with_options(
         }
     }
     Ok(Loaded {
+        diagnostic_sources: None,
+        local_handles: program.config.work_local_layouts(),
         program,
         changes,
         systems,
         views,
         linked,
         tables,
+        qualified_snapshot: Default::default(),
         backend: None,
     })
 }
@@ -321,6 +377,19 @@ impl Loaded {
         premises::backend_values(self, versions)
     }
 
+    /// 发布表的域来自模块声明。普通函数所在的模块可以没有任何系统。
+    pub fn execution_domains(&self) -> Names<abi::Domain> {
+        self.linked.domains.iter().filter_map(|(pkg, domain)| {
+            let domain = match domain {
+                faux::core::Domain::Sim => abi::Domain::Sim,
+                faux::core::Domain::View => abi::Domain::View,
+                faux::core::Domain::Gpu => abi::Domain::Gpu,
+                faux::core::Domain::Any => return None,
+            };
+            Some((pkg.clone(), domain))
+        }).collect()
+    }
+
     pub fn systems(&self) -> &[String] {
         &self.systems
     }
@@ -339,9 +408,13 @@ impl Loaded {
         lower::transform(&self.linked, &self.tables, &decl.api.result, value, Some(self.program.config.keys()))
     }
 
+    fn visible_registries(&self) -> impl Iterator<Item = (&String, &stage::Rows)> {
+        self.tables.iter().filter(|(id, _)| !self.linked.scheduled_registries.contains(*id))
+    }
+
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
     pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
-        self.tables.iter().map(|(id, rows)| {
+        self.visible_registries().map(|(id, rows)| {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {
                 let value = lower::transform(
@@ -349,7 +422,7 @@ impl Loaded {
                 )?;
                 Ok((name.clone(), self.dump_value(id, &value)?))
             }).collect::<Check<serde_json::Map<_, _>>>()?;
-            Ok((decl.id.name.clone(), Value::Object(object)))
+            Ok((self.snapshot_key(id)?, Value::Object(object)))
         }).collect()
     }
 
@@ -390,6 +463,19 @@ impl Loaded {
         }
     }
 
+    fn diagnostic_location(&self, owner: &str, key: &str) -> Option<SourceLoc> {
+        if let Some(project) = &self.diagnostic_sources {
+            // 合成位置没有独立原文，不能用旧版的行列代替。
+            return project.source(owner, key);
+        }
+        let source = self.lookup_source(owner, key)?;
+        Some(SourceLoc {
+            file: source.file.clone(),
+            line: u32::try_from(source.line).ok()?,
+            col: u32::try_from(source.column).ok()?,
+        })
+    }
+
     pub fn fault_map(&self) -> FaultMap {
         let mut sources: BTreeMap<String, BTreeMap<String, SourceLoc>> = BTreeMap::new();
         for region in self.program.regions.values() {
@@ -406,24 +492,15 @@ impl Loaded {
                 {
                     continue;
                 }
-                if let Some(site) = self.lookup_source(&owner, anchor_key)
-                    && let (Ok(line), Ok(col)) =
-                        (u32::try_from(site.line), u32::try_from(site.column))
-                {
-                    sources.entry(owner).or_default().insert(
-                        anchor_key.to_owned(),
-                        SourceLoc {
-                            file: site.file.clone(),
-                            line,
-                            col,
-                        },
-                    );
+                if let Some(loc) = self.diagnostic_location(&owner, anchor_key) {
+                    sources.entry(owner).or_default().insert(anchor_key.to_owned(), loc);
                 }
             }
         }
         FaultMap {
             mods: self.linked.mods.clone(),
             sources,
+            project_revision: self.diagnostic_sources.as_ref().map(|s| s.revision().to_owned()),
         }
     }
 
@@ -470,11 +547,11 @@ impl Loaded {
             .split_once("::")
             .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
         let anchor_key = source_key(&raw_key);
-        let (file, line, col) = match self.lookup_source(&owner, anchor_key) {
+        let (file, line, col) = match self.diagnostic_location(&owner, anchor_key) {
             Some(site) => (
-                (!site.file.is_empty()).then(|| site.file.clone()),
-                u32::try_from(site.line).ok(),
-                u32::try_from(site.column).ok(),
+                (!site.file.is_empty()).then_some(site.file),
+                Some(site.line),
+                Some(site.col),
             ),
             None => (None, None, None),
         };
@@ -525,7 +602,8 @@ impl Loaded {
         self.changes.extend(current.changes_from(previous, cause));
     }
 
-    fn fault(&self, failure: ExecutionFault) -> Check<Value> {
+    /// 按同一程序的定义和语义位置还原执行故障。
+    pub fn dump_fault(&self, failure: ExecutionFault) -> Check<Value> {
         let ExecutionFault {
             kind,
             frame,
@@ -543,9 +621,11 @@ impl Loaded {
         } else {
             format!("{kind:?}")
         };
-        Ok(
-            json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":decl,"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)}),
-        )
+        let mut detail = json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":decl,"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)});
+        if let Some(sources) = &self.diagnostic_sources {
+            sources.annotate(&mut detail, &site.node);
+        }
+        Ok(detail)
     }
     pub fn run(&mut self, script: &Script, output: impl FnMut(Value)) -> Check<()> {
         self.run_control(script, &[], output)
@@ -617,7 +697,7 @@ impl Loaded {
             if let Err(failure) =
                 session.root(&format!("{module}::{name}"), 0, false, fresh_meter())?
             {
-                return Err(format!("开局调用失败：{}", self.fault(failure)?));
+                return Err(format!("开局调用失败：{}", self.dump_fault(failure)?));
             }
         }
         let mut view_errors = vec![];
@@ -635,35 +715,10 @@ impl Loaded {
                 }).collect::<Check<_>>()?;
                 session.restore_suspended(queue)?;
                 fault = Value::Null;
-                let inputs = script
-                    .inputs
-                    .get(session.frame as usize)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| {
-                        let name = item.get("type")?.as_str()?;
-                        let data = item.get("data")?;
-                        let (layout, decl) = self
-                            .linked
-                            .decls
-                            .iter()
-                            .find(|(id, decl)| id.as_str() == name || decl.id.name == name)?;
-                        let value = lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &decl.api.result,
-                            data,
-                            None,
-                        )
-                        .ok()?;
-                        Some(Event {
-                            layout: layout.clone(),
-                            value,
-                        })
-                    })
-                    .collect();
+                let frame = script.inputs.get(session.frame as usize).map_or(&[][..], Vec::as_slice);
+                let inputs = self.frame_inputs(frame)?;
                 match session.step(&self.systems, inputs, fresh_meter())? {
-                    Err(failure) => fault = self.fault(failure)?,
+                    Err(failure) => fault = self.dump_fault(failure)?,
                     Ok(segments) => {
                         view_errors.clear();
                         let mut view = session.clone();
@@ -672,7 +727,7 @@ impl Loaded {
                             if let Err(error) =
                                 view.root(id, segments + index as u64, true, fresh_meter())?
                             {
-                                view_errors.push(self.fault(error)?);
+                                view_errors.push(self.dump_fault(error)?);
                             }
                         }
                         session.output = view.output;
@@ -682,55 +737,24 @@ impl Loaded {
                 }
                 suspended = session.save_suspended(save)?;
             }
-            let mut resources = serde_json::Map::new();
-            for (id, d) in &self.linked.decls {
-                if d.kind == Kind::Resource && d.generics.is_empty() {
-                    resources.insert(
-                        d.id.name.clone(),
-                        lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &d.api.result,
-                            &session
-                                .world
-                                .read(&Place {
-                                    root: Root::Resource(id.clone()),
-                                    path: vec![],
-                                })
-                                .map_err(|_| "资源根失效")?,
-                            Some(self.program.config.keys()),
-                        )?,
-                    );
+            let entities = session.world.entity_snapshot();
+            let state = self.dump_world(
+                |id| session.world.read(&Place {
+                    root: Root::Resource(id.into()),
+                    path: vec![],
+                }).map_err(|_| "资源根失效".to_string()),
+                entities,
+                &session.events,
+            )?;
+            // 内部链接名使用 ::，导出快照与源码运行器都用点分全名。
+            let mut overlay = session.overlay.clone();
+            for request in &mut overlay {
+                if let Some(name) = request["call"].as_str() {
+                    request["call"] = Value::String(name.replace("::", "."));
                 }
             }
-            let events = session.events.iter().map(|event| {
-                let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
-                Ok(json!({"type":decl.id.name,"data":lower::transform(&self.linked,&self.tables,&decl.api.result,&event.value,Some(self.program.config.keys()))?}))
-            }).collect::<Check<Vec<_>>>()?;
-            let entities = session
-                .world
-                .entity_snapshot()
-                .into_iter()
-                .map(|(entity, components)| {
-                    let mut fields = serde_json::Map::from_iter([("id".into(), json!(entity))]);
-                    for (component, value) in components {
-                        let decl = &self.linked.decls[&component];
-                        fields.insert(
-                            decl.id.name.clone(),
-                            lower::transform(
-                                &self.linked,
-                                &self.tables,
-                                &decl.api.result,
-                                &value,
-                                Some(self.program.config.keys()),
-                            )?,
-                        );
-                    }
-                    Ok(Value::Object(fields))
-                })
-                .collect::<Check<Vec<_>>>()?;
             output(
-                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":session.overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
+                json!({"frame":session.frame,"fault":fault,"resources":state["resources"],"registries":registries,"entities":state["entities"],"events":state["events"],"overlay":overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
             );
             if initial && session.frame < script.frames && fault.is_null() {
                 continue;
@@ -766,6 +790,7 @@ pub fn backend_fact(fact: &Fact) -> bool {
             | Fact::Handler(_)
             | Fact::Direct(_)
             | Fact::Region(_)
+            | Fact::Recursive(_)
             | Fact::Shape(_)
             | Fact::Offset(_, _)
             | Fact::Whole(_)

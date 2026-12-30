@@ -1,9 +1,6 @@
 use faux::{Built, SourceFile, build, run::Session};
 use std::process::ExitCode;
 
-#[path = "../web/src/tidegarden.rs"]
-mod tidegarden;
-
 const USAGE: &str = "用法：
     fauxc <源文件>…                          检查
     fauxc emit <源文件>… [--mod 文件] [--base 版本] [--prior 旧版目录] -o 目录  写出核心形
@@ -11,8 +8,9 @@ const USAGE: &str = "用法：
     fauxc compat 旧版.json 新版.json [扩展.json…]
     fauxc run [选项] <源文件>…               检查并运行
         --mod <文件>      指定扩展文件（可重复）
-        --call <函数>     启动时调用的无参函数，如 hello.main
-        --frames <帧数>   推进多少帧（默认 60）
+        --call <函数>     启动时调用的函数，如 hello.main
+        --args <JSON>     同步函数的完整实参数组，按形参顺序传入
+        --frames <帧数>   指定推进帧数（有调度工作或输入时默认 60，其他程序直接返回）
         --input <帧>:<类型>:<JSON>   在某一帧送入一条输入
         --save-dir <目录> 磁盘存档沙盒目录
         --load-save <槽名或文件路径> 启动时从指定槽位或文件恢复状态
@@ -56,7 +54,8 @@ fn main() -> ExitCode {
         args.remove(0);
     }
 
-    let (mut paths, mut call, mut frames, mut inputs, mut dump) = (vec![], None, 60u64, vec![], false);
+    let (mut paths, mut call, mut frames, mut inputs, mut dump) = (vec![], None, None, vec![], false);
+    let mut call_args = None;
     let (mut save_dir, mut load_save): (Option<std::path::PathBuf>, Option<String>) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -72,7 +71,20 @@ fn main() -> ExitCode {
             }
             "--mod" => paths.extend(args.next().map(|path| (path, true))),
             "--call" => call = args.next(),
-            "--frames" => frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(frames),
+            "--args" if running => {
+                let Some(faux::run::Json::List(values)) = args.next().and_then(|text| faux::run::Json::parse(&text).ok()) else {
+                    eprintln!("--args 需要 JSON 数组");
+                    return ExitCode::FAILURE;
+                };
+                call_args = Some(values);
+            }
+            "--frames" => {
+                let Some(n) = args.next().and_then(|n| n.parse::<u64>().ok()) else {
+                    eprintln!("--frames 需要非负整数");
+                    return ExitCode::FAILURE;
+                };
+                frames = Some(n);
+            }
             "--input" => inputs.extend(args.next()),
             "--save-dir" => {
                 let Some(dir) = args.next() else { eprintln!("--save-dir 需要目录路径"); return ExitCode::FAILURE; };
@@ -87,6 +99,10 @@ fn main() -> ExitCode {
         }
     }
 
+    if call_args.is_some() && call.is_none() {
+        eprintln!("--args 需要同时指定 --call");
+        return ExitCode::FAILURE;
+    }
     let mut sources = vec![];
     for (path, is_mod) in paths {
         match std::fs::read_to_string(&path) {
@@ -116,14 +132,11 @@ fn main() -> ExitCode {
         }
     };
     report(&built);
-    if built.program.files.iter().any(|(_, file)| file.uses.iter().any(|u| u.path == ["std", "tide"])) {
-        println!("{}", tide_almanac());
-    }
     if !running {
         return ExitCode::SUCCESS;
     }
 
-    let mut session = match Session::new(built.code, tidegarden::NATIVES) {
+    let mut session = match Session::new(built.code, &[]) {
         Ok(session) => session,
         Err(record) => {
             eprintln!("装载失败：{}（{}:{}:{}，{}）", record.message, record.file, record.line, record.col, record.function);
@@ -140,7 +153,11 @@ fn main() -> ExitCode {
     };
     print_output(&session, &mut printed);
     if let Some(name) = call {
-        match session.call(&name, vec![]) {
+        let result = match call_args {
+            Some(args) => session.call_json(&name, &args),
+            None => session.call(&name, vec![]),
+        };
+        match result {
             Ok(value) => {
                 print_output(&session, &mut printed);
                 println!("{}", session.value_json(&value));
@@ -171,7 +188,8 @@ fn main() -> ExitCode {
             }
         }
     }
-    for _ in 0..frames {
+    let frames = frames.or_else(|| (session.has_scheduled_work() || !inputs.is_empty()).then_some(60));
+    for _ in 0..frames.unwrap_or_default() {
         let mut now = vec![];
         for input in &inputs {
             let mut parts = input.splitn(3, ':');
@@ -200,7 +218,9 @@ fn main() -> ExitCode {
         }
         print_output(&session, &mut printed);
     }
-    println!("运行到第 {} 帧", session.frame());
+    if frames.is_some() {
+        println!("运行到第 {} 帧", session.frame());
+    }
     for line in &session.log {
         println!("    {line}");
     }
@@ -264,17 +284,4 @@ fn report(built: &Built) {
     );
     let instructions: usize = built.code.funcs.iter().map(|func| func.code.len()).sum();
     println!("指令：{} 个函数，{instructions} 条；每帧 {} 个系统", built.code.funcs.len(), built.code.systems.len());
-}
-
-/// 引入 `std.tide` 的程序在编译时会看到一页潮汐黄历。按日期取，同一天看到的一样。
-fn tide_almanac() -> String {
-    const TIDES: &[&str] = &["涨潮", "平潮", "落潮", "停潮"];
-    const GOOD: &[&str] = &["打补丁", "删代码", "给变量改名", "写注释", "补测试", "早点睡"];
-    const BAD: &[&str] = &["trust_me", "周五上线", "在最内层循环里打补丁", "手写偏移量", "相信\"应该没问题\""];
-
-    let day = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() / 86_400) as usize;
-    let pick = |list: &[&'static str]| list[day % list.len()];
-    format!("\n    今日{}。\n    宜：{}。\n    忌：{}。\n", pick(TIDES), pick(GOOD), pick(BAD))
 }

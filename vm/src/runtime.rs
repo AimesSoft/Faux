@@ -225,6 +225,10 @@ impl Symbols {
     }
     fn shape(&self, cfg: &Config, ty: &str) -> rt::Layout {
         use rt::Layout as R;
+        if let Some(fields) = faux_exec::abi::closure_environment(&cfg.layouts, ty) {
+            let ids = fields.iter().map(|(key, _)| self.1.fields.resolve(key).unwrap()).collect();
+            return R::Array(Box::new(R::Captures(ids)));
+        }
         match &cfg.layouts[ty] {
             Layout::I32 => R::Scalar(rt::Scalar::I32),
             Layout::I64 => R::Scalar(rt::Scalar::I64),
@@ -306,6 +310,10 @@ impl Symbols {
             (Layout::Record(fields), R::Unit) if fields.is_empty() => true,
             (Layout::Record(fields), R::Record(values)) => {
                 values.len() == fields.len()
+                    && fields.variants().is_none_or(|tags| {
+                        let value = self.1.fields.resolve("$tag").and_then(|id| values.get(&id));
+                        matches!(value, Some(R::Word(tag)) if *tag < tags.len() as u64)
+                    })
                     && fields.iter().all(|(key, item)| {
                         self.1.fields.resolve(key).is_some_and(|id| {
                             values
@@ -321,7 +329,11 @@ impl Symbols {
                 self.1.variants.identity(*tag).is_some_and(|name| {
                     cases
                         .get(name)
-                        .is_some_and(|item| self.value_fits(payload, cfg, item))
+                        .is_some_and(|item| {
+                            (faux_exec::abi::closure_environment(&cfg.layouts, item).is_none()
+                                || matches!(&**payload, R::Array(items) if items.len() == 1))
+                                && self.value_fits(payload, cfg, item)
+                        })
                 })
             }
             _ => false,
@@ -340,7 +352,39 @@ impl Rows {
         self.roots.iter().map(|root| root.root()).collect()
     }
 }
-type EntityIds = Rc<BTreeMap<u64, u64>>;
+/// 无实体时，创建会话和保存工作检查点都不分配编号表。
+/// 出生计数另存，最后一个实体被销毁也不能让旧编号重新有效。
+#[derive(Clone, Default)]
+struct EntityIds(Option<Rc<BTreeMap<u64, u64>>>);
+
+impl std::ops::Deref for EntityIds {
+    type Target = BTreeMap<u64, u64>;
+    fn deref(&self) -> &Self::Target {
+        static EMPTY: BTreeMap<u64, u64> = BTreeMap::new();
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl FromIterator<(u64, u64)> for EntityIds {
+    fn from_iter<I: IntoIterator<Item = (u64, u64)>>(iter: I) -> Self {
+        let ids: BTreeMap<_, _> = iter.into_iter().collect();
+        Self((!ids.is_empty()).then(|| Rc::new(ids)))
+    }
+}
+
+impl EntityIds {
+    fn insert(&mut self, logical: u64, id: u64) {
+        Rc::make_mut(self.0.get_or_insert_with(Rc::default)).insert(logical, id);
+    }
+    fn remove(&mut self, logical: u64) {
+        let Some(ids) = self.0.as_mut() else { return };
+        if ids.len() == 1 && ids.contains_key(&logical) {
+            self.0 = None;
+        } else {
+            Rc::make_mut(ids).remove(&logical);
+        }
+    }
+}
 type WorldCheckpoint = (u64, u64, EntityIds, bool, usize);
 
 /// 实体目录：逻辑实体号到世界数据出生号的对照、出生计数和查询拓扑版本。
@@ -376,7 +420,7 @@ impl EntityDirectory<'_> {
         self.invalidate();
         let id = fast.spawn();
         *self.direct_entities &= *self.born == id;
-        Rc::make_mut(self.entities).insert(*self.born, id);
+        self.entities.insert(*self.born, id);
         if !*self.direct_entities {
             self.names.insert(id, *self.born);
             self.inserted.push(id);
@@ -388,7 +432,7 @@ impl EntityDirectory<'_> {
             self.invalidate();
             fast.destroy(id).unwrap();
             if !*self.direct_entities { self.retired.push(id); }
-            Rc::make_mut(self.entities).remove(&entity);
+            self.entities.remove(entity);
         }
     }
     /// 安装或整体替换组件；替换后先前的安装见证失效。
@@ -443,6 +487,20 @@ impl<T> ScalarPaths<T> {
         }
     }
 }
+struct AccessTable<T>(Vec<Option<T>>);
+impl<T> AccessTable<T> {
+    fn link(ids: &rt::DenseIds, mut build: impl FnMut(u32, &str) -> Option<T>) -> Self {
+        Self(ids.iter().map(|(id, key)| build(id, key)).collect())
+    }
+    #[inline]
+    fn get(&self, id: u32) -> Option<&T> {
+        self.0.get(id as usize)?.as_ref()
+    }
+}
+struct ResourceAccess {
+    scalar: ScalarPaths<rt::ResourceWordPlan>,
+    fields: Option<rt::RootFieldPlan>,
+}
 struct ComponentAccess {
     column: rt::ComponentColumn,
     scalar: ScalarPaths<rt::FieldSpan>,
@@ -455,6 +513,37 @@ pub struct BoundWordPlan(rt::FieldSpan);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_work_and_rollback_do_not_retain_an_entity_table() {
+        let code = crate::compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
+        let mut world = World::new(&code);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        assert!(world.entity_snapshot(&code.cfg).is_empty());
+        world.commit(false);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        let one = world.spawn_entity().unwrap();
+        assert!(world.entities.contains_key(&one));
+        world.rollback();
+        assert!(world.entities.0.is_none());
+        world.begin();
+        let stable = world.spawn_entity().unwrap();
+        world.commit(false);
+        world.begin();
+        world.destroy_entity(stable);
+        assert!(world.entities.0.is_none());
+        world.rollback();
+        assert!(world.entities.contains_key(&stable));
+        world.begin();
+        world.destroy_entity(stable);
+        world.commit(false);
+        assert!(world.entities.0.is_none());
+        world.begin();
+        assert!(world.spawn_entity().unwrap() > stable);
+        world.commit(false);
+    }
 
     #[test]
     fn entity_churn_releases_names_and_keeps_stale_roots_invalid() {
@@ -701,9 +790,8 @@ pub struct World {
     frozen: Frozen,
     /// 本帧里放进和型载荷字的文本，字里是下标；开帧时清空。
     texts: Vec<Rc<Value>>,
-    component_access: Vec<ComponentAccess>,
-    resource_access: Vec<ScalarPaths<rt::ResourceWordPlan>>,
-    resource_fields: Vec<Option<rt::RootFieldPlan>>,
+    component_access: AccessTable<ComponentAccess>,
+    resource_access: AccessTable<ResourceAccess>,
     decoders: Vec<Option<Decoder>>,
     symbols: Symbols,
     fixed: BTreeMap<u64, u64>,
@@ -841,15 +929,16 @@ impl World {
             )
         }
         let mut ids: BTreeSet<_> = cfg.installed.iter().map(|(born, ..)| *born).collect();
-        for func in &code.funcs {
-            for op in &func.ops {
-                if let Ins::Install(born, ..) | Ins::Component(_, born, _) | Ins::Detach(born, _) =
-                    op
-                {
-                    ids.insert(*born);
+        if !cfg.components.is_empty() {
+            for func in &code.funcs {
+                for op in &func.ops {
+                    if let Ins::Install(born, ..) | Ins::Component(_, born, _) | Ins::Detach(born, _) = op {
+                        ids.insert(*born);
+                    }
                 }
             }
         }
+        ids.extend(&code.fixed);
         let ordered = ids.last().is_some_and(|max| {
             *max > cfg
                 .installed
@@ -879,22 +968,22 @@ impl World {
             )
             .unwrap();
         }
-        // 下面三张表按编号下标取；分段编号下编号序不一定是名字序，所以按编号排列。
-        let mut components: Vec<_> = cfg.components.iter().map(|(key, ty)| (symbols.1.components.resolve(key).unwrap(), ty)).collect();
-        components.sort_by_key(|(id, _)| *id);
-        let mut resources: Vec<_> = cfg.resources.iter().map(|(key, (ty, _))| (symbols.1.resources.resolve(key).unwrap(), ty)).collect();
-        resources.sort_by_key(|(id, _)| *id);
-        let component_access = components.iter().map(|&(id, ty)| {
-            ComponentAccess {
+        // 本体中撤下的身份仍占原编号，计划表须保留空位，不能将后面的编号前移。
+        let component_access = AccessTable::link(&symbols.1.components, |id, key| {
+            let ty = cfg.components.get(key)?;
+            Some(ComponentAccess {
                 column: data.link_component_column(id).unwrap(),
                 scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_component_word(id, path).ok()),
                 fields: data.link_root_fields(rt::Kind::Component(id)),
-            }
-        }).collect();
-        let resource_fields = resources.iter().map(|&(id, _)| data.link_root_fields(rt::Kind::Resource(id))).collect();
-        let resource_access = resources.iter().map(|&(id, ty)| {
-            ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok())
-        }).collect();
+            })
+        });
+        let resource_access = AccessTable::link(&symbols.1.resources, |id, key| {
+            let (ty, _) = cfg.resources.get(key)?;
+            Some(ResourceAccess {
+                scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok()),
+                fields: data.link_root_fields(rt::Kind::Resource(id)),
+            })
+        });
         Self {
             born: cfg
                 .installed
@@ -902,12 +991,7 @@ impl World {
                 .map(|(born, ..)| *born)
                 .max()
                 .unwrap_or(0),
-            entities: Rc::new(
-                cfg.installed
-                    .iter()
-                    .map(|(born, ..)| (*born, fixed[born]))
-                    .collect(),
-            ),
+            entities: cfg.installed.iter().map(|(born, ..)| (*born, fixed[born])).collect(),
             topology: 0,
             queries: BTreeMap::new(),
             candidates: vec![],
@@ -918,7 +1002,6 @@ impl World {
             texts: vec![],
             component_access,
             resource_access,
-            resource_fields,
             decoders,
             symbols,
             fixed,
@@ -1130,21 +1213,37 @@ impl World {
             .collect()
     }
     pub(crate) fn frame_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
-        self.collect_events(cfg, |packet| {
-            packet.published && packet.frame.checked_add(1) == Some(self.data.frame())
-        })
+        self.frame_packets(cfg).map(|(_, _, event)| event).collect()
     }
     pub(crate) fn pending_events(&self, cfg: &Config) -> Vec<faux_exec::reference::Event> {
-        self.collect_events(cfg, |packet| !packet.published && packet.frame == self.data.frame())
+        self.pending_packets(cfg).map(|(_, _, event)| event).collect()
     }
-    fn collect_events(
-        &self,
-        cfg: &Config,
-        visible: impl Fn(&rt::Envelope) -> bool,
-    ) -> Vec<faux_exec::reference::Event> {
+    pub(crate) fn has_frame_events(&self) -> bool {
+        self.data.packets().any(|(_, packet)| {
+            matches!(packet.packet, rt::Packet::Event(..)) && self.in_frame(packet)
+        })
+    }
+    fn in_frame(&self, packet: &rt::Envelope) -> bool {
+        packet.published && packet.frame.checked_add(1) == Some(self.data.frame())
+    }
+    fn frame_packets<'a>(&'a self, cfg: &'a Config)
+        -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a
+    {
+        self.event_packets(cfg, |packet| self.in_frame(packet))
+    }
+    fn pending_packets<'a>(&'a self, cfg: &'a Config)
+        -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a
+    {
+        self.event_packets(cfg, |packet| !packet.published && packet.frame == self.data.frame())
+    }
+    fn event_packets<'a>(
+        &'a self,
+        cfg: &'a Config,
+        visible: impl Fn(&rt::Envelope) -> bool + 'a,
+    ) -> impl Iterator<Item = (rt::Serial, u64, faux_exec::reference::Event)> + 'a {
         self.data
             .packets()
-            .filter_map(|(_, packet)| {
+            .filter_map(move |(serial, packet)| {
                 let rt::Packet::Event(id, item) = &packet.packet else {
                     return None;
                 };
@@ -1156,12 +1255,11 @@ impl World {
                     .iter()
                     .find(|(layout, _)| self.id(layout) == *id)
                     .unwrap();
-                Some(faux_exec::reference::Event {
+                Some((serial, packet.segment, faux_exec::reference::Event {
                     layout: layout.clone(),
                     value: self.symbols.unpack(item, cfg, layout),
-                })
+                }))
             })
-            .collect()
     }
     pub(crate) fn resource_snapshot(&self, cfg: &Config) -> Names<Value> {
         cfg.resources
@@ -1178,6 +1276,18 @@ impl World {
     }
     pub fn commit(&mut self, suspended: bool) {
         self.data.finish(false);
+        self.finish_commit(suspended);
+    }
+    /// 根调用的事件只交给宿主，不混入后续模拟段。提交根不推进模拟时钟。
+    pub(crate) fn commit_root(&mut self, suspended: bool, cfg: &Config) -> Vec<faux_exec::reference::Event> {
+        let (ids, events): (Vec<_>, Vec<_>) = self.pending_packets(cfg)
+            .map(|(serial, _, event)| (serial, event)).unzip();
+        for id in ids { self.data.take(id); }
+        self.data.commit_root();
+        self.finish_commit(suspended);
+        events
+    }
+    fn finish_commit(&mut self, suspended: bool) {
         // 挂起帧中的旧位置仍须能按原逻辑编号编解码。无挂起帧后再丢弃异号映射。
         if suspended {
             self.pending_retired.append(&mut self.retired);
@@ -1299,7 +1409,7 @@ impl World {
     }
     pub fn component(&self, born: u64, key: &str) -> Outcome<rt::Root> {
         self.data
-            .component(self.fixed[&born], self.component_id(key))
+            .component(*self.fixed.get(&born).ok_or(Fault::InvalidLocation)?, self.component_id(key))
             .map_err(fault)
     }
     pub(crate) fn spawn_entity(&mut self) -> Outcome<u64> {
@@ -1320,13 +1430,13 @@ impl World {
         self.data.entity_slot(self.entity_id(entity)?).map_err(fault)
     }
     pub(crate) fn entity_place(&self, entity: u64, component: u32) -> Outcome<rt::Place> {
-        let column = &self.component_access.get(component as usize).ok_or(Fault::InvalidLocation)?.column;
+        let column = &self.component_access.get(component).ok_or(Fault::InvalidLocation)?.column;
         let root = self.bind_component(entity, column)?.root();
         Ok(rt::Place { root, path: vec![] })
     }
     /// 组件根列；装载映像时取一次。
     pub(crate) fn component_column(&self, component: u32) -> Option<rt::ComponentColumn> {
-        self.component_access.get(component as usize).map(|access| access.column.clone())
+        self.component_access.get(component).map(|access| access.column.clone())
     }
     /// 实体上当前安装的组件。实体号与运行时出生号相同的世界不必查映射。
     #[inline]
@@ -1465,6 +1575,17 @@ impl World {
         self.split_native().1.invalidate();
     }
     pub(crate) fn entity_snapshot(&self, cfg: &Config) -> BTreeMap<u64, Names<Value>> {
+        self.map_components(cfg, |root, ty| {
+            let data = self.data.read(&rt::Place { root, path: vec![] }).unwrap();
+            self.symbols.unpack(&data, cfg, ty)
+        })
+    }
+    pub(crate) fn entity_layouts(&self, cfg: &Config) -> BTreeMap<u64, Names<String>> {
+        self.map_components(cfg, |_, ty| ty.to_owned())
+    }
+    fn map_components<T>(
+        &self, cfg: &Config, map: impl Fn(rt::Root, &str) -> T,
+    ) -> BTreeMap<u64, Names<T>> {
         self.entities
             .iter()
             .map(|(&entity, &id)| {
@@ -1473,8 +1594,7 @@ impl World {
                     .iter()
                     .filter_map(|(key, ty)| {
                         let root = self.data.component(id, self.component_id(key)).ok()?;
-                        let data = self.data.read(&rt::Place { root, path: vec![] }).unwrap();
-                        Some((key.clone(), self.symbols.unpack(&data, cfg, ty)))
+                        Some((key.clone(), map(root, ty)))
                     })
                     .collect();
                 (entity, components)
@@ -1553,7 +1673,7 @@ impl World {
     pub fn detach(&mut self, born: u64, key: &str) -> Outcome<()> {
         self.invalidate_entities();
         self.data
-            .detach(self.fixed[&born], self.component_id(key))
+            .detach(*self.fixed.get(&born).ok_or(Fault::InvalidLocation)?, self.component_id(key))
             .map_err(fault)
     }
     pub fn destroy_row(&mut self, place: &rt::Place) -> Outcome<()> {
@@ -1581,7 +1701,7 @@ impl World {
             unreachable!()
         };
         self.witnesses += 1;
-        self.data.check_bound_component(root, &self.component_access[id as usize].column).is_ok()
+        self.component_access.get(id).is_some_and(|access| self.data.check_bound_component(root, &access.column).is_ok())
     }
     pub(crate) fn open(&mut self, linked: &LinkedQuery) -> Rows {
         let (revision, roots) = &mut self.rows[linked.index];
@@ -1700,7 +1820,7 @@ impl World {
     pub fn project_bound_field_into(&mut self, bound: rt::BoundComponent, field: u32, target: &mut rt::Place) -> Outcome<()> {
         self.witnesses += 1;
         let rt::Root::Component(_, id, _) = bound.root() else { unreachable!() };
-        let plan = self.component_access[id as usize].fields.as_ref().ok_or(Fault::InvalidLocation)?;
+        let plan = self.component_access.get(id).and_then(|access| access.fields.as_ref()).ok_or(Fault::InvalidLocation)?;
         self.data.project_bound_field_into(bound, plan, field, target).map_err(fault)
     }
 
@@ -1720,8 +1840,8 @@ impl World {
     fn project_path_into(&self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> rt::Result<()> {
         if place.path.is_empty() && let rt::Step::Field(field) = step {
             let plan = match place.root {
-                rt::Root::Component(_, id, _) => self.component_access.get(id as usize).and_then(|access| access.fields.as_ref()),
-                rt::Root::Resource(id) => self.resource_fields.get(id as usize).and_then(Option::as_ref),
+                rt::Root::Component(_, id, _) => self.component_access.get(id).and_then(|access| access.fields.as_ref()),
+                rt::Root::Resource(id) => self.resource_access.get(id).and_then(|access| access.fields.as_ref()),
                 rt::Root::Local(..) => None,
             };
             if let Some(plan) = plan {
@@ -1968,13 +2088,13 @@ impl World {
         self.check(place);
         match place.root {
             rt::Root::Component(_, id, _) => {
-                if let Some(plan) = self.component_access[id as usize].scalar.get(&place.path) {
+                if let Some(plan) = self.component_access.get(id).and_then(|access| access.scalar.get(&place.path)) {
                     self.data.row_words_mut(place.root, plan).map_err(fault)?[0] = word;
                     return Ok(());
                 }
             }
             rt::Root::Resource(id) => {
-                if let Some(plan) = self.resource_access[id as usize].get(&place.path) {
+                if let Some(plan) = self.resource_access.get(id).and_then(|access| access.scalar.get(&place.path)) {
                     return self.data.store_resource_word(plan, word).map_err(fault);
                 }
             }
@@ -1986,11 +2106,11 @@ impl World {
     fn load_linked_scalar(&self, place: &rt::Place) -> Option<rt::Result<u64>> {
         match place.root {
             rt::Root::Component(_, id, _) => {
-                let plan = self.component_access[id as usize].scalar.get(&place.path)?;
+                let plan = self.component_access.get(id)?.scalar.get(&place.path)?;
                 Some(self.data.row_words(place.root, plan).map(|words| words[0]))
             }
             rt::Root::Resource(id) => {
-                let plan = self.resource_access[id as usize].get(&place.path)?;
+                let plan = self.resource_access.get(id)?.scalar.get(&place.path)?;
                 Some(self.data.load_resource_word(plan))
             }
             rt::Root::Local(..) => None,
@@ -2074,6 +2194,97 @@ impl World {
     pub(crate) fn born_counter(&self) -> u64 {
         self.born
     }
+    /// 在未发布的目标世界中重建根与实体。运行中的旧世界只读，逻辑出生号与
+    /// 物理槽分开保留。没有活位置跨过此边界，所有字段按新布局重新编码。
+    pub(crate) fn inherit(
+        &mut self, old: &World, before: &Config, after: &Config,
+        state: &faux_exec::model::MigratedState,
+        mut convert: impl FnMut(&str, &str, &Value, &str) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        if !state.resources.keys().eq(after.resources.keys()) || !state.entities.keys().eq(old.entities.keys()) {
+            return Err("候选状态根或实体身份不全".into());
+        }
+        let mut resources = Vec::new();
+        for (key, value) in &state.resources {
+            let ty = &after.resources[key].0;
+            if !crate::verify::fits(value, ty, &after.layouts) { return Err(format!("资源 {key} 布局不符")); }
+            resources.push((self.resource_id(key), self.pack_value(value, after, ty)));
+        }
+        let (frame, born, mut installs, witness) = old.data.counters();
+        let mut entities = Vec::new();
+        for id in old.data.live_entities() {
+            let mut parts = Vec::new();
+            let birth = old.logical_entity(id);
+            if old.entities.get(&birth) == Some(&id) {
+                // 同一个出生号可有多种组件。保留身份时用旧安装号；显式转换生成新安装。
+                for (name, value) in &state.entities[&birth] {
+                    let to = after.components.get(name).ok_or_else(|| format!("未知目标组件 {name}"))?;
+                    let install = if let Some(source) = state.sources.get(name) {
+                        let key = old.runtime_ids().components.resolve(source).ok_or("未知旧组件")?;
+                        let rt::Root::Component(_, _, stamp) = old.data.component(id, key)
+                            .map_err(|_| format!("缺少旧组件 {birth}.{source}"))? else { unreachable!() };
+                        stamp
+                    } else {
+                        installs = installs.max(old.serial).checked_add(1).ok_or("组件安装序号耗尽")?;
+                        installs
+                    };
+                    if !crate::verify::fits(value, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
+                    parts.push((self.component_id(name), install, self.pack_value(value, after, to)));
+                }
+            } else {
+                // 旧执行形的私有列行没有可供应用引用的实体，不参与用户声明的对象映射。
+                for (key, install, value) in old.data.entity_components(id).map_err(|e| format!("{e:?}"))? {
+                    let name = old.runtime_ids().components.identity(key).ok_or("旧组件没有身份")?;
+                    let from = &before.components[name];
+                    let to = after.components.get(name).ok_or_else(|| format!("对象 {id} 仍有组件 {name}"))?;
+                    let data = old.unpack_value(&value, before, from);
+                    let migrated = convert(from, to, &data, &format!("对象 {id} → {name}"))?;
+                    if !crate::verify::fits(&migrated, to, &after.layouts) { return Err(format!("组件 {name} 布局不符")); }
+                    parts.push((self.component_id(name), install, self.pack_value(&migrated, after, to)));
+                }
+            }
+            entities.push((id, parts));
+        }
+        let events = old.frame_packets(before).map(|(_, segment, event)| {
+            let ty = event.layout;
+            let data = convert(&ty, &ty, &event.value, &format!("已提交事件 {ty}"))?;
+            if !crate::verify::fits(&data, &ty, &after.layouts) { return Err(format!("事件 {ty} 布局不符")); }
+            Ok((segment, ty, data))
+        }).collect::<Result<Vec<_>, String>>()?;
+        // 恢复上一帧每个事件的发布段。下一帧各段只能看到尚未过期的事件。
+        self.data.restore_snapshot(frame.saturating_sub(1), born, installs, witness, resources, entities)
+            .map_err(|e| format!("候选状态布局不匹配：{e:?}"))?;
+        self.born = old.born;
+        self.entities = old.entities.clone();
+        self.direct_entities = old.direct_entities;
+        self.names = old.names.clone();
+        self.ordered |= old.ordered;
+        self.serial = old.serial.max(self.serial).max(self.data.witness_clock()).max(installs);
+        let requested = std::mem::replace(&mut self.fixed, old.fixed.clone());
+        for logical in requested.into_keys().filter(|key| !old.fixed.contains_key(key)) {
+            if old.entities.contains_key(&logical) {
+                return Err(format!("新固定位置 {logical} 与活动对象身份冲突"));
+            }
+            let id = self.data.spawn();
+            self.fixed.insert(logical, id);
+            self.names.insert(id, logical);
+            self.direct_entities = false;
+        }
+        self.invalidate_entities();
+        if frame > 0 {
+            self.data.begin();
+            let mut previous = None;
+            for (segment, ty, data) in events {
+                if let Some(prior) = previous && prior != segment { self.publish(prior); }
+                self.emit(segment, &ty, &data, after);
+                previous = Some(segment);
+            }
+            if let Some(last) = previous { self.publish(last); }
+            self.data.finish(false);
+        }
+        Ok(())
+    }
+
     /// 从完整校验并解码的存档载荷原子恢复运行时世界状态。
     pub fn restore_from_decoded(
         &mut self,
@@ -2096,12 +2307,12 @@ impl World {
             )
             .map_err(|err| format!("恢复运行时世界状态失败：{err:?}"))?;
         self.born = born;
-        self.entities = Rc::new(entity_ids.into_iter().map(|id| (id, id)).collect());
+        self.entities = entity_ids.into_iter().map(|id| (id, id)).collect();
         self.direct_entities = true;
         self.fixed.clear();
         self.names.clear();
         self.ordered = false;
-        self.serial = witness;
+        self.serial = witness.max(installs);
         self.local_roots.clear();
         self.local_root_undo.clear();
         self.checkpoint = None;

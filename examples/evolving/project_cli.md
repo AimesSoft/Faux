@@ -1,0 +1,166 @@
+# 编辑随应用发布的 Faux 工程
+
+[服务](service.fx) 收到 `"two"` 时调用 [rule.fx](rule.fx) 中的 `weight(1)`。[correction.fx](correction.fx) 只给这次调用加 3。下面先在文件里把系数 2 改为 4，再让 [source_project.fx](source_project.fx) 用 `std.program` 把同一处改为 6。
+
+从仓库根目录开始，在同一个 Bash 会话中运行。示例使用 Rust、LLVM 和 Python 3，两个工具都关闭了可选的展示库。运行前需要本机已有依赖。示例工作目录由 `mktemp` 新建。
+
+## 发布初版并签出草稿
+
+```sh
+repo=$(pwd)
+work=$(mktemp -d)
+faux_release() {
+    cargo run --quiet --locked --offline --no-default-features \
+        --manifest-path "$repo/pipeline/Cargo.toml" --bin faux-pipeline -- release "$@"
+}
+faux_project() {
+    faux_release project "$@"
+}
+faux_live() {
+    cargo run --quiet --locked --offline --no-default-features \
+        --manifest-path "$repo/native/Cargo.toml" --bin faux-live -- --cache "$work/cache" "$@"
+}
+cd "$work"
+mkdir source
+cp "$repo"/examples/evolving/{service,source_project,rule,correction}.fx source/
+faux_project build store source service.fx source_project.fx --mods rule.fx correction.fx
+faux_project export store first.json
+faux_live import app first.json
+mv source original-away
+mv cache cache-away
+faux_project checkout store mine > first-info.json
+faux_project inspect store > metadata.json
+```
+
+`build` 接受相对于源码目录的路径。也可在目录中放 `.faux-project.json`，只传仓库和目录。清单的 `files` 数组按编译顺序列出本体和扩展，例如 `{"files":[{"path":"service.fx"},{"path":"rule.fx","is_mod":true}]}`。编译时补齐的标准库源码也随工程签出。
+
+仓库的 `current.json` 指向一份不可变归档。签出目录含完整文件、清单和基础归档 `.faux-base.json`。增删或移动文件时同步修改清单的 `files`，保留 `base`。只有整批保存完后才提交。
+
+## 用普通编辑器修改文件
+
+这里用 Python 模拟编辑器保存，直接替换一个字节。
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+rule = Path("mine/rule.fx")
+rule.write_bytes(rule.read_bytes().replace(b"value * 2", b"value * 4"))
+PY
+faux_project preview store mine
+faux_project publish store mine
+faux_project export store second.json
+```
+
+`preview` 的 `files` 列出原文和新文本，`impact` 列出受影响的定义。发布成功后，仓库已是第二版，应用仍在初版。原草稿留在签出时的基础上。
+
+## 换版后由程序继续编辑
+
+将签出时的程序版本 `version` 和工程修订 `projectRevision` 交给 `prepareArchive`。新建实例的代次 `generation` 为 0。三个值分别核对。即使只插入注释而程序版本不变，工程修订也会变化。
+
+```sh
+python3 - <<'PY' > actions.jsonl
+import json
+base = json.load(open("first-info.json"))
+call = {"op":"call","entry":"service::receive","args":["two"]}
+prepare = {"op":"prepareArchive","path":"second.json","generation":0,
+           "version":base["version"],"projectRevision":base["projectRevision"]}
+for action in [
+    call, prepare, {"op":"preview"}, {"op":"adopt"}, call,
+    {"op":"call","entry":"source_project::edit","args":["rule::weight","6"]},
+    {"op":"call","entry":"source_project::status"}, call,
+    {"op":"archive","path":"third.json"},
+    {"op":"export","dir":"edited"},
+    {"op":"checkpoint","path":"state.json"}
+]:
+    print(json.dumps(action))
+PY
+faux_live --profile interpreter run app actions.jsonl > replies.jsonl
+python3 - <<'PY'
+import json
+rows = [json.loads(line) for line in open("replies.jsonl")]
+assert [rows[i]["result"] for i in (0,4,5,6,7)] == [5,12,"Pending","Adopted",21]
+assert [rows[i]["generation"] for i in (0,4,7)] == [0,1,2]
+PY
+faux_live project edited extracted > third-info.json
+grep 'value \* 6' extracted/rule.fx
+faux_live --profile jit resume edited state.json <<'JSON'
+{"op":"call","entry":"service::receive","args":["two"]}
+JSON
+```
+
+当前工作提交后才采用程序自己的请求。三个工作在同一实例上依次得到 5、12、21。带上检查点恢复，下一次得到 30。支持 JIT 的机器可交替使用两种配置。提取工程时只需要发布目录及其归档。会话中的 `{"op":"project"}` 与 `{"op":"checkout","dir":"新目录"}` 则读取实例实际采用的版本。
+
+`prepareArchive` 也接受[迁移规则](self_edit.md#试算拒绝和迁移)和 `"background":true`。后台准备时先 `finish` 领取计划。准备和预演都不会发布到实例。若采用失败，可继续在旧版本处理工作，并归档该实例正在使用的工程。
+
+结构化预检 `checkEdits` 在附带工程时同时接收 `version` 和 `projectRevision`。应把返回的完整 `change` 交给 `prepare`，这样即使同一程序已有新工程修订，旧变更也会被识别出来。
+
+已有工程的实例要求 `prepareArchive` 指向当前工程的直接后继或当前版本。如果实例仅含结构化定义，也可以用它附上含工程的完整归档。此时传入当前 `version` 和 `generation`，省略 `projectRevision`。
+
+## 实例错过中间版本或需要回退
+
+宿主用 `prepareRelease` 显式选择已发布的完整归档。除当前版本、修订和代次，还需给出目标的 `targetVersion` 和 `targetProjectRevision`。只有目标归档不含工程时才省略后一个字段。任一身份不符都返回 `Stale`，归档无法解码返回 `Conflict`。迁移、后台准备、预演和采用沿用同一流程。
+
+下面重新启动初版，直接选择第三版，然后回到初版。回退沿用当前累计值，三次接收分别得到 5、14、19。恢复某一时刻的数据要另用匹配的检查点。
+
+```sh
+python3 - <<'PY' > select.jsonl
+import json
+first = json.load(open("first-info.json"))
+third = json.load(open("third-info.json"))
+def choose(current, generation, path, target):
+    return {"op":"prepareRelease", "path":path, "generation":generation,
+            "version":current["version"], "projectRevision":current["projectRevision"],
+            "targetVersion":target["version"], "targetProjectRevision":target["projectRevision"]}
+call = {"op":"call","entry":"service::receive","args":["two"]}
+for action in [call, choose(first, 0, "third.json", third), {"op":"adopt"},
+               call, choose(third, 1, "first.json", first), {"op":"adopt"}, call]:
+    print(json.dumps(action))
+PY
+faux_live --profile interpreter run app select.jsonl > selected.jsonl
+python3 - <<'PY'
+import json
+rows = [json.loads(line) for line in open("selected.jsonl")]
+assert [rows[i]["result"] for i in (0,3,6)] == [5,14,19]
+assert [rows[i]["generation"] for i in (0,3,6)] == [0,1,2]
+PY
+```
+
+## 从第三版继续开发
+
+```sh
+faux_project import store third.json --base second.json
+faux_project export store third.source.json --source
+faux_project import rebuilt third.source.json --source
+faux_project checkout rebuilt another
+python3 - <<'PY'
+from pathlib import Path
+rule = Path("another/rule.fx")
+rule.write_bytes(rule.read_bytes().replace(b"value * 6", b"value * 8"))
+PY
+faux_project publish rebuilt another
+faux_project export rebuilt fourth.json
+for archive in first.json second.json third.json fourth.json
+do
+    faux_release reference "$archive" service::receive '["two"]'
+done
+faux_live import fresh fourth.json
+faux_live run fresh <<'JSON'
+{"op":"call","entry":"service::receive","args":["two"]}
+JSON
+cd "$repo"
+```
+
+四份归档分别从初值调用，依次得到 5、7、9、11。重新全量构建的 `fresh` 也得到 11。`--source` 只保存源码、依赖和对应记录，导入者需要文本前端以重建定义。普通 `export` 则同时保留可装载的结构化定义。
+
+## 并发、重绑和结构化归档
+
+- `import 新仓库 完整归档` 创建独立仓库。更新已有仓库要提供 `--base 基础归档`，候选须由该基础派生。需要脱离工程继续编辑时，用 `export 仓库 新归档 --structured` 明确另存，再用 `release edit` 等命令操作。
+- `faux-pipeline release lsp 完整归档` 的 `faux.program` 无参数请求返回版本和工程修订。带上这两个字段可用 `faux.project` 查询文件与来源对应，或用 `faux.preview` 取得结构化编辑的 `projectDiff`。修订过期返回 `-32801`。
+- `publish` 不会覆盖已签出的文件。旧草稿直接提交返回 `Stale`，可用 `merge 仓库 旧草稿 新草稿` 三方比较。合并后会重新检查，仍需显式发布新草稿。冲突报告中的 `files` 和 `publishedFiles` 分别显示草稿和当前发布物相对共同基础的差异。
+- `build`、`publish` 和 `import` 会在取得仓库写锁后复核本次输入，包括另行传入的移动表、附加编辑或导入归档。等锁时又保存了文件，原命令可能返回 `Stale`。确认整批保存完成后再预览、提交。写锁只协调仓库发布，编辑器仍可继续保存草稿。
+- 使用通配导入的函数可能在其他文件修改后解析到另一模块。若旧代码仍写着 `rate()`，实际提供者却要从 `a` 换成 `b`，提交会报告绑定冲突。可以在同一批中将调用改为 `b.rate()`。见[跨模块调用测试](../../pipeline/tests/project_delta.rs)。
+- 新增补丁也可能改变先后顺序。若 `order after tip` 原来指向 `b.tip`，在更靠前引入的模块中追加同名补丁会触发冲突。要保留原目标，可明确写成 `order after b.tip`。
+- 新写的 `@行:列` 或节点号按草稿中的目标声明定位。可以用同一批 `--edits` 修订其他函数，检查以整批结果为准。若要选中结构化修订才会新增的调用，可在草稿中直接写出该调用，或使用能在最终候选上唯一命中的调用选择器。见[混合编辑测试](../../pipeline/tests/project_selectors.rs)。
+- `preview`、`merge` 和 `publish` 可附加 `--moves 移动.json`，内容如 `{"rule.fx":"pricing.fx"}`。用 `--edits 编辑.json` 将结构化编辑和文件变更一同检查。合并过期草稿时，要先核对附加编辑在当前版本上的含义，传入 `{"base":"当前程序版本","projectRevision":"当前工程修订","edits":[…]}`。两个选项都只用于本次命令。合并输出的是文件草稿，下一次发布仍须传入相同选项。
+- 在 `--edits` 中写 `[{"remove":"rule"}]`，同时让草稿清单保留 `rule.fx`，表示显式撤下再重交。即使名称和内容不变，新声明也有新来源。仍引用它的 `correction::premium` 须在同一批中用 `retarget` 确认目标。核对预检报告中候选的 `projectSource`，把选定候选的 `operation` 追加到该编辑数组。原地修改函数体或用编辑器的临时文件替换原文件都会保留声明来源。
+- 把原有的 `weight(1)` 调用拆成两处时，查看错误报告的 `error.selectors`。若新源码显式标记 `#two` 和 `#four`，作者可通过 `[{"retarget":"correction::premium","target":"rule::double","key":"four"}]` 选择后者。检查通过后再发布，详见[命令行回归](../../pipeline/tests/project_cli.rs)。

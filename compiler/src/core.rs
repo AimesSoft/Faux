@@ -2,6 +2,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+fn present_bool<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
+}
+
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(input: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(input)
 }
@@ -139,6 +143,30 @@ pub struct FunctionType {
 }
 
 impl FunctionType {
+    /// 函数值没有形参名。调用位点按位置命名，实际目标的形参名只在分派时可见。
+    pub fn argument(index: usize) -> String { format!("arg{index}") }
+
+    pub fn call_slots(&self) -> Vec<Slot> {
+        self.params.iter().enumerate().map(|(index, param)| Slot {
+            key: Self::argument(index), ty: param.ty.clone(), mode: param.mode.clone(), default_root: None,
+        }).collect()
+    }
+
+    /// 格式 1 的函数类型只有普通和 sim 两种效果上限。省略外调位时沿用该上限。
+    pub fn permits_external(&self) -> bool {
+        self.effects.external.unwrap_or(self.effects.read && self.effects.write)
+    }
+
+    /// 具体签名能否进入此函数类型的分派表。快照检查和执行布局共享同一组候选环境。
+    pub fn accepts_target(&self, decl: &Decl, api: &Interface) -> bool {
+        decl.kind == Kind::Function && decl.body.is_some()
+            && api.result == *self.result && !decl.effects.suspend
+            && (!decl.effects.read || self.effects.read) && (!decl.effects.write || self.effects.write)
+            && (!decl.external_effect() || self.permits_external())
+            && api.params.iter().map(|slot| (&slot.ty, &slot.mode))
+                .eq(self.params.iter().map(|param| (&param.ty, &param.mode)))
+    }
+
     pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
         Self {
             params: self.params.iter().map(|param| FunctionParam { ty: map(&param.ty), mode: param.mode.clone() }).collect(),
@@ -219,6 +247,17 @@ pub struct Effects {
     pub read: bool,
     pub write: bool,
     pub suspend: bool,
+    /// 外部可观察的操作。旧制品不含这一位，按它所在的声明、函数类型或引入位置解释。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<bool>,
+}
+
+impl Effects {
+    pub fn permits(&self, actual: &Self) -> bool {
+        (!actual.read || self.read) && (!actual.write || self.write)
+            && (!actual.suspend || self.suspend)
+            && (actual.external != Some(true) || self.external != Some(false))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +320,18 @@ pub struct MethodTarget {
     pub name: String,
     #[serde(rename = "self")]
     pub self_type: Ty,
+}
+
+/// 已实例化方法的选择及其否定前提。对同一锚点，接收者不同可以有不同选择。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dispatch {
+    pub site: Anchor,
+    pub iface: Id,
+    pub receiver: Ty,
+    pub implementation: Id,
+    pub method: Id,
+    pub requires_no_exact: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -504,6 +555,14 @@ pub struct VariantFallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decl {
+    /// 无成员记录可以是普通空值，也可以是宿主提供的句柄。旧制品未作区分。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extern_record: Option<bool>,
+    /// 标准库同名外调的原始效果声明是否符合运行时协议。独立于通知合并后的摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_bool")]
+    pub standard_effects: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transient: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,6 +587,13 @@ pub struct Decl {
     pub stage: Option<Id>,
     pub after: Vec<Id>,
     pub nosuspend: bool,
+}
+
+impl Decl {
+    /// 没有契约的外部声明不能承诺纯计算。普通函数的实际效果仍由装载器沿调用图闭合。
+    pub fn external_effect(&self) -> bool {
+        self.effects.external.unwrap_or(self.kind == Kind::Function && self.body.is_none())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,6 +700,26 @@ pub struct Import {
     pub allowed: Effects,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Adjustment {
+    Add,
+    Scale,
+    AtLeast,
+    AtMost,
+}
+
+impl Adjustment {
+    pub fn literal(self, n: Value) -> Advice {
+        match self {
+            Self::Add => Advice::Add { n },
+            Self::Scale => Advice::Scale { n },
+            Self::AtLeast => Advice::AtLeast { n },
+            Self::AtMost => Advice::AtMost { n },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Advice {
@@ -646,7 +732,16 @@ pub enum Advice {
     Scale { n: Value },
     AtLeast { n: Value },
     AtMost { n: Value },
+    /// body 是装载时求值的常量表达式，求得后与字面量调整一起归并。
+    Computed { op: Adjustment },
     ExtraCase { pattern: Pattern },
+}
+
+impl Advice {
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self, Self::Add { .. } | Self::Scale { .. } | Self::AtLeast { .. }
+            | Self::AtMost { .. } | Self::Computed { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +751,12 @@ pub struct Patch {
     pub target: Anchor,
     pub api: Interface,
     pub advice: Advice,
+    /// 作者声明的下游调用次数约束。独立装载时也要在组合后复核。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
+    /// 需要在通知体以外判定的条件，在 body.nodes 内寻址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub body: Option<Body>,
     pub after: Vec<Id>,
@@ -666,6 +767,25 @@ pub struct Patch {
 pub struct Extension {
     pub target: Id,
     pub members: Vec<Member>,
+}
+
+/// 声明级先后约束。模组可以独立装载，before 必须随写下它的模块分发。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchOrder {
+    pub after: bool,
+    pub optional: bool,
+    pub target: Id,
+}
+
+/// 补丁按源声明排列，每个声明占用 patches 中接下来的 count 条通知。
+/// 静态关闭的声明没有执行体，仍能作为其他声明的排序目标。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchGroup {
+    pub id: Id,
+    pub count: usize,
+    pub order: Vec<PatchOrder>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -679,6 +799,31 @@ pub struct Artifact {
     pub decls: Vec<Decl>,
     pub extensions: Vec<Extension>,
     pub patches: Vec<Patch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch_groups: Vec<PatchGroup>,
+}
+
+/// 每个子句在织入时最终附着的声明。不可把子句自身当作独立函数入口。
+pub fn patch_roots<'a>(patches: impl IntoIterator<Item = &'a Patch>) -> Result<std::collections::BTreeMap<&'a Id, &'a Id>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut owners = BTreeMap::new();
+    for patch in patches {
+        if owners.insert(&patch.id, &patch.target.decl).is_some() {
+            return Err(format!("重复的补丁身份：{}.{}", patch.id.pkg, patch.id.name));
+        }
+    }
+    let mut roots = BTreeMap::new();
+    for &id in owners.keys() {
+        let mut path = BTreeSet::new();
+        let mut at = id;
+        while let Some(&parent) = owners.get(at) {
+            if let Some(&known) = roots.get(at) { at = known; break; }
+            if !path.insert(at) { return Err(format!("补丁目标成环：{}.{}", at.pkg, at.name)); }
+            at = parent;
+        }
+        for item in path { roots.insert(item, at); }
+    }
+    Ok(roots)
 }
 
 pub fn encode(artifact: &Artifact) -> Result<String, String> {

@@ -7,6 +7,9 @@
 //!    定时器、帧内早拍快照与故障回滚不落盘；
 //! 3. AOT 预编译制品包导出、安全篡改拒绝、零 `clang` 直载与 `shell/wgpu/examples/voxel` 多帧 `HostRequest` 逐位一致。
 
+#[path = "../../compiler/tests/support/mod.rs"]
+mod support;
+
 use faux::{SourceFile, build, run::Session as Tier1Session};
 use faux_exec::{
     abi::{Fields, Layout},
@@ -67,6 +70,7 @@ fn default_meter() -> FrameMeter {
 
 fn std_sources() -> Vec<SourceFile> {
     vec![
+        support::runner(),
         SourceFile {
             path: "std/core.fx".into(),
             text: include_str!("../../std/core.fx").into(),
@@ -74,7 +78,7 @@ fn std_sources() -> Vec<SourceFile> {
         },
         SourceFile {
             path: "std/shell.fx".into(),
-            text: include_str!("../../std/shell.fx").into(),
+            text: support::fixture("std/shell.fx"),
             is_mod: false,
         },
     ]
@@ -199,12 +203,9 @@ fn normalize_save_json(mut value: Value) -> Value {
 // 1. 遗漏语言特性三端一致：Oracle / VM / AOT（含跨模块 extend 模组）
 // ============================================================================
 
-#[test]
-fn lang_features_three_way_consistency() {
-    let base_game = r#"
-module game : sim; use std.game.*
-phase tick
-
+// 同一个程序体分别由普通入口和兼容的系统入口执行。
+fn language_program(module: &str, imports: &str, entry: &str) -> SourceFile {
+    let definitions = r#"
 struct Item {
     name: Text = ""
 }
@@ -299,7 +300,8 @@ fn classify_mode(m: Mode) -> i32 {
     }
 }
 
-system run in tick {
+"#;
+    let body = r#" {
     // while & while let & 组合条件
     var n = 5
     var s = 0
@@ -381,33 +383,82 @@ system run in tick {
 }
 "#;
 
-    let addon_mod = r#"
-module addon : sim
-use game.*
-extend Point {
-    z: i32 = 99
-}
-"#;
-
-    let mut base_sources = std_sources();
-    base_sources.push(SourceFile {
-        path: "game.fx".into(),
-        text: base_game.into(),
+    SourceFile {
+        path: format!("{module}.fx"),
+        text: format!("module {module} : sim{imports}{definitions}{entry}{body}"),
         is_mod: false,
-    });
-    let mut mod_sources = base_sources.clone();
-    mod_sources.push(SourceFile {
+    }
+}
+
+fn extend_point(module: &str) -> SourceFile {
+    SourceFile {
         path: "addon.fx".into(),
-        text: addon_mod.into(),
+        text: format!("module addon : sim\nuse {module}.*\nextend Point {{ z:i32=99 }}"),
         is_mod: true,
-    });
+    }
+}
+
+#[test]
+fn ordinary_root_and_reopened_bundle_match_reference_and_vm() {
+    let mut files = faux::library::complete(vec![language_program("inventory", "", "fn run()")]);
+    let hosts = files.len();
+    assert_eq!(
+        files.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+        ["std/core.fx", "inventory.fx"]
+    );
+    files.push(extend_point("inventory"));
+    let loaded = faux_pipeline::load_program(
+        faux::emit_artifacts(&files).unwrap(),
+        hosts,
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(loaded.systems().is_empty() && loaded.views().is_empty());
+    let program = &loaded.program;
+    let entry = "inventory::run";
+    let mut oracle = Oracle::new(program).unwrap();
+    oracle
+        .root(entry, 0, false, default_meter())
+        .unwrap()
+        .unwrap();
+    let expected = oracle_resources(&mut oracle, program);
+    assert_eq!(expected["inventory::state"]["pt_copy"]["z"], 99);
+    assert_eq!(expected["inventory::state"]["match_enum"], 33);
+    let code = faux_vm::compile(program).unwrap();
+    let mut vm = code.simulation();
+    vm.root::<true>(entry, default_meter()).unwrap().unwrap();
+    assert_eq!(vm_resources(&vm), expected);
+
+    let cache = TempDir::new("ordinary");
+    let module = AotModule::compile_program(program, &[entry.into()], &[], cache.path()).unwrap();
+    let dir = TempDir::new("ordinary-bundle");
+    module
+        .export_bundle(dir.path(), &BundleMeta::default())
+        .unwrap();
+    let (reopened, _) = AotModule::load_bundle(dir.path()).unwrap();
+    for app in [&module, &reopened] {
+        assert!(app.bytecode_entries().is_empty());
+        let mut session = app.session(None).unwrap();
+        session.root(entry, default_meter()).unwrap().unwrap();
+        assert_eq!(aot_resources(&session), expected);
+    }
+}
+
+#[test]
+fn lang_features_three_way_consistency() {
+    let mut base_sources = std_sources();
+    base_sources.push(language_program("game", "; use std.game.*\nphase tick", "system run in tick"));
+    let mut mod_sources = base_sources.clone();
+    mod_sources.push(extend_point("game"));
 
     let script = default_script(1, None);
     let base_artifacts = faux::emit_artifacts(&base_sources).unwrap();
     let mod_artifacts = faux::emit_artifacts(&mod_sources).unwrap();
 
     // 1) 无模组：Oracle vs VM vs Full AOT
-    let loaded_base = load_modules(base_artifacts.clone(), 3, &script).unwrap();
+    let loaded_base = load_modules(base_artifacts.clone(), base_sources.len(), &script).unwrap();
     let systems_base = loaded_base.systems().to_vec();
     let mut oracle = Oracle::new(&loaded_base.program).unwrap();
     oracle.step(&systems_base, vec![], default_meter()).unwrap().unwrap();
@@ -427,8 +478,8 @@ extend Point {
     assert_eq!(actual_aot_base, expected_base, "无模组：AOT 与 Oracle 结果不一致");
 
     // 2) 带跨模块 extend 模组：Oracle vs VM vs Base AOT + Mod VM（compile_with_mods）
-    let baseline = load_modules(base_artifacts, 3, &script).unwrap();
-    let mut current = load_modules(mod_artifacts, 3, &script).unwrap();
+    let baseline = load_modules(base_artifacts, base_sources.len(), &script).unwrap();
+    let mut current = load_modules(mod_artifacts, base_sources.len(), &script).unwrap();
     let systems_mod = current.systems().to_vec();
 
     let mut oracle_mod = Oracle::new(&current.program).unwrap();
@@ -651,7 +702,7 @@ system advance in tick {
     // 构建二档 AOT 模块
     let script = default_script(6, Some("game.setup"));
     let artifacts = faux::emit_artifacts(&sources).unwrap();
-    let loaded = load_modules(artifacts, 3, &script).unwrap();
+    let loaded = load_modules(artifacts, sources.len(), &script).unwrap();
     let systems = loaded.systems().to_vec();
     let mut roots = systems.clone();
     roots.push("game::setup".into());
@@ -883,29 +934,29 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
     let mut sources = std_sources();
     sources.push(SourceFile {
         path: "shell/wgpu/api/input.fx".into(),
-        text: include_str!("../../shell/wgpu/api/input.fx").into(),
+        text: support::fixture("shell/wgpu/api/input.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/api/gfx.fx".into(),
-        text: include_str!("../../shell/wgpu/api/gfx.fx").into(),
+        text: support::fixture("shell/wgpu/api/gfx.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
         is_mod: false,
     });
     sources.push(SourceFile {
         path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
         is_mod: false,
     });
 
     let script = default_script(4, Some("voxel.world.setup"));
     let artifacts = faux::emit_artifacts(&sources).unwrap();
     let loaded =
-        load_modules_with_options(artifacts, 6, &script, None, &wgpu_load_options()).unwrap();
+        load_modules_with_options(artifacts, sources.len(), &script, None, &wgpu_load_options()).unwrap();
     let systems = loaded.systems().to_vec();
     let views = loaded.views().to_vec();
     let call_entry = "voxel.world::setup".to_owned();
@@ -931,14 +982,12 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
     let bundle_dir = TempDir::new("voxel-bundle");
     let manifest_path = source_module.export_bundle(bundle_dir.path(), &meta).unwrap();
     assert_eq!(manifest_path, bundle_dir.path().join(BUNDLE_MANIFEST_FILE));
-    let expected_lib = bundle_dir
-        .path()
-        .join(format!("program.{}", std::env::consts::DLL_EXTENSION));
-    assert!(expected_lib.exists(), "制品包动态库应存在");
-
     let raw_manifest = fs::read_to_string(&manifest_path).unwrap();
     assert!(!raw_manifest.contains('\n'), "bundle.json 应为紧凑单行 JSON");
     let manifest_json: Value = serde_json::from_str(&raw_manifest).unwrap();
+    let library_file = manifest_json["library_file"].as_str().unwrap();
+    assert_eq!(library_file, format!("program-{}.{}", manifest_json["dylib_sha256"].as_str().unwrap(), std::env::consts::DLL_EXTENSION));
+    assert!(bundle_dir.path().join(library_file).is_file(), "制品包动态库应存在");
     assert_eq!(manifest_json["image"]["ll"], json!(""), "Image.ll 必须已剥离");
     for lowering in manifest_json["image"]["hosted"].as_array().unwrap() {
         assert_eq!(lowering["source"], json!(""), "Lowering.source 必须已剥离");
@@ -1095,4 +1144,46 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
             assert_eq!(a.args, b.args, "第 {idx} 帧第 {req_i} 条请求参数不一致");
         }
     }
+}
+
+#[test]
+fn source_and_aot_exchange_nested_closure_environments_on_disk() {
+    let files = faux::library::complete(vec![SourceFile {
+        path: "history.fx".into(),
+        text: r#"module history : sim
+fn inc(n:i32)->i32 { n+1 }
+fn apply(f:escaping fn(i32)->i32,n:i32)->i32 { f(n) }
+struct Group { rules:[escaping fn(i32)->i32] }
+fn select(group:Group, bias:i32)->escaping fn(i32)->i32 {
+    fn(n:i32){ apply(group.rules[0],n)+bias }
+}
+var rules:[escaping fn(i32)->i32] = []
+var total:i32 = 1
+fn seed() { rules.push(select(Group { rules:[inc] },4)) }
+fn advance() { total=apply(rules[0],total) }
+"#.into(),
+        is_mod: false,
+    }]);
+    let dir = TempDir::new("aot-closures");
+    let mut source = Tier1Session::new(build(&files).unwrap().code, &[]).unwrap();
+    source.set_save_dir(Some(dir.path().to_path_buf()));
+    source.call("history.seed", vec![]).unwrap();
+    source.save_slot_to_disk("source").unwrap();
+
+    let modules = faux::emit_artifacts(&files).unwrap();
+    let loaded = load_modules(modules, files.len(), &default_script(1, None)).unwrap();
+    let roots = vec!["history::seed".into(), "history::advance".into()];
+    let module = AotModule::compile_program(&loaded.program, &roots, &[], dir.path()).unwrap();
+    let mut native = module.session(None).unwrap();
+    native.set_save_dir(Some(dir.path().to_path_buf()));
+    assert!(native.load_slot_from_disk("source").unwrap().warnings.is_empty());
+    native.root("history::advance", default_meter()).unwrap().unwrap();
+    assert_eq!(native.snapshot().resources["history::total"], 6);
+    native.save_slot_to_disk("native").unwrap();
+
+    let mut fresh = Tier1Session::new(build(&files).unwrap().code, &[]).unwrap();
+    fresh.set_save_dir(Some(dir.path().to_path_buf()));
+    assert!(fresh.load_slot_from_disk("native").unwrap().warnings.is_empty());
+    fresh.call("history.advance", vec![]).unwrap();
+    assert_eq!(fresh.resource("total"), Some(&faux::code::Value::Int(11)));
 }

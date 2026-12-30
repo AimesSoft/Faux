@@ -1,6 +1,8 @@
 {
   "attributions": [],
+  "fallbacks": [],
   "placement": {
+    "$idle": "full",
     "t::s": "full"
   }
 }

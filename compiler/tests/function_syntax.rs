@@ -174,3 +174,144 @@ fn outer() -> i32 {
     let mut session = faux::run::Session::new(built.code, &[]).unwrap();
     assert_eq!(session.call("t.outer", vec![]).unwrap(), faux::code::Value::Int(30));
 }
+
+#[test]
+fn generic_receiver_matches_the_entire_callback_contract() {
+    let check = |rule: &str, receiver: &str| checked(&format!("module scoring : sim
+interface Score {{ fn score(self) -> i32 }}
+impl<T> Score for {rule} as Generic {{ fn score(self) -> i32 {{ 3 }} }}
+fn read(cb: {receiver}) -> i32 {{ cb.score() }}"));
+    for receiver in ["escaping fn(i32)->i32", "escaping fn([bool])->[bool]"] {
+        let result = check("escaping fn(T)->T", receiver);
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    }
+    for receiver in [
+        "escaping sim fn(i32)->i32", "escaping fn(ref i32)->i32",
+        "escaping fn(i32)->bool", "escaping fn(i32,i32)->i32",
+    ] {
+        let result = check("escaping fn(T)->T", receiver);
+        assert!(result.diagnostics.iter().any(|e| e.message.contains("上没有函数 `score`")),
+            "{receiver}: {:?}", result.diagnostics);
+    }
+    let result = check("fn(T)->T", "escaping fn(i32)->i32");
+    assert!(result.diagnostics.iter().any(|e| e.message.contains("上没有函数 `score`")),
+        "{:?}", result.diagnostics);
+}
+
+#[test]
+fn host_callbacks_keep_their_declared_lifetime_inside_advice() {
+    use faux::{SourceFile, build, code::Value, emit_artifacts, run::Session};
+    let files = |qualifier: &str, body: &str| {
+        [
+            SourceFile {
+                path: "service.fx".into(),
+                is_mod: false,
+                text: format!(
+                    "module service : sim
+                fn run(cb:{qualifier}fn()->i32)->i32 {{ cb() }}
+                fn entry()->i32 {{ let x=42; run(fn(){{x}}) }}"
+                ),
+            },
+            SourceFile {
+                path: "observer.fx".into(),
+                is_mod: true,
+                text: format!(
+                    "module observer : sim
+                var value:i32=0
+                fn apply(cb:fn()->i32)->i32 {{ cb() }}
+                fn read()->i32 {{ value }}
+                task later(cb:fn()->i32) {{ value=cb() }}
+                action note(cb:fn()->i32) {{ value=cb() }}
+                patch observe on service.run {{ before {{ {body} }} }}"
+                ),
+            },
+        ]
+    };
+    for (body, reason) in [
+        ("let saved=host.cb", "只能调用"),
+        ("let saved=[host.cb]", "只能调用"),
+        ("start later(host.cb)", "排队"),
+        ("schedule(note(host.cb),frames:1)", "排队"),
+    ] {
+        let source = files("", body);
+        for outcome in [build(&source).map(drop), emit_artifacts(&source).map(drop)] {
+            let errors = outcome.expect_err(body).join("\n");
+            assert!(
+                errors.contains("不逃逸") && errors.contains(reason),
+                "{body}: {errors}"
+            );
+        }
+    }
+    for (qualifier, body, expected) in [
+        ("", "value=host.cb()+apply(host.cb)", 84),
+        ("escaping ", "start later(host.cb)", 42),
+    ] {
+        let source = files(qualifier, body);
+        emit_artifacts(&source).unwrap();
+        let mut session = Session::new(build(&source).unwrap().code, &[]).unwrap();
+        assert_eq!(
+            session.call("service.entry", vec![]).unwrap(),
+            Value::Int(42)
+        );
+        assert!(session.step(vec![]));
+        assert_eq!(
+            session.call("observer.read", vec![]).unwrap(),
+            Value::Int(expected)
+        );
+    }
+}
+
+#[test]
+fn next_at_a_queued_call_can_forward_its_ready_arguments_but_not_a_borrowed_capture() {
+    use faux::{SourceFile, build, code::Value, emit_artifacts, run::Session};
+    for (routine, submit) in [
+        ("task", "start later(named)"),
+        ("action", "schedule(later(named),frames:1)"),
+    ] {
+        let host = SourceFile {
+            path: "runner.fx".into(),
+            is_mod: false,
+            text: format!(
+                "module runner : sim
+                var value:i32=0
+                fn read()->i32 {{ value }}
+                fn named()->i32 {{ 7 }}
+                {routine} later(cb:fn()->i32) {{ value=cb() }}
+                fn submit(cb:fn()->i32) {{ {submit} }}
+                fn entry() {{ let n=42; submit(fn(){{n}}) }}"
+            ),
+        };
+        for (name, target, argument) in [
+            ("bad", "submit at call later", "host.cb"),
+            ("good", "submit at call later", "ready"),
+            ("entry", "later", "host.cb"),
+        ] {
+            let patch = SourceFile {
+                path: "observer.fx".into(),
+                is_mod: true,
+                text: format!(
+                    "module observer : sim
+                    patch go on runner.{target} {{ around(ready) {{ next({argument}) }} }}"
+                ),
+            };
+            let files = [host.clone(), patch];
+            if name == "bad" {
+                for outcome in [build(&files).map(drop), emit_artifacts(&files).map(drop)] {
+                    let errors = outcome.expect_err(submit).join("\n");
+                    assert!(
+                        errors.contains("不逃逸") && errors.contains("排队"),
+                        "{errors}"
+                    );
+                }
+                continue;
+            }
+            emit_artifacts(&files).unwrap();
+            let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+            session.call("runner.entry", vec![]).unwrap();
+            for _ in 0..2 {
+                assert!(session.step(vec![]));
+            }
+            assert_eq!(session.call("runner.read", vec![]).unwrap(), Value::Int(7));
+        }
+    }
+}

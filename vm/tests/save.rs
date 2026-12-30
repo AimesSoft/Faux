@@ -654,6 +654,7 @@ fn rich_program() -> Program {
             session: "save_test".into(),
             entry: "game::setup".into(),
             layouts,
+            closure_targets: None,
             order: Names::new(),
             transient: Default::default(),
             resources,
@@ -1245,4 +1246,883 @@ fn saved_records_load_in_any_field_order() {
     let report = restored.import_save(&saved).unwrap();
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(restored.resources()["game::state"], sim.resources()["game::state"]);
+}
+
+#[test]
+fn restoring_a_world_retires_prior_location_witnesses_only_on_success() {
+    use faux_exec::model::Projection;
+
+    let code = compile(&rich_program()).unwrap();
+    let mut session = code.mixed_session();
+    session.set_save_meta(rich_meta());
+    let saved = session.export_save(0, &[]).unwrap();
+    let path = [Projection::Field("arr".into()), Projection::Index(1)];
+    let position = session.location(None, "game::state", &path).unwrap();
+    let held = std::thread::spawn(move || position).join().unwrap();
+    let mut malformed = saved.clone();
+    malformed.version = SAVE_FORMAT_VERSION + 1;
+    assert!(session.import_save(&malformed).is_err());
+    assert_eq!(session.read_location(&held), Some(json!(20)));
+    session.import_save(&saved).unwrap();
+    assert!(!session.valid_location(&held));
+    assert_eq!(session.read_location(&held), None);
+    let current = session.location(None, "game::state", &path).unwrap();
+    assert_eq!(session.read_location(&current), Some(json!(20)));
+}
+
+#[test]
+fn compact_enums_save_by_variant_name_without_an_external_table() {
+    let mut program = rich_program();
+    let mut tags = rich_meta().unit_enums["game::Season"].clone();
+    let name = "game::Season".to_owned();
+    program.config.layouts.insert(name.clone(), Layout::Record(Fields::unit_enum(tags.clone())));
+    let code = compile(&program).unwrap();
+    let mut save = code.simulation().export_save().unwrap();
+    tags.swap(1, 3);
+    program.config.layouts.insert(name, Layout::Record(Fields::unit_enum(tags)));
+    let next = compile(&program).unwrap();
+    let mut sim = next.simulation();
+    sim.import_save(&save).unwrap();
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+    let EncodedValue::Record { fields, .. } = &mut save.resources[0].value else { panic!() };
+    let (_, season) = fields.iter_mut().find(|(k,_)| k == "season").unwrap();
+    let EncodedValue::Variant { variant, .. } = season else { panic!() };
+    assert_eq!(variant, "Summer");
+    *variant = "Unknown".into();
+    assert!(sim.import_save(&save).is_err());
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+
+    let legacy = compile(&rich_program()).unwrap().simulation().export_save().unwrap();
+    assert!(sim.import_save(&legacy).is_err());
+    sim.set_save_meta(rich_meta());
+    sim.import_save(&legacy).unwrap();
+    assert_eq!(sim.resources()["game::state"]["season"], json!({"$tag":3}));
+}
+
+#[test]
+fn nested_storage_roundtrips_through_both_readers_and_rejects_incomplete_writes() {
+    let dir = fresh_temp_dir("depth");
+    let path = dir.join("deep.fauxsave.json");
+    let nested = |depth| {
+        let mut value = EncodedValue::Text(r#"["[]{\""#.repeat(512));
+        for i in 0..depth {
+            value = EncodedValue::Record {
+                name: format!("module.Layer{i}"),
+                fields: vec![("inner".into(), value)],
+            };
+        }
+        SaveData {
+            version: SAVE_FORMAT_VERSION,
+            frame: 74,
+            mods: vec![],
+            born: 0,
+            installs: 0,
+            tags: 0,
+            resources: vec![SavedResource {
+                name: "module.root".to_owned(),
+                value,
+            }],
+            entities: vec![],
+            timers: vec![],
+            dropped_tasks: 0,
+        }
+    };
+    let original = nested(77);
+    write_save_file(&path, &original).unwrap();
+    let from_vm = read_save_file(&path);
+    let from_source = faux::save::read_save_file(&path);
+    assert!(
+        from_vm.is_ok() && from_source.is_ok(),
+        "{:?}, {:?}",
+        from_vm.as_ref().err(),
+        from_source.as_ref().err()
+    );
+    assert_eq!(from_vm.unwrap(), original);
+    let from_source = from_source.unwrap();
+    faux::save::write_save_file(&path, &from_source).unwrap();
+    assert_eq!(read_save_file(&path).unwrap(), original);
+    let good = std::fs::read(&path).unwrap();
+    let oversized = nested(261);
+    assert!(write_save_file(&path, &oversized).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+    for bytes in [
+        serde_json::to_vec(&oversized).unwrap(),
+        [&good[..], b"0"].concat(),
+        good[..good.len() - 1].to_vec(),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(read_save_file(&path).is_err());
+        assert!(faux::save::read_save_file(&path).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saving_specialized_names_keeps_qualifiers_inside_their_arguments() {
+    let mut program = rich_program();
+    let resources = &mut program.config.resources;
+    let first = "one.cache::total<units.market.Sample>";
+    let second = "two.cache::total<units.market.Sample>";
+    let nested = "one.cache::total<array<units.market.Sample>>";
+    for (name, value) in [(first, 1), (second, 2), (nested, 3)] {
+        resources.insert(name.into(), ("i32".into(), json!(value)));
+    }
+    let timer = r#"app.ops::on_timer#[{"named":{"pkg":"units.market","name":"Sample"}}]"#;
+    let original = program.regions.remove("game::on_timer").unwrap();
+    program.regions.insert(timer.into(), original);
+    for step in &mut program.regions.get_mut("game::setup").unwrap().steps {
+        if let Op::Schedule(target, ..) = &mut step.op {
+            *target = timer.into();
+        }
+    }
+    let code = compile(&program).unwrap();
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    sim.step::<true>(&["game::setup".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut save = sim.export_save().unwrap();
+    let mut restored = code.simulation();
+    restored.set_save_meta(rich_meta());
+    let report = restored.import_save(&save).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(restored.resources(), sim.resources());
+    for _ in 0..2 {
+        restored
+            .step::<true>(&["game::noop".into()], vec![], meter())
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(restored.resources()["game::state"]["score"], 142);
+
+    let short = |name: &str| name.split_once("::").unwrap().1.to_owned();
+    let rename = |save: &mut SaveData, name: &str| {
+        let dot = faux_vm::save::to_dot_name(name);
+        save.resources
+            .iter_mut()
+            .find(|r| r.name == dot)
+            .unwrap()
+            .name = short(name);
+    };
+    rename(&mut save, nested);
+    assert!(restored.import_save(&save).unwrap().warnings.is_empty());
+    assert_eq!(restored.resources()[nested], 3);
+    let before = restored.export_save().unwrap();
+    rename(&mut save, first);
+    assert!(restored.import_save(&save).unwrap_err().contains("歧义"));
+    assert_eq!(restored.export_save().unwrap(), before);
+}
+
+fn source_and_vm(text: &str) -> (faux::run::Session, Code) {
+    let sources = faux::library::complete(vec![faux::SourceFile {
+        path: "usage.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }]);
+    let source = faux::run::Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
+    let loaded = faux_pipeline::load_program(
+        faux::emit_artifacts(&sources).unwrap(),
+        sources.len(),
+        Default::default(),
+        None,
+        &Default::default(),
+    )
+    .unwrap();
+    (source, compile(&loaded.program).unwrap())
+}
+
+#[test]
+fn generic_resources_roundtrip_between_source_and_execution_layouts() {
+    let (mut source, code) = source_and_vm(
+        r#"module org.usage : sim
+struct Job {}
+var calls<T>:i32=0
+fn record() { calls<Job>+=3; calls<bool>+=5 }
+"#,
+    );
+    source.call("org.usage.record", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    assert_eq!(session.resources()["org.usage::calls<org.usage.Job>"], 3);
+    session
+        .step::<true>(&["org.usage::record".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+
+    let saved = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+    assert!(source.import_save(&saved).unwrap().warnings.is_empty());
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    assert_eq!(state["resources"]["calls<org.usage.Job>"], 6);
+    assert_eq!(state["resources"]["calls<bool>"], 10);
+}
+
+#[test]
+fn empty_record_enum_arguments_keep_their_type_and_arity() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+struct Token {}
+enum Choice { Skip, Taken(Token) }
+var selected: Choice = Choice.Skip
+fn mark() { selected = Choice.Taken(Token {}) }
+"#,
+    );
+    let mut session = code.simulation();
+    let empty = session.export_save().unwrap();
+    source.call("boxes.mark", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    assert_eq!(session.export_save().unwrap().resources, saved.resources);
+    session.import_save(&empty).unwrap();
+    session
+        .step::<true>(&["boxes::mark".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let marked = session.export_save().unwrap();
+    let transferred = serde_json::from_value(json!(marked)).unwrap();
+    assert!(source.import_save(&transferred).unwrap().warnings.is_empty());
+    assert_eq!(marked.resources, saved.resources);
+
+    let mut invalid = marked.clone();
+    let EncodedValue::Variant { args, .. } = &mut invalid.resources[0].value else {
+        panic!()
+    };
+    let [EncodedValue::Record { name, .. }] = args.as_mut_slice() else {
+        panic!()
+    };
+    assert_eq!(name, "boxes.Token");
+    *name = "other.Token".into();
+    session.import_save(&empty).unwrap();
+    assert!(session.import_save(&invalid).is_err());
+    assert_eq!(session.export_save().unwrap(), empty);
+
+    // 旧执行形曾把显式空记录写为零参，重读后应恢复声明指定的记录名。
+    let mut legacy = marked.clone();
+    let EncodedValue::Variant { args, .. } = &mut legacy.resources[0].value else {
+        panic!()
+    };
+    args.clear();
+    session.import_save(&legacy).unwrap();
+    assert_eq!(session.export_save().unwrap().resources, marked.resources);
+}
+
+#[test]
+fn sets_and_maps_with_empty_values_do_not_silently_replace_each_other() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+struct Token {}
+var tagged: Map<i32, Token> = Map()
+var known: Set<i32> = Set()
+fn mark() { tagged[1] = Token {}; known.insert(2) }
+"#,
+    );
+    source.call("boxes.mark", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let marked = session.export_save().unwrap();
+    let good = serde_json::from_value(json!(marked)).unwrap();
+    assert!(source.import_save(&good).unwrap().warnings.is_empty());
+    let empty_set = EncodedValue::Set {
+        r#gen: 1,
+        items: vec![],
+    };
+    let empty_map = EncodedValue::Map {
+        r#gen: 2,
+        entries: vec![],
+    };
+    for (name, value) in [("boxes.tagged", empty_set), ("boxes.known", empty_map)] {
+        let mut invalid = marked.clone();
+        let root = invalid.resources.iter_mut().find(|r| r.name == name).unwrap();
+        root.value = value;
+        let source_save = serde_json::from_value(json!(invalid)).unwrap();
+        assert!(source.import_save(&source_save).is_err(), "{name}");
+        assert!(session.import_save(&invalid).is_err(), "{name}");
+        assert_eq!(session.export_save().unwrap(), marked);
+    }
+}
+
+#[test]
+fn tuple_payloads_keep_their_source_arity_across_saved_worlds() {
+    let (mut source, code) = source_and_vm(
+        r#"module boxes : sim
+enum Choice { Skip, Packed((i32, i32)), Pair(i32, i32) }
+var selected: Choice = Choice.Skip
+fn pack() { selected = Choice.Packed((2, 4)) }
+fn pair() { selected = Choice.Pair(3, 5) }
+fn clear() { selected = Choice.Skip }
+"#,
+    );
+    let mut session = code.simulation();
+    for call in ["boxes.pack", "boxes.pair"] {
+        source.call(call, vec![]).unwrap();
+        let original = source.export_save().unwrap();
+        let imported = serde_json::from_value(json!(original)).unwrap();
+        assert!(session.import_save(&imported).unwrap().warnings.is_empty());
+        let transferred = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+        source.call("boxes.clear", vec![]).unwrap();
+        assert!(source.import_save(&transferred).unwrap().warnings.is_empty());
+        assert_eq!(source.export_save().unwrap().resources, original.resources);
+
+        for wrong_type in [true, false] {
+            let mut invalid = session.export_save().unwrap();
+            let EncodedValue::Variant { args, .. } = &mut invalid.resources[0].value else {
+                panic!()
+            };
+            if wrong_type {
+                args[1] = EncodedValue::Text("oops".into());
+            } else {
+                args.push(EncodedValue::Int("6".into()));
+            }
+            let bad = serde_json::from_value(json!(invalid)).unwrap();
+            assert!(source.import_save(&bad).is_err());
+            assert_eq!(source.export_save().unwrap().resources, original.resources);
+        }
+    }
+}
+
+#[test]
+fn generic_timers_keep_their_instantiation_across_both_save_readers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+struct Request {}
+var count<T>: i32 = 0
+action charge<T>(tag:T,n:i32) { count<T> += n }
+fn enqueue<U>(tag:U,n:i32) { schedule(charge(tag,n), frames:2) }
+fn queue() { enqueue(Request {},3); enqueue(true,5) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    let report = session.import_save(&saved).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let roundtrip = session.export_save().unwrap();
+    assert_eq!(saved.timers, roundtrip.timers);
+    assert_ne!(saved.timers[0].func, saved.timers[1].func);
+    let mut legacy = saved.clone();
+    for timer in &mut legacy.timers {
+        timer.func = "jobs.charge".into();
+    }
+    assert!(session.import_save(&legacy).unwrap().warnings.is_empty());
+    let old = serde_json::from_value(json!(legacy)).unwrap();
+    assert!(source.import_save(&old).unwrap().warnings.is_empty());
+    assert_eq!(saved.timers, session.export_save().unwrap().timers);
+    assert_eq!(
+        json!(saved.timers),
+        json!(source.export_save().unwrap().timers)
+    );
+
+    let mut invalid = saved.clone();
+    invalid.timers[1].func = saved.timers[0].func.clone();
+    assert!(session.import_save(&invalid).is_err());
+    let bad = serde_json::from_value(json!(invalid)).unwrap();
+    assert!(source.import_save(&bad).is_err());
+    assert_eq!(saved.timers, session.export_save().unwrap().timers);
+    assert_eq!(
+        json!(saved.timers),
+        json!(source.export_save().unwrap().timers)
+    );
+    let transferred = serde_json::from_value(json!(roundtrip)).unwrap();
+    assert!(
+        source
+            .import_save(&transferred)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    for _ in 0..3 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    for (ty, expected) in [("jobs.Request", 3), ("bool", 5)] {
+        let root = format!("count<{ty}>");
+        assert_eq!(session.resources()[&format!("jobs::{root}")], expected);
+        assert_eq!(state["resources"][&root], expected);
+    }
+
+    // 反向由执行形发起延迟，源码会话按保存的时刻和专化恢复。
+    session
+        .step::<true>(&["jobs::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let issued = session.export_save().unwrap();
+    assert_eq!(issued.timers.len(), 2);
+    let from_vm = serde_json::from_value(json!(issued)).unwrap();
+    assert!(source.import_save(&from_vm).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    let state: Value = serde_json::from_str(&source.snapshot()).unwrap();
+    assert_eq!(state["resources"]["count<jobs.Request>"], 6);
+    assert_eq!(state["resources"]["count<bool>"], 10);
+    assert_eq!(
+        json!(session.export_save().unwrap().resources),
+        json!(source.export_save().unwrap().resources)
+    );
+}
+
+#[test]
+fn const_specializations_reject_ambiguous_unspecialized_timers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+var total: i32 = 0
+action add<const N:i32>() { total += N }
+fn queue() { schedule(add::<3>(), frames:1); schedule(add::<5>(), frames:1) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let mut session = code.simulation();
+    let original = source.export_save().unwrap();
+    let saved: SaveData = serde_json::from_value(json!(original)).unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let before = session.export_save().unwrap();
+    let mut legacy = saved;
+    legacy.timers[1].func = "jobs.add".into();
+    let old = serde_json::from_value(json!(legacy)).unwrap();
+    assert!(session.import_save(&legacy).unwrap_err().contains("唯一"));
+    assert!(source.import_save(&old).unwrap_err().contains("唯一"));
+    assert_eq!(source.export_save().unwrap(), original);
+    assert_eq!(session.export_save().unwrap(), before);
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    assert_eq!(session.resources()["jobs::total"], 8);
+    assert_eq!(source.resource("total"), Some(&faux::code::Value::Int(8)));
+}
+
+#[test]
+fn associated_types_keep_their_concrete_contract_in_saved_roots_and_timers() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+interface Key { type Item }
+struct Request {}
+impl Key for Request { type Item = i32 }
+var cache<T:Key>: Map<i32,T.Item> = Map()
+action charge<T:Key>(tag:T,n:T.Item) { cache<T>[2]=n }
+fn queue() { cache<Request>[1]=3; schedule(charge(Request {},5), frames:2) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let before = session.export_save().unwrap();
+    for change_root in [false, true] {
+        let mut invalid = saved.clone();
+        if change_root {
+            let EncodedValue::Map { entries, .. } = &mut invalid.resources[0].value else {
+                panic!()
+            };
+            entries[0].1 = EncodedValue::Bool(false);
+        } else {
+            invalid.timers[0].args[1] = EncodedValue::Bool(false);
+        }
+        let bad = serde_json::from_value(json!(invalid)).unwrap();
+        assert!(session.import_save(&invalid).is_err());
+        assert!(
+            source.import_save(&bad).is_err(),
+            "change_root={change_root}"
+        );
+        assert_eq!(session.export_save().unwrap(), before);
+        assert_eq!(json!(source.export_save().unwrap()), json!(saved));
+    }
+}
+
+#[test]
+fn projected_arguments_also_select_the_saved_timer_and_state_instance() {
+    let (mut source, code) = source_and_vm(
+        r#"module jobs : sim
+interface Key { type Item }
+struct Request {}
+impl Key for Request { type Item = i32 }
+var count<T>: i32 = 0
+action add<T>(value:T, delta:i32=count<T>) { count<T> += delta }
+fn request<U:Key>(key:U, payload:U.Item) {
+    count<U.Item> += 2
+    schedule(add(payload), frames:1)
+    count<U.Item> += 5
+}
+fn queue() { request(Request {},7) }
+"#,
+    );
+    source.call("jobs.queue", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    assert_eq!(saved.timers[0].args[1], EncodedValue::Int("2".into()));
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["jobs::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let scheduled = session.export_save().unwrap();
+    assert_eq!(scheduled.resources, saved.resources);
+    assert_eq!(scheduled.timers, saved.timers);
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    let other = serde_json::from_value(json!(session.export_save().unwrap())).unwrap();
+    assert!(source.import_save(&other).unwrap().warnings.is_empty());
+    for _ in 0..2 {
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+        assert!(source.step(vec![]), "{:?}", source.fault());
+    }
+    assert_eq!(session.resources()["jobs::count<i32>"], 9);
+    assert_eq!(
+        source.resource("count<i32>"),
+        Some(&faux::code::Value::Int(9))
+    );
+}
+
+const SAVED_CALLBACKS: &str = r#"module app.chain : sim
+fn inc(x:i32)->i32 { x+1 }
+fn wrap(f:escaping fn(i32)->i32,bias:i32)->escaping fn(i32)->i32 {
+    fn(n:i32){ f(n)+bias }
+}
+fn bump<const N:i32>(bias:i32)->escaping fn(i32)->i32 { fn(n:i32){ n+bias+N } }
+fn apply(f:escaping fn(i32)->i32,n:i32)->i32 { f(n) }
+var stored:[escaping fn(i32)->i32] = []
+var result:i32 = 0
+fn seed() { stored.push(wrap(wrap(inc,2),4)); stored.push(bump::<3>(7)) }
+fn reset() { stored.clear(); result=0 }
+fn use_it() { result=apply(stored[0],apply(stored[1],5)) }
+"#;
+
+#[test]
+fn closure_environments_cross_source_and_execution_layouts() {
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    source.call("app.chain.seed", vec![]).unwrap();
+    let saved: SaveData = serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let reverse = session.export_save().unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert!(session.import_save(&saved).unwrap().warnings.is_empty());
+    source.call("app.chain.reset", vec![]).unwrap();
+    assert!(
+        source
+            .import_save(&serde_json::from_value(json!(reverse)).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    session
+        .step::<true>(&["app.chain::use_it".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    source.call("app.chain.use_it", vec![]).unwrap();
+    assert_eq!(session.resources()["app.chain::result"], 22);
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(22)));
+}
+
+fn callback_items(save: &mut Value) -> &mut Value {
+    let resource = save["resources"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["name"] == "app.chain.stored")
+        .unwrap();
+    &mut resource["value"]["Array"]["items"]
+}
+
+#[test]
+fn legacy_closures_remain_readable_only_on_their_original_backend() {
+    fn remove_origin(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.remove("origin");
+                object.values_mut().for_each(remove_origin);
+            }
+            Value::Array(array) => array.iter_mut().for_each(remove_origin),
+            _ => (),
+        }
+    }
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    let mut session = code.simulation();
+    assert!(
+        !json!(source.export_save().unwrap())
+            .to_string()
+            .contains("origin")
+    );
+    assert!(
+        !json!(session.export_save().unwrap())
+            .to_string()
+            .contains("origin")
+    );
+    source.call("app.chain.seed", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut from_source = json!(source.export_save().unwrap());
+    let mut from_vm = json!(session.export_save().unwrap());
+    remove_origin(&mut from_source);
+    remove_origin(&mut from_vm);
+    source.call("app.chain.reset", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert!(
+        source
+            .import_save(&serde_json::from_value(from_vm.clone()).unwrap())
+            .unwrap_err()
+            .contains("来源")
+    );
+    assert!(
+        session
+            .import_save(&serde_json::from_value(from_source.clone()).unwrap())
+            .unwrap_err()
+            .contains("来源")
+    );
+    assert!(
+        source
+            .import_save(&serde_json::from_value(from_source).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    assert!(
+        session
+            .import_save(&serde_json::from_value(from_vm).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    session
+        .step::<true>(&["app.chain::use_it".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    source.call("app.chain.use_it", vec![]).unwrap();
+    assert_eq!(session.resources()["app.chain::result"], 22);
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(22)));
+}
+
+#[test]
+fn closure_origin_specialization_and_environment_are_checked_before_restore() {
+    let (mut source, code) = source_and_vm(SAVED_CALLBACKS);
+    source.call("app.chain.seed", vec![]).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let from_source = json!(source.export_save().unwrap());
+    let from_vm = json!(session.export_save().unwrap());
+
+    // 目标节点、签名和捕获布局未变，只有其调用的函数体变了。
+    let (mut newer, other) = source_and_vm(&SAVED_CALLBACKS.replace("x+1", "x+2"));
+    let mut second = other.simulation();
+    for saved in [&from_source, &from_vm] {
+        let a = serde_json::from_value(saved.clone()).unwrap();
+        let b = serde_json::from_value(saved.clone()).unwrap();
+        assert!(newer.import_save(&a).unwrap_err().contains("版本"));
+        assert!(second.import_save(&b).unwrap_err().contains("版本"));
+    }
+    source.call("app.chain.reset", vec![]).unwrap();
+    session
+        .step::<true>(&["app.chain::reset".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let old_source = source.export_save().unwrap();
+    let old_vm = session.export_save().unwrap();
+    let mut reject = |n: usize, saved: Value| {
+        let a = serde_json::from_value(saved.clone()).unwrap();
+        let b = serde_json::from_value(saved).unwrap();
+        assert!(source.import_save(&a).is_err(), "source accepted {n}");
+        assert!(session.import_save(&b).is_err(), "vm accepted {n}");
+        assert_eq!(old_source, source.export_save().unwrap());
+        assert_eq!(old_vm, session.export_save().unwrap());
+    };
+    for n in 0..8 {
+        let mut saved = from_source.clone();
+        let items = callback_items(&mut saved);
+        let f = &mut items[0][1]["Function"];
+        match n {
+            0 => f["target"]["derived"]["owner"]["pkg"] = json!("chain"),
+            1 => f["captures"][1] = json!({"Bool":true}),
+            2 => f["captures"] = json!([]),
+            3 => f["captures"][0]["Function"]["origin"] = json!("different"),
+            4 => items[1][1]["Function"]["types"][0][0] = json!("M"),
+            5 => items[1][1]["Function"]["types"][0][1]["const"]["v"] = json!(4),
+            6 => items[1][1]["Function"]["types"] = json!([]),
+            _ => {
+                f["captures"][0]["Function"]["captures"][0]["Function"]["captures"] =
+                    json!([{"Int":"2"}])
+            }
+        }
+        reject(n, saved);
+    }
+    for n in 8..16 {
+        let mut saved = from_vm.clone();
+        let items = callback_items(&mut saved);
+        let f = &mut items[0][1]["Variant"];
+        let env = &mut f["args"][0]["Array"]["items"];
+        match n {
+            8 => env[0][1]["Record"]["name"] = json!("other"),
+            9 => env[0][1]["Record"]["fields"][0][0] = json!("capture10"),
+            10 => env[0][1]["Record"]["fields"][1][1] = json!({"Bool":false}),
+            11 => *env = json!([]),
+            12 => *env = json!([env[0], env[0]]),
+            13 => f["variant"] = json!("app.chain::other"),
+            14 => f["enum_name"] = json!("$fn:{}"),
+            _ => items[1][1]["Variant"]["args"][0]["Record"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["extra",{"Int":"2"}])),
+        }
+        reject(n, saved);
+    }
+}
+
+#[test]
+fn delayed_closure_restoration_requires_matching_program_in_both_directions() {
+    let files = format!(
+        "{SAVED_CALLBACKS}\naction delayed(f:escaping fn(i32)->i32) {{ result=f(7) }}
+        fn queue() {{ schedule(delayed(wrap(bump::<3>(2),4)),frames:1) }}"
+    );
+    let (mut source, code) = source_and_vm(&files);
+    source.call("app.chain.queue", vec![]).unwrap();
+    let mut session = code.simulation();
+    session
+        .step::<true>(&["app.chain::queue".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let mut from_source: SaveData =
+        serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let from_vm = session.export_save().unwrap();
+    assert_eq!(from_source.timers.len(), 1);
+    assert_eq!(from_vm.timers.len(), 1);
+    let (mut revised, other) = source_and_vm(&files.replace("n+bias+N", "n*bias+N"));
+    let mut changed = other.simulation();
+    for saved in [&from_source, &from_vm] {
+        let a = serde_json::from_value(json!(saved)).unwrap();
+        assert!(revised.import_save(&a).is_err());
+        assert!(changed.import_save(saved).is_err());
+        assert!(revised.export_save().unwrap().timers.is_empty());
+        assert!(changed.export_save().unwrap().timers.is_empty());
+    }
+    assert!(
+        session
+            .import_save(&from_source)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    let saved = serde_json::from_value(json!(from_vm)).unwrap();
+    assert!(source.import_save(&saved).unwrap().warnings.is_empty());
+    let EncodedValue::Function { captures, .. } = &mut from_source.timers[0].args[0] else {
+        panic!()
+    };
+    captures.clear();
+    let invalid = serde_json::from_value(json!(from_source)).unwrap();
+    assert!(source.import_save(&invalid).is_err());
+    assert!(session.import_save(&from_source).is_err());
+    for _ in 0..2 {
+        assert!(source.step(vec![]), "{:?}", source.fault());
+        session.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+    }
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(16)));
+    assert_eq!(session.resources()["app.chain::result"], 16);
+}
+
+#[test]
+fn v1_higher_order_callbacks_keep_their_distinct_parameter_contracts() {
+    let (mut source, code) = source_and_vm(
+        r#"module service : sim
+fn instant(callback:fn()->i32)->i32 { callback() }
+fn deferred(callback:escaping fn()->i32)->i32 { let copy=callback; copy()+1 }
+var immediate:[escaping fn(fn()->i32)->i32] = []
+var retained:[escaping fn(escaping fn()->i32)->i32] = []
+var result:i32=0
+fn seed(){ immediate.push(instant); retained.push(deferred) }
+fn run(){
+    let now=immediate[0]
+    let later=retained[0]
+    let bias=42
+    let cb=fn(){bias}
+    result=now(cb)+later(cb)
+}
+"#,
+    );
+    source.call("service.seed", vec![]).unwrap();
+    let mut vm = code.simulation();
+    vm.step::<true>(&["service::seed".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    let from_source: SaveData =
+        serde_json::from_value(json!(source.export_save().unwrap())).unwrap();
+    let from_vm = vm.export_save().unwrap();
+    let read = |saved: &SaveData, name: &str| {
+        let value = &saved
+            .resources
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .value;
+        let EncodedValue::Array { items, .. } = value else {
+            panic!()
+        };
+        items[0].1.clone()
+    };
+    // v1 本来把两者的嵌套逃逸标记都写为 true。旧名字只供读档定位，
+    // 目标仍须在接收端声明的精确签名中。
+    let name = |value: EncodedValue| {
+        let EncodedValue::Variant { enum_name, .. } = value else {
+            panic!()
+        };
+        enum_name
+    };
+    let immediate = name(read(&from_vm, "service.immediate"));
+    let retained = name(read(&from_vm, "service.retained"));
+    assert_eq!(immediate, retained);
+    assert_eq!(immediate.matches("\"escaping\":true").count(), 2);
+    assert!(
+        source
+            .import_save(&serde_json::from_value(json!(from_vm)).unwrap())
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    assert!(vm.import_save(&from_source).unwrap().warnings.is_empty());
+    let before_source = source.export_save().unwrap();
+    let before_vm = vm.export_save().unwrap();
+    for saved in [from_source, from_vm] {
+        for (root, other) in [
+            ("service.immediate", "service.retained"),
+            ("service.retained", "service.immediate"),
+        ] {
+            let mut wrong = saved.clone();
+            let value = &mut wrong
+                .resources
+                .iter_mut()
+                .find(|r| r.name == root)
+                .unwrap()
+                .value;
+            let EncodedValue::Array { items, .. } = value else {
+                panic!()
+            };
+            items[0].1 = read(&saved, other);
+            assert!(
+                source
+                    .import_save(&serde_json::from_value(json!(wrong)).unwrap())
+                    .is_err()
+            );
+            assert!(vm.import_save(&wrong).is_err());
+            assert_eq!(source.export_save().unwrap(), before_source);
+            assert_eq!(vm.export_save().unwrap(), before_vm);
+        }
+    }
+    source.call("service.run", vec![]).unwrap();
+    vm.step::<true>(&["service::run".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.resource("result"), Some(&faux::code::Value::Int(85)));
+    assert_eq!(vm.resources()["service::result"], 85);
 }

@@ -59,6 +59,7 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -72,12 +73,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "faux-native"
+name = "faux-mid"
 version = "0.1.0"
 dependencies = [
  "faux-exec",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "faux-native"
+version = "0.1.0"
+dependencies = [
+ "faux",
+ "faux-exec",
+ "faux-mid",
  "faux-pipeline",
  "faux-runtime",
+ "faux-vm",
  "serde",
  "serde_json",
 ]
@@ -88,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "faux",
  "faux-exec",
+ "faux-mid",
  "num-bigint",
  "serde",
  "serde_json",
@@ -101,6 +115,18 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "faux-vm"
+version = "0.1.0"
+dependencies = [
+ "faux-exec",
+ "faux-mid",
+ "faux-runtime",
+ "num-bigint",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

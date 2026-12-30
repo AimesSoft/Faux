@@ -643,6 +643,25 @@ fn every_parameter_local_is_promoted_unless_it_falls_in_a_listed_class() {
         loaded.program.clone(),
         shape("demo", &loaded.program),
     ));
+    // 参数提供首个局部，迭代产生新的位置。回边使它流入块参数。
+    let loop_param = program(r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["a",1]
+main:1 ! Call ["x","counter",{"a":"a"}]
+main:5 - Return "x"
+region counter {"signature":{"params":[["a",{"Value":"i32"}]],"result":"i32"},"slots":{"limit":{"Value":"i32"},"p":{"Inout":"i32"},"v":{"Value":"i32"},"more":{"Value":"bool"}},"owner":null,"lower":null}
+counter:0 - Int ["limit",5]
+counter:1 - Local ["p","a"]
+loop:0 ! Read ["v","p"]
+loop:1 ! Add ["v","v","a"]
+loop:2 - Local ["p","v"]
+loop:3 - Less ["more","v","limit"]
+loop:4 - Branch ["more","again:0","end:0"]
+again:0 ! Back "loop:0"
+end:0 - Return "v"
+"#);
+    let module = shape("loop-param", &loop_param);
+    assert_eq!(matches("循环参数", &loop_param, &module), vec![done(json!(5))]);
+    modules.push(("loop-param".into(), loop_param, module));
     let mut promoted = 0;
     let mut kept: BTreeMap<String, Option<Keep>> = BTreeMap::new();
     for (name, _, module) in &modules {
@@ -676,8 +695,9 @@ fn every_parameter_local_is_promoted_unless_it_falls_in_a_listed_class() {
         }
     }
     assert!(promoted >= 30, "参数局部提升了 {promoted} 个");
-    // 没提升的参数局部：存档票不平铺，一个实体局部在循环里换新。
     assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept.values().any(|k| *k == Some(Keep::NotFlat)));
+    assert!(kept.values().any(|k| *k == Some(Keep::FlowsToBlock)));
 }
 
 #[test]

@@ -5,7 +5,7 @@ use crate::lexer::Pos;
 use crate::resolve::{LocalId, Program, Resolution, SymId, Target};
 use crate::types::{Signatures, Ty as Type};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
 fn prim(name: &str) -> Ty {
     Ty::Prim { name: name.into() }
@@ -35,9 +35,17 @@ fn mode(mode: ast::Mode) -> Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum CallEncoding { SingleCallback, PriorQueue, Current }
+
 struct Context<'a> {
     instance_check: bool,
-    keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), String>>,
+    calls: CallEncoding,
+    whole_calls: HashSet<(usize, ast::NodeId)>,
+    value_sites: HashSet<(usize, ast::NodeId)>,
+    // 字面量也有可选择的子节点。存在节点级子句时保留求值树，不能先折叠成一个值。
+    node_targets: HashSet<SymId>,
+    keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), (String, Option<Id>)>>,
     names: std::cell::RefCell<HashMap<LocalId, String>>,
     derived: std::cell::RefCell<Vec<Decl>>,
     program: &'a Program,
@@ -63,6 +71,7 @@ impl Context<'_> {
                 })
             }).collect();
             let root = tree.expr(expression, false)?;
+            self.names.borrow_mut().extend(tree.locals);
             let node = &tree.nodes[root];
             if let Op::Construct { form, names } = &node.op && form == "variant" && node.edges.is_empty() {
                 member.fallback = Some(names[0].clone());
@@ -84,6 +93,22 @@ impl Context<'_> {
         Ok(root.map(|root| Body { root, nodes: tree.nodes }))
     }
 
+    // 仅向可编辑发布物提供已折叠字面量的词法节点，使用和选中该初值时相同的键。
+    // 已生成求值常量的字段沿用常量自己的图，不能重复登记。
+    fn folded_fields(&self, bindings: &mut ReleaseBindings, file: usize, owner: &Id,
+                     fields: &[ast::Field], members: &[Member]) -> Result<(), String> {
+        for (field, member) in fields.iter().zip(members) {
+            if let Some(expr) = &field.default
+                && member.initial.as_ref().is_some_and(|i| i.from.is_none())
+                && let Some(body) = self.initializers(file, std::iter::once(expr))?
+            {
+                let id = Id::named(owner.pkg.clone(), format!("{}.{}", owner.name, field.name));
+                bindings.folded_initializers.insert(id, body);
+            }
+        }
+        Ok(())
+    }
+
     /// 初值写成字面量时直接给出；否则给出求它的节点树，由装载器在合并补丁之后算。
     fn initial(&self, file: usize, value: &Expr) -> Result<(Option<Initial>, Option<Body>), String> {
         match self.literal(file, value) {
@@ -94,6 +119,11 @@ impl Context<'_> {
 
     /// 字段默认值。写成表达式的，连同它的求值一起放进 `owner` 名下的一个常量。
     fn default(&self, file: usize, value: &Expr, ty: &Ty, owner: Id) -> Result<Initial, String> {
+        if let ExprKind::Name(name) = &value.kind && name == &owner.name
+            && let Some(Target::Sym(id)) = self.res.refs.get(&(file, value.id))
+            && self.id(*id) == owner {
+            return Ok(Initial { value: Value::Null, from: Some(owner) });
+        }
         let (initial, body) = self.initial(file, value)?;
         if let Some(initial) = initial { return Ok(initial); }
         let mut decl = instance_root("", String::new(), body.unwrap());
@@ -104,6 +134,7 @@ impl Context<'_> {
 
     fn tree(&self, file: usize, result: Ty) -> Tree<'_> {
         Tree {
+            clause: None,
             ctx: self,
             file,
             pkg: self.program.files[file].1.module.join("."),
@@ -152,7 +183,7 @@ pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
             Type::Function { params, result, sim, escaping } => Ty::Fn(FunctionType {
                 params: params.iter().map(|(passing, ty)| FunctionParam { ty: core_type(res, ty), mode: mode(*passing) }).collect(),
                 result: Box::new(core_type(res, result)),
-                effects: Effects { read: *sim, write: *sim, suspend: false },
+                effects: Effects { read: *sim, write: *sim, suspend: false, external: None },
                 escaping: *escaping,
             }),
             Type::Unit => unit(),
@@ -198,23 +229,6 @@ pub(crate) fn core_rule(res: &Resolution, implementation: &crate::types::Impleme
 }
 
 impl Context<'_> {
-    /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
-    fn known(&self, file: usize, expr: &Expr) -> Option<bool> {
-        match &expr.kind {
-            ExprKind::Bool(value) => Some(*value),
-            ExprKind::Unary { op: ast::UnOp::Not, operand } => self.known(file, operand).map(|value| !value),
-            ExprKind::Binary { op: ast::BinOp::And, left, right } => Some(self.known(file, left)? && self.known(file, right)?),
-            ExprKind::Binary { op: ast::BinOp::Or, left, right } => Some(self.known(file, left)? || self.known(file, right)?),
-            _ => {
-                let Some(Target::Sym(id)) = self.res.refs.get(&(file, expr.id)) else { return None };
-                let symbol = &self.res.symbols[id.0];
-                match &self.program.files[symbol.file].1.decls[symbol.decl].kind {
-                    DeclKind::Const { value, .. } if symbol.file == file => self.known(file, value),
-                    _ => None,
-                }
-            }
-        }
-    }
     fn literal(&self, file: usize, expr: &Expr) -> Result<Value, String> {
         use crate::code::Value as Literal;
         match self.checked.literals.get(&(file, expr.id)) {
@@ -292,12 +306,27 @@ impl Context<'_> {
         })
     }
 
+    fn predecessors(&self, sym: SymId) -> Vec<Id> {
+        let mut result = vec![];
+        for (&owner, orders) in &self.res.orders {
+            for &(after, other) in orders {
+                let (from, to) = if after { (other, owner) } else { (owner, other) };
+                if to == sym { result.push(self.id(from)); }
+            }
+        }
+        result.sort();
+        result
+    }
+
     fn declaration(&self, file: usize, index: usize) -> Result<Decl, String> {
         let source = &self.program.files[file].1.decls[index];
         let sym = self.res.decl_syms[&(file, index)];
         let id = self.id(sym);
         let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
         let mut decl = Decl {
+            extern_record: None,
+            standard_effects: crate::standard::effects(&id.pkg, &id.name, source),
+            private: source.private,
             was: source.was.clone(),
             default_nodes: vec![],
             id: id.clone(),
@@ -313,26 +342,12 @@ impl Context<'_> {
                 read: effect.reads_world,
                 write: effect.writes_world,
                 suspend: effect.suspends,
+                external: (source.external || effect.external).then_some(effect.external),
             },
-            stage: self.res.phases.get(&(file, source.pos)).map(|sym| self.id(*sym)),
-            after: vec![],
+            stage: self.res.phases.get(&sym).map(|sym| self.id(*sym)),
+            after: self.predecessors(sym),
             transient: false, nosuspend: false,
         };
-        for ((owner, pos), orders) in &self.res.orders {
-            for &(after, other) in orders {
-                if after && (*owner, *pos) == (file, source.pos) {
-                    decl.after.push(self.id(other));
-                }
-                if !after
-                    && other == sym
-                    && let Some((idx, _)) = self.program.files[*owner].1.decls.iter().enumerate().find(|(_, d)| d.pos == *pos)
-                {
-                    decl.after.push(self.id(self.res.decl_syms[&(*owner, idx)]));
-                }
-            }
-        }
-        decl.after
-            .sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
         match &source.kind {
             DeclKind::Phase { .. } | DeclKind::Stage { .. } => {}
             DeclKind::Interface { assoc, .. } => {
@@ -350,6 +365,7 @@ impl Context<'_> {
                 decl.implementation = Some(core_implementation(self.res, implementation));
             }
             DeclKind::Record { flavor, fields, .. } => {
+                decl.extern_record = fields.is_empty().then_some(source.external);
                 decl.kind = match flavor {
                     ast::Record::Component => Kind::Component,
                     ast::Record::Unique => Kind::UniqueRecord,
@@ -357,13 +373,14 @@ impl Context<'_> {
                 };
                 decl.api.result = Ty::Named { id };
                 if self.instance_check {
+                    // 实例检查也要看值的嵌套字段，例如含临时快照的任务实参。
                     decl.body = self.initializers(file, fields.iter().filter_map(|field| field.default.as_ref()))?;
-                    return Ok(decl);
                 }
                 for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
                     let ty = self.ty(&signature.ty);
                     let owner = || Id::named(decl.id.pkg.clone(), format!("$default.{}.{}", decl.id.name, field.name));
-                    let initial = field.default.as_ref().map(|expr| self.default(file, expr, &ty, owner())).transpose()?;
+                    let initial = field.default.as_ref().filter(|_| !self.instance_check)
+                        .map(|expr| self.default(file, expr, &ty, owner())).transpose()?;
                     decl.members.push(Member {
                         name: field.name.clone(),
                         was: field.was.clone(),
@@ -379,7 +396,8 @@ impl Context<'_> {
                 decl.kind = Kind::Variant;
                 decl.api.result = Ty::Named { id };
                 for (source, variant) in variants.iter().zip(&self.sigs.variants[&sym]) {
-                    let owner = Id::named(decl.id.pkg.clone(), format!("$variant.{}.{}", decl.id.name, variant.name));
+                    let kind = &self.program.files[file].1.decls[index].kind;
+                    let owner = Id::named(decl.id.pkg.clone(), crate::resolve::fallback_name(kind, index, &variant.name));
                     decl.members.push(self.variant_member(file, sym, source, variant, owner)?);
                 }
             }
@@ -396,7 +414,7 @@ impl Context<'_> {
                 let ty = &self.sigs.states[&sym];
                 decl.kind = Kind::Resource;
                 decl.api.result = self.ty(ty);
-                if self.instance_check {
+                if self.instance_check || self.node_targets.contains(&sym) {
                     decl.body = self.initializers(file, value.iter())?;
                 } else if let Some(value) = value {
                     (decl.initial, decl.body) = self.initial(file, value)?;
@@ -413,7 +431,7 @@ impl Context<'_> {
             DeclKind::Const { value, .. } => {
                 decl.kind = Kind::Constant;
                 decl.api.result = self.ty(&self.sigs.consts[&sym]);
-                if self.instance_check {
+                if self.instance_check || self.node_targets.contains(&sym) {
                     decl.body = self.initializers(file, std::iter::once(value))?;
                 } else {
                     (decl.initial, decl.body) = self.initial(file, value)?;
@@ -440,6 +458,7 @@ impl Context<'_> {
                 decl.api.result = self.ty(&signature.result);
                 decl.nosuspend = routine.claims.iter().any(|claim| matches!(claim, ast::Claim::NoSuspend));
                 let mut tree = Tree {
+                    clause: None,
                     ctx: self,
                     file,
                     pkg: decl.id.pkg.clone(),
@@ -483,6 +502,7 @@ impl Context<'_> {
 }
 
 struct Tree<'a> {
+    clause: Option<Id>,
     ctx: &'a Context<'a>,
     file: usize,
     pkg: String,
@@ -665,11 +685,7 @@ impl Tree<'_> {
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
         // 其余的调用得到一个数组，照样逐项走。
-        let cursor = match &callee.kind {
-            ExprKind::Name(name) if self.ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => Some(name),
-            _ => None,
-        };
-        let Some(name) = cursor else {
+        let Some(name) = self.ctx.res.intrinsic_name(self.file, callee) else {
             let sequence = self.expr(iter, true)?;
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
@@ -919,17 +935,157 @@ impl Tree<'_> {
         }
     }
 
+    // 递归下降只携带子节点和索引。连续运算时不为每一层保留构造
+    // 调用计划、闭包和记录所需的临时值，也不改变结合次序或子句锚点。
     fn expr(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
+        use ExprKind::*;
+        let pos = expr.pos;
+        let index = match &expr.kind {
+            Int(_) | Decimal(_) | Bool(_) | Str(_) => self.literal_expr(expr)?,
+            Binary { op, left, right } => {
+                let left = self.expr(left, false)?;
+                let right = self.expr(right, false)?;
+                self.binary(expr, *op, left, right)
+            }
+            Unary { op: ast::UnOp::Place, operand } => return self.expr(operand, true),
+            Unary { op: ast::UnOp::Move, operand } if place => return self.expr(operand, true),
+            Block(body) => {
+                let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+                return self.source_block(body, &ty);
+            }
+            Array(_) | Tuple(_) | Record { .. } | Update { .. } => self.aggregate_expr(expr)?,
+            Call { .. } => self.call_expr(expr)?,
+            Lambda { .. } | Define(_) => self.definition_expr(expr)?,
+            If { .. } | Match { .. } => self.selection_expr(expr)?,
+            // 最小负整数的绝对值不一定能表示，类型检查后直接发射有符号字面量。
+            Unary { .. } if self.ctx.checked.literals.contains_key(&(self.file, expr.id)) =>
+                self.literal_expr(expr)?,
+            Unary { .. } | Force(_) | Try(_) | Labeled { .. } => self.unary_expr(expr, place)?,
+            _ => self.value_node(expr, place)?,
+        };
+        // 读取临时记录的字段会生成内部 Bind。为选中的值保留单独的整式，
+        // 不把补丁误作选中了引入局部变量的语句。
+        let index = if matches!(&self.nodes[index].op, Op::Bind { .. }) && self.ctx.value_sites.contains(&(self.file, expr.id)) {
+            self.val(Op::Block, self.nodes[index].ty.clone(), pos, &[index])
+        } else if !place && self.nodes[index].access != Access::Value {
+            self.nodes[index].key = format!("e{}", expr.id.0);
+            let load = self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index]);
+            self.nodes[load].key = format!("e{}$read", expr.id.0);
+            load
+        } else {
+            index
+        };
+        if !matches!(expr.kind, Labeled { .. }) && self.nodes[index].key.bytes().all(|byte| byte.is_ascii_digit()) {
+            self.nodes[index].key = format!("e{}", expr.id.0);
+        }
+        for whole in [false, true] {
+            self.ctx.keys
+                .borrow_mut()
+                .insert((self.file, expr.id, whole), (self.nodes[index].key.clone(), self.clause.clone()));
+        }
+        // 裸调用在结构化编辑中也可按 eN$expr 选择。未被选择时保留原图编号。
+        if self.ctx.whole_calls.contains(&(self.file, expr.id)) && self.has_call_stage(index) {
+            return Ok(self.call_expression(index, expr, pos));
+        }
+        Ok(index)
+    }
+
+    fn has_call_stage(&self, index: usize) -> bool {
+        matches!(self.nodes[index].op, Op::Apply { .. }) ||
+            self.ctx.calls != CallEncoding::SingleCallback && self.nodes[index].op == Op::CallFn
+    }
+
+    /// 排队是求好实参后的操作。标记和整式通知可以在其外面再包一层，
+    /// 所以只能把实际的施用改成排队，不能改写外层块。
+    fn enqueue(&mut self, call: &Expr, delay: Option<usize>) -> Result<usize, String> {
+        let outer = self.expr(call, false)?;
+        let index = match &self.nodes[outer].op {
+            Op::Apply { .. } => outer,
+            Op::Block => {
+                let [edge] = self.nodes[outer].edges.as_slice() else { return Err("排队表达式缺少唯一调用".into()) };
+                self.nodes[..outer].iter().rposition(|n| n.key == edge.child).ok_or("排队调用缺失")?
+            }
+            _ => return Err("排队需要任务或动作调用".into()),
+        };
+        let Op::Apply { plan } = self.nodes[index].op.clone() else { return Err("排队需要任务或动作调用".into()) };
+        if let Some(delay) = delay {
+            let delay = self.nodes[delay].key.clone();
+            let node = &mut self.nodes[index];
+            node.op = Op::Schedule { plan };
+            node.tick = None;
+            node.edges.insert(0, Edge { child: delay, r#use: Use::Read });
+        } else {
+            self.nodes[index].op = Op::Start { plan };
+            self.nodes[index].tick = Some(Tick::Start);
+        }
+        Ok(outer)
+    }
+
+    fn call_expression(&mut self, child: usize, expr: &Expr, pos: Pos) -> usize {
+        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
+        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
+        self.nodes[outer].named = self.nodes[child].named;
+        self.ctx.keys.borrow_mut().insert((self.file, expr.id, true), (self.nodes[outer].key.clone(), self.clause.clone()));
+        outer
+    }
+
+    fn expr_access(&self, expr: &Expr) -> Access {
+        match self.ctx.checked.access.get(&(self.file, expr.id)) {
+            Some(check::Access::Read) => Access::Read,
+            Some(check::Access::Write) => Access::Write,
+            _ => Access::Value,
+        }
+    }
+
+    fn literal_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        let value = self.ctx.literal(self.file, expr)?;
+        let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+        Ok(self.val(Op::Lit { v: value }, ty, expr.pos, &[]))
+    }
+
+    fn binary(&mut self, expr: &Expr, op: ast::BinOp, left: usize, right: usize) -> usize {
+        let pos = expr.pos;
+        let ty = self.ctx.ty(&self.ctx.checked.types[&(self.file, expr.id)]);
+        match op {
+            ast::BinOp::Or | ast::BinOp::And => {
+                let or = matches!(op, ast::BinOp::Or);
+                let literal = self.val(Op::Lit { v: json!(or) }, ty.clone(), pos, &[]);
+                self.val(
+                    Op::Branch,
+                    ty,
+                    pos,
+                    if or { [left, literal, right] } else { [left, right, literal] }.as_slice(),
+                )
+            }
+            ast::BinOp::Else => {
+                let slot = self.slot("optional", self.nodes[left].ty.clone(), Mode::Val);
+                let present = self.inside(&slot, ty.clone(), pos);
+                let subject = self.local(&slot, pos, false);
+                let branch = self.optional_branch(subject, right, present, ty, pos);
+                self.scope(slot, left, branch, pos, false)
+            }
+            _ => self.val(
+                Op::Binary {
+                    name: format!("{op:?}").to_lowercase(),
+                },
+                ty,
+                pos,
+                &[left, right],
+            ),
+        }
+    }
+
+    fn unsupported_expr(pos: Pos) -> String {
+        format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)
+    }
+
+    fn value_node(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
         use ExprKind::*;
         let ctx = self.ctx;
         let key = (self.file, expr.id);
         let pos = expr.pos;
         let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
-        let access = match ctx.checked.access.get(&key) {
-            Some(check::Access::Read) => Access::Read,
-            Some(check::Access::Write) => Access::Write,
-            _ => Access::Value,
-        };
+        let access = self.expr_access(expr);
         let target = ctx.res.refs.get(&key);
         let index = match &expr.kind {
             Name(_) | Field { .. } if matches!(&ty, Some(Ty::Fn(_)))
@@ -937,22 +1093,10 @@ impl Tree<'_> {
                 let Some(Target::Sym(id) | Target::Method(id)) = target else { unreachable!() };
                 self.val(Op::MakeFn { target: ctx.id(*id) }, ty.unwrap(), pos, &[])
             }
-            _ if ctx.checked.literals.contains_key(&key) => self.val(
-                Op::Lit {
-                    v: ctx.literal(self.file, expr)?,
-                },
-                ty.unwrap(),
-                pos,
-                &[],
-            ),
-            Int(_) | Decimal(_) | Bool(_) | Str(_) => self.val(
-                Op::Lit {
-                    v: ctx.literal(self.file, expr)?,
-                },
-                ty.unwrap(),
-                pos,
-                &[],
-            ),
+            // 源码运行器的 todo 只可故障退出。实例检查需要保留这条
+            // 不再返回的路径，但不会把它作为可发布的匹配失败发射。
+            Name(name) if ctx.instance_check && name == "todo" && target == Some(&Target::Intrinsic) =>
+                self.val(Op::Miss, ty.unwrap(), pos, &[]),
             Name(name) if target == Some(&Target::ConstGeneric) => self.val(
                 Op::ConstParam { name: name.clone() }, ty.unwrap(), pos, &[],
             ),
@@ -1047,6 +1191,18 @@ impl Tree<'_> {
                     }
                 }
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn aggregate_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Array(items) | Tuple(items) => {
                 let form = if matches!(expr.kind, Array(_)) { "array" } else { "tuple" };
                 let mut kids = vec![];
@@ -1110,66 +1266,37 @@ impl Tree<'_> {
                     self.scope(slot, init, block, pos, false)
                 }
             }
-            Binary { op, left, right } => {
-                let left = self.expr(left, false)?;
-                let right = self.expr(right, false)?;
-                let ty = ty.unwrap();
-                match op {
-                    ast::BinOp::Or | ast::BinOp::And => {
-                        let or = matches!(op, ast::BinOp::Or);
-                        let literal = self.val(Op::Lit { v: json!(or) }, ty.clone(), pos, &[]);
-                        self.val(
-                            Op::Branch,
-                            ty,
-                            pos,
-                            if or { [left, literal, right] } else { [left, right, literal] }.as_slice(),
-                        )
-                    }
-                    ast::BinOp::Else => {
-                        let slot = self.slot("optional", self.nodes[left].ty.clone(), Mode::Val);
-                        let present = self.inside(&slot, ty.clone(), pos);
-                        let subject = self.local(&slot, pos, false);
-                        let branch = self.optional_branch(subject, right, present, ty, pos);
-                        self.scope(slot, left, branch, pos, false)
-                    }
-                    _ => self.val(
-                        Op::Binary {
-                            name: format!("{op:?}").to_lowercase(),
-                        },
-                        ty,
-                        pos,
-                        &[left, right],
-                    ),
-                }
-            }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn unary_expr(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let access = self.expr_access(expr);
+        let index = match &expr.kind {
             Labeled { label, inner } => {
                 let child = self.expr(inner, place)?;
                 self.nodes[child].key = label.clone();
                 self.nodes[child].named = true;
-                ctx.keys.borrow_mut().insert((self.file, inner.id, false), label.clone());
-                if matches!(self.nodes[child].op, Op::Apply { .. }) {
-                    let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
-                    self.nodes[outer].key = format!("{label}$expr");
-                    self.nodes[outer].named = true;
-                    ctx.keys
-                        .borrow_mut()
-                        .insert((self.file, inner.id, true), self.nodes[outer].key.clone());
-                    outer
+                ctx.keys.borrow_mut().insert((self.file, inner.id, false), (label.clone(), self.clause.clone()));
+                if self.has_call_stage(child) {
+                    self.call_expression(child, inner, pos)
                 } else {
-                    ctx.keys.borrow_mut().insert((self.file, inner.id, true), label.clone());
+                    ctx.keys.borrow_mut().insert((self.file, inner.id, true), (label.clone(), self.clause.clone()));
                     child
                 }
             }
-            Unary { op: ast::UnOp::Move, operand } if !place => {
+            Unary { op: ast::UnOp::Move, operand } => {
                 let source = self.expr(operand, true)?;
                 let load = self.val(Op::Load, ty.unwrap(), pos, &[source]);
                 self.nodes[load].edges[0].r#use = Use::Consume;
                 load
             }
-            Unary {
-                op: ast::UnOp::Place | ast::UnOp::Move,
-                operand,
-            } => return self.expr(operand, true),
             Unary {
                 op: ast::UnOp::Neg,
                 operand,
@@ -1185,6 +1312,50 @@ impl Tree<'_> {
                 let no = self.val(Op::Lit { v: json!(true) }, prim("bool"), pos, &[]);
                 self.val(Op::Branch, prim("bool"), pos, &[test, yes, no])
             }
+            Force(inner) => {
+                let src = self.expr(inner, true)?;
+                self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
+            }
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
+                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
+                let entry = self.expr(inner, false)?;
+                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
+            }
+            Try(inner) if ctx.checked.propagations.contains_key(&key) => {
+                // 用普通匹配和词法 return 表达。错误臂绑定原始和类型值，避免重建负载和丢失新增变体。
+                let source = self.expr(inner, false)?;
+                let ty = ty.unwrap();
+                let success = self.slot("ok", ty.clone(), Mode::Val);
+                let failure = self.slot("failure", self.nodes[source].ty.clone(), Mode::Val);
+                let plain = self.local(&success, pos, false);
+                let error = self.local(&failure, pos, false);
+                let returned = self.val(Op::Ret, failure.ty, pos, &[error]);
+                let missed = self.val(Op::Miss, ty.clone(), pos, &[]);
+                let patterns = vec![
+                    Pattern::Tag { name: "Ok".into(), payload: vec![Pattern::Bind { slot: success.key }] },
+                    Pattern::Bind { slot: failure.key },
+                ];
+                self.val(Op::MatchOn { patterns }, ty, pos, &[source, plain, returned, missed])
+            }
+            Try(inner) => {
+                let src = self.expr(inner, true)?;
+                let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);
+                self.nodes[load].edges[0].r#use = Use::Probe;
+                load
+            }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn definition_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Define(define) => self.register_value(define)?,
             Lambda { params, body, .. } => {
                 let target = ctx.res.lambda_ids[&key].clone();
@@ -1215,9 +1386,11 @@ impl Tree<'_> {
                     core_generics(ctx.res, &owner.generics, &owner.const_generics, &owner.bounds)
                 });
                 let declaration = Decl {
-                    id: target.clone(), kind: Kind::Function, api, was: Option::None,
+                    extern_record: Option::None,
+                    standard_effects: Option::None,
+                    id: target.clone(), kind: Kind::Function, api, was: Option::None, private: false,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
-                    effects: Effects { read: *sim, write: *sim, suspend: false },
+                    effects: Effects { read: *sim, write: *sim, suspend: false, external: Some(*sim) },
                     transient: false, nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
                     members: vec![], initial: Option::None, stage: Option::None, after: vec![],
                 };
@@ -1225,6 +1398,18 @@ impl Tree<'_> {
                 if !declarations.iter().any(|decl| decl.id == target) { declarations.push(declaration); }
                 self.val(Op::MakeFn { target }, ty.unwrap(), pos, &kids)
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn call_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Call { callee, args, .. } if matches!(ctx.checked.types.get(&(self.file, callee.id)), Some(Type::Function { .. })) => {
                 let Type::Function { params, .. } = &ctx.checked.types[&(self.file, callee.id)] else { unreachable!() };
                 let mut kids = vec![self.expr(callee, false)?];
@@ -1260,24 +1445,8 @@ impl Tree<'_> {
                 }
                 self.val(Op::Construct { form: "variant".into(), names: vec![name.clone()] }, ty.unwrap(), pos, &kids)
             }
-            Force(inner) => {
-                let src = self.expr(inner, true)?;
-                self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
-            }
-            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
-                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
-            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
-                let entry = self.expr(inner, false)?;
-                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
-            }
-            Try(inner) => {
-                let src = self.expr(inner, true)?;
-                let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);
-                self.nodes[load].edges[0].r#use = Use::Probe;
-                load
-            }
             Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
-                let params = self.params.clone();
+                let params = ctx.checked.next_slots[&key].iter().map(|&index| self.params[index].clone()).collect::<Vec<_>>();
                 let mut children = vec![];
                 for (arg, slot) in args.iter().zip(&params) {
                     let child = self.expr(&arg.value, slot.mode != Mode::Val)?;
@@ -1285,7 +1454,7 @@ impl Tree<'_> {
                 }
                 let next = self.val(
                     Op::Next {
-                        replace: params.iter().take(args.len()).map(|slot| slot.key.clone()).collect(),
+                        replace: params.iter().map(|slot| slot.key.clone()).collect(),
                     },
                     ty.unwrap(),
                     pos,
@@ -1296,8 +1465,7 @@ impl Tree<'_> {
                 }
                 next
             }
-            Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
-                let Name(name) = &callee.kind else { unreachable!() };
+            Call { callee, args, .. } if let Some(name) = ctx.res.intrinsic_name(self.file, callee) => {
                 match (name.as_str(), args.as_slice()) {
                     ("Map" | "OrderedMap" | "Set" | "Array", []) => self.val(Op::Construct { form: name.to_ascii_lowercase(), names: vec![] }, ty.unwrap(), pos, &[]),
                     ("snapshot", []) => self.val(Op::Snapshot, ty.unwrap(), pos, &[]),
@@ -1339,22 +1507,13 @@ impl Tree<'_> {
                     }
                     ("schedule", [action, frames]) => {
                         let delay = self.expr(&frames.value, false)?;
-                        let call = self.expr(&action.value, false)?;
-                        let Op::Apply { plan } = self.nodes[call].op.clone() else {
-                            unreachable!()
-                        };
-                        let delay = self.nodes[delay].key.clone();
-                        let node = &mut self.nodes[call];
-                        node.op = Op::Schedule { plan };
-                        node.tick = Option::None;
-                        node.edges.insert(
-                            0,
-                            Edge {
-                                child: delay,
-                                r#use: Use::Read,
-                            },
-                        );
-                        call
+                        let queued = self.enqueue(&action.value, Some(delay))?;
+                        // 外层 schedule 是内建求值表达式。它自己的标签不能改写动作调用的键。
+                        if ctx.calls == CallEncoding::Current && (matches!(action.value.kind, Labeled { .. })
+                            || ctx.checked.bindings.iter().any(|binding| binding.node == Some(expr.id)
+                                && ctx.res.symbols[binding.target.0].file == self.file)) {
+                            self.val(Op::Block, unit(), pos, &[queued])
+                        } else { queued }
                     }
                     (_, [arg]) if crate::resolve::INTRINSIC_TYPES.contains(&name.as_str()) => {
                         let child = self.expr(&arg.value, false)?;
@@ -1416,12 +1575,13 @@ impl Tree<'_> {
                         edge.r#use = Use::Consume;
                     }
                 }
-                self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
+                let result = if checked.queued && ctx.calls == CallEncoding::Current { unit() } else { ty.unwrap() };
+                self.val(Op::Apply { plan }, result, pos, &[arguments])
             }
-            Block(body) => return self.source_block(body, &ty.unwrap()),
-            Call { callee, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+            Call { callee, .. } if let Field { base, name } = &callee.kind
+                && ctx.checked.types.get(&(self.file, base.id)) == Some(&Type::Entity)
+                && matches!(name.as_str(), "add" | "remove" | "has") => {
                 let args = crate::framework::arguments(expr);
-                let Field { base, name } = &callee.kind else { unreachable!() };
                 let entity = self.expr(base, false)?;
                 let arg = &args[0].value;
                 if name == "add" {
@@ -1434,9 +1594,32 @@ impl Tree<'_> {
                     let Target::Sym(id) = ctx.res.refs[&(self.file, arg.id)] else {
                         unreachable!()
                     };
-                    self.val(Op::Remove { id: ctx.id(id) }, unit(), pos, &[entity])
+                    let id = ctx.id(id);
+                    if name == "has" {
+                        // 只探测位置，不复制整个组件。实体或安装已失效都走失败臂。
+                        let slot = self.slot("probe", Ty::Named { id: id.clone() }, Mode::Ref);
+                        let place = self.node(Op::Component { id }, slot.ty.clone(), Access::Read, pos, &[entity]);
+                        let yes = self.val(Op::Lit { v: json!(true) }, prim("bool"), pos, &[]);
+                        let no = self.val(Op::Lit { v: json!(false) }, prim("bool"), pos, &[]);
+                        let checks = vec![Condition::Probe { slot }];
+                        self.val(Op::Conditions { checks }, prim("bool"), pos, &[place, yes, no])
+                    } else {
+                        self.val(Op::Remove { id }, unit(), pos, &[entity])
+                    }
                 }
             }
+            _ => return Err(Self::unsupported_expr(pos)),
+        };
+        Ok(index)
+    }
+
+    fn selection_expr(&mut self, expr: &Expr) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let index = match &expr.kind {
             Match { scrutinee, arms } => {
                 let ty = ty.unwrap();
                 let mut kids = vec![self.expr(scrutinee, false)?];
@@ -1516,24 +1699,8 @@ impl Tree<'_> {
                 } else { self.empty(pos) });
                 self.val(Op::Conditions { checks }, ty, pos, &children)
             }
-            _ => return Err(format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)),
+            _ => return Err(Self::unsupported_expr(pos)),
         };
-        let index = if !place && self.nodes[index].access != Access::Value {
-            self.nodes[index].key = format!("e{}", expr.id.0);
-            let load = self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index]);
-            self.nodes[load].key = format!("e{}$read", expr.id.0);
-            load
-        } else {
-            index
-        };
-        if !matches!(expr.kind, Labeled { .. }) && self.nodes[index].key.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.nodes[index].key = format!("e{}", expr.id.0);
-        }
-        for whole in [false, true] {
-            ctx.keys
-                .borrow_mut()
-                .insert((self.file, expr.id, whole), self.nodes[index].key.clone());
-        }
         Ok(index)
     }
 
@@ -1541,26 +1708,23 @@ impl Tree<'_> {
         let root = self.block(&block.stmts, block.pos, result)?;
         let key = format!("b{}", block.id.0);
         self.nodes[root].key = key.clone();
-        self.ctx.keys.borrow_mut().insert((self.file, block.id, true), key);
+        self.ctx.keys.borrow_mut().insert((self.file, block.id, true), (key, self.clause.clone()));
         Ok(root)
     }
 
     fn binding_init(&mut self, value: &ast::Expr, alias: bool) -> Result<usize, String> {
         let child = self.expr(value, alias)?;
-        if !matches!(self.nodes[child].op, Op::Apply { .. }) {
+        if !self.has_call_stage(child) {
             return Ok(child);
         }
-        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
-        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
-        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), self.nodes[outer].key.clone());
-        Ok(outer)
+        Ok(self.call_expression(child, value, value.pos))
     }
 
     fn binding_anchor(&mut self, binding: usize, stmt: &ast::Stmt) -> usize {
         let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
         self.nodes[binding].key = anchor.clone();
         self.nodes[binding].named = stmt.label.is_some();
-        self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+        self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (anchor, self.clause.clone()));
         binding
     }
 
@@ -1710,15 +1874,7 @@ impl Tree<'_> {
                     break;
                 }
                 StmtKind::Yield { .. } => self.val(Op::Yield, unit(), pos, &[]),
-                StmtKind::Start(expr) => {
-                    let index = self.expr(expr, false)?;
-                    let Op::Apply { plan } = self.nodes[index].op.clone() else {
-                        unreachable!()
-                    };
-                    self.nodes[index].op = Op::Start { plan };
-                    self.nodes[index].tick = Some(Tick::Start);
-                    index
-                }
+                StmtKind::Start(expr) => self.enqueue(expr, None)?,
                 StmtKind::Break | StmtKind::Continue => self.val(
                     if matches!(stmt.kind, StmtKind::Break) {
                         Op::Brk { depth: 0 }
@@ -1813,7 +1969,7 @@ impl Tree<'_> {
                     let register = self.val(Op::Mark { label: key.clone() }, unit(), pos, &[store]);
                     self.nodes[register].key = key.clone();
                     self.nodes[register].named = stmt.label.is_some();
-                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), key);
+                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (key, self.clause.clone()));
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
                     let tail = self.val(Op::Block, result.clone(), pos, &[register, tail]);
                     let cleanup = self.source_block(body, &unit())?;
@@ -1837,7 +1993,7 @@ impl Tree<'_> {
                 let mark = self.val(Op::Mark { label: anchor.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
                 self.nodes[mark].key = anchor.clone();
                 self.nodes[mark].named = stmt.label.is_some();
-                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), (anchor, self.clause.clone()));
                 mark
             } else {
                 index
@@ -1851,25 +2007,6 @@ impl Tree<'_> {
         }
         Ok(self.val(Op::Block, result.clone(), pos, &children))
     }
-}
-
-fn declaration_order(ctx: &Context<'_>, file: usize, pos: Pos, sym: SymId) -> Vec<Id> {
-    let mut result = vec![];
-    for ((owner, at), orders) in &ctx.res.orders {
-        for &(after, other) in orders {
-            if after && (*owner, *at) == (file, pos) {
-                result.push(ctx.id(other))
-            }
-            if !after
-                && other == sym
-                && let Some(index) = ctx.program.files[*owner].1.decls.iter().position(|decl| decl.pos == *at)
-            {
-                result.push(ctx.id(ctx.res.decl_syms[&(*owner, index)]));
-            }
-        }
-    }
-    result.sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
-    result
 }
 
 fn restricted_imports(artifact: &Artifact) -> BTreeMap<Id, bool> {
@@ -1916,7 +2053,7 @@ fn restricted_imports(artifact: &Artifact) -> BTreeMap<Id, bool> {
     targets
 }
 
-fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<Vec<Import>, String> {
+fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<(Vec<Import>, usize), String> {
     fn copied_types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
         match ty {
             Ty::Named { id } => refs.push((id.clone(), Some(Usage::Copy), vec![])),
@@ -1948,6 +2085,9 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         }
     }
     let mut refs = vec![];
+    // 类型实参决定泛型状态根的身份，即使状态的值类型并不含该实参。
+    // 单列这些引用，保持原来引入表的次序和前缀，以便重开格式 1。
+    let mut state_types = vec![];
     let mut function_values = BTreeMap::<Id, Effects>::new();
     for decl in &artifact.decls {
         for id in decl.after.iter().chain(&decl.stage) {
@@ -2028,6 +2168,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                 Op::MakeFn { target } => {
                     let Ty::Fn(signature) = &node.ty else { unreachable!() };
                     let allowed = function_values.entry(target.clone()).or_insert_with(|| signature.effects.clone());
+                    if !signature.permits_external() { allowed.external = Some(false); }
                     allowed.read &= signature.effects.read;
                     allowed.write &= signature.effects.write;
                     allowed.suspend &= signature.effects.suspend;
@@ -2056,8 +2197,11 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                         refs.push((id.clone(), Some(Usage::Fields), vec![name.clone()]));
                     }
                 }
-                Op::Resource { id, .. }
-                | Op::Component { id }
+                Op::Resource { id, argument } => {
+                    refs.push((id.clone(), None, vec![]));
+                    if let Some(ty) = argument { types(ty, &mut state_types); }
+                }
+                Op::Component { id }
                 | Op::Install { id }
                 | Op::Remove { id }
                 | Op::Constant { id }
@@ -2075,7 +2219,9 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
     }
     let restrictions = restricted_imports(artifact);
     let mut imports: Vec<Import> = vec![];
-    for (id, usage, names) in refs {
+    let original = refs.len();
+    let mut added = 0;
+    for (at, (id, usage, names)) in refs.into_iter().chain(state_types).enumerate() {
         if id.pkg == artifact.pkg {
             continue;
         }
@@ -2085,6 +2231,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         let index = if let Some(index) = imports.iter().position(|import| import.target == id) {
             index
         } else {
+            if at >= original { added += 1; }
             let restriction = restrictions.get(&id);
             let world = restriction != Some(&true);
             imports.push(Import {
@@ -2099,6 +2246,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                     read: world && matches!(artifact.domain, Domain::View | Domain::Sim),
                     write: world && artifact.domain == Domain::Sim,
                     suspend: restriction.is_none(),
+                    external: (!world).then_some(false),
                 },
             });
             imports.len() - 1
@@ -2108,6 +2256,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             import.allowed.read &= allowed.read;
             import.allowed.write &= allowed.write;
             import.allowed.suspend &= allowed.suspend;
+            if allowed.external == Some(false) { import.allowed.external = Some(false); }
         }
         if let Some(usage) = usage {
             if usage == Usage::Call {
@@ -2125,7 +2274,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             }
         }
     }
-    Ok(imports)
+    Ok((imports, added))
 }
 
 pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
@@ -2137,14 +2286,12 @@ pub fn write_version(sources: &[crate::SourceFile], dir: &Path, base: &str) -> R
 }
 
 pub fn write_version_with_prior(sources: &[crate::SourceFile], dir: &Path, base: &str, prior: Option<&Path>) -> Result<(), String> {
-    let (program, res, sigs, checked) = crate::frontend(sources).map_err(|messages| messages.join("\n"))?;
+    let mut artifacts = crate::emit_artifacts(sources).map_err(|messages| messages.join("\n"))?;
     let mods = sources
         .iter()
         .enumerate()
         .filter_map(|(index, source)| source.is_mod.then_some(index))
         .collect::<Vec<_>>();
-    crate::lower::lower(&program, &res, &sigs, &checked, &mods).map_err(|errors| crate::report(&program, &errors).join("\n"))?;
-    let mut artifacts = artifacts(&program, &res, &sigs, &checked, false)?;
     let mut revisions = std::collections::BTreeMap::new();
     if let Some(prior) = prior {
         let mut found = false;
@@ -2204,9 +2351,140 @@ pub fn write_version_with_prior(sources: &[crate::SourceFile], dir: &Path, base:
     Ok(())
 }
 
-pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked, instance_check: bool) -> Result<Vec<Artifact>, String> {
+/// 活跃制品省去恒假的子句。编辑发布物还需要其绑定及构成条件的引用，
+/// 以便再次开启时核对目标。enabled 为 None 表示执行时才决定。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PatchCondition {
+    pub target: Anchor,
+    pub enabled: Option<bool>,
+    pub references: Vec<Id>,
+    /// 条件中有源码对应的语义位置。匿名函数体另有自己的声明。
+    pub sites: std::collections::BTreeSet<String>,
+}
+
+pub type PatchConditions = BTreeMap<Id, PatchCondition>;
+
+/// 顶层登记的值可能在独立的无参函数里计算。登记目标节点属于展开前的
+/// 源文件，保留它才能在同文件含多个声明形式、同名注册表时找回具体的值。
+#[derive(Clone, Debug)]
+pub struct Registration {
+    pub target: ast::NodeId,
+    pub value: Id,
+}
+
+/// 声明形式的可选编号可能在展开时被省略。保留原参数和解析出的表，
+/// 供发布物从声明或登记值反查该依赖。发布物重开时按语法重新生成。
+#[derive(Debug)]
+pub struct FormCheck {
+    pub argument: ast::NodeId,
+    pub reference: String,
+    pub pos: Pos,
+    pub clause: String,
+    pub field: String,
+    pub registry: Id,
+    pub entry: String,
+    pub present: bool,
+}
+
+/// 声明形式和引入它的 use 在展开后都不再是普通声明，发布时保留它们
+/// 实际绑定的定义。字段名和关键字仍取自原语法。
+#[derive(Debug, PartialEq)]
+pub struct FormDefinition {
+    pub registry: Id,
+    pub record: Id,
+    pub field_registries: BTreeMap<String, Id>,
+    /// 即使尚无应用，声明形式也已绑定这些扩展字段的贡献模块。
+    pub field_providers: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+pub struct FormBindings {
+    pub declarations: BTreeMap<Id, FormDefinition>,
+    pub applications: Vec<FormRegistration>,
+}
+
+#[derive(Debug)]
+pub struct FormRegistration {
+    pub pos: Pos,
+    pub file: usize,
+    pub target: ast::NodeId,
+    pub form: Id,
+    pub name: String,
+    pub callback: bool,
+    pub registry: Id,
+    pub checks: Vec<FormCheck>,
+    /// 记录构造节点，各原实参在展开后写入的字段和列表下标。省去的
+    /// 可选编号没有运行位置，后续列表下标也随本版实际命中情况变化。
+    pub record: ast::NodeId,
+    pub arguments: BTreeMap<ast::NodeId, (String, Option<usize>)>,
+}
+
+#[derive(Default)]
+pub struct ReleaseBindings {
+    /// 行列、编号选择器及登记求值函数内部的实际绑定，供原文重排与重新展开时核对。
+    pub position_sites: BTreeMap<Id, (usize, ast::NodeId)>,
+    /// 只因泛型状态实参而新增引入的模块下标及其旧表长度。由类型图重新计算。
+    pub state_type_imports: Vec<(usize, usize)>,
+    /// 常量、状态及字段默认值折叠前的类型图。执行和归档仍只需要字面量。
+    pub folded_initializers: BTreeMap<Id, Body>,
+    /// 使用方模块 → 扩展成员 → 声明该成员的模块。与拥有类型的模块分开。
+    pub extension_uses: BTreeMap<String, BTreeMap<Id, String>>,
+    pub conditions: PatchConditions,
+    /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
+    pub unpruned: BTreeMap<String, Artifact>,
+    pub registrations: BTreeMap<Id, Registration>,
+    pub forms: FormBindings,
+}
+
+/// 只在核对格式 1 的旧发布物时重建它的单一函数值调用位点。禁止用此图执行。
+#[doc(hidden)]
+pub fn previous_call_graph(files: Vec<(String, ast::File)>) -> Result<Vec<Artifact>, Vec<String>> {
+    prior_graph(files, CallEncoding::SingleCallback)
+}
+
+/// 较早的格式 1 还把任务或动作的返回类型记在排队节点上，仅用于重开时比较。
+#[doc(hidden)]
+pub fn previous_queue_graph(files: Vec<(String, ast::File)>) -> Result<Vec<Artifact>, Vec<String>> {
+    prior_graph(files, CallEncoding::PriorQueue)
+}
+
+fn prior_graph(files: Vec<(String, ast::File)>, calls: CallEncoding) -> Result<Vec<Artifact>, Vec<String>> {
+    let (program, res, sigs, checked) = crate::check_syntax(files)?;
+    let mut bindings = ReleaseBindings::default();
+    emit_graph(&program, &res, &sigs, &checked, false, Some(&mut bindings), calls).map_err(|why| vec![why])
+}
+
+pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
+                        instance_check: bool, bindings: Option<&mut ReleaseBindings>) -> Result<Vec<Artifact>, String> {
+    emit_graph(program, res, sigs, checked, instance_check, bindings, CallEncoding::Current)
+}
+
+fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked,
+          instance_check: bool, mut bindings: Option<&mut ReleaseBindings>, calls: CallEncoding) -> Result<Vec<Artifact>, String> {
+    let legacy_calls = calls == CallEncoding::SingleCallback;
+    let mut whole_calls = HashSet::new();
+    for binding in &checked.bindings {
+        let Some(node) = binding.node else { continue };
+        let host = res.symbols[binding.target.0].file;
+        let patch = &res.symbols[binding.patch.0];
+        let DeclKind::Patch(patch) = &program.files[patch.file].1.decls[patch.decl].kind else { continue };
+        if legacy_calls {
+            // 旧写法不可能在间接调用位点绑定实参，不能借此接受缺参数的伪造图。
+            if binding.call && !checked.calls.contains_key(&(host, node)) && !binding.params.is_empty()
+                && patch.advice.iter().any(|a| matches!(a, ast::Advice::Around { .. } | ast::Advice::Replace { .. })) {
+                return Err("旧函数值调用位点不能绑定实参".into());
+            }
+        } else if matches!(patch.site, ast::Site::Node { whole: true, .. })
+            || binding.whole && res.condition_sites.get(&(host, node)) == Some(&node) {
+            whole_calls.insert((host, node));
+        }
+    }
     let ctx = Context {
         instance_check,
+        calls,
+        whole_calls,
+        value_sites: checked.bindings.iter().filter_map(|b| Some((res.symbols[b.target.0].file, b.node?))).collect(),
+        node_targets: checked.bindings.iter().filter(|b| b.node.is_some()).map(|b| b.target).collect(),
         program,
         res,
         sigs,
@@ -2215,7 +2493,48 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         names: Default::default(),
         derived: Default::default(),
     };
+    if let Some(bindings) = &mut bindings {
+        let mut record = |pkg: String, mut member: Id, name: &str, provider: &str| {
+            if pkg != provider {
+                member.name.push('.');
+                member.name.push_str(name);
+                bindings.extension_uses.entry(pkg).or_default().insert(member, provider.to_owned());
+            }
+        };
+        for (form, definition) in &bindings.forms.declarations {
+            for (field, provider) in &definition.field_providers {
+                record(form.pkg.clone(), definition.record.clone(), field, provider);
+            }
+        }
+        let mut field = |file: usize, owner, name: &str| {
+            if let Some(provider) = sigs.fields[&owner].iter().find(|f| f.name == name).and_then(|f| f.added_by.as_ref()) {
+                record(program.files[file].1.module.join("."), ctx.id(owner), name, provider);
+            }
+        };
+        for (file, owner, name) in &checked.extension_fields {
+            field(*file, *owner, name);
+        }
+        // 关联位置在类型检查时定下，展开到使用方之前绑定在实现所在模块。
+        for (id, implementation) in &sigs.implementations {
+            if let Some(store) = &implementation.store {
+                for pair in store.steps.windows(2) {
+                    if let Type::Record(owner) = pair[0].1 {
+                        field(res.symbols[id.0].file, owner, &pair[1].0);
+                    }
+                }
+            }
+        }
+        // 嵌套模式、附加分支和已折叠的变体构造都沿用名称解析的绑定。
+        for (&(file, _), target) in &res.refs {
+            if let Target::Variant(owner, name) = target
+                && let Some(provider) = sigs.variants[owner].iter().find(|v| v.name == *name).and_then(|v| v.added_by.as_ref())
+            {
+                record(program.files[file].1.module.join("."), ctx.id(*owner), name, provider);
+            }
+        }
+    }
     let mut artifacts = vec![];
+    let mut indices = HashMap::new();
     for (file, (path, module)) in program.files.iter().enumerate() {
         if !instance_check && module.implicit { continue; }
         let pkg = module.module.join(".");
@@ -2235,6 +2554,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             decls: vec![],
             extensions: vec![],
             patches: vec![],
+            patch_groups: vec![],
         };
         for (index, source) in module.decls.iter().enumerate() {
             if !instance_check && let DeclKind::Impl { .. } = &source.kind {
@@ -2244,6 +2564,9 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if let DeclKind::Define(define) = &source.kind {
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
+                    extern_record: None,
+                    standard_effects: None,
+                    private: false,
                     was: None,
                     default_nodes: vec![],
                     id: stage.clone(),
@@ -2259,6 +2582,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         read: false,
                         write: false,
                         suspend: false,
+                        external: None,
                     },
                     stage: None,
                     after: vec![],
@@ -2271,6 +2595,15 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 let root = tree.register(define)?;
                 decl.kind = Kind::Entry;
                 decl.id.name = format!("$entry{index}");
+                if let Some(bindings) = bindings.as_deref_mut() {
+                    let value = checked.calls.get(&(file, define.value.id)).filter(|call| {
+                        let target = &res.symbols[call.target.0];
+                        matches!(define.target.kind, ExprKind::Field { .. }) && target.file == file &&
+                            matches!(&module.decls[target.decl].kind, DeclKind::Routine(r)
+                                if matches!(r.result, Some(ast::Type::EntryOf { .. })))
+                    }).map_or_else(|| decl.id.clone(), |call| ctx.id(call.target));
+                    bindings.registrations.insert(decl.id.clone(), Registration { target: define.target.id, value });
+                }
                 decl.stage = Some(stage);
                 decl.body = Some(Body {
                     root: tree.nodes[root].key.clone(),
@@ -2305,223 +2638,353 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 }
                 for variant in variants {
                     let item = sigs.variants[&sym].iter().find(|member| member.name == variant.name).unwrap();
-                    let owner = Id::named(artifact.pkg.clone(), format!("$extend.{index}.{}", item.name));
+                    let owner = Id::named(artifact.pkg.clone(), crate::resolve::fallback_name(&source.kind, index, &item.name));
                     members.push(ctx.variant_member(file, sym, variant, item, owner)?);
                 }
+                let target = ctx.id(sym);
+                if let Some(bindings) = bindings.as_deref_mut() {
+                    ctx.folded_fields(bindings, file, &target, fields, &members)?;
+                }
                 artifact.extensions.push(Extension {
-                    target: ctx.id(sym),
+                    target,
                     members,
                 });
                 continue;
             }
-            if let DeclKind::Patch(patch) = &source.kind {
-                let sym = res.decl_syms[&(file, index)];
-                let binding = checked.bindings.iter().find(|binding| binding.patch == sym).unwrap();
-                // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
-                let when = match patch.when.as_ref().map(|when| (when, ctx.known(file, when))) {
-                    Some((_, Some(false))) => continue,
-                    Some((when, None)) => Some(when),
-                    _ => None,
-                };
-                if let Some(when) = when && instance_check {
-                    let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
-                    artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
-                }
-                let host = &res.symbols[binding.target.0];
-                let declaration = ctx.declaration(host.file, host.decl)?;
-                let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
-                let target = lambda.map_or_else(|| ctx.id(binding.target), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
-                let key = match binding.node {
-                    Some(node) => ctx
-                        .keys
-                        .borrow()
-                        .get(&(host.file, node, binding.whole))
-                        .cloned()
-                        .ok_or("选中的节点没有发射身份")?,
-                    None => "$entry".into(),
-                };
-                let anchor = Anchor { decl: target.clone(), key };
-                let mut api = if binding.node.is_none() {
-                    declaration.api.clone()
-                } else {
-                    interface(ctx.ty(&binding.result))
-                };
-                if let Some(node) = binding.node
-                    && !binding.whole
-                    && let Some(plan) = checked.calls.get(&(host.file, node))
-                {
-                    for (param, slot) in plan.names.iter().zip(&plan.slots) {
-                        api.params.push(Slot {
-                            key: param.clone(),
-                            ty: ctx.ty(&slot.ty),
-                            mode: mode(slot.mode),
-                            default_root: None,
-                        });
-                    }
-                }
-                let mut uses = vec![];
-                let mut captures = Vec::<Slot>::new();
-                for (number, advice) in patch.advice.iter().enumerate() {
-                    let mut api = api.clone();
-                    let mut id = ctx.id(sym);
-                    if number > 0 {
-                        id.name = format!("{}@{}", id.name, number + 1)
-                    }
-                    if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. } | ast::Advice::Case { .. }) {
-                        return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
-                    }
-                    let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
-                        let n = match checked.literals.get(&(file, amount.id)) {
-                            Some(crate::code::Value::Int(value)) => json!(value),
-                            Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
-                                crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?
-                            }
-                            _ => return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line)),
-                        };
-                        let advice = match op {
-                            ast::Adjust::Add => Advice::Add { n },
-                            ast::Adjust::Scale => Advice::Scale { n },
-                            ast::Adjust::AtLeast => Advice::AtLeast { n },
-                            ast::Adjust::AtMost => Advice::AtMost { n },
-                        };
-                        (advice, None)
-                    } else {
-                        let mut tree = Tree {
-                            ctx: &ctx,
-                            file,
-                            pkg: id.pkg.clone(),
-                            nodes: vec![],
-                            offset: 0,
-                            locals: HashMap::new(),
-                            result: api.result.clone(),
-                            params: api.params.clone(),
-                            hosts: HashMap::new(),
-                        };
-                        let (mut advice, block) = match advice {
-                            ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
-                                for (binder, slot) in params.iter().zip(&api.params) {
-                                    tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
-                                }
-                                (
-                                    if matches!(advice, ast::Advice::Around { .. }) {
-                                        Advice::Around
-                                    } else {
-                                        Advice::Replace
-                                    },
-                                    body,
-                                )
-                            }
-                            ast::Advice::Map { result, body } => {
-                                tree.locals.insert(res.binders[&(file, result.id)], "$result".into());
-                                (Advice::Map, body)
-                            }
-                            ast::Advice::Case { pattern, body } => {
-                                (Advice::ExtraCase { pattern: tree.pattern(pattern)? }, body)
-                            }
-                            ast::Advice::Before(body) => {
-                                tree.result = unit();
-                                (Advice::Before, body)
-                            }
-                            ast::Advice::After { result: None, body } => {
-                                tree.result = unit();
-                                (Advice::After, body)
-                            }
-                            ast::Advice::After { result: Some(binder), body } if instance_check => {
-                                tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
-                                tree.result = unit();
-                                (Advice::After, body)
-                            }
-                            _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
-                        };
-                        let mut host = |expr: &Expr| {
-                            if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
-                                && !tree.hosts.contains_key(name)
-                            {
-                                let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
-                                let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
-                                let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
-                                let (ty, _) = &checked.locals[local];
-                                tree.hosts.insert(name.clone(), key.clone());
-                                let slot = Slot {
-                                    key,
-                                    ty: ctx.ty(ty),
-                                    mode: if checked.host_writes[&(file, block.id)].contains(name) { Mode::Inout } else { Mode::Ref },
-                                    default_root: None,
-                                };
-                                if let Some(existing) = captures.iter_mut().find(|existing| existing.key == slot.key) {
-                                    if slot.mode == Mode::Inout { existing.mode = Mode::Inout; }
-                                } else {
-                                    captures.push(slot.clone());
-                                }
-                                api.captures.push(slot);
-                            }
-                        };
-                        crate::walk::block(block, &mut |_| {}, &mut host);
-                        if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
-                        let mut root = tree.source_block(block, &tree.result.clone())?;
-                        if let Some(when) = when {
-                            let (ty, pos) = (tree.result.clone(), when.pos);
-                            let test = tree.expr(when, false)?;
-                            let skip = match advice {
-                                Advice::Around | Advice::Replace => {
-                                    advice = Advice::Around;
-                                    tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
-                                }
-                                Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
-                                _ => tree.empty(pos),
-                            };
-                            root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
-                        }
-                        (
-                            advice,
-                            Some(Body {
-                                root: tree.nodes[root].key.clone(),
-                                nodes: tree.nodes,
-                            }),
-                        )
-                    };
-                    let downstream_counts = match advice {
-                        Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
-                        Advice::Replace => DownstreamCounts::exact(0),
-                        _ => DownstreamCounts::exact(1),
-                    };
-                    uses.push(Usage::Wrap {
-                        downstream_counts,
-                    });
-                    artifact.patches.push(Patch {
-                        id,
-                        target: anchor.clone(),
-                        api: api.clone(),
-                        advice,
-                        body,
-                        after: declaration_order(&ctx, file, source.pos, sym),
-                    });
-                }
-                if target.pkg != artifact.pkg {
-                    api.captures = captures;
-                    artifact.imports.push(Import {
-                        target,
-                        kind: if lambda.is_some() { Kind::Function } else { declaration.kind },
-                        anchor: Some(anchor.key),
-                        api,
-                        members: vec![],
-                        uses,
-                        domain: artifact.domain.clone(),
-                        allowed: Effects {
-                            read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
-                            write: artifact.domain == Domain::Sim,
-                            suspend: true,
-                        },
-                    })
-                }
-                continue;
-            }
+            if matches!(source.kind, DeclKind::Patch(_)) { continue; }
             let decl = ctx
                 .declaration(file, index)
                 .map_err(|err| format!("{path}:{}:{}: {err}", source.pos.line, source.pos.col))?;
+            if let Some(bindings) = bindings.as_deref_mut() {
+                match &source.kind {
+                    DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. }
+                        if decl.initial.is_some() && decl.body.is_none() => {
+                            if let Some(body) = ctx.initializers(file, std::iter::once(value))? {
+                                bindings.folded_initializers.insert(decl.id.clone(), body);
+                            }
+                        }
+                    DeclKind::Record { fields, .. } => {
+                        ctx.folded_fields(bindings, file, &decl.id, fields, &decl.members)?;
+                    }
+                    _ => {}
+                }
+            }
             artifact.decls.push(decl);
         }
+        indices.insert(file, artifacts.len());
         artifacts.push(artifact);
+    }
+    // 先发射声明，再按词法依赖发射各子句。包内的最终顺序取原声明序。
+    let signatures = artifacts.iter().flat_map(|a| &a.decls).map(|d| (d.id.clone(), (d.kind.clone(), d.api.clone())))
+        .collect::<BTreeMap<_, _>>();
+    let mut order = BTreeMap::new();
+    let mut disabled = HashSet::new();
+    let mut dormant = std::collections::BTreeSet::new();
+    let mut folded = BTreeMap::new();
+    let mut folded_closures = std::collections::BTreeSet::new();
+    let mut condition_owners = HashMap::new();
+    let mut binding_layers = std::collections::BTreeSet::new();
+    for binding in &checked.bindings {
+        let sym = binding.patch;
+        let (file, index) = (res.symbols[sym.0].file, res.symbols[sym.0].decl);
+        let Some(&at) = indices.get(&file) else { continue };
+        let artifact = &mut artifacts[at];
+        let (path, module) = &program.files[file];
+        let source = &module.decls[index];
+        let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
+        let enabled = patch.when.as_ref().and_then(|when| crate::effects::known(program, res, checked, file, when));
+        // 短路折叠可能仅保留通知体。条件里的匿名函数和织入其中的
+        // 子句都随条件离开执行图，即使本条通知本身仍然启用。
+        if let Some(when) = &patch.when && enabled.is_some() {
+            crate::walk::expr(when, &mut |_| {}, &mut |expr| {
+                if let Some(id) = res.lambda_ids.get(&(file, expr.id)) {
+                    folded_closures.insert(id.clone());
+                }
+            });
+        }
+        let host = &res.symbols[binding.target.0];
+        if let Some(bindings) = &mut bindings
+            && let Some(node) = binding.node
+            && (matches!(patch.site, ast::Site::Position(_) | ast::Site::Node { .. })
+                || matches!(&program.files[host.file].1.decls[host.decl].kind, DeclKind::Routine(r)
+                    if matches!(r.result, Some(ast::Type::EntryOf { .. }))))
+        {
+            bindings.position_sites.insert(ctx.id(sym), (host.file, node));
+        }
+        let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
+        // 先按词法依赖检查关闭的父子句及其内部子句。只在产生执行图
+        // 时省略它们，后续编辑仍能选取其节点及局部绑定。
+        let inactive = enabled == Some(false) || disabled.contains(&binding.target)
+            || lambda.is_some_and(|id| folded_closures.contains(&res.lambda_ids[&(host.file, *id)]));
+        if inactive {
+            disabled.insert(sym);
+            if bindings.is_none() { continue; }
+        }
+        let when = patch.when.as_ref().filter(|_| enabled.is_none() || bindings.is_some());
+        if let Some(when) = when && instance_check {
+            let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
+            artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
+        }
+        let declaration = signatures.get(&ctx.id(binding.target));
+        let (key, clause) = match binding.node {
+            Some(node) => ctx
+                .keys
+                .borrow()
+                .get(&(host.file, node, binding.whole))
+                .cloned()
+                .ok_or("选中的节点没有发射身份")?,
+            None => ("$entry".into(), None),
+        };
+        let target = if binding.node.is_some_and(|node| res.condition_sites.contains_key(&(host.file, node))) {
+            // 条件随每条通知执行，但子句只绑定到声明中第一次出现的那份。
+            ctx.id(binding.target)
+        } else {
+            lambda.map_or_else(|| clause.unwrap_or_else(|| ctx.id(binding.target)), |lambda| res.lambda_ids[&(host.file, *lambda)].clone())
+        };
+        let key = if host.kind == crate::resolve::SymKind::Patch
+            && matches!(patch.site, ast::Site::Boundary | ast::Site::Clause(_)) {
+            "$entry".to_owned()
+        } else { key };
+        let anchor = Anchor { decl: target.clone(), key };
+        if let (Some(bindings), Some(expression)) = (bindings.as_deref_mut(), patch.when.as_ref()) {
+            let mut references = std::collections::BTreeSet::new();
+            crate::walk::expr(expression, &mut |_| {}, &mut |expr| {
+                if let Some(Target::Sym(id) | Target::Method(id) | Target::Entry(id, _)
+                    | Target::MissingEntry(id) | Target::Variant(id, _)) = res.refs.get(&(file, expr.id))
+                {
+                    references.insert(ctx.id(*id));
+                }
+            });
+            let record = PatchCondition {
+                target: anchor.clone(), enabled, references: references.into_iter().collect(), sites: Default::default(),
+            };
+            let owners = condition_owners.entry((file, expression.id)).or_insert_with(Vec::new);
+            for number in 0..patch.advice.len() {
+                let mut id = ctx.id(sym);
+                if number != 0 { id.name = format!("{}@{}", id.name, number + 1); }
+                owners.push(id.clone());
+                bindings.conditions.insert(id, record.clone());
+            }
+        }
+        let mut api = if binding.node.is_none() {
+            declaration.ok_or("缺少目标声明的边界签名")?.1.clone()
+        } else {
+            interface(ctx.ty(&binding.result))
+        };
+        if let Some(node) = binding.node && binding.call && (!legacy_calls || checked.calls.contains_key(&(host.file, node))) {
+            let names = checked.calls.get(&(host.file, node)).map(|plan| &plan.names);
+            for (index, (ty, passing)) in binding.params.iter().enumerate() {
+                api.params.push(Slot {
+                    key: names.map_or_else(|| FunctionType::argument(index), |names| names[index].clone()),
+                    ty: ctx.ty(ty),
+                    mode: mode(*passing),
+                    default_root: None,
+                });
+            }
+        }
+        let mut uses = vec![];
+        let mut captures = Vec::<Slot>::new();
+        for (number, advice) in patch.advice.iter().enumerate() {
+            let mut api = api.clone();
+            let mut id = ctx.id(sym);
+            if number > 0 {
+                id.name = format!("{}@{}", id.name, number + 1)
+            }
+            let mut condition = None;
+            let linear = matches!(advice, ast::Advice::Around { linear: Some(_), .. });
+            if !inactive && binding.binds && matches!(advice, ast::Advice::Around { .. }) {
+                binding_layers.insert(id.clone());
+            }
+            let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
+                let op = match op {
+                    ast::Adjust::Add => Adjustment::Add,
+                    ast::Adjust::Scale => Adjustment::Scale,
+                    ast::Adjust::AtLeast => Adjustment::AtLeast,
+                    ast::Adjust::AtMost => Adjustment::AtMost,
+                };
+                let mut tree = ctx.tree(file, api.result.clone());
+                tree.clause = Some(id.clone());
+                let (advice, root) = match checked.literals.get(&(file, amount.id)) {
+                    Some(crate::code::Value::Int(value)) => (op.literal(json!(value)), None),
+                    Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
+                        let n = crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?;
+                        (op.literal(n), None)
+                    }
+                    _ => (Advice::Computed { op }, Some(tree.expr(amount, false)?)),
+                };
+                if enabled.is_some() && when.is_some() { folded.insert(id.clone(), tree.nodes.len()); }
+                let guard = when.map(|test| tree.expr(test, false)).transpose()?;
+                condition = guard.map(|index| tree.nodes[index].key.clone());
+                let body = root.or(guard).map(|index| Body {
+                    root: tree.nodes[index].key.clone(), nodes: tree.nodes,
+                });
+                (advice, body)
+            } else {
+                let mut tree = Tree {
+                    clause: Some(id.clone()),
+                    ctx: &ctx,
+                    file,
+                    pkg: id.pkg.clone(),
+                    nodes: vec![],
+                    offset: 0,
+                    locals: HashMap::new(),
+                    result: api.result.clone(),
+                    params: api.params.clone(),
+                    hosts: HashMap::new(),
+                };
+                let (advice, block) = match advice {
+                    ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
+                        for (binder, slot) in params.iter().zip(&api.params) {
+                            tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
+                        }
+                        (
+                            if matches!(advice, ast::Advice::Around { .. }) {
+                                Advice::Around
+                            } else {
+                                Advice::Replace
+                            },
+                            body,
+                        )
+                    }
+                    ast::Advice::Map { result, body } => {
+                        tree.locals.insert(res.binders[&(file, result.id)], "$result".into());
+                        (Advice::Map, body)
+                    }
+                    ast::Advice::Case { pattern, body } => {
+                        (Advice::ExtraCase { pattern: tree.pattern(pattern)? }, body)
+                    }
+                    ast::Advice::Before(body) => {
+                        tree.result = unit();
+                        (Advice::Before, body)
+                    }
+                    ast::Advice::After { result, body } => {
+                        if let Some(binder) = result {
+                            tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
+                        }
+                        tree.result = unit();
+                        (Advice::After, body)
+                    }
+                    _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
+                };
+                let mut host = |expr: &Expr| {
+                    if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
+                        && !tree.hosts.contains_key(name)
+                    {
+                        let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
+                        let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
+                        let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
+                        let (ty, _) = &checked.locals[local];
+                        tree.hosts.insert(name.clone(), key.clone());
+                        let slot = Slot {
+                            key,
+                            ty: ctx.ty(ty),
+                            mode: if checked.host_writes[&(file, block.id)].contains(name) { Mode::Inout } else { Mode::Ref },
+                            default_root: None,
+                        };
+                        if let Some(existing) = captures.iter_mut().find(|existing| existing.key == slot.key) {
+                            if slot.mode == Mode::Inout { existing.mode = Mode::Inout; }
+                        } else {
+                            captures.push(slot.clone());
+                        }
+                        api.captures.push(slot);
+                    }
+                };
+                crate::walk::block(block, &mut |_| {}, &mut host);
+                if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
+                let root = tree.source_block(block, &tree.result.clone())?;
+                if let Some(when) = when {
+                    if enabled.is_some() { folded.insert(id.clone(), tree.nodes.len()); }
+                    let test = tree.expr(when, false)?;
+                    condition = Some(tree.nodes[test].key.clone());
+                }
+                ctx.names.borrow_mut().extend(tree.locals);
+                (
+                    advice,
+                    Some(Body {
+                        root: tree.nodes[root].key.clone(),
+                        nodes: tree.nodes,
+                    }),
+                )
+            };
+            let mut downstream_counts = match advice {
+                Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
+                Advice::Replace => DownstreamCounts::exact(0),
+                _ => DownstreamCounts::exact(1),
+            };
+            if condition.is_some() && enabled.is_none() {
+                downstream_counts.min = downstream_counts.min.min(1);
+                downstream_counts.max = downstream_counts.max.map(|n| n.max(1));
+            }
+            uses.push(Usage::Wrap {
+                downstream_counts,
+            });
+            if inactive { dormant.insert(id.clone()); }
+            order.insert(id.clone(), (index, number));
+            artifact.patches.push(Patch {
+                id,
+                target: anchor.clone(),
+                api: api.clone(),
+                advice,
+                linear,
+                when: condition,
+                body,
+                after: ctx.predecessors(sym),
+            });
+        }
+        if !inactive && target.pkg != artifact.pkg {
+            api.captures = captures;
+            artifact.imports.push(Import {
+                target,
+                kind: if lambda.is_some() { Kind::Function } else { declaration.map_or(Kind::Function, |(kind, _)| kind.clone()) },
+                anchor: Some(anchor.key),
+                api,
+                members: vec![],
+                uses,
+                domain: artifact.domain.clone(),
+                allowed: Effects {
+                    read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
+                    write: artifact.domain == Domain::Sim,
+                    suspend: true,
+                    external: None,
+                },
+            })
+        }
+    }
+    if let Some(bindings) = bindings.as_deref_mut() {
+        // 取和结构化变更同一张映射表。短路分支、参数包等辅助节点
+        // 也有图内身份，但没有独立的源码位置。
+        let keys = ctx.keys.borrow();
+        for (&(file, node), &root) in &res.condition_sites {
+            let Some(owners) = condition_owners.get(&(file, root)) else { continue; };
+            for whole in [false, true] {
+                let Some((key, _)) = keys.get(&(file, node, whole)) else { continue; };
+                for owner in owners {
+                    bindings.conditions.get_mut(owner).unwrap().sites.insert(key.clone());
+                }
+            }
+        }
+    }
+    // 保留格式 1 的平铺前驱用于旧读者。装载时按声明分组排序，所有通知
+    // 一起展开。没有约束且每个声明只有一条通知的包不需要额外信息。
+    for binding in crate::lower::patch_declarations(res, checked) {
+        let sym = binding.patch;
+        let owner = &res.symbols[sym.0];
+        let Some(&at) = indices.get(&owner.file) else { continue };
+        let source = &program.files[owner.file].1.decls[owner.decl];
+        let DeclKind::Patch(patch) = &source.kind else { unreachable!() };
+        let id = ctx.id(sym);
+        artifacts[at].patch_groups.push(PatchGroup {
+            count: if disabled.contains(&sym) { 0 } else { patch.advice.len() },
+            id,
+            order: res.patch_orders.get(&sym).cloned().unwrap_or_default(),
+        });
+    }
+    for artifact in &mut artifacts {
+        artifact.patches.sort_by_key(|patch| order[&patch.id]);
+        if artifact.patch_groups.iter().all(|group| group.count == 1 && group.order.is_empty())
+            && artifact.patches.iter().all(|patch| patch.after.is_empty()) {
+            artifact.patch_groups.clear();
+        }
     }
     for decl in ctx.derived.into_inner() {
         artifacts.iter_mut().find(|artifact| artifact.pkg == decl.id.pkg).unwrap().decls.push(decl);
@@ -2539,7 +3002,58 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             }
         }
     }
+    if !checked.bindings.is_empty() {
+        // 在发射制品和直接执行源码时使用同一个组合次序。关闭的前驱也参与排序。
+        let symbols = crate::lower::patch_declarations(res, checked).iter().map(|b| b.patch).collect::<Vec<_>>();
+        let positions = crate::lower::ordered(symbols.len(), &res.order_edges(&symbols))
+            .map_err(|_| "补丁先后约束成环")?;
+        let ranks = positions.iter().enumerate().map(|(i, &index)| {
+            let owner = &res.symbols[symbols[index].0];
+            ((owner.module.as_str(), owner.decl), i)
+        }).collect::<BTreeMap<_, _>>();
+        let mut active = artifacts.iter().flat_map(|a| &a.patches)
+            .filter(|p| !dormant.contains(&p.id)).collect::<Vec<_>>();
+        active.sort_by_key(|patch| {
+            let (decl, ordinal) = order[&patch.id];
+            (ranks[&(patch.id.pkg.as_str(), decl)], ordinal)
+        });
+        crate::check_ownership(artifacts.iter().flat_map(|a| &a.decls), active)?;
+    }
+    crate::check_linear(artifacts.iter().flat_map(|a| &a.patches)
+        .filter(|p| !dormant.contains(&p.id)), &binding_layers)?;
+    if checked.bindings.iter().any(|b| matches!(res.symbols[b.target.0].kind, crate::resolve::SymKind::Fallback(_))) {
+        crate::check_fallback_exits(&artifacts,
+            artifacts.iter().flat_map(|a| &a.patches).filter(|p| !dormant.contains(&p.id)))?;
+    }
     if instance_check { return Ok(artifacts); }
+    if (!dormant.is_empty() || !folded.is_empty()) && let Some(bindings) = bindings.as_deref_mut() {
+        // 拆分前只取依赖。关闭子句引入的外部调用、匿名函数均不加入
+        // 当前图的执行入口或引入契约。语法图是重开时的唯一来源。
+        let shapes = artifacts.iter().flat_map(|a| &a.decls)
+            .map(|d| ((d.id.pkg.clone(), d.id.key_name()), d)).collect();
+        for artifact in &artifacts {
+            if !artifact.patches.iter().any(|patch| dormant.contains(&patch.id) || folded.contains_key(&patch.id)) { continue; }
+            let mut complete = artifact.clone();
+            complete.imports.extend(imports(artifact, &shapes)?.0);
+            bindings.unpruned.insert(artifact.pkg.clone(), complete);
+        }
+        for artifact in &mut artifacts {
+            artifact.patches.retain(|patch| !dormant.contains(&patch.id));
+            // 条件节点总是追加在通知体之后，不影响原来节点的编号。
+            for patch in &mut artifact.patches {
+                if let Some(&length) = folded.get(&patch.id) {
+                    patch.when = None;
+                    if length == 0 { patch.body = None; }
+                    else if let Some(body) = &mut patch.body { body.nodes.truncate(length); }
+                }
+            }
+            artifact.decls.retain(|decl| {
+                let mut owner = &decl.id;
+                while let Some(parent) = owner.derivation() { owner = &parent.owner; }
+                !dormant.contains(owner) && !folded_closures.contains(&decl.id)
+            });
+        }
+    }
     let shapes = artifacts
         .iter()
         .flat_map(|artifact| artifact.decls.iter())
@@ -2549,17 +3063,27 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         .iter()
         .map(|artifact| imports(artifact, &shapes))
         .collect::<Result<Vec<_>, _>>()?;
-    for (artifact, imports) in artifacts.iter_mut().zip(imported) {
+    for (index, (artifact, (imports, added))) in artifacts.iter_mut().zip(imported).enumerate() {
         artifact.imports.extend(imports);
+        if added != 0 {
+            let previous = artifact.imports.len() - added;
+            if calls != CallEncoding::Current {
+                artifact.imports.truncate(previous);
+            } else if let Some(bindings) = bindings.as_deref_mut() {
+                bindings.state_type_imports.push((index, previous));
+            }
+        }
     }
     Ok(artifacts)
 }
 
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
-        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None,
+        extern_record: None,
+        standard_effects: None,
+        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None, private: false,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
-        initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
+        initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false, external: None },
         stage: None, after: vec![], transient: false, nosuspend: false,
     }
 }
