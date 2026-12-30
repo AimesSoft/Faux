@@ -168,12 +168,27 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 - `save_ticket` 在 `with` 语句中向宿主申请票据。
 - `write_save` 请求保存快照。宿主在提交后处理请求。指定的槽位必须与票据绑定的槽位一致。
 
+## `std.edit`
+
+`std.edit` 在 `sim` 域提供函数修订和整数结果补丁。它使用 `std.program` 绑定的当前程序版本。参见[计数器示例](../live/self-edit.md)。
+
+`definition(name)` 记录限定名和当前版本。`Definition.revise(body)` 检查新的函数体。`Definition.entry()` 选择函数入口，`Definition.call_to(target)` 选择唯一的直接调用。
+
+`Site.adjust(id, edit)` 接受补丁的限定名和一个 `IntegerEdit` 值。可用的操作是 `Add`、`Scale`、`Replace`、`AtLeast` 和 `AtMost`，参数均为 `i32`。
+
+`Change.submit()` 返回 `Request`。用 `Request.status()` 查询结果，用 `Request.forget()` 释放结果。释放结果不会取消申请。
+
+```fx
+enum Status { Unknown, Pending, Adopted, Stale, Blocked(Text), Conflict(Text), Failed(Text) }
+```
+
 ## `std.program`
 
 `std.program` 声明在 `sim` 域，随完整发布物的参考实例与原生交付实例自动绑定，供程序在运行中查询当前版本与定义、构造变更并申请采用。完整用法和可复现示例见[程序自我修改与再次发布](../live/self-edit.md)。
 
 ```fx
 extern fn current_program() -> Text
+extern fn direct_calls(owner: Text, target: Text) -> [Text]
 extern fn inspect_definition(id: Text) -> Text
 extern fn observe_field(id: Text, limit: i32) -> Text
 extern fn inspect_frames(region: Text) -> Text

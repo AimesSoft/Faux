@@ -7,7 +7,7 @@ The site uses mdBook 0.5.x and mdbook-mermaid. To reproduce the published build,
     cargo install mdbook --version 0.5.4 --locked
     cargo install mdbook-mermaid --version 0.17.1 --locked
 
-Build (from the repo root):
+The self-editing chapter includes `examples/evolving/counter.fox` from the checkout. Run the build from the repository root.
 
     mdbook build docs
 

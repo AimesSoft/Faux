@@ -1,5 +1,11 @@
 # 两种工作的换版边界
 
+[计数器](counter.fox) 用 `std.edit` 修改函数体，再单独修改一处调用。[测试](../../native/tests/typed_edit.rs) 在参考执行器和两种原生配置中核对累计值、版本和请求状态。
+
+```sh
+cargo test --locked --offline --manifest-path native/Cargo.toml --test typed_edit
+```
+
 另见[一个会给自己加分的程序](self_edit.md)，使用原生发布物演示程序内变更、重启和再发布。[读数换算试验](trial.md)在不同分支重放外调并用线上最新数据采用新规则。
 
 [随应用发布的源码工程](project_cli.md)演示签出文件、直接修改服务规则、让程序修改同一函数，以及从新发布物恢复状态后继续编辑。

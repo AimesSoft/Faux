@@ -1,6 +1,24 @@
 # 程序自我修改与再次发布
 
-在完整发布物上运行的实例（包括 `faux-live` 与参考发布实例）会自动绑定 `std.program` 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。
+## 修改函数和调用位置
+
+同一次工作始终使用同一版代码。下面的计数器用 `std.edit` 修改步长。每次从宿主调用一个函数，算一次独立的工作。
+
+```fx
+{{#include ../../../examples/evolving/counter.fox}}
+```
+
+依次调用 `advance()`、`set_step(4)`、`advance()`，返回值分别为 `1`、`1`、`5`。`set_step` 提交了新的函数体，随后调用的 `step()` 仍返回 `1`。下一次调用 `advance()` 时，`step()` 返回 `4`，原先的累计值保留。
+
+再调用一次 `add_step(2)`。补丁 `extra::bonus` 只作用于 `advance` 中对 `step` 的那次调用。此后 `advance()` 返回 `11`，单独调用 `step()` 仍返回 `4`。
+
+`revise` 接受带花括号的 Faux 函数体，需要文本前端。`call_to` 按限定名查找直接调用。没有匹配或匹配到多处时，`adjust` 返回 `Change.Conflict`。要修改函数入口，可用 `definition("counter::step").entry()`。
+
+`submit()` 返回 `Request`。同一次工作中，已登记的请求处于 `Status.Pending`。后续工作可调用示例中的 `status()` 检查是否为 `Status.Adopted`。检查失败的变更不会排队。程序版本变化后，再使用旧的定义或位置会得到 `Stale`。
+
+[示例源码](https://github.com/AimesSoft/Faux/blob/main/examples/evolving/counter.fox)和[执行测试](https://github.com/AimesSoft/Faux/blob/main/native/tests/typed_edit.rs)分别给出了程序和宿主调用顺序。
+
+## 编辑源码工程
 
 要直接编辑 `.fox` 文件，可用 `faux-pipeline release project build` 将源码工程随应用发布。接收方用 `checkout` 签出草稿，修改后用 `preview` 检查，再用 `publish` 发布。如果其他人已发布新版本，`merge` 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见[源码工程示例](https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md)。
 
@@ -13,6 +31,7 @@
 | 类别 | 函数 | 作用 |
 | --- | --- | --- |
 | 查询与观察 | `current_program() -> Text` | 返回当前工作绑定的版本号 |
+| | `direct_calls(owner: Text, target: Text) -> [Text]` | 返回 `owner` 中直接调用 `target` 的位置键。两个参数都用限定名 |
 | | `inspect_definition(id: Text) -> Text` | 查询定义、字段、成员或模块目录（`""` 查整个目录）的 JSON；检查失败返回含 `error` 的对象 |
 | | `inspect_frames(region: Text) -> Text` | 返回当前所选实现的展开帧、后端、`implementationVersion` 和失效归因 |
 | | `observe_field(id: Text, limit: i32) -> Text` | 申请对指定字段采样接下来 `1..256` 次成功提交的净变化，`0` 清除；本段提交后生效 |
