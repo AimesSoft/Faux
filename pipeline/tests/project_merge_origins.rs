@@ -100,3 +100,58 @@ fn comment_only_siblings_are_not_ancestors_and_history_is_bounded() {
     history.swap(0, 1);
     assert!(Release::decode_project(&value.to_string()).is_err());
 }
+
+#[test]
+fn adding_an_earlier_wildcard_provider_cannot_steal_a_new_call() {
+    let files = vec![
+        source("a", "fn other()->i32 { 1 }"),
+        source("b", "fn rate()->i32 { 2 }"),
+        source("bill", "use a.*\nuse b.*\nfn total()->i32 { 9 }"),
+    ];
+    let base = Release::compile_project(&files).unwrap();
+    let mut upstream = files.clone();
+    upstream[0].text.push_str("fn rate()->i32 { 1 }\n");
+    let mut draft = files;
+    draft[2].text = draft[2].text.replace("{ 9 }", "{ rate() }");
+    assert_eq!(total(&edit(&base, &draft)), 2);
+    let current = edit(&base, &upstream);
+    let error = match current.merge_project(&base, &draft) {
+        Ok(merged) => panic!("rebound b::rate, got {}", total(&edit(&current, &merged))),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("a::rate") && error.contains("b::rate"),
+        "{error}"
+    );
+    draft[2].text = draft[2].text.replace("rate()", "b.rate()");
+    let merged = current.merge_project(&base, &draft).unwrap();
+    assert_eq!(total(&edit(&current, &merged)), 2);
+}
+
+#[test]
+fn same_size_replacement_cannot_capture_a_call_when_node_numbers_shift() {
+    let mut files = vec![
+        source("a", "fn other()->i32 { 1 }"),
+        source("b", "fn rate()->i32 { 2 }"),
+        source(
+            "bill",
+            "use a.*\nuse b.*\nfn helper()->i32 { 1 }\nfn total()->i32 { 0 }",
+        ),
+    ];
+    let base = Release::compile_project(&files).unwrap();
+    let mut draft = files.clone();
+    draft[2].text = draft[2].text.replace("{ 0 }", "{ rate() }");
+    files[0].text = files[0].text.replace("other()", "rate()");
+    files[2].text = files[2].text.replace("{ 1 }", "{ 3 + 4 }");
+    for (left, right) in [(&files, &draft), (&draft, &files)] {
+        let current = edit(&base, left);
+        let err = current
+            .merge_project(&base, right)
+            .expect_err(&format!("published {}", left[0].text));
+        assert!(err.contains("b::rate") && err.contains("a::rate"), "{err}");
+    }
+    files[0].text = files[0].text.replace("rate()", "different()");
+    let current = edit(&base, &files);
+    let merged = current.merge_project(&base, &draft).unwrap();
+    assert_eq!(total(&edit(&current, &merged)), 2);
+}

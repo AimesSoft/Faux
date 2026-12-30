@@ -535,3 +535,29 @@ fn a_published_fork_cannot_replace_the_shared_checkout() {
     ws.project(&["export", "store", "result"]);
     assert_eq!(ws.receive("result"), 11);
 }
+
+#[test]
+fn merge_reports_both_providers_before_writing_a_misbound_draft() {
+    let ws = Workspace::build("providers");
+    fs::create_dir(ws.0.join("provider")).unwrap();
+    ws.write("provider/a.fox", "module a : sim\nfn other()->i32 { 0 }");
+    ws.write("provider/b.fox", "module b : sim\nfn rate()->i32 { 2 }");
+    let reader = "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { 9 }";
+    ws.write("provider/reader.fox", reader);
+    ws.project(&["build", "rates", "provider", "a.fox", "b.fox", "reader.fox"]);
+    for dir in ["mine", "up"] {
+        ws.project(&["checkout", "rates", dir]);
+    }
+    ws.write("mine/reader.fox", reader.replace('9', "rate()"));
+    ws.write("up/a.fox", "module a : sim\nfn other()->i32 { 0 }\nfn rate()->i32 { 1 }");
+    ws.project(&["publish", "rates", "up"]);
+    let report = ws.diagnostic(&["merge", "rates", "mine", "combined"]);
+    let error = report["error"].to_string();
+    assert!(error.contains("a::rate") && error.contains("b::rate"), "{error}");
+    assert!(!ws.0.join("combined").exists());
+    ws.write("mine/reader.fox", reader.replace('9', "b.rate()"));
+    ws.project(&["merge", "rates", "mine", "combined"]);
+    ws.project(&["publish", "rates", "combined"]);
+    ws.project(&["export", "rates", "updated"]);
+    assert_eq!(ws.query(&["reference", "updated", "reader::bill", "[]"]), 2);
+}

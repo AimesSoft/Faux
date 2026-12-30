@@ -89,6 +89,43 @@ pub(super) fn merge_project(
     let incoming = Side::new(&checked, draft)?;
     check_side(&before, &now, &incoming)?;
     check_side(&before, &incoming, &now)?;
+
+    // 草稿新增的引用不在当前版的绑定表里。即使旧提供者仍在，通配引入的
+    // 另一个模块也可能在合并后优先命中。沿用结构化批量编辑的位置配对。
+    let providers_changed = |side: &Side<'_>| {
+        before.origins != side.origins
+            || base
+                .syntax()
+                .iter()
+                .zip(side.release.syntax())
+                .any(|(a, b)| a.1.module != b.1.module || a.1.decls.len() != b.1.decls.len())
+    };
+    if providers_changed(&now) || providers_changed(&incoming) {
+        let merged = super::delta::derive(
+            current,
+            &latest,
+            &candidate,
+            &BTreeMap::new(),
+            &serde_json::json!([]),
+            &current.snapshot()?.revision,
+        )
+        .map_err(|e| format!("工程合并冲突：{e}"))?;
+        for (other, edits) in [(&now, &incoming), (&incoming, &now)] {
+            if !providers_changed(other) {
+                continue;
+            }
+            let replaced = before
+                .origins
+                .iter()
+                .filter(|(pkg, origin)| other.origins.get(*pkg) != Some(*origin))
+                .map(|(&pkg, _)| pkg.to_owned())
+                .collect();
+            edits
+                .release
+                .check_lexical_bindings(&merged, &replaced, Some(base))
+                .map_err(|e| format!("工程合并冲突：{e}"))?;
+        }
+    }
     Ok(candidate)
 }
 
