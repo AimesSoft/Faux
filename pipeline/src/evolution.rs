@@ -10,7 +10,7 @@ mod saves;
 mod tasks;
 mod trial;
 mod work;
-pub use activity::{Activity, Hold, Lease};
+pub use activity::{Activity, Hold, Lease, Publication};
 pub use closures::{Closures, reference_id};
 pub use migration::Migration;
 pub use registration::Registration;
@@ -708,23 +708,14 @@ impl<'p> Instance<'p> {
         cancelled: impl Fn() -> bool,
     ) -> Result<(), Error> {
         let Candidate { world, events } = self.candidate_cancellable(plan, &cancelled)?;
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let next_generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
-        let closures = Closures::new(plan.next.loaded(), self.activity.clone());
-        let publication = self.activity.publication()?;
+        let publication = self
+            .activity
+            .begin_publication(self.generation, plan.next.loaded(), cancelled)?;
         self.session
             .publish_migrated_with_events(plan.next.loaded.clone(), world, events)
             .map_err(Error::Failed)?;
         self.revision = plan.next.as_ref().clone();
-        self.closures = closures;
-        self.generation = next_generation;
-        drop(publication);
-        self.mail.reset_observation();
+        publication.finish(&mut self.generation, &mut self.closures, &mut self.mail);
         self.bind_host();
         self.pins.retain(|item| item.strong_count() != 0);
         Ok(())

@@ -500,15 +500,9 @@ impl Instance {
         cancelled: impl Fn() -> bool,
     ) -> Result<(), Error> {
         let mut candidate = self.stage_cancellable(plan, &cancelled)?;
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
-        let closures = Closures::new(candidate.executable.loaded(), self.activity.clone());
-        let publication = self.activity.publication()?;
+        let publication = self
+            .activity
+            .begin_publication(self.generation, candidate.executable.loaded(), cancelled)?;
         self.handles
             .rebind(&self.bound, &candidate, &plan.migration);
         // 已提交的外部输出归原工作，换版不会重发或清除。
@@ -521,10 +515,7 @@ impl Instance {
         }
         candidate.session.host_requests = requests;
         self.bound = candidate;
-        self.closures = closures;
-        self.generation = generation;
-        drop(publication);
-        self.mail.reset_observation();
+        publication.finish(&mut self.generation, &mut self.closures, &mut self.mail);
         Ok(())
     }
 

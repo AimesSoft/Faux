@@ -1,7 +1,8 @@
 //! 宿主持有的活引用与排空。最后一份租约释放后，引用记录即可删除。
-use super::Error;
+use super::{Closures, Error, Loaded};
+use crate::program::Inbox;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, MutexGuard, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -39,6 +40,23 @@ pub struct Activity {
     draining: AtomicBool,
 }
 
+/// 锁住旧版引用集合，直到后端安装成功。提前返回时丢弃新表和新代次。
+#[must_use]
+pub struct Publication<'a> {
+    guard: MutexGuard<'a, Vec<Weak<Reference>>>,
+    generation: u64,
+    closures: Closures,
+}
+
+impl Publication<'_> {
+    pub fn finish(self, generation: &mut u64, closures: &mut Closures, mail: &mut Inbox) {
+        *closures = self.closures;
+        *generation = self.generation;
+        drop(self.guard);
+        mail.reset_observation();
+    }
+}
+
 struct Pause(Arc<Activity>);
 
 impl Drop for Pause {
@@ -48,7 +66,7 @@ impl Drop for Pause {
 }
 
 impl Activity {
-    pub fn accepting(&self) -> Result<(), Error> {
+    pub(super) fn accepting(&self) -> Result<(), Error> {
         if self.draining.load(Ordering::Acquire) {
             return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
         }
@@ -80,7 +98,31 @@ impl Activity {
 
     /// 隔离迁移期间其他线程仍可能登记资源。发布前在同一把锁下复核引用，
     /// 持有到状态和代次都已切换，避免在最后一次检查与发布之间取得旧布局借用。
-    pub fn publication(&self) -> Result<impl Drop + '_, super::Error> {
+    pub fn publication(&self) -> Result<impl Drop + '_, Error> {
+        self.lock_publication()
+    }
+
+    pub fn begin_publication(
+        self: &Arc<Self>,
+        generation: u64,
+        next: &Loaded,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Publication<'_>, Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let generation = generation
+            .checked_add(1)
+            .ok_or_else(|| Error::Failed("发布代次耗尽".into()))?;
+        let closures = Closures::new(next, self.clone());
+        Ok(Publication {
+            guard: self.lock_publication()?,
+            generation,
+            closures,
+        })
+    }
+
+    fn lock_publication(&self) -> Result<MutexGuard<'_, Vec<Weak<Reference>>>, Error> {
         let mut active = self.references.lock().unwrap();
         let blockers = Self::collect(&mut active);
         if blockers.is_empty() {
