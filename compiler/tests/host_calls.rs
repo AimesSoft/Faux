@@ -28,8 +28,8 @@ task post() { total += 5 }
 #[test]
 fn a_browser_can_call_a_plain_module_without_advancing_a_frame() {
     let state = serve(json!({"op":"load","files":[
-        {"path":"counter.fx","text":SOURCE},
-        {"path":"rule.fx","text":"module rule : sim\npatch pause on counter.update { before { counter.helper() } }","mod":true}
+        {"path":"counter.fox","text":SOURCE},
+        {"path":"rule.fox","text":"module rule : sim\npatch pause on counter.update { before { counter.helper() } }","mod":true}
     ]}));
     assert_eq!(state["resources"]["total"], 1, "{state}");
     let result = serve(json!({"op":"call","entry":"counter::add","args":[{"n":5},2]}));
@@ -40,7 +40,7 @@ fn a_browser_can_call_a_plain_module_without_advancing_a_frame() {
 
     let failed = serve(json!({"op":"call","entry":"counter.add","args":[{"n":4},0]}));
     assert_eq!(failed["fault"]["kind"], "DivideZero");
-    assert_eq!(failed["fault"]["file"], "counter.fx");
+    assert_eq!(failed["fault"]["file"], "counter.fox");
     assert_eq!(failed["fault"]["semanticSite"]["decl"]["name"], "add");
     assert_eq!(serve(json!({"op":"snapshot"})), current);
     for (entry, args) in [
@@ -74,7 +74,7 @@ fn a_browser_can_call_a_plain_module_without_advancing_a_frame() {
 fn host_call_errors_precede_execution_and_preserve_the_previous_session() {
     let mut session = Session::new(
         build(&[SourceFile {
-            path: "counter.fx".into(),
+            path: "counter.fox".into(),
             text: SOURCE.into(),
             is_mod: false,
         }])
@@ -116,7 +116,7 @@ fn host_call_errors_precede_execution_and_preserve_the_previous_session() {
 
 #[test]
 fn text_collections_and_nested_values_round_trip_without_numeric_or_escape_loss() {
-    let state = serve(json!({"op":"load","files":[{"path":"echo.fx","text":"
+    let state = serve(json!({"op":"load","files":[{"path":"echo.fox","text":"
         module echo : sim
         struct Batch { table: OrderedMap<Text, u64>, flags: Set<i32>, pair: (i32, bool) }
         fn echo(value: Batch) -> Batch { value }
@@ -142,7 +142,7 @@ fn text_collections_and_nested_values_round_trip_without_numeric_or_escape_loss(
 
 #[test]
 fn cli_validates_all_arguments_before_running() {
-    let path = std::env::temp_dir().join(format!("faux-host-call-{}.fx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("faux-host-call-{}.fox", std::process::id()));
     std::fs::write(&path, SOURCE).unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_fauxc"))

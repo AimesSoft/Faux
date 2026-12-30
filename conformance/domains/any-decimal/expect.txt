@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 2, "decimal-context"]}
+{"reject": ["host.fox", 2, "decimal-context"]}

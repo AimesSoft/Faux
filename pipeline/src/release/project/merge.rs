@@ -650,7 +650,7 @@ mod tests {
         SourceFile {
             path: path.into(),
             text: text.into(),
-            is_mod: path != "main.fx",
+            is_mod: path != "main.fox",
         }
     }
 
@@ -674,9 +674,9 @@ mod tests {
     #[test]
     fn stale_draft_cannot_change_or_remove_an_identical_reintroduced_file() {
         let files = [
-            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
-            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
-            file("tax.fx", "module tax : sim\nfn add()->i32 { 3 }"),
+            file("main.fox", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fox", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fox", "module tax : sim\nfn add()->i32 { 3 }"),
         ];
         let (base, current) = reissue(&files);
         let mut draft = files.clone();
@@ -691,7 +691,7 @@ mod tests {
             .unwrap();
         let error = current.merge_project(&base, &draft).unwrap_err();
         assert!(
-            error.contains("rate.fx") && error.contains("来源"),
+            error.contains("rate.fox") && error.contains("来源"),
             "{error}"
         );
         assert!(merge_project(&base, &current, &files[..2]).is_err());
@@ -711,13 +711,13 @@ mod tests {
     #[test]
     fn a_new_caller_in_a_stale_draft_keeps_its_original_dependency() {
         let files = [
-            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
-            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("main.fox", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fox", "module rate : sim\nfn scale()->i32 { 2 }"),
         ];
         let (base, current) = reissue(&files);
         let mut draft = files.to_vec();
         draft.push(file(
-            "quote.fx",
+            "quote.fox",
             "module quote : sim\nuse rate.*\nfn price()->i32 { scale() }",
         ));
         base.with_project_files(&draft, &BTreeMap::new(), &serde_json::json!([]))
@@ -727,7 +727,7 @@ mod tests {
             .unwrap();
         let error = merge_project(&base, &current, &draft).unwrap_err();
         assert!(
-            error.contains("quote.fx") && error.contains("rate") && error.contains("绑定"),
+            error.contains("quote.fox") && error.contains("rate") && error.contains("绑定"),
             "{error}"
         );
     }
@@ -735,14 +735,14 @@ mod tests {
     #[test]
     fn swapping_paths_or_moving_a_module_does_not_move_an_edit_to_its_neighbor() {
         let files = [
-            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
-            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
-            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+            file("main.fox", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fox", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fox", "module tax : sim\nfn scale()->i32 { 2 }"),
         ];
         let base = Release::compile_project(&files).unwrap();
         let mut swapped = files.clone();
-        swapped[1].path = "tax.fx".into();
-        swapped[2].path = "rate.fx".into();
+        swapped[1].path = "tax.fox".into();
+        swapped[2].path = "rate.fox".into();
         let current = base
             .with_project_files(&swapped, &BTreeMap::new(), &serde_json::json!([]))
             .unwrap();
@@ -765,12 +765,12 @@ mod tests {
         );
         let error = current.merge_project(&base, &draft).unwrap_err();
         assert!(
-            error.contains("rate.fx") && error.contains("tax"),
+            error.contains("rate.fox") && error.contains("tax"),
             "{error}"
         );
 
         let mut moved = files.clone();
-        moved[2].path = "lib/tax.fx".into();
+        moved[2].path = "lib/tax.fox".into();
         let current = base
             .with_project_files(&moved, &BTreeMap::new(), &serde_json::json!([]))
             .unwrap();
@@ -784,9 +784,9 @@ mod tests {
     #[test]
     fn moving_a_path_in_a_stale_draft_does_not_transfer_a_published_edit() {
         let files = [
-            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
-            file("rate.fx", "module rate : sim\nfn scale()->i32 { 2 }"),
-            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+            file("main.fox", "module main : sim\nfn count()->i32 { 1 }"),
+            file("rate.fox", "module rate : sim\nfn scale()->i32 { 2 }"),
+            file("tax.fox", "module tax : sim\nfn scale()->i32 { 2 }"),
         ];
         let base = Release::compile_project(&files).unwrap();
         let mut edited = files.clone();
@@ -795,8 +795,8 @@ mod tests {
             .with_project_files(&edited, &BTreeMap::new(), &serde_json::json!([]))
             .unwrap();
         let mut swapped = files.clone();
-        swapped[1].path = "tax.fx".into();
-        swapped[2].path = "rate.fx".into();
+        swapped[1].path = "tax.fox".into();
+        swapped[2].path = "rate.fox".into();
         let unchecked = merge(&files, &edited, &swapped).unwrap();
         let wrong = current
             .with_project_files(&unchecked, &BTreeMap::new(), &serde_json::json!([]))
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(instance.invoke("tax::scale", &[]).unwrap(), 4);
         let error = current.merge_project(&base, &swapped).unwrap_err();
         assert!(
-            error.contains("rate.fx") && error.contains("tax"),
+            error.contains("rate.fox") && error.contains("tax"),
             "{error}"
         );
     }
@@ -814,19 +814,19 @@ mod tests {
     #[test]
     fn moving_a_withdrawn_module_in_a_stale_draft_cannot_revive_it() {
         let files = [
-            file("main.fx", "module main : sim\nfn count()->i32 { 1 }"),
-            file("tax.fx", "module tax : sim\nfn scale()->i32 { 2 }"),
+            file("main.fox", "module main : sim\nfn count()->i32 { 1 }"),
+            file("tax.fox", "module tax : sim\nfn scale()->i32 { 2 }"),
         ];
         let base = Release::compile_project(&files).unwrap();
         let current = base
             .with_project_files(&files[..1], &BTreeMap::new(), &serde_json::json!([]))
             .unwrap();
         let mut moved = files.clone();
-        moved[1].path = "lib/tax.fx".into();
+        moved[1].path = "lib/tax.fox".into();
         assert_eq!(merge(&files, &files[..1], &moved).unwrap(), moved);
         let error = current.merge_project(&base, &moved).unwrap_err();
         assert!(
-            error.contains("lib/tax.fx") && error.contains("tax.fx"),
+            error.contains("lib/tax.fox") && error.contains("tax.fox"),
             "{error}"
         );
     }
@@ -834,14 +834,14 @@ mod tests {
     #[test]
     fn reordering_declarations_cannot_transfer_a_body_change_to_a_neighbor() {
         let files = [file(
-            "main.fx",
+            "main.fox",
             "module main : sim\nfn a()->i32 { 2 }\nfn b()->i32 { 2 }",
         )];
         let base = Release::compile_project(&files).unwrap();
         let mut edited = files.clone();
         edited[0].text = edited[0].text.replacen("{ 2 }", "{ 4 }", 1);
         let swapped = [file(
-            "main.fx",
+            "main.fox",
             "module main : sim\nfn b()->i32 { 2 }\nfn a()->i32 { 2 }",
         )];
         let unchecked = merge(&files, &edited, &swapped).unwrap();
@@ -857,7 +857,7 @@ mod tests {
                 .unwrap();
             let error = current.merge_project(&base, right).unwrap_err();
             assert!(
-                error.contains("main.fx") && error.contains("来源"),
+                error.contains("main.fox") && error.contains("来源"),
                 "{error}"
             );
         }
@@ -867,7 +867,7 @@ mod tests {
     fn reintroducing_the_same_name_with_swapped_parameters_requires_confirmation() {
         let source = |args: &str, body: &str| {
             [file(
-                "main.fx",
+                "main.fox",
                 &format!("module main : sim\nfn scale({args})->i32 {{ {body} }}"),
             )]
         };
@@ -892,7 +892,7 @@ mod tests {
             assert_eq!(evaluate(&current), 7);
             let error = current.merge_project(&base, right).unwrap_err();
             assert!(
-                error.contains("main.fx") && error.contains("来源"),
+                error.contains("main.fox") && error.contains("来源"),
                 "{error}"
             );
         }
@@ -902,7 +902,7 @@ mod tests {
     fn disjoint_body_edits_keep_the_same_source_in_both_directions() {
         let source = |a: i32, b: i32| {
             [file(
-                "main.fx",
+                "main.fox",
                 &format!("module main : sim\nfn a()->i32 {{ {a} }}\nfn b()->i32 {{ {b} }}"),
             )]
         };
@@ -927,16 +927,16 @@ mod tests {
     fn editing_advice_needs_confirmation_after_its_target_is_rebound() {
         let files = [
             file(
-                "main.fx",
-                include_str!("../../../../examples/evolving/service.fx"),
+                "main.fox",
+                include_str!("../../../../examples/evolving/service.fox"),
             ),
             file(
-                "rule.fx",
-                include_str!("../../../../examples/evolving/rule.fx"),
+                "rule.fox",
+                include_str!("../../../../examples/evolving/rule.fox"),
             ),
             file(
-                "correction.fx",
-                include_str!("../../../../examples/evolving/correction.fx"),
+                "correction.fox",
+                include_str!("../../../../examples/evolving/correction.fox"),
             ),
         ];
         let base = Release::compile_project(&files).unwrap();
@@ -1000,7 +1000,7 @@ mod tests {
             );
             let error = current.merge_project(&base, &draft).unwrap_err();
             assert!(
-                error.contains("correction.fx") && error.contains("绑定"),
+                error.contains("correction.fox") && error.contains("绑定"),
                 "{error}"
             );
             let mut confirmed = current.project_files().unwrap();
@@ -1017,16 +1017,16 @@ mod tests {
 
     #[test]
     fn only_an_actual_shared_source_can_be_used_for_a_three_way_merge() {
-        let files = [file("main.fx", "module main : sim\nfn count()->i32 { 1 }")];
+        let files = [file("main.fox", "module main : sim\nfn count()->i32 { 1 }")];
         let base = Release::compile_project(&files).unwrap();
         let foreign = Release::compile_project(&[file(
-            "main.fx",
+            "main.fox",
             "module main : sim\nfn count()->i32 { 9 }",
         )])
         .unwrap();
         let mut draft = files.to_vec();
         draft.push(file(
-            "quote.fx",
+            "quote.fox",
             "module quote : sim\nfn price()->i32 { 2 }",
         ));
         assert!(
@@ -1061,10 +1061,10 @@ mod tests {
 
     #[test]
     fn overlapping_literals_show_original_byte_ranges_and_both_changes() {
-        let input = |n| [file("rule.fx", &format!("// 中\r\nx*{n}"))];
+        let input = |n| [file("rule.fox", &format!("// 中\r\nx*{n}"))];
         let (old, a, b) = (input(12), input(13), input(42));
         let error = merge(&old, &a, &b).unwrap_err();
-        for part in ["rule.fx", "10..12", "13", "42"] {
+        for part in ["rule.fox", "10..12", "13", "42"] {
             assert!(error.contains(part), "{error}");
         }
         assert_eq!((old, a, b), (input(12), input(13), input(42)));
@@ -1094,18 +1094,18 @@ mod tests {
 
     #[test]
     fn added_and_deleted_files_keep_both_sides_or_conflict() {
-        let a = file("main.fx", "module main : sim");
-        let b = file("one.fx", "fn f(){}");
-        let c = file("two.fx", "fn g(){}");
+        let a = file("main.fox", "module main : sim");
+        let b = file("one.fox", "fn f(){}");
+        let c = file("two.fox", "fn g(){}");
         let old = [a.clone(), b.clone()];
         let left = [a.clone()];
         let right = [a.clone(), b.clone(), c.clone()];
         assert_eq!(merge(&old, &left, &right).unwrap(), [a.clone(), c.clone()]);
-        let updated = file("one.fx", "fn f(){ g() }");
+        let updated = file("one.fox", "fn f(){ g() }");
         let changed = [a.clone(), updated.clone()];
         let err = merge(&old, &left, &changed).unwrap_err();
         assert!(
-            err.contains("one.fx") && err.contains("缺失") && err.contains("g()"),
+            err.contains("one.fox") && err.contains("缺失") && err.contains("g()"),
             "{err}"
         );
         assert!(merge(&left, &old, &changed).is_err());
@@ -1130,7 +1130,7 @@ mod tests {
     fn do_not_guess_extension_order() {
         let project = |s: &str| {
             s.chars()
-                .map(|c| file(&format!("{c}.fx"), ""))
+                .map(|c| file(&format!("{c}.fox"), ""))
                 .collect::<Vec<_>>()
         };
         let old = project("abc");
@@ -1145,7 +1145,7 @@ mod tests {
         assert!(check("abxc", "axbc").is_err());
         for (a, b) in [("axbc", "aybc"), ("cab", "abyc"), ("cba", "acb")] {
             let err = check(a, b).unwrap_err();
-            assert!(err.contains("顺序") && err.contains("a.fx"), "{err}");
+            assert!(err.contains("顺序") && err.contains("a.fox"), "{err}");
         }
     }
 

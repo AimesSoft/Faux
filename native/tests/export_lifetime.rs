@@ -11,7 +11,7 @@ use std::{
 
 fn build(cache: &Path, value: i32) -> Executable {
     let release = Release::compile(&[SourceFile {
-        path: "sample.fx".into(),
+        path: "sample.fox".into(),
         text: format!("module sample : sim\nfn step(n:i32)->i32 {{ n+{value} }}"),
         is_mod: false,
     }])

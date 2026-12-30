@@ -57,7 +57,7 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
                 collect(&item.path(), files)?;
             }
         }
-    } else if path.extension().is_some_and(|ext| ext == "fx") {
+    } else if path.extension().is_some_and(|ext| ext == "fox") {
         files.push(path.into());
     }
     Ok(())
@@ -65,7 +65,7 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
 
 fn run_with_args(args: &[PathBuf]) -> Result<(), String> {
     if args.len() < 2 {
-        return Err("用法：fauxdoc <源目录或 .fx 文件>... <输出目录>".into());
+        return Err("用法：fauxdoc <源目录或 .fox 文件>... <输出目录>".into());
     }
     let (output, inputs) = args.split_last().unwrap();
     let mut raw_files = vec![];
@@ -75,7 +75,7 @@ fn run_with_args(args: &[PathBuf]) -> Result<(), String> {
     }
     if raw_files.is_empty() {
         let joined: Vec<_> = inputs.iter().map(|p| p.display().to_string()).collect();
-        return Err(format!("{} 中没有 .fx 源文件", joined.join("、")));
+        return Err(format!("{} 中没有 .fox 源文件", joined.join("、")));
     }
 
     // 规范化路径去重（避免重复传入同一文件或重叠目录），同时保留不同文件的重复模块名检查。
@@ -131,7 +131,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    const CORE: &str = include_str!("../../../std/core.fx");
+    const CORE: &str = include_str!("../../../std/core.fox");
 
     #[test]
     fn source_positions_and_crlf_unicode() {
@@ -349,8 +349,8 @@ patch tune_pos on helper at @12:5 {
     around { next() }
 }
 "#;
-        let game = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/game.fx")).unwrap();
-        let docs = render_sources(&[("game.fx", &game), ("demo.fx", src)]).unwrap();
+        let game = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/game.fox")).unwrap();
+        let docs = render_sources(&[("game.fox", &game), ("demo.fox", src)]).unwrap();
         let page = &docs.pages["full.demo"];
 
         // 全部细分分组标题
@@ -479,7 +479,7 @@ command twice(x: i32) -> i32 in Groups.view needs optional missing, inc { x * 2 
 patch more on inc { map(v) { v } }
 "#;
         let docs =
-            render_sources(&[("core.fx", CORE), ("api.fx", api), ("app.fx", app)]).unwrap();
+            render_sources(&[("core.fox", CORE), ("api.fox", api), ("app.fox", app)]).unwrap();
         let core_md = &docs.pages["std.core"];
         let api_md = &docs.pages["ops.api"];
         let app_md = &docs.pages["ops.app"];
@@ -524,10 +524,10 @@ patch more on inc { map(v) { v } }
     #[test]
     fn imported_table_and_clause_links_follow_the_declarations() {
         let inputs = [
-            ("shape.fx", "module shape : sim\nstruct Entry { deps:[Id<api.Items>] }"),
-            ("tables.fx", "module api : sim\nuse shape.Entry\nregistry Items:Entry"),
-            ("bind.fx", "module ui : sim\nuse api.Items\nform command for Items { after:deps }"),
-            ("item.fx", "module menu : sim\nuse ui.command\ncommand checkout after optional login\ndefine api.Items.login = shape.Entry { deps:[] }"),
+            ("shape.fox", "module shape : sim\nstruct Entry { deps:[Id<api.Items>] }"),
+            ("tables.fox", "module api : sim\nuse shape.Entry\nregistry Items:Entry"),
+            ("bind.fox", "module ui : sim\nuse api.Items\nform command for Items { after:deps }"),
+            ("item.fox", "module menu : sim\nuse ui.command\ncommand checkout after optional login\ndefine api.Items.login = shape.Entry { deps:[] }"),
         ];
         let docs = render_sources(&inputs).unwrap();
         let form = &docs.pages["ui"];
@@ -542,10 +542,10 @@ patch more on inc { map(v) { v } }
 
     #[test]
     fn component_role_needs_only_the_import() {
-        // 输入里没有 std/game.fx 时，仍按引入关系认出组件；同名的本地接口不算。
+        // 输入里没有 std/game.fox 时，仍按引入关系认出组件；同名的本地接口不算。
         let game = "module a : sim\nuse std.game.*\nstruct Hp { n: i32 }\nimpl Component for Hp {}\n";
         let local = "module b : sim\ninterface Component {}\nstruct Part { n: i32 }\nimpl Component for Part {}\n";
-        let docs = render_sources(&[("a.fx", game), ("b.fx", local)]).unwrap();
+        let docs = render_sources(&[("a.fox", game), ("b.fox", local)]).unwrap();
         assert!(docs.pages["a"].contains("[`Hp`](#struct-hp)（组件）"), "{}", docs.pages["a"]);
         assert!(!docs.pages["b"].contains("（组件）"), "{}", docs.pages["b"]);
         assert!(!docs.pages["a"].contains("b.md#interface-component"));
@@ -566,7 +566,7 @@ patch more on inc { map(v) { v } }
             ("use api.game\nuse std.game", "", "game.Component", "std.game"),
         ] {
             let source = format!("module client : sim\n{imports}\n{local}\nstruct Reading {{ n:i32 }}\nimpl {iface} for Reading {{}}");
-            let inputs = [("runner.fx", runner), ("api.fx", other), ("client.fx", source.as_str())];
+            let inputs = [("runner.fox", runner), ("api.fox", other), ("client.fox", source.as_str())];
             let files = inputs.map(|(path, text)| faux::SourceFile {
                 path: path.into(), text: text.into(), is_mod: false,
             });
@@ -604,7 +604,7 @@ patch more on inc { map(v) { v } }
             ("extern fn emit<T:Event + Stamped>(v:T)", false, false),
         ] {
             let replacement = format!("{protocol}\n{extension}");
-            let docs = render_sources(&[("lib.fx", &replacement), ("sensor.fx", source)]).unwrap();
+            let docs = render_sources(&[("lib.fox", &replacement), ("sensor.fox", source)]).unwrap();
             let page = &docs.pages["sensor"];
             assert_eq!(page.contains("（组件）"), column, "{page}");
             assert_eq!(page.contains("（事件）"), event, "{page}");
@@ -614,8 +614,8 @@ patch more on inc { map(v) { v } }
     #[test]
     fn private_names_are_documented_and_linkable_as_edit_targets() {
         let docs = render_sources(&[
-            ("lib.fx", "module lib : sim\nprivate struct Secret {}\nprivate fn inner()->i32 { 2 }"),
-            ("app.fx", "module app : sim\nuse lib.*\nfn bad(a:Secret) {}\npatch edit on lib.inner { add 3 }"),
+            ("lib.fox", "module lib : sim\nprivate struct Secret {}\nprivate fn inner()->i32 { 2 }"),
+            ("app.fox", "module app : sim\nuse lib.*\nfn bad(a:Secret) {}\npatch edit on lib.inner { add 3 }"),
         ]).unwrap();
         assert!(docs.index.contains("[`inner`](lib.md#fn-inner)（`private`）"), "{}", docs.index);
         let page = &docs.pages["app"];
@@ -661,7 +661,7 @@ patch shift_origin on origin {
     map(p) { p }
 }
 "#;
-        let docs = render_sources(&[("base.fx", mod_a), ("app.fx", mod_b)]).unwrap();
+        let docs = render_sources(&[("base.fox", mod_a), ("app.fox", mod_b)]).unwrap();
         let base_md = &docs.pages["pkg.base"];
         let app_md = &docs.pages["pkg.app"];
         let index_md = &docs.index;
@@ -723,18 +723,18 @@ patch shift_origin on origin {
         fs::create_dir_all(&dir_b).unwrap();
 
         fs::write(
-            dir_a.join("alpha.fx"),
+            dir_a.join("alpha.fox"),
             "/// 模块 A\nmodule mod_a : sim\nstruct Foo { n: i32 }\n",
         )
         .unwrap();
         fs::write(
-            dir_b.join("beta.fx"),
+            dir_b.join("beta.fox"),
             "/// 模块 B\nmodule mod_b : view\nuse mod_a.Foo\nfn draw(f: Foo) {}\n",
         )
         .unwrap();
 
         // 多路径输入：目录 + 单文件 + 输出目录
-        run_with_args(&[dir_a.clone(), dir_b.join("beta.fx"), out_multi.clone()]).unwrap();
+        run_with_args(&[dir_a.clone(), dir_b.join("beta.fox"), out_multi.clone()]).unwrap();
         assert!(out_multi.join("INDEX.md").exists());
         assert!(out_multi.join("mod_a.md").exists());
         assert!(out_multi.join("mod_b.md").exists());
@@ -780,9 +780,9 @@ patch p_struct on target at .. > binary + > arg 1 { scale 2 }
 patch p_pos on target at @3:10 { replace { 42 } }
 "#;
         let docs = render_sources(&[
-            ("empty.fx", empty),
-            ("shell.fx", host),
-            ("user.fx", consumer),
+            ("empty.fox", empty),
+            ("shell.fox", host),
+            ("user.fox", consumer),
         ])
         .unwrap();
 
@@ -814,7 +814,7 @@ patch p_pos on target at @3:10 { replace { 42 } }
         assert!(user_md.contains("- 落点（`at`）：`@3:10`"), "{user_md}");
 
         // 重复模块名必须报错
-        let dup = render_sources(&[("a.fx", empty), ("b.fx", empty)]);
+        let dup = render_sources(&[("a.fox", empty), ("b.fox", empty)]);
         assert!(dup.is_err());
     }
 }

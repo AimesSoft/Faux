@@ -4,7 +4,7 @@
 
 ## 默认顺序
 
-`width.fx` 中的 `columns` 返回初始列宽。
+`width.fox` 中的 `columns` 返回初始列宽。
 
 ```fx
 module width : sim
@@ -13,7 +13,7 @@ fn columns() -> i32 { 12 }
 fn main() -> i32 { columns() }
 ```
 
-扩展 `padding.fx` 在返回值上加 5。
+扩展 `padding.fox` 在返回值上加 5。
 
 ```fx
 module padding : sim
@@ -24,7 +24,7 @@ patch extra on columns {
 }
 ```
 
-扩展 `zoom.fx` 将返回值翻倍。
+扩展 `zoom.fox` 将返回值翻倍。
 
 ```fx
 module zoom : sim
@@ -38,8 +38,8 @@ patch double_width on columns {
 没有额外约束时，补丁按扩展列表顺序排列。同一模块内按声明顺序排列。
 
 ```sh
-fauxc run width.fx --mod padding.fx --mod zoom.fx --call width.main --frames 0
-fauxc run width.fx --mod zoom.fx --mod padding.fx --call width.main --frames 0
+fauxc run width.fox --mod padding.fox --mod zoom.fox --call width.main --frames 0
+fauxc run width.fox --mod zoom.fox --mod padding.fox --call width.main --frames 0
 ```
 
 第一条命令中 `padding.extra` 在外层，得到 `12 * 2 + 5 = 29`。第二条命令中 `zoom.double_width` 在外层，得到 `(12 + 5) * 2 = 34`。两种顺序都合法。

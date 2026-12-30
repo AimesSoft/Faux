@@ -7,11 +7,11 @@ mod adapter;
 
 fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
     let mut files = vec![
-        SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
-        SourceFile { path: "host.fx".into(), text: format!("module t : sim\n{host}"), is_mod: false },
+        SourceFile { path: "core.fox".into(), text: include_str!("../../std/core.fox").into(), is_mod: false },
+        SourceFile { path: "host.fox".into(), text: format!("module t : sim\n{host}"), is_mod: false },
     ];
     files.extend(modules.iter().enumerate().map(|(index, text)| SourceFile {
-        path: format!("mod_{index}.fx"), text: (*text).into(), is_mod: true,
+        path: format!("mod_{index}.fox"), text: (*text).into(), is_mod: true,
     }));
     files
 }
@@ -132,7 +132,7 @@ fn generator_order_requires_a_contributor_to_the_resolved_stage() {
             ] {
                 let files = sources("stage seed", &[&reader, producer]);
                 let reference = rejection(&files);
-                assert!(reference.contains("mod_0.fx:3:") && reference.contains("producer.seed"), "{reference}");
+                assert!(reference.contains("mod_0.fox:3:") && reference.contains("producer.seed"), "{reference}");
                 let syntax = faux::parse_sources(&files).unwrap();
                 assert_eq!(faux::emit_release(syntax).err().unwrap().join("\n"), reference);
             }
@@ -162,7 +162,7 @@ fn data_order_diagnostics_match_when_emitting_a_release() {
         ]),
     ] {
         let reference = rejection(&files);
-        assert!(reference.contains("成环") && reference.contains(".fx:"), "{reference}");
+        assert!(reference.contains("成环") && reference.contains(".fox:"), "{reference}");
         let syntax = faux::parse_sources(&files).unwrap();
         let errors = faux::emit_release(syntax).err().expect("发布时也必须检查数据顺序");
         assert_eq!(errors.join("\n"), reference);

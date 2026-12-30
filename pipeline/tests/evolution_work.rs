@@ -20,7 +20,7 @@ fn versions() -> (Revision, Revision) {
     ];
     let files = std::array::from_fn::<_, 2, _>(|i| SourceFile {
         text: src[i].into(),
-        path: format!("{i}.fx"),
+        path: format!("{i}.fox"),
         is_mod: i == 1,
     });
     let base = Revision::compile(&files[..1]).unwrap();

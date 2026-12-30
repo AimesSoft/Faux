@@ -2,11 +2,13 @@
 
 在完整发布物上运行的实例（包括 `faux-live` 与参考发布实例）会自动绑定 `std.program` 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。
 
-要直接编辑 `.fx` 文件，可用 `faux-pipeline release project build` 将源码工程随应用发布。接收方用 `checkout` 签出草稿，修改后用 `preview` 检查，再用 `publish` 发布。如果其他人已发布新版本，`merge` 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见[源码工程示例](https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md)。
+要直接编辑 `.fox` 文件，可用 `faux-pipeline release project build` 将源码工程随应用发布。接收方用 `checkout` 签出草稿，修改后用 `preview` 检查，再用 `publish` 发布。如果其他人已发布新版本，`merge` 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见[源码工程示例](https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md)。
+
+从旧工程签出草稿时，工具保留已有的 `.fx` 路径。新文件使用 `.fox`。重命名已有文件时，请同时更新工程清单。
 
 ## `std.program` 接口与边界
 
-`std.program` 声明在 `sim` 域（源码见 `std/program.fx`）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。
+`std.program` 声明在 `sim` 域（源码见 `std/program.fox`）。所有查询只读取当前工作绑定的不可变版本，不会绕过工作边界直接改写正在运行的程序。
 
 | 类别 | 函数 | 作用 |
 | --- | --- | --- |
@@ -35,9 +37,9 @@
 - 发起工作若发生故障回滚，未提交的申请一并丢弃，不触发换版。
 - 结算时若版本不符或代次已变化，票据记为 `Stale`；存在其他阻塞者记为 `Blocked` 并列出 `blockers`，不会自动重试；迁移或采用通过则记为 `Adopted` 并推进 `generation`。
 
-## 用 `self_edit.fx` 复现完整流程
+## 用 `self_edit.fox` 复现完整流程
 
-仓库中的 `examples/evolving/self_edit.fx` 演示了程序在运行中给自己增加补丁的过程。关键部分如下：
+仓库中的 `examples/evolving/self_edit.fox` 演示了程序在运行中给自己增加补丁的过程。关键部分如下：
 
 ```fx
 module notebook : sim
@@ -75,7 +77,7 @@ faux_root=$(pwd)
 work=$(mktemp -d)
 cd "$work"
 
-faux-live --cache "$work/cache" build initial "$faux_root/examples/evolving/self_edit.fx"
+faux-live --cache "$work/cache" build initial "$faux_root/examples/evolving/self_edit.fox"
 faux-live --cache "$work/cache" --profile interpreter run initial <<'JSON'
 {"op":"call","entry":"notebook::revise","args":[3]}
 {"op":"call","entry":"notebook::status"}
@@ -102,7 +104,7 @@ JSON
 
 ### 2. 挂起任务中的版本边界
 
-`self_edit.fx` 中的任务 `change_after_wait` 在 `yield` 前调用 `revise(amount)`，恢复后再调用 `score(1)`：
+`self_edit.fox` 中的任务 `change_after_wait` 在 `yield` 前调用 `revise(amount)`，恢复后再调用 `score(1)`：
 
 ```fx
 var after_resume: i32 = 0
@@ -133,7 +135,7 @@ JSON
 
 ### 3. 导出后继续修改与再次发布
 
-`export` 写出的 `derived` 目录自包含完整可编辑定义。即使删除原 `self_edit.fx` 和编译缓存，仍可以查询刚增加的补丁 `extra::bonus` 并继续修改其中的常量 `3`。
+`export` 写出的 `derived` 目录自包含完整可编辑定义。即使删除原 `self_edit.fox` 和编译缓存，仍可以查询刚增加的补丁 `extra::bonus` 并继续修改其中的常量 `3`。
 
 继续在上面的 `$work` 目录中执行（需要 Python 3）：
 
@@ -173,12 +175,12 @@ JSON
 
 ## 更多程序内编辑模式
 
-`examples/evolving/self_edit.fx` 还包含以下用法（详细命令见仓库中的 `examples/evolving/self_edit.md`）：
+`examples/evolving/self_edit.fox` 还包含以下用法（详细命令见仓库中的 `examples/evolving/self_edit.md`）：
 
 - **定位并修改先前子句中的调用**：`adjust_use` 通过 `inspect_definition` 读取目标函数的 `/uses/0`，取出 `owner` 和 `key` 后再对其施加补丁。指针只对本次查询文档有效，跨版本位置由 `owner` 和 `key` 标识。
 - **移植与局部改写结构化函数体**：`transplant` 从一个声明的 `/editableBody` 取出结构化函数体，用 `revise_definition` 在目标声明的词法环境中重新检查；`edit_text` 结合 `quote_text` 与 `replace_property` 改写函数体中的单个字面量，全程无需拼接源码。使用 JSON Pointer 时，成员名中的 `~` 写作 `~0`，`/` 写作 `~1`。
 - **采用前预检与多变更合并**：`review` 调用 `preview_edits` 预先查看候选定义与冲突；`apply_batch` 用 `compose_changes` 按数组顺序合并绑定到同一基础版本的多份独立变更，合并失败时不申请采用。
-- **同时修改代码与状态单位**：`examples/evolving/units.fx` 通过 `request_migration` 在同一请求中提交代码变更和状态转换函数，工作结束时对包括本段写入在内的最新数据执行转换。
+- **同时修改代码与状态单位**：`examples/evolving/units.fox` 通过 `request_migration` 在同一请求中提交代码变更和状态转换函数，工作结束时对包括本段写入在内的最新数据执行转换。
 
 ## 脱离原运行平台的离线操作
 

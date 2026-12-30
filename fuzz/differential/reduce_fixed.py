@@ -40,7 +40,7 @@ def archive(binary, core, destination, seed):
                            not same(frames[0]['resources'], outputs['reference'][0]['resources']) and
                            not same(frames[0]['resources'], outputs['pipeline'][0]['resources']))
             if save and matches:
-                for filename, data in [('host.fx',text), ('rust.json',rust.stdout), ('lean.jsonl',lean.stdout),
+                for filename, data in [('host.fox',text), ('rust.json',rust.stdout), ('lean.jsonl',lean.stdout),
                                        ('sample.json',(work/'sample.json').read_text()), ('script.json',script.read_text())]:
                     (destination/filename).write_text(data)
             return matches

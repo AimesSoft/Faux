@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "guard-exit"]}
+{"reject": ["host.fox", 5, "guard-exit"]}

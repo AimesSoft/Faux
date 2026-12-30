@@ -22,7 +22,7 @@ fn sample()->i32 {row.cost+read(fixed)+fresh().initial.cost+read(Fresh{}.kind)}"
 
 fn base() -> Release {
     let base = Release::compile(&[SourceFile {
-        path: "data.fx".into(),
+        path: "data.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])

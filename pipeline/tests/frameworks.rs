@@ -19,7 +19,7 @@ fn plain_modules_can_be_loaded_called_and_extended_without_a_scheduler() {
 
     // 这里故意使用几个可选库的名称，均按本地声明求值。
     let source = |name: &str, body: &str| SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         text: format!("module {name} : sim\n{body}"),
         is_mod: name != "mail",
     };
@@ -89,7 +89,7 @@ fn a_replaced_framework_can_publish_ordinary_tables_under_the_old_names() {
     use faux_pipeline::{ExecutionLimits, release::Release};
     use serde_json::json;
     let source = SourceFile {
-        path: "custom.fx".into(),
+        path: "custom.fox".into(),
         is_mod: false,
         text: "module std.game : sim
             struct Phase { after:i32, before:i32 }
@@ -133,7 +133,7 @@ fn methods_and_associated_types_keep_replaced_markers_on_ordinary_dispatch() {
     use serde_json::json;
 
     let files = [SourceFile {
-        path: "pricing.fx".into(),
+        path: "pricing.fox".into(),
         is_mod: false,
         text: "module std.game : sim
             extern struct Entity
@@ -182,7 +182,7 @@ fn a_framework_can_keep_its_own_fields_and_choose_when_to_run_a_callback() {
 
     for callback in ["sim fn()", "escaping sim fn()"] {
         let sources = [SourceFile {
-            path: "queue.fx".into(),
+            path: "queue.fox".into(),
             text: "module std.game : sim
                 struct Phase { before:[Id<Phases>], after:[Id<Phases>], cost:i32 }
                 registry Phases: Phase
@@ -220,7 +220,7 @@ fn an_extension_cannot_turn_an_ordinary_registry_into_a_scheduler_table() {
     use serde_json::{Value, json};
 
     let base = SourceFile {
-        path: "queue.fx".into(),
+        path: "queue.fox".into(),
         text: "module std.game : sim
             struct Phase { after:[Id<Phases>] }
             registry Phases: Phase
@@ -229,7 +229,7 @@ fn an_extension_cannot_turn_an_ordinary_registry_into_a_scheduler_table() {
         is_mod: false,
     };
     let extra = SourceFile {
-        path: "order.fx".into(),
+        path: "order.fox".into(),
         text: "module order : sim
             use std.game.*
             extend Phase { before:[Id<Phases>] = [] }"
@@ -265,7 +265,7 @@ fn a_revised_system_table_leaves_its_referenced_phase_entries_intact() {
 
     for fields in ["run:escaping sim fn()", "run:sim fn(), priority:i32 = 0"] {
         let files = [SourceFile {
-            path: "panel.fx".into(),
+            path: "panel.fox".into(),
             is_mod: false,
             text: "module std.game : sim
                 struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
@@ -312,7 +312,7 @@ fn a_phase_only_library_still_schedules_and_checks_its_order() {
     use faux::{SourceFile, build, core::Kind};
     use faux_pipeline::release::Release;
     let source = SourceFile {
-        path: "order.fx".into(),
+        path: "order.fox".into(),
         is_mod: false,
         text: "module std.game : sim
             struct Phase { before:[Id<Phases>], after:[Id<Phases>] }

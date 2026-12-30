@@ -28,7 +28,7 @@ const SCORES: &str = "catalogue::scores";
 
 fn program(text: &str) -> Release {
     Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: text.into(),
         is_mod: false,
     }]))

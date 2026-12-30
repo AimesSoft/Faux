@@ -5,7 +5,7 @@ tmp=$1
 target=$2
 mkdir -p "$tmp"
 . runtime/host/tests/release.sh
-faux_release pack "$tmp/base" examples/evolving/self_edit.fx
+faux_release pack "$tmp/base" examples/evolving/self_edit.fox
 cat > "$tmp/edits" <<'JSON'
 [{"add":"module growth : sim\nfn scale(x:i32)->i32 { 2*x }\npatch wrap on notebook.score { around(n) { scale(next(n)) } }"}]
 JSON

@@ -10,7 +10,7 @@ cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 
 ## 运行程序
 
-在仓库根目录新建 `hello.fx`。
+Faux 源文件使用 `.fox` 后缀。在仓库根目录新建 `hello.fox`。
 
 ```fx
 module hello : any
@@ -21,7 +21,7 @@ fn main() {
 ```
 
 ```sh
-./compiler/target/release/fauxc run hello.fx --call hello.main --frames 0
+./compiler/target/release/fauxc run hello.fox --call hello.main --frames 0
 ```
 
 `fauxc run` 检查源码并用参考解释器执行。`--call hello.main` 指定入口函数，`--frames 0` 表示在入口返回后结束运行。
@@ -38,7 +38,7 @@ null
 
 ## 模块与导入
 
-每个 `.fx` 文件定义一个模块。`module hello : any` 中的 `hello` 是模块名，`any` 表示该模块可供不同计算域调用，不能访问会话状态。
+每个 `.fox` 文件定义一个模块。`module hello : any` 中的 `hello` 是模块名，`any` 表示该模块可供不同计算域调用，不能访问会话状态。
 
 `print` 由默认引入的 `std.core` 声明。其他标准库模块用 `use` 导入。`fauxc` 根据导入声明自动加载对应的标准库源码。
 

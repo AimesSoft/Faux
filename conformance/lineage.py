@@ -43,7 +43,7 @@ class Lineage(unittest.TestCase):
             return json.loads(proc.stdout)
 
     def test_migration_and_isolation(self):
-        old = self.source('old.fx', '''module t : sim
+        old = self.source('old.fox', '''module t : sim
 use std.game.*
 phase p
 struct OutState { n: i32 }
@@ -53,7 +53,7 @@ fn make() -> Mood { Mood.Score(1) }
 fn score(x: i32) -> i32 { x }
 fn gone() -> i32 { 1 }
 ''')
-        good = self.source('good.fx', '''module good : sim
+        good = self.source('good.fox', '''module good : sim
 use std.game.*
 use t.*
 patch wrap on score {
@@ -63,12 +63,12 @@ system run in p {
     out.n = score(3) + match make() { Mood.Idle => 0, Mood.Score(value) => value }
 }
 ''')
-        bad = self.source('bad.fx', '''module bad : sim
+        bad = self.source('bad.fox', '''module bad : sim
 use std.game.*
 use t.*
 system dead in p { out.n = gone() }
 ''')
-        new = self.source('new.fx', '''module t : sim
+        new = self.source('new.fox', '''module t : sim
 use std.game.*
 phase p
 struct OutState { value was n: i32 }
@@ -97,12 +97,12 @@ was score fn points(x: i32, y: i32 = x) -> i32 { x + y }
         variant['fallbackTree']['body']['nodes'][-1]['op']['construct']['names'] = ['New']
         (new_art / 't.json').write_text(json.dumps(altered))
         self.command(self.pipeline, new_art, script, 't', error='直接构造更早的变体')
-        invalid = self.source('invalid.fx', 'module t : sim\nenum Mood { Idle else Mood.New, New }\n')
+        invalid = self.source('invalid.fox', 'module t : sim\nenum Mood { Idle else Mood.New, New }\n')
         self.emit('invalid', '2', [invalid], error='直接构造更早的变体')
 
     def test_numbering_and_split(self):
-        old = self.source('old.fx', 'module t : sim\nfn score() -> i32 { 3 }\nfn change() -> i32 { 1 }\n')
-        new = self.source('new.fx', 'module t : sim\nfn change() -> i32 { 2 + 4 }\nfn score() -> i32 { 3 }\n')
+        old = self.source('old.fox', 'module t : sim\nfn score() -> i32 { 3 }\nfn change() -> i32 { 1 }\n')
+        new = self.source('new.fox', 'module t : sim\nfn change() -> i32 { 2 + 4 }\nfn score() -> i32 { 3 }\n')
         old_art = self.emit('old', '1', [old]) / 't.json'
         raw = self.emit('new', '2', [new]) / 't.json'
         step = self.publish(raw, old_art, self.directory / 'publication.json', '2')['revisions'][0]
@@ -120,14 +120,14 @@ was score fn points(x: i32, y: i32 = x) -> i32 { x + y }
         found = next(move for move in publication['revisions'][0]['anchors'] if move['from'] == origin)
         self.assertEqual(len(found['to']), 2)
         self.assertTrue(all(target['key'].startswith('@') for target in found['to']))
-        mod = self.source('patch.fx', 'module addon : sim\nuse t.*\npatch edit on change at .. > lit 1 { add 1 }\n')
+        mod = self.source('patch.fox', 'module addon : sim\nuse t.*\npatch edit on change at .. > lit 1 { add 1 }\n')
         compiled = self.emit('compiled', '1', [old], '--mod', mod) / 'addon.json'
         report = json.loads(self.command(self.compiler, 'compat', old_art, self.directory / 'split.json', compiled).stdout)[0]
         self.assertTrue(any('分叉' in issue['message'] for issue in report['shape']))
 
     def test_emit_uses_published_default_anchor(self):
-        old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1) -> i32 { x }\n')
-        new = self.source('new.fx', '''module t : sim
+        old = self.source('old.fox', 'module t : sim\nfn score(x: i32 = 1) -> i32 { x }\n')
+        new = self.source('new.fox', '''module t : sim
 use std.game.*
 phase p
 struct OutState { n: i32 }
@@ -135,7 +135,7 @@ var out: OutState = default
 fn score(x: i32 = 3) -> i32 { x }
 system run in p { out.n = score() }
 ''')
-        mod = self.source('patch.fx', '''module addon : sim
+        mod = self.source('patch.fox', '''module addon : sim
 use t.*
 patch edit on score at default > lit 3 { add 10 }
 ''')
@@ -148,8 +148,8 @@ patch edit on score at default > lit 3 { add 10 }
         self.assertEqual(json.loads(proc.stdout.splitlines()[-1])['resources']['out']['n'], 13)
 
     def test_new_module_starts_its_own_history(self):
-        first = self.source('first.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
-        second = self.source('second.fx', 'module extra : sim\nfn more() -> i32 { 1 }\n')
+        first = self.source('first.fox', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        second = self.source('second.fox', 'module extra : sim\nfn more() -> i32 { 1 }\n')
         old_art = self.emit('old', '1', [first])
         new_art = self.emit('new', '2', [first, second], '--prior', old_art)
         self.assertEqual(len(json.loads((new_art / 't.json').read_text())['revisions']), 1)
@@ -158,8 +158,8 @@ patch edit on score at default > lit 3 { add 10 }
         self.emit('bad', '2', [first], '--prior', self.directory / 'empty', error='没有旧本体的制品')
 
     def test_default_roots_are_independent(self):
-        old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 2) -> i32 { x }\n')
-        new = self.source('new.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 3) -> i32 { x + y }\n')
+        old = self.source('old.fox', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 2) -> i32 { x }\n')
+        new = self.source('new.fox', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 3) -> i32 { x + y }\n')
         first = self.emit('first', '1', [old])
         second = self.emit('second', '2', [new], '--prior', first)
         before, after = [json.loads((folder / 't.json').read_text())['decls'][0] for folder in (first, second)]
@@ -177,7 +177,7 @@ var out: OutState = default
 fn g(x: i32) -> i32 { x }
 '''
         suffix = '\nsystem run in p { out.n = score() }\n'
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at call g { map(x) { x + 10 } }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score at call g { map(x) { x + 10 } }\n')
         cases = [
             ('g(3) + 1', 'g(3) + 2', 15),
             ('let v = 3; g(v) + 1', 'let extra = 2; let v = 3; g(v) + extra', 15),
@@ -185,8 +185,8 @@ fn g(x: i32) -> i32 { x }
         ]
         for index, (before, after, expected) in enumerate(cases):
             with self.subTest(index=index):
-                old = self.source('old.fx', prefix + 'fn score() -> i32 { ' + before + ' }' + suffix)
-                new = self.source('new.fx', prefix + 'fn score() -> i32 { ' + after + ' }' + suffix)
+                old = self.source('old.fox', prefix + 'fn score() -> i32 { ' + before + ' }' + suffix)
+                new = self.source('new.fox', prefix + 'fn score() -> i32 { ' + after + ' }' + suffix)
                 first = self.emit(f'old-{index}', '1', [old], '--mod', addon)
                 second = self.emit(f'new-{index}', '2', [new], '--prior', first)
                 module = json.loads((first / 'addon.json').read_text())
@@ -200,9 +200,9 @@ fn g(x: i32) -> i32 { x }
 
     def test_duplicate_subtrees_do_not_steal_an_identity(self):
         prefix = 'module t : sim\nfn g(x: i32) -> i32 { x }\n'
-        old = self.source('old.fx', prefix + 'fn score() -> i32 { g(1); g(1); 0 }\n')
-        new = self.source('new.fx', prefix + 'fn score() -> i32 { g(1); 0 }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at call g[2] { map(x) { x + 10 } }\n')
+        old = self.source('old.fox', prefix + 'fn score() -> i32 { g(1); g(1); 0 }\n')
+        new = self.source('new.fox', prefix + 'fn score() -> i32 { g(1); 0 }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score at call g[2] { map(x) { x + 10 } }\n')
         first = self.emit('old', '1', [old], '--mod', addon)
         second = self.emit('new', '2', [new], '--prior', first)
         target = json.loads((first / 'addon.json').read_text())['patches'][0]['target']
@@ -210,9 +210,9 @@ fn g(x: i32) -> i32 { x }
         self.assertEqual(next(move['to'] for move in revision['anchors'] if move['from'] == target), [])
 
     def test_record_copy_reports_lost_capability(self):
-        old = self.source('old.fx', 'module t : sim\nstruct Item { n: i32 }\n')
-        new = self.source('new.fx', 'module t : sim\nunique struct Item { n: i32 }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn score(x: ref Item) -> i32 { let y = x; y.n }\n')
+        old = self.source('old.fox', 'module t : sim\nstruct Item { n: i32 }\n')
+        new = self.source('new.fox', 'module t : sim\nunique struct Item { n: i32 }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\nfn score(x: ref Item) -> i32 { let y = x; y.n }\n')
         first = self.emit('old', '1', [old], '--mod', addon)
         second = self.emit('new', '2', [new], '--prior', first)
         report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
@@ -220,7 +220,7 @@ fn g(x: i32) -> i32 { x }
         self.assertTrue(any('当前类型不可复制' in issue['message'] for issue in report['shape']))
 
     def test_downstream_count_intervals(self):
-        host = self.source('host.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        host = self.source('host.fox', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
         cases = [
             ('if x > 0 { next(x) } else { next(x + 1) }', {'min': 1, 'max': 1}),
             ('if x > 0 { next(x) + next(x + 1) } else { 0 }', {'min': 0, 'max': 2}),
@@ -230,26 +230,26 @@ fn g(x: i32) -> i32 { x }
         ]
         for index, (body, expected) in enumerate(cases):
             with self.subTest(index=index):
-                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score { around(x) -> i32 { ' + body + ' } }\n')
+                addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score { around(x) -> i32 { ' + body + ' } }\n')
                 folder = self.emit(f'case-{index}', '1', [host], '--mod', addon)
                 module = json.loads((folder / 'addon.json').read_text())
                 self.assertEqual(module['imports'][0]['uses'], [{'wrap': {'downstreamCounts': expected}}])
 
     def test_old_name_and_cycle(self):
-        old = self.source('old.fx', 'module t : sim\nfn old() -> i32 { 1 }\n')
-        renamed = self.source('renamed.fx', 'module t : sim\nwas old fn new() -> i32 { 1 }\n')
+        old = self.source('old.fox', 'module t : sim\nfn old() -> i32 { 1 }\n')
+        renamed = self.source('renamed.fox', 'module t : sim\nwas old fn new() -> i32 { 1 }\n')
         old_art = self.emit('old', '1', [old])
         new_art = self.emit('new', '2', [renamed], '--prior', old_art)
         for name, text, error in (
             ('occupied', 'fn new() -> i32 { 1 }\nfn old() -> i32 { 2 }', '旧名被占用'),
             ('cycle', 'was new fn old() -> i32 { 1 }', '改名成环'),
         ):
-            source = self.source(name + '.fx', 'module t : sim\n' + text)
+            source = self.source(name + '.fox', 'module t : sim\n' + text)
             self.emit(name, '3', [source], '--prior', new_art, error=error)
 
     def test_revision_graph_errors(self):
-        host = self.source('host.fx', 'module t : sim\nfn score() -> i32 { 1 }\n')
-        mod = self.source('mod.fx', 'module addon : sim\nuse t.*\npatch edit on score at .. > lit 1 { add 1 }\n')
+        host = self.source('host.fox', 'module t : sim\nfn score() -> i32 { 1 }\n')
+        mod = self.source('mod.fox', 'module addon : sim\nuse t.*\npatch edit on score at .. > lit 1 { add 1 }\n')
         old_art = self.emit('old', '1', [host], '--mod', mod)
         new_art = self.emit('new', '2', [host], '--prior', old_art) / 't.json'
         original = json.loads(new_art.read_text())
@@ -260,9 +260,9 @@ fn g(x: i32) -> i32 { x }
             self.assertTrue(any(error in issue['message'] for issue in report['shape']))
 
     def test_fallback_numbering(self):
-        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Rest else Mood.Idle }\n')
-        changed = self.source('changed.fx', 'module t : sim\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
-        moved = self.source('moved.fx', 'module t : sim\nfn helper() -> i32 { 1 }\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
+        old = self.source('old.fox', 'module t : sim\nenum Mood { Idle, Rest else Mood.Idle }\n')
+        changed = self.source('changed.fox', 'module t : sim\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
+        moved = self.source('moved.fox', 'module t : sim\nfn helper() -> i32 { 1 }\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
         first = self.emit('first', '1', [old])
         second = self.emit('second', '2', [changed], '--prior', first)
         third = self.emit('third', '3', [moved], '--prior', second)
@@ -284,17 +284,17 @@ fn g(x: i32) -> i32 { x }
         self.command(self.pipeline, third, self.source('script.json', '{"frames":0}'), 't')
 
     def test_cross_package_signature_migration(self):
-        old_types = self.source('old-types.fx', 'module data : sim\nstruct Item { n: i32 }\n')
-        new_types = self.source('new-types.fx', 'module data : sim\nwas Item struct Value { n: i32 }\n')
-        old_host = self.source('old-host.fx', '''module host : sim
+        old_types = self.source('old-types.fox', 'module data : sim\nstruct Item { n: i32 }\n')
+        new_types = self.source('new-types.fox', 'module data : sim\nwas Item struct Value { n: i32 }\n')
+        old_host = self.source('old-host.fox', '''module host : sim
 use data.*
 fn score(x: Item) -> i32 { x.n }
 ''')
-        new_host = self.source('new-host.fx', '''module host : sim
+        new_host = self.source('new-host.fox', '''module host : sim
 use data.*
 fn score(x: Value, bonus: i32 = 1) -> i32 { x.n + bonus }
 ''')
-        addon = self.source('addon.fx', '''module addon : sim
+        addon = self.source('addon.fox', '''module addon : sim
 use data.*
 use host.*
 patch wrap on score { around(x) -> i32 { next(x: x) + host.x.n } }
@@ -318,12 +318,12 @@ fn sample() -> i32 { score(Item { n: 3 }) }
             self.assertEqual(len(report['behavior']), 1)
 
     def test_shape_issues_survive_missing_identity(self):
-        old = self.source('old.fx', '''module t : sim
+        old = self.source('old.fox', '''module t : sim
 fn gone() -> i32 { 1 }
 fn score(x: i32) -> i32 { x }
 ''')
-        new = self.source('new.fx', 'module t : sim\nfn score(x: bool, y: i32) -> i32 { y }\n')
-        addon = self.source('addon.fx', '''module addon : sim
+        new = self.source('new.fox', 'module t : sim\nfn score(x: bool, y: i32) -> i32 { y }\n')
+        addon = self.source('addon.fox', '''module addon : sim
 use t.*
 fn sample() -> i32 { gone() + score(3) }
 ''')
@@ -337,15 +337,15 @@ fn sample() -> i32 { gone() + score(3) }
             self.assertTrue(any(expected in message for message in messages), messages)
 
     def test_named_call_anchor_checks_parameter_shape(self):
-        old = self.source('old.fx', '''module t : sim
+        old = self.source('old.fox', '''module t : sim
 fn g(x: i32) -> i32 { x }
 fn f() -> i32 { #site g(1) }
 ''')
-        new = self.source('new.fx', '''module t : sim
+        new = self.source('new.fox', '''module t : sim
 fn g(x: bool) -> i32 { if x { 1 } else { 0 } }
 fn f() -> i32 { #site g(true) }
 ''')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on f at #site { map(x) { x + 1 } }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on f at #site { map(x) { x + 1 } }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
         report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
@@ -354,8 +354,8 @@ fn f() -> i32 { #site g(true) }
         self.assertIn('参数 `x`', report['shape'][0]['message'])
 
     def test_added_own_parameter_checks_downstream_bound(self):
-        old = self.source('old.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
-        new = self.source('new.fx', 'module t : sim\nfn score(x: i32, y: own i32 = 1) -> i32 { x + y }\n')
+        old = self.source('old.fox', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        new = self.source('new.fox', 'module t : sim\nfn score(x: i32, y: own i32 = 1) -> i32 { x + y }\n')
         cases = [
             ('if x > 0 { next(x) } else { next(x + 1) }', None),
             ('0', None),
@@ -364,7 +364,7 @@ fn f() -> i32 { #site g(true) }
         ]
         for index, (body, error) in enumerate(cases):
             with self.subTest(index=index):
-                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch wrap on score { around(x) -> i32 { ' + body + ' } }\n')
+                addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch wrap on score { around(x) -> i32 { ' + body + ' } }\n')
                 first = self.emit(f'first-{index}', '1', [old], '--mod', addon)
                 second = self.emit(f'second-{index}', '2', [new], '--prior', first)
                 def report():
@@ -398,11 +398,11 @@ fn f() -> i32 { #site g(true) }
                     self.assertIn(error, report()['shape'][0]['message'])
 
     def test_added_own_parameter_at_call_anchor(self):
-        old = self.source('old.fx', 'module t : sim\nfn g(x: i32) -> i32 { x }\nfn f() -> i32 { #site g(1) }\n')
-        new = self.source('new.fx', 'module t : sim\nfn g(x: i32, y: own i32 = 1) -> i32 { x + y }\nfn f() -> i32 { #site g(1) }\n')
+        old = self.source('old.fox', 'module t : sim\nfn g(x: i32) -> i32 { x }\nfn f() -> i32 { #site g(1) }\n')
+        new = self.source('new.fox', 'module t : sim\nfn g(x: i32, y: own i32 = 1) -> i32 { x + y }\nfn f() -> i32 { #site g(1) }\n')
         for index, body in enumerate(('next(x)', 'next(x) + next(x)')):
             with self.subTest(body=body):
-                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch wrap on f at #site { around(x) -> i32 { ' + body + ' } }\n')
+                addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch wrap on f at #site { around(x) -> i32 { ' + body + ' } }\n')
                 first = self.emit(f'first-{index}', '1', [old], '--mod', addon)
                 second = self.emit(f'second-{index}', '2', [new], '--prior', first)
                 report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
@@ -419,8 +419,8 @@ fn f() -> i32 { #site g(true) }
     def test_captured_local_relocated_and_checked(self):
         header = 'module t : sim\nuse std.game.*\nphase p\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
         driver = '\nsystem run in p { out.n = score() }\n'
-        old = self.source('old.fx', header + 'fn score() -> i32 { var rate = 4; #site (1 + 2) }' + driver)
-        addon = self.source('addon.fx', '''module addon : sim
+        old = self.source('old.fox', header + 'fn score() -> i32 { var rate = 4; #site (1 + 2) }' + driver)
+        addon = self.source('addon.fox', '''module addon : sim
 use t.*
 patch edit on score at expr #site {
     before { host.rate += 1 }
@@ -438,7 +438,7 @@ patch edit on score at expr #site {
         )
         for index, (body, error) in enumerate(cases):
             with self.subTest(index=index):
-                new = self.source('new.fx', header + 'fn score() -> i32 { ' + body + ' }' + driver)
+                new = self.source('new.fox', header + 'fn score() -> i32 { ' + body + ' }' + driver)
                 second = self.emit(f'new-{index}', '2', [new], '--prior', first)
                 report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
                 (second / 'addon.json').write_bytes((first / 'addon.json').read_bytes())
@@ -457,9 +457,9 @@ patch edit on score at expr #site {
                     self.assertIn(error, run.stderr)
 
     def test_synchronous_import_through_local_call(self):
-        old = self.source('old.fx', 'module t : sim\nfn work() { }\n')
-        new = self.source('new.fx', 'module t : sim\nfn work() { yield }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn helper() { work() }\nfn synchronous() nosuspend { helper() }\n')
+        old = self.source('old.fox', 'module t : sim\nfn work() { }\n')
+        new = self.source('new.fox', 'module t : sim\nfn work() { yield }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\nfn helper() { work() }\nfn synchronous() nosuspend { helper() }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
         module = json.loads((first / 'addon.json').read_text())
@@ -481,10 +481,10 @@ struct Rate { n: i32 }
 fn bump(x: inout i32) { x += 1 }
 '''
         driver = '\nsystem run in p { out.n = score() }\n'
-        old = self.source('old.fx', header + 'fn score() -> i32 { var rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
-        new = self.source('new.fx', header + 'fn score() -> i32 { let rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
-        read = self.source('read.fx', 'module read : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate.n } }\n')
-        write = self.source('write.fx', 'module write : sim\nuse t.*\npatch edit on score at expr #site { before { alias n = host.rate.n; bump(&n) } }\n')
+        old = self.source('old.fox', header + 'fn score() -> i32 { var rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
+        new = self.source('new.fox', header + 'fn score() -> i32 { let rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
+        read = self.source('read.fox', 'module read : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate.n } }\n')
+        write = self.source('write.fox', 'module write : sim\nuse t.*\npatch edit on score at expr #site { before { alias n = host.rate.n; bump(&n) } }\n')
         first = self.emit('first', '1', [old], '--mod', read, '--mod', write)
         second = self.emit('second', '2', [new], '--prior', first)
         script = self.source('script.json', '{"frames":1}')
@@ -513,9 +513,9 @@ enum Mood { Idle, Active(i32) }
 fn make() -> Mood { Mood.Active(4) }
 '''
         driver = '\nsystem run in p { out.n = score() }\n'
-        old = self.source('old.fx', header + 'fn score() -> i32 { #matched (match make() { Mood.Idle => 0, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
-        new = self.source('new.fx', header + 'fn score() -> i32 { let extra = 9; #matched (match make() { Mood.Idle => extra, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
+        old = self.source('old.fox', header + 'fn score() -> i32 { #matched (match make() { Mood.Idle => 0, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
+        new = self.source('new.fox', header + 'fn score() -> i32 { let extra = 9; #matched (match make() { Mood.Idle => extra, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
         self.check_capture_migration(old, new, addon, 7)
 
     def test_conditional_binding_capture(self):
@@ -528,16 +528,16 @@ fn rate() -> i32? { 4 }
 '''
         driver = '\nsystem run in p { out.n = score() }\n'
         before = 'fn score() -> i32 { #guarded (if let rate = rate(), rate > 0 { #site (1 + 2) } else { 0 }) }'
-        old = self.source('old.fx', header + before + driver)
-        new = self.source('new.fx', header + before.replace('#guarded', 'let extra = 9; #guarded') + driver)
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
+        old = self.source('old.fox', header + before + driver)
+        new = self.source('new.fox', header + before.replace('#guarded', 'let extra = 9; #guarded') + driver)
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
         self.check_capture_migration(old, new, addon, 7)
 
     def test_function_value_keeps_effect_limit(self):
         header = 'module t : sim\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
-        old = self.source('old.fx', header + 'fn work() -> i32 { 1 }\n')
-        new = self.source('new.fx', header + 'fn work() -> i32 { out.n }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn use_value() -> i32 { let value = work; value() }\n')
+        old = self.source('old.fox', header + 'fn work() -> i32 { 1 }\n')
+        new = self.source('new.fox', header + 'fn work() -> i32 { out.n }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\nfn use_value() -> i32 { let value = work; value() }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
         artifact = first / 'addon.json'
@@ -553,11 +553,11 @@ fn rate() -> i32? { 4 }
         header = 'module t : sim\nuse std.game.*\nphase p\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
         driver = '\nsystem run in p { out.n = score(4, 8) }\n'
         before = 'fn score(a: i32, b: i32) -> i32 { let cb = fn() { let unused = a + b; #site (1 + 2) }; cb() }'
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at .. > fn > body > .. > lit 1 { map(value) { value + host.a } }\n')
-        old = self.source('old.fx', header + before + driver)
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\npatch edit on score at .. > fn > body > .. > lit 1 { map(value) { value + host.a } }\n')
+        old = self.source('old.fox', header + before + driver)
         for expression, expected in [('b + a', 7), ('b', '删除')]:
             with self.subTest(expression=expression):
-                new = self.source('new.fx', header + before.replace('a + b', expression) + driver)
+                new = self.source('new.fox', header + before.replace('a + b', expression) + driver)
                 self.check_capture_migration(old, new, addon, expected, name=f'case-{expected}')
 
     def check_capture_migration(self, old, new, addon, expected, name='case'):
@@ -578,9 +578,9 @@ fn rate() -> i32? { 4 }
             self.assertEqual(json.loads(run.stdout.splitlines()[-1])['resources']['out']['n'], expected)
 
     def test_pure_lambda_import(self):
-        old = self.source('old.fx', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { 1 }\n')
-        new = self.source('new.fx', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { data.n }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn run() -> i32 { let callback = fn() -> i32 { work() }; callback() }\n')
+        old = self.source('old.fox', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { 1 }\n')
+        new = self.source('new.fox', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { data.n }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\nfn run() -> i32 { let callback = fn() -> i32 { work() }; callback() }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
         module = json.loads((first / 'addon.json').read_text())
@@ -591,9 +591,9 @@ fn rate() -> i32? { 4 }
         self.assertIn('效果超出引入上限', report['shape'][0]['message'])
 
     def test_added_variant_warns_at_tuple_comparison(self):
-        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Active }\n')
-        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Rest else Mood.Idle }\n')
-        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn equal(a: Mood, b: Mood) -> bool { (a, 1) == (b, 1) }\n')
+        old = self.source('old.fox', 'module t : sim\nenum Mood { Idle, Active }\n')
+        new = self.source('new.fox', 'module t : sim\nenum Mood { Idle, Active, Rest else Mood.Idle }\n')
+        addon = self.source('addon.fox', 'module addon : sim\nuse t.*\nfn equal(a: Mood, b: Mood) -> bool { (a, 1) == (b, 1) }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
         report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
@@ -604,8 +604,8 @@ fn rate() -> i32? { 4 }
         self.assertIn('比较的枚举 t::Mood 新增了变体', report['behavior'][0]['message'])
 
     def test_stream_workload(self):
-        standard = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'game', 'shell', 'bits', 'math')]
-        prior = sorted((ROOT / 'bench/stream/base').glob('*.fx'))
+        standard = [ROOT / 'std' / f'{name}.fox' for name in ('core', 'game', 'shell', 'bits', 'math')]
+        prior = sorted((ROOT / 'bench/stream/base').glob('*.fox'))
         later = []
         for source in prior:
             text = source.read_text().replace('metrics.credit', 'metrics.tokens')
@@ -625,7 +625,7 @@ fn rate() -> i32? { 4 }
         old_art = self.emit('demo-old', '1', standard + prior)
         new_art = self.emit('demo-new', '2', standard + later, '--prior', old_art)
         modules = []
-        for mod in sorted((ROOT / 'bench/stream/mods').glob('*.fx')):
+        for mod in sorted((ROOT / 'bench/stream/mods').glob('*.fox')):
             folder = self.emit('demo-' + mod.stem, '1', standard + prior, '--mod', mod)
             modules.append(folder / (mod.stem + '.json'))
         reports = json.loads(self.command(self.compiler, 'compat', old_art, new_art, *modules).stdout)

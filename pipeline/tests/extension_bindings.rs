@@ -16,7 +16,7 @@ use store.*
 fn sample()->i32 { #spot fresh().fee }";
 fn compile() -> Release {
     let store = SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         text: STORE.into(),
         is_mod: false,
     };
@@ -237,7 +237,7 @@ fn total(all:[Kind])->i32 {
     sum
 }";
     let base = Release::compile(&[SourceFile {
-        path: "store.fx".into(),
+        path: "store.fox".into(),
         text: store,
         is_mod: false,
     }])

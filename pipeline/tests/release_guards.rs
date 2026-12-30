@@ -14,7 +14,7 @@ patch raise when enabled() on step { map(r){r*2} }";
         .into_iter()
         .enumerate()
         .map(|(index, text)| SourceFile {
-            path: format!("missing/{index}.fx"),
+            path: format!("missing/{index}.fox"),
             text: text.to_owned(),
             is_mod: index == 1,
         })
@@ -32,7 +32,7 @@ fn prior(release: &Release) -> Value {
     let nodes = body["nodes"].as_array_mut().unwrap();
     let skip = (nodes.len() + 1).to_string();
     let root = (nodes.len() + 2).to_string();
-    let site = json!({"pkg":"extra","file":"missing/1.fx","line":4,"column":25});
+    let site = json!({"pkg":"extra","file":"missing/1.fox","line":4,"column":25});
     let ty = json!({"prim":{"name":"i32"}});
     nodes.push(json!({"key":skip,"op":{"local":{"slot":"$result"}},"ty":ty,"access":"value","edges":[],"site":site,"tick":null}));
     nodes.push(

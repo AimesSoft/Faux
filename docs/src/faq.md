@@ -2,10 +2,10 @@
 
 ## 如何运行一个源文件？
 
-下面的命令调用 `hello.fx` 中的 `hello.main`。`--frames 0` 让运行器在入口返回后结束。完整源码见[快速入门](quick-start.md)。
+下面的命令调用 `hello.fox` 中的 `hello.main`。`--frames 0` 让运行器在入口返回后结束。完整源码见[快速入门](quick-start.md)。
 
 ```sh
-fauxc run hello.fx --call hello.main --frames 0
+fauxc run hello.fox --call hello.main --frames 0
 ```
 
 ## 扩展需要主程序预留接口吗？

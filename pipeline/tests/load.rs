@@ -31,10 +31,10 @@ fn binding_anchor_checks_linear_advice_in_artifact() {
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
         support::runner(),
-        faux::SourceFile { path: "host.fx".into(), is_mod: false,
-            text: include_str!("../../conformance/patches/selector-binding-branch/host.fx").into() },
-        faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
-            text: include_str!("../../conformance/patches/selector-binding-branch/mod_1.fx").into() },
+        faux::SourceFile { path: "host.fox".into(), is_mod: false,
+            text: include_str!("../../conformance/patches/selector-binding-branch/host.fox").into() },
+        faux::SourceFile { path: "mod_1.fox".into(), is_mod: true,
+            text: include_str!("../../conformance/patches/selector-binding-branch/mod_1.fox").into() },
     ];
     faux::emit::write(&sources, &dir).unwrap();
     let artifacts: Vec<_> = ["t.json", "m.json"].iter().map(|name| {
@@ -70,10 +70,10 @@ fn early_return_in_node_around_yields_the_node_result() {
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
         support::runner(),
-        faux::SourceFile { path: "host.fx".into(), is_mod: false,
-            text: include_str!("../../conformance/patches/around-call-early-return/host.fx").into() },
-        faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
-            text: include_str!("../../conformance/patches/around-call-early-return/mod_1.fx").into() },
+        faux::SourceFile { path: "host.fox".into(), is_mod: false,
+            text: include_str!("../../conformance/patches/around-call-early-return/host.fox").into() },
+        faux::SourceFile { path: "mod_1.fox".into(), is_mod: true,
+            text: include_str!("../../conformance/patches/around-call-early-return/mod_1.fox").into() },
     ];
     faux::emit::write(&sources, &dir).unwrap();
     let artifacts: Vec<_> = ["t.json", "m.json"].iter().map(|name| {
@@ -108,8 +108,8 @@ fn legacy_array_lengths_link_with_typed_imports() {
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
         support::runner(),
-        faux::SourceFile { path: "host.fx".into(), is_mod: false, text: "module host : sim; use std.game.*\nphase p\nstruct ValuesState { xs: [i32; 2] }; var values: ValuesState = default\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { values.xs[0] = sum(&values.xs) }".into() },
-        faux::SourceFile { path: "mod.fx".into(), is_mod: true, text: "module mod : sim\npatch plus on host.sum { around(xs) { next(&xs) + xs[1] + 1 } }".into() },
+        faux::SourceFile { path: "host.fox".into(), is_mod: false, text: "module host : sim; use std.game.*\nphase p\nstruct ValuesState { xs: [i32; 2] }; var values: ValuesState = default\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { values.xs[0] = sum(&values.xs) }".into() },
+        faux::SourceFile { path: "mod.fox".into(), is_mod: true, text: "module mod : sim\npatch plus on host.sum { around(xs) { next(&xs) + xs[1] + 1 } }".into() },
     ];
     faux::emit::write(&sources, &dir).unwrap();
     let host = std::fs::read_to_string(dir.join("host.json")).unwrap();
@@ -315,7 +315,7 @@ fn next_transfers_owned_slots_but_not_replacements() {
     let temp = std::env::temp_dir().join(format!("c22b-own-{}", std::process::id()));
     std::fs::create_dir(&temp).unwrap();
     faux::emit::write(&[support::runner(), faux::SourceFile {
-        path: "base.fx".into(), is_mod: false,
+        path: "base.fox".into(), is_mod: false,
         text: "module base : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn id(x:i32) -> i32 { x }\nsystem tick in p { out.n = id(3) }".into(),
     }], &temp).unwrap();
     let mut host = faux::core::decode(&std::fs::read_to_string(temp.join("base.json")).unwrap()).unwrap();
@@ -533,7 +533,7 @@ fn generator_node_layers_enter_downstream_twice() {
 #[test]
 fn projection_probe_keeps_the_original_place() {
     let source = faux::SourceFile {
-        path: "probes.fx".into(),
+        path: "probes.fox".into(),
         is_mod: false,
         text: r#"
 module probes : sim; use std.game.*
@@ -578,7 +578,7 @@ system tick in active {
 #[test]
 fn projection_probe_does_not_swallow_index_fault() {
     let source = faux::SourceFile {
-        path: "probe_fault.fx".into(),
+        path: "probe_fault.fox".into(),
         is_mod: false,
         text: r#"
 module probe_fault : sim; use std.game.*
@@ -622,7 +622,7 @@ fn stable_topology() {
 #[test]
 fn deferred_cleanup_follows_scope_exits() {
     let source = faux::SourceFile {
-        path: "cleanup.fx".into(),
+        path: "cleanup.fox".into(),
         is_mod: false,
         text: r#"
 module cleanup : sim; use std.game.*
@@ -678,7 +678,7 @@ system tick in active { if out.n == 0 { start run(); digit(9) } }
 #[test]
 fn fault_does_not_run_deferred_cleanup() {
     let source = faux::SourceFile {
-        path: "cleanup_fault.fx".into(),
+        path: "cleanup_fault.fox".into(),
         is_mod: false,
         text: r#"
 module cleanup_fault : sim; use std.game.*
@@ -712,7 +712,7 @@ system tick in active {
 #[test]
 fn tuple_patterns_skip_failed_arms_before_binding() {
     let source = faux::SourceFile {
-        path: "patterns.fx".into(),
+        path: "patterns.fox".into(),
         is_mod: false,
         text: r#"
 module patterns : sim; use std.game.*
@@ -748,7 +748,7 @@ fn integer_adjustments_apply_overflow_policy_once() {
     let sources = [
         support::runner(),
         faux::SourceFile {
-            path: "adjust.fx".into(),
+            path: "adjust.fox".into(),
             is_mod: false,
             text: r#"
 module adjust : sim; use std.game.*
@@ -766,7 +766,7 @@ system tick in active {
             .into(),
         },
         faux::SourceFile {
-            path: "adjust_mod.fx".into(),
+            path: "adjust_mod.fox".into(),
             is_mod: true,
             text: r#"
 module adjust_mod : sim
@@ -809,12 +809,12 @@ patch unsigned_patch on unsigned_value { add 1 }
 fn records_layers_at_each_anchor() {
     let sources = [
         faux::SourceFile {
-            path: "layer_facts.fx".into(),
+            path: "layer_facts.fox".into(),
             text: "module layer_facts : sim\nfn score() -> i32 { let left_value = #left (1); left_value + #right (2) }".into(),
             is_mod: false,
         },
         faux::SourceFile {
-            path: "layer_change.fx".into(),
+            path: "layer_change.fox".into(),
             text: "module layer_change : sim\nuse layer_facts.*\npatch left on score at expr #left { map(value) { value + 1 } }\npatch right on score at expr #right { map(value) { value * 2 } }".into(),
             is_mod: true,
         },
@@ -850,16 +850,16 @@ fn records_extension_fallback_in_the_using_body() {
     let sources = [
         support::runner(),
         faux::SourceFile {
-            path: "host.fx".into(),
+            path: "host.fox".into(),
             text: concat!(
-                include_str!("../../conformance/patches/fallback-expression/host.fx"),
+                include_str!("../../conformance/patches/fallback-expression/host.fox"),
                 "\nfn keep(mood: Mood) -> i32 { match mood { _ => 0 } }\n",
             ).into(),
             is_mod: false,
         },
         faux::SourceFile {
-            path: "mod_1.fx".into(),
-            text: include_str!("../../conformance/patches/fallback-expression/mod_1.fx").into(),
+            path: "mod_1.fox".into(),
+            text: include_str!("../../conformance/patches/fallback-expression/mod_1.fox").into(),
             is_mod: true,
         },
     ];
@@ -888,12 +888,12 @@ fn records_extension_fallback_in_the_using_body() {
 #[test]
 fn static_overlap_is_rejected_in_both_windows() {
     use faux::core::Op;
-    let files = [support::runner(), faux::SourceFile { path: "source.fx".into(), is_mod: false, text: r#"module source : sim; use std.game.*
+    let files = [support::runner(), faux::SourceFile { path: "source.fox".into(), is_mod: false, text: r#"module source : sim; use std.game.*
 phase active
 struct ValuesState { left: i32, right: i32 }; var values: ValuesState = default
 fn bump(a: inout i32, b: inout i32) { a += 1; b += 1 }
 system tick in active { bump(&values.left, &values.right) }
-"#.into() }, faux::SourceFile { path: "addon.fx".into(), is_mod: true, text: r#"module addon : sim
+"#.into() }, faux::SourceFile { path: "addon.fox".into(), is_mod: true, text: r#"module addon : sim
 use source.*
 patch wrap on tick at call bump { around(a, b) { next(&values.left, &values.right) } }
 "#.into() }];
@@ -917,7 +917,7 @@ patch wrap on tick at call bump { around(a, b) { next(&values.left, &values.righ
 #[test]
 fn inline_call_layers_check_both_windows() {
     let host = faux::SourceFile {
-        path: "inline_window.fx".into(),
+        path: "inline_window.fox".into(),
         is_mod: false,
         text: r#"
 module inline_window : sim; use std.game.*
@@ -933,7 +933,7 @@ system tick in active {
 "#.into(),
     };
     let addon = faux::SourceFile {
-        path: "inline_advice.fx".into(),
+        path: "inline_advice.fox".into(),
         is_mod: true,
         text: r#"
 module inline_advice : sim
@@ -987,7 +987,7 @@ fn frame_and_resume_identity() {
 #[test]
 fn suspended_task_checks_content_before_resuming() {
     let source = faux::SourceFile {
-        path: "suspended.fx".into(),
+        path: "suspended.fox".into(),
         is_mod: false,
         text: r#"
 module suspended : sim
@@ -1031,7 +1031,7 @@ fn setup() { start later() }
 #[test]
 fn registry_cursor_and_map_follow_registration_order() {
     let source = faux::SourceFile {
-        path: "registry.fx".into(),
+        path: "registry.fox".into(),
         is_mod: false,
         text: r#"
 module registry_test : sim; use std.game.*

@@ -50,7 +50,7 @@ def uses_new_core(value):
 
 def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-pipeline', *, timeout=240, runner=None):
     run_command = partial(invoke, timeout=timeout)
-    sources = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
+    sources = [case / 'host.fox', *sorted(case.glob('mod_*.fox'))]
     full = [*host_files(case, runner), *(token for mod in sources[1:] for token in ('--mod', mod))]
     expectation = json.loads((case / 'expect.txt').read_text())
     rule = expectation.get('reject', [None, None, None])[-1]

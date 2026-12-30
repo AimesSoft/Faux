@@ -1691,23 +1691,23 @@ mod tests {
     fn base_api_entries() -> Vec<SourceEntry> {
         vec![
             SourceEntry {
-                path: "std/core.fx".into(),
-                text: include_str!("../../../std/core.fx").into(),
+                path: "std/core.fox".into(),
+                text: include_str!("../../../std/core.fox").into(),
                 is_mod: false,
             },
             SourceEntry {
-                path: "std/shell.fx".into(),
-                text: include_str!("../../../std/shell.fx").into(),
+                path: "std/shell.fox".into(),
+                text: include_str!("../../../std/shell.fox").into(),
                 is_mod: false,
             },
             SourceEntry {
-                path: "api/input.fx".into(),
-                text: include_str!("../api/input.fx").into(),
+                path: "api/input.fox".into(),
+                text: include_str!("../api/input.fox").into(),
                 is_mod: false,
             },
             SourceEntry {
-                path: "api/gfx.fx".into(),
-                text: include_str!("../api/gfx.fx").into(),
+                path: "api/gfx.fox".into(),
+                text: include_str!("../api/gfx.fox").into(),
                 is_mod: false,
             },
         ]
@@ -1816,7 +1816,7 @@ mod tests {
     fn chunk_array_crosses_all_backends_and_skips_resident_revisions() {
         let mut files = base_api_entries();
         files.push(SourceEntry {
-            path: "tiles.fx".into(),
+            path: "tiles.fox".into(),
             is_mod: false,
             text: r#"
 module tiles : view
@@ -1866,7 +1866,7 @@ system draw in render {
     fn surface_commands_match_across_backends_and_stay_resident() {
         let mut files = base_api_entries();
         files.push(SourceEntry {
-            path: "surfaces.fx".into(),
+            path: "surfaces.fox".into(),
             is_mod: false,
             text: r#"
 module surfaces : view
@@ -1953,8 +1953,8 @@ system draw in render {
     fn landscape_emits_only_new_rings_and_revised_tiles() {
         let mut files = base_api_entries();
         for (path, text) in [
-            ("world.fx", include_str!("../examples/voxel/world.fx")),
-            ("view.fx", include_str!("../examples/voxel/view.fx")),
+            ("world.fox", include_str!("../examples/voxel/world.fox")),
+            ("view.fox", include_str!("../examples/voxel/view.fox")),
         ] {
             files.push(SourceEntry {
                 path: path.into(),
@@ -1998,7 +1998,7 @@ system draw in render {
     fn orthographic_camera_matches_across_interp_vm_and_native() {
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "game/camera.fx".into(),
+            path: "game/camera.fox".into(),
             is_mod: false,
             text: r#"
 module demo.scene : view
@@ -2029,20 +2029,20 @@ system scene in render {
     fn voxel_example_frame_commands_match_across_interp_vm_and_native() {
         let mut base_sources = base_api_entries();
         base_sources.push(SourceEntry {
-            path: "examples/voxel/world.fx".into(),
-            text: include_str!("../examples/voxel/world.fx").into(),
+            path: "examples/voxel/world.fox".into(),
+            text: include_str!("../examples/voxel/world.fox").into(),
             is_mod: false,
         });
         base_sources.push(SourceEntry {
-            path: "examples/voxel/view.fx".into(),
-            text: include_str!("../examples/voxel/view.fx").into(),
+            path: "examples/voxel/view.fox".into(),
+            text: include_str!("../examples/voxel/view.fox").into(),
             is_mod: false,
         });
 
         let mut modded_sources = base_sources.clone();
         modded_sources.push(SourceEntry {
-            path: "examples/voxel/mods/sunset_retro.fx".into(),
-            text: include_str!("../examples/voxel/mods/sunset_retro.fx").into(),
+            path: "examples/voxel/mods/sunset_retro.fox".into(),
+            text: include_str!("../examples/voxel/mods/sunset_retro.fox").into(),
             is_mod: true,
         });
 
@@ -2195,7 +2195,7 @@ system handle in input {
 "#;
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "game/t2_input.fx".into(),
+            path: "game/t2_input.fox".into(),
             text: sim.into(),
             is_mod: false,
         });
@@ -2276,7 +2276,7 @@ system handle in input {
     fn unicode_resource_and_component_queries_share_one_frame() {
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "test/query_text.fx".into(),
+            path: "test/query_text.fox".into(),
             is_mod: false,
             text: r#"
 module check.letters : sim
@@ -2339,12 +2339,12 @@ system boom in update {
 "#;
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "game/base.fx".into(),
+            path: "game/base.fox".into(),
             text: base_sim.into(),
             is_mod: false,
         });
         sources.push(SourceEntry {
-            path: "mods/bad_mod.fx".into(),
+            path: "mods/bad_mod.fox".into(),
             text: bad_mod.into(),
             is_mod: true,
         });
@@ -2378,7 +2378,7 @@ system boom in update {
             assert_eq!(banner.kind, "DivideZero");
             assert!(banner.is_mod);
             assert_eq!(banner.module, "demo.bad_mod");
-            assert_eq!(banner.disableable_mod_path.as_deref(), Some("mods/bad_mod.fx"));
+            assert_eq!(banner.disableable_mod_path.as_deref(), Some("mods/bad_mod.fox"));
             assert_eq!(host.frame(), 1);
             assert!(host.is_faulted());
 
@@ -2393,7 +2393,7 @@ system boom in update {
             let disabled = host
                 .disable_faulting_mod_and_restart()
                 .expect("disable mod and restart");
-            assert_eq!(disabled, "mods/bad_mod.fx");
+            assert_eq!(disabled, "mods/bad_mod.fox");
             assert!(!host.is_faulted());
             assert_eq!(host.frame(), 0);
             for expected_frame in 1..=3 {
@@ -2463,12 +2463,12 @@ system draw_scene in render {
 "#;
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "game/mesh_cache_sim.fx".into(),
+            path: "game/mesh_cache_sim.fox".into(),
             text: sim.into(),
             is_mod: false,
         });
         sources.push(SourceEntry {
-            path: "game/mesh_cache_view.fx".into(),
+            path: "game/mesh_cache_view.fox".into(),
             text: view.into(),
             is_mod: false,
         });
@@ -2648,12 +2648,12 @@ system render_it in render {
 "#;
         let mut sources = base_api_entries();
         sources.push(SourceEntry {
-            path: "game/save_interop.fx".into(),
+            path: "game/save_interop.fox".into(),
             text: sim.into(),
             is_mod: false,
         });
         sources.push(SourceEntry {
-            path: "game/save_interop_view.fx".into(),
+            path: "game/save_interop_view.fox".into(),
             text: view.into(),
             is_mod: false,
         });
@@ -2829,20 +2829,20 @@ system render_it in render {
     fn aot_bundle_export_and_zero_source_load_match_direct_native() {
         let mut base_sources = base_api_entries();
         base_sources.push(SourceEntry {
-            path: "examples/voxel/world.fx".into(),
-            text: include_str!("../examples/voxel/world.fx").into(),
+            path: "examples/voxel/world.fox".into(),
+            text: include_str!("../examples/voxel/world.fox").into(),
             is_mod: false,
         });
         base_sources.push(SourceEntry {
-            path: "examples/voxel/view.fx".into(),
-            text: include_str!("../examples/voxel/view.fx").into(),
+            path: "examples/voxel/view.fox".into(),
+            text: include_str!("../examples/voxel/view.fox").into(),
             is_mod: false,
         });
 
         let mut modded_sources = base_sources.clone();
         modded_sources.push(SourceEntry {
-            path: "examples/voxel/mods/sunset_retro.fx".into(),
-            text: include_str!("../examples/voxel/mods/sunset_retro.fx").into(),
+            path: "examples/voxel/mods/sunset_retro.fox".into(),
+            text: include_str!("../examples/voxel/mods/sunset_retro.fox").into(),
             is_mod: true,
         });
 

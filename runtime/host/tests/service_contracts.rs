@@ -18,7 +18,7 @@ fn exercise(sources: &[&str], test: impl Fn(&mut Host, &Release, &Path)) {
         .iter()
         .enumerate()
         .map(|(n, text)| SourceFile {
-            path: format!("module{n}.fx"),
+            path: format!("module{n}.fox"),
             text: text.to_string(),
             is_mod: false,
         })

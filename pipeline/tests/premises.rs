@@ -76,7 +76,7 @@ fn recursion_is_an_opt_in_backend_fact_recomputed_after_a_callee_edit() {
     use faux_pipeline::{premises::Flavor, release::Release};
 
     let release = Release::compile(&[faux::SourceFile {
-        path: "chain.fx".into(),
+        path: "chain.fox".into(),
         text: "module chain : sim
                fn probe(n:i32) -> i32 { step(n) }
                fn step(n:i32) -> i32 { tail(n) }
@@ -349,7 +349,7 @@ fn lowered_sites_and_region_identities_use_declarations() {
     std::fs::create_dir_all(&directory).unwrap();
     faux::emit::write(
         &[support::runner(), faux::SourceFile {
-            path: "base.fx".into(),
+            path: "base.fox".into(),
             is_mod: false,
             text: r#"module base : sim; use std.game.*
 phase p

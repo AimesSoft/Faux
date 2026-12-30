@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 fn base() -> Release {
     Release::compile(&[SourceFile {
         text: "module inputs : sim\nfn total(n:i32)->i32 { n }".into(),
-        path: "inputs.fx".into(),
+        path: "inputs.fox".into(),
         is_mod: false,
     }])
     .unwrap()
@@ -64,7 +64,7 @@ fn too_deep_edits_fail_before_publishing_an_unreadable_version() {
     let edit = json!([{"add":module}]);
     assert!(base.edit(&edit).err().unwrap().contains("嵌套"));
     let unit = SourceFile {
-        path: "inputs.fx".into(),
+        path: "inputs.fox".into(),
         text: format!("module inputs : sim\nfn total(n:i32)->i32 {{ {body} }}"),
         is_mod: false,
     };
@@ -83,7 +83,7 @@ fn too_deep_edits_fail_before_publishing_an_unreadable_version() {
 #[test]
 fn nested_calls_and_boolean_expressions_run_after_reopening() {
     let file = SourceFile {
-        path: "nested.fx".into(),
+        path: "nested.fox".into(),
         text: format!(
             "module nested : sim
             fn step(n:i32)->i32 {{ n + 1 }}
@@ -118,7 +118,7 @@ fn offline_and_running_tools_share_the_document_limit_and_candidate_checks() {
     }
     text.push_str(&format!("fn echo(value:{ty})->{ty} {{ value }}"));
     let base = Release::compile(&[SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         text,
         is_mod: false,
     }])

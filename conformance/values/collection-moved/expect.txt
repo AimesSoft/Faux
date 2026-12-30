@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "after-move"]}
+{"reject": ["host.fox", 5, "after-move"]}

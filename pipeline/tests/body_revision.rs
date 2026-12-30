@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 fn source(text: &str, index: usize) -> SourceFile {
     SourceFile {
-        path: format!("missing/{index}.fx"),
+        path: format!("missing/{index}.fox"),
         text: text.into(),
         is_mod: index > 0,
     }
@@ -323,8 +323,8 @@ fn rebuilding_identical_code_under_another_origin_affects_its_dependents() {
     let next = restore(
         base.edit(&json!([
             {"remove":"growth"},{"remove":"bonus"},
-            {"add":GROWTH,"path":"replacement.fx"},
-            {"add":BONUS,"path":"missing/2.fx"}
+            {"add":GROWTH,"path":"replacement.fox"},
+            {"add":BONUS,"path":"missing/2.fox"}
         ]))
         .unwrap(),
     );
@@ -362,7 +362,7 @@ fn read(n:i32)->i32 { lib.rate(n) }
 fn other(n:i32)->i32 { n }";
     let panel = "module panel : sim\nfn sample(n:i32)->i32 { app.read(n) }";
     let base = release(&[COUNTER, lib, app, panel]);
-    let replacement = json!({"add":lib.replace("n+1","n*5"),"path":"missing/1.fx"});
+    let replacement = json!({"add":lib.replace("n+1","n*5"),"path":"missing/1.fox"});
     for edit in [
         json!([{"remove":"lib"},replacement]),
         json!([{"remove":"lib"},replacement,{"revise":"app::other","body":"{ n+5 }"}]),
@@ -446,7 +446,7 @@ fn identical_new_closures_remember_which_external_declaration_they_bound() {
     let base = release(&["module app : sim\nfn call(n:i32)->i32 { n }"]);
     let branch = |factor: i32| {
         restore(base.edit(&json!([
-        {"add":format!("module lib : sim\nfn adjust(n:i32)->i32 {{ n*{factor} }}"),"path":"lib.fx"},
+        {"add":format!("module lib : sim\nfn adjust(n:i32)->i32 {{ n*{factor} }}"),"path":"lib.fox"},
         {"revise":"app::call","body":"{ let f = fn(x:i32) { #bound lib.adjust(x) }; f(n) }"}
     ])).unwrap())
     };
@@ -505,7 +505,7 @@ fn value(x:i32) -> i32 { items<bool> + x }";
         .unwrap();
     let entry = base.edit(&json!([{"module":module}])).unwrap();
     let change = base
-        .change(&json!([{"add":original, "path":"table.fx"}]))
+        .change(&json!([{"add":original, "path":"table.fox"}]))
         .unwrap();
     let persisted = serde_json::from_str(&serde_json::to_string(&change).unwrap()).unwrap();
     assert_eq!(

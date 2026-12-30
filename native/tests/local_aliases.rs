@@ -86,7 +86,7 @@ fn check_call(live: &mut Instance, entry: &str, n: i32, expected: i32, delta: Op
 fn local_aliases_survive_a_change_of_callee_and_array_copy_on_write() {
     let dir = std::env::temp_dir().join(format!("faux-local-aliases-{}", std::process::id()));
     let base = Release::compile(&[SourceFile {
-        path: "local.fx".into(),
+        path: "local.fox".into(),
         text: SOURCE.into(),
         is_mod: false,
     }])

@@ -20,7 +20,7 @@ extend Row { quality:i32=9, adjusted:bool=false }
 fn tune() { row.quality += 1 }";
 fn base(code: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: code.into(),
         is_mod: false,
     }])
@@ -135,7 +135,7 @@ fn extension_fields_report_their_introducing_package_and_external_origin() {
 #[test]
 fn failed_collection_removals_do_not_report_spurious_writes() {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "stock.fx".into(),
+        path: "stock.fox".into(),
         is_mod: false,
         text: "module stock : sim
 struct Items { values: [i32], prices: Map<i32, i32> }
@@ -189,7 +189,7 @@ fn mixed() {
 }
 "#;
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: text.into(),
         is_mod: false,
     }]))
@@ -319,7 +319,7 @@ fn sample() {
     let release = Release::compile(&faux::library::complete(vec![
         support::runner(),
         SourceFile {
-            path: "schedule.fx".into(),
+            path: "schedule.fox".into(),
             text: text.into(),
             is_mod: false,
         },
@@ -385,7 +385,7 @@ fn install(n:i32) {
 fn call(n:i32)->i32 { hooks.actions[0](n) }
 "#;
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: text.into(),
         is_mod: false,
     }]))
@@ -550,7 +550,7 @@ fn from_value()->i32 {#rate fresh().qty}";
 
 fn collection_membership() -> Release {
     Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         is_mod: false,
         text: r#"module ledger : sim
 struct Label { code:i32 }
@@ -758,7 +758,7 @@ fn live_keys_and_values_use_distinct_paths_on_reference_aot_and_edits() {
 #[test]
 fn map_values_inside_a_set_key_share_its_membership() {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         is_mod: false,
         text: r#"module ledger : sim
 struct Label { code:i32 }
@@ -814,7 +814,7 @@ fn run() { stash(3); stash(3); drain() }
 #[test]
 fn truncated_set_samples_do_not_hide_later_insertions() {
     let program = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "stock.fx".into(),
+        path: "stock.fox".into(),
         is_mod: false,
         text: r#"module stock : sim
 struct Key { tag:i32 }

@@ -106,7 +106,7 @@ impl Client {
 
 fn release(text: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "不存在/例子.fx".into(),
+        path: "不存在/例子.fox".into(),
         text: text.into(),
         is_mod: false,
     }])
@@ -123,7 +123,7 @@ fn step(base: &Release) -> Value {
 #[test]
 fn source_queries_require_the_same_text_revision_and_preview_the_complete_writeback() {
     let mut file = SourceFile {
-        path: "src/计数器.fx".into(),
+        path: "src/计数器.fox".into(),
         text: "module counter : sim\r\nfn step(n:i32) -> i32 { n + 1 }\r\n".into(),
         is_mod: false,
     };
@@ -287,7 +287,7 @@ fn tick() { row.n += 1 }",
 #[test]
 fn ambiguous_revision_returns_checked_rebindings_for_the_exact_base_without_choosing() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/counter.fx".into(),
+        path: "absent/counter.fox".into(),
         text: r#"module counter : sim
 use std.program.*
 fn step(n:i32)->i32 { n+1 }
@@ -380,7 +380,7 @@ fn review(edits:Text)->Text { preview_edits(edits,"") }"#
 #[test]
 fn the_first_guard_use_selected_by_the_program_is_the_editable_lexical_site_in_the_editor() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "missing/quote.fx".into(),
+        path: "missing/quote.fox".into(),
         is_mod: false,
         text: r#"module counter : sim
 use std.program.*

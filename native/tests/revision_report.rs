@@ -13,7 +13,7 @@ fn reloading_a_delta_rebinds_live_code_to_the_new_library_and_releases_old_revis
     let dir = std::env::temp_dir().join(format!("faux-reload-code-{}", std::process::id()));
     let mut prior_dir = dir.join("build");
     let initial = Release::compile(&[SourceFile {
-        path: "app.fx".into(),
+        path: "app.fox".into(),
         text: "module app : sim
 var total:i32=0
 fn advance()->i32 { total+=1; total }"
@@ -134,7 +134,7 @@ fn call()->i32 { scale(app.advance()) }"}]))
 fn lost_aot_candidates_trace_back_to_the_original_edit_after_another_edit_and_reload() {
     let root = std::env::temp_dir().join(format!("faux-revised-candidate-{}", std::process::id()));
     let initial = Release::compile(&[SourceFile {
-        path: "rates.fx".into(),
+        path: "rates.fox".into(),
         text: "module rates : sim
 fn unit(x:i32)->i32 { x+1 }
 fn price(x:i32)->i32 { unit(x)*3 }
@@ -234,7 +234,7 @@ fn independent_additions_and_retirements_keep_revision_and_code_origins_separate
     use faux_native::delivery::Instance;
     let cache = std::env::temp_dir().join(format!("faux-code-origin-{}", std::process::id()));
     let source = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: "module ledger : sim
 use std.program.*
 fn cost(n:i32)->i32 { n+2 }

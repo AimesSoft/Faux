@@ -23,7 +23,7 @@ fn compile(texts: &[&str]) -> Release {
         .iter()
         .enumerate()
         .map(|(i, t)| SourceFile {
-            path: format!("absent/{i}.fx"),
+            path: format!("absent/{i}.fox"),
             text: (*t).into(),
             is_mod: i > 0,
         })

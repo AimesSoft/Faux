@@ -79,23 +79,23 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
         support::runner(),
         SourceFile {
-            path: "std/core.fx".into(),
-            text: include_str!("../../std/core.fx").into(),
+            path: "std/core.fox".into(),
+            text: include_str!("../../std/core.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "std/shell.fx".into(),
-            text: support::fixture("std/shell.fx"),
+            path: "std/shell.fox".into(),
+            text: support::fixture("std/shell.fox"),
             is_mod: false,
         },
         SourceFile {
-            path: "shell/wgpu/api/input.fx".into(),
-            text: support::fixture("shell/wgpu/api/input.fx"),
+            path: "shell/wgpu/api/input.fox".into(),
+            text: support::fixture("shell/wgpu/api/input.fox"),
             is_mod: false,
         },
         SourceFile {
-            path: "shell/wgpu/api/gfx.fx".into(),
-            text: support::fixture("shell/wgpu/api/gfx.fx"),
+            path: "shell/wgpu/api/gfx.fox".into(),
+            text: support::fixture("shell/wgpu/api/gfx.fox"),
             is_mod: false,
         },
     ]
@@ -105,7 +105,7 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
 fn wgpu_extern_calls_defaults_and_patch_around_end_to_end() {
     let mut sources = base_wgpu_sources();
     sources.push(SourceFile {
-        path: "demo/sim.fx".into(),
+        path: "demo/sim.fox".into(),
         is_mod: false,
         text: r#"module demo.sim : sim; use std.game.*
 phase update
@@ -119,7 +119,7 @@ system spin in update {
         .into(),
     });
     sources.push(SourceFile {
-        path: "demo/view.fx".into(),
+        path: "demo/view.fox".into(),
         is_mod: false,
         text: r#"module demo.view : view; use std.game.*
 use demo.sim.*
@@ -149,7 +149,7 @@ system draw_scene in render {
         .into(),
     });
     sources.push(SourceFile {
-        path: "demo/mods/tint.fx".into(),
+        path: "demo/mods/tint.fox".into(),
         is_mod: true,
         text: r#"module mod_tint : view
 use wgpu.gfx.*
@@ -221,7 +221,7 @@ patch lift_rotated on wgpu.gfx.draw_box_rotated {
 
 fn broken_patch() -> SourceFile {
     SourceFile {
-        path: "fault/bad_mod.fx".into(),
+        path: "fault/bad_mod.fox".into(),
         is_mod: true,
         text: r#"module mod_bad : sim
 patch zero_div on fault.world.compute {
@@ -244,7 +244,7 @@ fn check_fault_source(
     assert_eq!(info.frame, 0);
     assert_eq!(info.module, "mod_bad");
     assert_eq!(info.function, "zero_div");
-    assert_eq!(info.file.as_deref(), Some("fault/bad_mod.fx"));
+    assert_eq!(info.file.as_deref(), Some("fault/bad_mod.fox"));
     assert_eq!(info.line, Some(5));
     assert!(info.col.is_some());
     assert!(info.is_mod);
@@ -254,7 +254,7 @@ fn check_fault_source(
 fn ordinary_call_recovers_fault_info_without_wgpu_or_a_schedule() {
     let files = [
         SourceFile {
-            path: "fault/world.fx".into(),
+            path: "fault/world.fox".into(),
             is_mod: false,
             text: "module fault.world : sim
             fn compute(d:i32)->i32 { 10 / d }
@@ -293,7 +293,7 @@ fn ordinary_call_recovers_fault_info_without_wgpu_or_a_schedule() {
 fn resolve_fault_info_recovers_source_location_and_mod_flag() {
     let mut sources = base_wgpu_sources();
     sources.push(SourceFile {
-        path: "fault/world.fx".into(),
+        path: "fault/world.fox".into(),
         is_mod: false,
         text: r#"module fault.world : sim; use std.game.*
 phase update
@@ -332,18 +332,18 @@ system tick in update {
 fn voxel_example_and_sunset_mod_compile_load_and_render_requests() {
     let mut sources = base_wgpu_sources();
     sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
+        path: "shell/wgpu/examples/voxel/world.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fox"),
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
+        path: "shell/wgpu/examples/voxel/view.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fox"),
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/mods/sunset_retro.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fx"),
+        path: "shell/wgpu/examples/voxel/mods/sunset_retro.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fox"),
         is_mod: true,
     });
 

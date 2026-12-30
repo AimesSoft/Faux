@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 6, "ticket-escape"]}
+{"reject": ["host.fox", 6, "ticket-escape"]}

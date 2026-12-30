@@ -5,7 +5,7 @@ use faux_pipeline::{evolution::Error, release::Release};
 
 fn release() -> Release {
     Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: r#"module ledger : sim
             var total:i32=0
             extern fn post(value:i32)

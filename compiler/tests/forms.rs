@@ -3,7 +3,7 @@ mod support;
 use faux::{SourceFile, build, run::Session};
 
 fn input(text: &str) -> SourceFile {
-    SourceFile { text: text.into(), path: "sample.fx".into(), is_mod: false }
+    SourceFile { text: text.into(), path: "sample.fox".into(), is_mod: false }
 }
 
 #[test]

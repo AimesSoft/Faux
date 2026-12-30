@@ -12,7 +12,7 @@ fn sources(texts: &[&str]) -> Vec<SourceFile> {
         .enumerate()
         .map(|(i, s)| SourceFile {
             text: s.to_string(),
-            path: format!("{i}.fx"),
+            path: format!("{i}.fox"),
             is_mod: i > 0,
         })
         .collect()

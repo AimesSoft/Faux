@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 3, "collection-save"]}
+{"reject": ["host.fox", 3, "collection-save"]}

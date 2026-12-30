@@ -46,7 +46,7 @@ def collect(binary, core, count, start=0):
                 if row['family'] == 'layers':
                     value = (seed // 18) % 997 + 1
                     for name, _ in reversed(record['sources'][1:]):
-                        value = {'alpha.fx':value+(seed//18)%17+1, 'beta.fx':value*3, 'gamma.fx':1-value}[name]
+                        value = {'alpha.fox':value+(seed//18)%17+1, 'beta.fox':value*3, 'gamma.fox':1-value}[name]
                     row['expected'] = value
                     row['order_ok'] = all(frame['resources']['out']['n'] == value for frame in frames)
             print(json.dumps(row, ensure_ascii=False), flush=True)

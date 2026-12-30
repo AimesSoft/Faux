@@ -4,7 +4,7 @@
 
 ## 原有定义
 
-`printer.fx` 定义了页面宽度和两种边距设置。
+`printer.fox` 定义了页面宽度和两种边距设置。
 
 ```fx
 module printer : sim
@@ -32,7 +32,7 @@ fn main() -> i32 {
 
 ## 增加字段和变体
 
-扩展 `layout.fx` 为页面增加装订宽度，并允许用毫米指定边距。例中约定每毫米按 4 像素换算。
+扩展 `layout.fox` 为页面增加装订宽度，并允许用毫米指定边距。例中约定每毫米按 4 像素换算。
 
 ```fx
 module layout : sim
@@ -51,7 +51,7 @@ patch binding_width on usable {
 ```
 
 ```sh
-fauxc run printer.fx --mod layout.fx --call printer.main --frames 0
+fauxc run printer.fox --mod layout.fox --call printer.main --frames 0
 ```
 
 `Page { width: 100 }` 按新增字段的默认值补齐 `binding: 6`。原函数 `pixels` 没有处理 `Millimeters` 的分支，因此使用 `else` 指定的 `Pixels(8)`。可用宽度为 `100 - 2 * 8 - 6 = 78`。
@@ -62,7 +62,7 @@ fauxc run printer.fx --mod layout.fx --call printer.main --frames 0
 
 `else` 的回退表达式必须是纯转换，不能依赖运行期状态。转换结果只用于继续匹配。原值仍然是 `Margin.Millimeters(2)`。
 
-如果某处 `match` 需要单独处理新变体，可以加入 `case`。以下扩展 `wide.fx` 在 `pixels` 中改用每毫米 5 像素的换算规则。
+如果某处 `match` 需要单独处理新变体，可以加入 `case`。以下扩展 `wide.fox` 在 `pixels` 中改用每毫米 5 像素的换算规则。
 
 ```fx
 module wide : sim
@@ -74,7 +74,7 @@ patch precise on pixels at match Margin {
 ```
 
 ```sh
-fauxc run printer.fx --mod layout.fx --mod wide.fx --call printer.main --frames 0
+fauxc run printer.fox --mod layout.fox --mod wide.fox --call printer.main --frames 0
 ```
 
 这次结果为 `100 - 2 * 10 - 6 = 74`。

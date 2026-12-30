@@ -18,7 +18,7 @@ use std::{
 };
 
 const USAGE: &str = "faux-live [--profile jit|interpreter] [--cache 目录] 命令
-  build 应用目录 本体.fx… [--mods 扩展.fx…]
+  build 应用目录 本体.fox… [--mods 扩展.fox…]
   import 应用目录 版本.json
   inspect 应用目录 [模块::定义]
   project 应用目录 [新草稿目录]
@@ -853,8 +853,8 @@ mod tests {
     fn stale_cli_plans_do_not_keep_retired_code_after_promoting_a_trial() {
         let cache = env::temp_dir().join(format!("faux-live-plan-{}", std::process::id()));
         let base = Release::compile(&faux::library::complete(vec![SourceFile {
-            path: "notebook.fx".into(),
-            text: include_str!("../../../examples/evolving/self_edit.fx").into(),
+            path: "notebook.fox".into(),
+            text: include_str!("../../../examples/evolving/self_edit.fox").into(),
             is_mod: false,
         }]))
         .unwrap();

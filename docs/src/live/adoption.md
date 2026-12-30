@@ -21,10 +21,10 @@
 
 ### 计划过期与阻塞
 
-下面的 `store.fx` 包含一次故障调用、一次状态写入和一个会挂起的任务。
+下面的 `store.fox` 包含一次故障调用、一次状态写入和一个会挂起的任务。
 
 ```fx
-// store.fx
+// store.fox
 module store : sim
 
 var total: i32 = 2
@@ -36,7 +36,7 @@ task wait() { yield; tick() }
 依次执行故障调用、预演、普通提交、挂起任务和排空后再采用：
 
 ```sh
-faux-live build store_app store.fx
+faux-live build store_app store.fox
 faux-live --profile interpreter run store_app <<'JSON'
 {"op":"call","entry":"store::bad"}
 {"op":"prepare","change":[{"add":"module newunit : sim\nfn convert(n:i32) -> i32 { n * 10 }"}],"migration":[{"convert":["store::total","store::total","newunit::convert"]}]}
@@ -143,7 +143,7 @@ JSON
 恢复时，将同一 `execution_id` 的应用目录与检查点传给 `faux-live resume`。`interpreter` 与 `jit` 策略之间可以互相恢复，用 `republish` 重建的全量 AOT 目录也可恢复同一检查点。
 
 ```sh
-faux-live build initial examples/evolving/self_edit.fx
+faux-live build initial examples/evolving/self_edit.fox
 faux-live --profile interpreter run initial <<'JSON'
 {"op":"call","entry":"notebook::change_after_wait","args":[9]}
 {"op":"drain"}
@@ -156,6 +156,6 @@ faux-live --profile jit resume edited saved.json <<'JSON'
 JSON
 ```
 
-上述命令在仓库根目录运行，使用 `examples/evolving/self_edit.fx`（若本机无 LLVM ORC，可将第二条命令的 `--profile jit` 改为 `--profile interpreter`）。恢复后实例的 `generation` 为 `1`，`notebook::status` 返回 `"Adopted"`，`notebook::score(1)` 返回 `11`。若把 `saved.json` 传给版本不符的 `initial` 目录，`resume` 会拒绝恢复。
+上述命令在仓库根目录运行，使用 `examples/evolving/self_edit.fox`（若本机无 LLVM ORC，可将第二条命令的 `--profile jit` 改为 `--profile interpreter`）。恢复后实例的 `generation` 为 `1`，`notebook::status` 返回 `"Adopted"`，`notebook::score(1)` 返回 `11`。若把 `saved.json` 传给版本不符的 `initial` 目录，`resume` 会拒绝恢复。
 
 下一节 [程序自我修改与再次发布](self-edit.md)

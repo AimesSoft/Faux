@@ -81,8 +81,8 @@ impl Outcome {
 fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
     let dir = std::env::temp_dir().join(format!("faux-mod-selection-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let host = SourceFile { path: "base.fx".into(), text: host.into(), is_mod: false };
-    let addon = SourceFile { path: "addon.fx".into(), text: addon.into(), is_mod: true };
+    let host = SourceFile { path: "base.fox".into(), text: host.into(), is_mod: false };
+    let addon = SourceFile { path: "addon.fox".into(), text: addon.into(), is_mod: true };
     let script: Script = serde_json::from_value(serde_json::json!({"frames": frames})).unwrap();
     let base = complete(vec![support::runner(), host.clone()]);
     let baseline = load_modules(faux::emit_artifacts(&base).unwrap(), base.len(), &script).unwrap();

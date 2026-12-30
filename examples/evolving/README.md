@@ -17,9 +17,9 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 
 [宿主](host.rs) 将每一版编码成发布物，再从发布物装入下一份扩展。两个程序只引入核心库，没有系统、阶段或帧循环。[参考宿主](../../pipeline/examples/frameworks.rs) 使用 `Release::instantiate`，[原生宿主](../../native/examples/frameworks.rs) 使用 `Executable::build_program`。两者都直接传入函数名和参数。原生示例依次运行 AOT 加解释增量和 AOT 加 JIT 两种配置，每次工作和换版后与参考实例核对返回值、状态根、完整模块和发布代次。
 
-[服务](service.fx) 在本机的一条长连接上接收三行消息。已接纳的请求持有旧版回调，采用会报告阻塞。宿主处理完这条消息后重试成功。留在套接字里的消息分别由下一版处理。[第一份扩展](rule.fx) 增加解析规则，[第二份扩展](correction.fx) 只改这条规则里的一次调用。累计值依次为 1、3、8。[程序内的重绑示例](rebind.md)再把一次调用拆成两次，从冲突报告里选择作用位置。
+[服务](service.fox) 在本机的一条长连接上接收三行消息。已接纳的请求持有旧版回调，采用会报告阻塞。宿主处理完这条消息后重试成功。留在套接字里的消息分别由下一版处理。[第一份扩展](rule.fox) 增加解析规则，[第二份扩展](correction.fox) 只改这条规则里的一次调用。累计值依次为 1、3、8。[程序内的重绑示例](rebind.md)再把一次调用拆成两次，从冲突报告里选择作用位置。
 
-[面板](panel.fx) 使用带稳定标识的组件，点击携带显示代次和目标标识。[检查器](inspector.fx) 给现有状态增加默认宽度。组件在显式重建时出现。[紧凑布局](compact.fx) 移除正在拖动的组件，重建会取消拖动并保留仍存在的输入框和选中项。原位置上的新组件不接受旧点击。示例在内存中检查布局和事件，不需要窗口系统。
+[面板](panel.fox) 使用带稳定标识的组件，点击携带显示代次和目标标识。[检查器](inspector.fox) 给现有状态增加默认宽度。组件在显式重建时出现。[紧凑布局](compact.fox) 移除正在拖动的组件，重建会取消拖动并保留仍存在的输入框和选中项。原位置上的新组件不接受旧点击。示例在内存中检查布局和事件，不需要窗口系统。
 
 `delayed_panel` 在同一实例上重建面板，手动控制画面交付顺序。程序采用第 1 版后，屏幕仍显示第 0 版。第 2 版先完成时，宿主显示第 2 版，丢弃随后交付的第 1 版。宿主直接用画面中的组件列表判断点击目标。同一版内每次重建也有独立序号。新画面等待交付时暂停接收点击，呈现后拒绝旧画面的点击。
 
@@ -30,15 +30,15 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 命令行和浏览器的源码运行器都能传入实参。下面两次运行各从新实例开始。第一条命令返回 1，第二条加载扩展后返回 2。
 
 ```sh
-cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fx --call service::receive --args '["one"]'
-cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fx --mod examples/evolving/rule.fx --call service::receive --args '["two"]'
+cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fox --call service::receive --args '["one"]'
+cargo run --locked --offline --manifest-path compiler/Cargo.toml --no-default-features -- run examples/evolving/service.fox --mod examples/evolving/rule.fox --call service::receive --args '["two"]'
 cargo test --locked --offline --manifest-path compiler/Cargo.toml --no-default-features --test host_calls
 ```
 
 用[浏览器入口](../../compiler/web/src/handler.rs)在同一实例上依次发送以下请求。两次 `call` 返回的 `result` 分别为 2 和 5。快照中的 `resources.total` 是 5，`frame` 仍为 0。
 
 ```jsonl
-{"op":"load","files":[{"path":"counter.fx","text":"module counter : sim\nvar total: i32 = 0\nfn add(n: i32) -> i32 { total += n; total }"}]}
+{"op":"load","files":[{"path":"counter.fox","text":"module counter : sim\nvar total: i32 = 0\nfn add(n: i32) -> i32 { total += n; total }"}]}
 {"op":"call","entry":"counter::add","args":[2]}
 {"op":"call","entry":"counter::add","args":[3]}
 {"op":"snapshot"}
@@ -58,7 +58,7 @@ CC=clang python3 examples/evolving/verify_core.py
 
 ## 注册消息入口与重建闭包
 
-[接收器](receiver.fx) 把校准参数保存为普通记录。宿主用 [C 函数表](../../runtime/host/README.md) 的 `register` 登记 `receiver::receive` 及其 `i32 → i32` 签名。每次接纳消息，`receive` 都调用 `rebuild`，用当时的校准记录构造闭包。宿主只保留注册号和消息值。直接登记包含函数值的消息会失败。
+[接收器](receiver.fox) 把校准参数保存为普通记录。宿主用 [C 函数表](../../runtime/host/README.md) 的 `register` 登记 `receiver::receive` 及其 `i32 → i32` 签名。每次接纳消息，`receive` 都调用 `rebuild`，用当时的校准记录构造闭包。宿主只保留注册号和消息值。直接登记包含函数值的消息会失败。
 
 校准偏移为 7 时，两条消息都带输入 5。其中一条以 `begin` 接纳，另一条仍在收件箱里。程序通过 `std.program` 查询放大公式，将其结构化函数体移植到 `rebuild`。旧回调还在等待，第一次请求得到 `Blocked`。宿主用 `complete` 完成旧操作，得到 12。再次请求才得到 `Adopted`。随后用原注册号 `deliver` 第二条消息，得到 17。把校准偏移改为 1 后再投递，得到 11。
 
@@ -71,13 +71,13 @@ CC=clang sh runtime/host/test-c.sh
 
 ## 程序发起的 I/O
 
-[io.fx](io.fx) 使用 [std.io](../../std/io.fx) 提交文件、TCP 和时钟操作。使用以下命令可交互查询一次时钟。
+[io.fox](io.fox) 使用 [std.io](../../std/io.fox) 提交文件、TCP 和时钟操作。使用以下命令可交互查询一次时钟。
 
 ```sh
 work=$(mktemp -d)
 cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
 tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
-"$tool" --cache "$work/cache" build "$work/app" examples/evolving/io.fx
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/io.fox
 "$tool" run "$work/app"
 ```
 
@@ -100,7 +100,7 @@ cargo test --locked --offline --manifest-path runtime/host/Cargo.toml --test ext
 
 ## 从累计和改为统计中位数
 
-[第一版](totals.fx) 只保存累计和。输入 `[1,3,3]` 和 `[0,2,5]` 的累计和相同，但中位数分别是 3 和 2。自动继承和直接改名都会阻塞，旧实例仍可继续收数。[第二版](history.fx) 的迁移函数 `stream::start_window` 保留原来的累计和，明确从换版后第一笔样本开始统计中位数。空窗口返回 `none`。函数返回中位数的两倍，以便精确表示半个单位。
+[第一版](totals.fox) 只保存累计和。输入 `[1,3,3]` 和 `[0,2,5]` 的累计和相同，但中位数分别是 3 和 2。自动继承和直接改名都会阻塞，旧实例仍可继续收数。[第二版](history.fox) 的迁移函数 `stream::start_window` 保留原来的累计和，明确从换版后第一笔样本开始统计中位数。空窗口返回 `none`。函数返回中位数的两倍，以便精确表示半个单位。
 
 [宿主](../../native/examples/history.rs) 在参考执行器和两种增量配置中应用同一变更，并让全量重编译的原生版本从换版后的检查点继续。逐次输入 11、−5、1、4 时，累计和依次为 18、13、14、18，新窗口的中位数依次为 11、3、1、2.5。运行示例和回归测试均需要本机 clang 和 LLVM JIT。
 
@@ -111,13 +111,13 @@ cargo test --locked --offline --manifest-path native/Cargo.toml --no-default-fea
 
 ## 程序发起的子任务
 
-[tasks.fx](tasks.fx) 用 [std.tasks](../../std/tasks.fx) 在提交时启动子任务。每项任务复制 JSON 数组中通过类型检查的实参，调用一个普通函数或任务。子任务可以继续创建子任务，也可以多次挂起。每次让出和正常返回时分别提交。父项等到子孙全部退出才能领取结果。若子项失败或取消，父项也会报告失败或取消，已提交的段保留。故障会撤销当前段的启动、取消和领取。再次查询已领取的结果得到 `Unknown`。
+[tasks.fox](tasks.fox) 用 [std.tasks](../../std/tasks.fox) 在提交时启动子任务。每项任务复制 JSON 数组中通过类型检查的实参，调用一个普通函数或任务。子任务可以继续创建子任务，也可以多次挂起。每次让出和正常返回时分别提交。父项等到子孙全部退出才能领取结果。若子项失败或取消，父项也会报告失败或取消，已提交的段保留。故障会撤销当前段的启动、取消和领取。再次查询已领取的结果得到 `Unknown`。
 
 ```sh
 work=$(mktemp -d)
 cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
 tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
-"$tool" --cache "$work/cache" build "$work/app" examples/evolving/tasks.fx
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/tasks.fox
 "$tool" --profile interpreter run "$work/app" <<'JOBS'
 {"op":"call","entry":"batches::revise"}
 {"op":"call","entry":"batches::status"}
@@ -181,7 +181,7 @@ done
 
 ### 在取消时结算 I/O
 
-[采样任务](cleanup.fx) 在第一次让出前提交时钟操作，用 `on_cancel` 登记操作号和关闭函数。只允许当前子任务登记能同步调用的公开函数，参数以 JSON 数组按值复制。注册失败返回 `false`，示例会立即关闭操作。登记随当前段提交。任务正常返回时自行清理。
+[采样任务](cleanup.fox) 在第一次让出前提交时钟操作，用 `on_cancel` 登记操作号和关闭函数。只允许当前子任务登记能同步调用的公开函数，参数以 JSON 数组按值复制。注册失败返回 `false`，示例会立即关闭操作。登记随当前段提交。任务正常返回时自行清理。
 
 取消后先等子孙退出，再按登记的逆序在原版逐个运行清理函数。每次清理独立提交。一次清理故障只撤销这一段，后续清理照常，任务和上层都能领取首个故障。清理期间不能给自己再次登记。清理函数启动的子项也须退出才能结束该工作。已经发出的文件或网络请求仍需由应用核对。
 
@@ -189,7 +189,7 @@ done
 work=$(mktemp -d)
 cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
 tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
-"$tool" --cache "$work/cache" build "$work/app" examples/evolving/cleanup.fx
+"$tool" --cache "$work/cache" build "$work/app" examples/evolving/cleanup.fox
 cat >"$work/jobs" <<'JOBS'
 {"op":"call","entry":"sampling::revise"}
 {"op":"drain"}
@@ -217,7 +217,7 @@ done
 
 ## 修改模块内部函数
 
-[计价库](quote.fx) 的 `quote::adjust` 只在库内参与普通名字查找。库可以把它作为函数值交给使用者。[修订模块](reprice.fx) 查询私有声明，将自己的一个函数体移入库中，随后给这个内部函数增加子句。移入的 `unit` 按计价库的作用域绑定为 1。修订模块中同名常量的值为 100。
+[计价库](quote.fox) 的 `quote::adjust` 只在库内参与普通名字查找。库可以把它作为函数值交给使用者。[修订模块](reprice.fox) 查询私有声明，将自己的一个函数体移入库中，随后给这个内部函数增加子句。移入的 `unit` 按计价库的作用域绑定为 1。修订模块中同名常量的值为 100。
 
 在仓库根目录执行以下命令，两种配置各运行一个新实例。
 
@@ -227,7 +227,7 @@ run_quote() {
     cargo run --quiet --locked --offline --manifest-path native/Cargo.toml \
         --bin faux-live -- --cache "$work/cache" "$@"
 }
-run_quote build "$work/initial" examples/evolving/quote.fx --mods examples/evolving/reprice.fx
+run_quote build "$work/initial" examples/evolving/quote.fox --mods examples/evolving/reprice.fox
 for profile in interpreter jit; do
     run_quote --profile "$profile" run "$work/initial" <<'JSON'
 {"op":"call","entry":"reprice::visibility"}

@@ -1,6 +1,6 @@
 // 起一批名字：几种现成的写法，再从一小串例子里学一种新的。
 //
-//     fauxc run examples/names.fx --call names.main --frames 0
+//     fauxc run examples/names.fox --call names.main --frames 0
 module names : any
 use std.canvas.*
 use std.names.*

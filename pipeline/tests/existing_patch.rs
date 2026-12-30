@@ -11,7 +11,7 @@ const FEE: &str = "module fee : sim\r\n// 手续费\r\nfn factor()->i32 {\r\n\t3
 
 fn base(project: bool) -> Release {
     let files =
-        [("base.fx", BASE, false), ("extras/fee.fx", FEE, true)].map(|(path, text, is_mod)| {
+        [("base.fox", BASE, false), ("extras/fee.fox", FEE, true)].map(|(path, text, is_mod)| {
             SourceFile {
                 path: path.into(),
                 text: text.into(),
@@ -74,7 +74,7 @@ fn a_later_patch_can_extend_an_existing_module() {
             let files = next.project_files().unwrap();
             assert_eq!(files.len(), 2);
             assert_eq!(files[0].text, BASE);
-            assert_eq!(files[1].path, "extras/fee.fx");
+            assert_eq!(files[1].path, "extras/fee.fox");
             assert!(files[1].text.starts_with(FEE));
             assert!(files[1].text.contains("patch raise on base.amount"));
             assert!(!files[1].text.replace("\r\n", "").contains('\n'));
@@ -197,7 +197,7 @@ fn original_and_appended_patches_must_each_confirm_a_recreated_target() {
         let first = base(project).edit(&raise()).unwrap();
         let mut edits = json!([
             {"remove":"base"},
-            {"add":BASE.replace("{ 2 }","{ 12 }"), "path":"base.fx"},
+            {"add":BASE.replace("{ 2 }","{ 12 }"), "path":"base.fox"},
             {"retarget":"fee::existing","target":"base::amount","key":"$entry"}
         ]);
         assert!(first.edit(&edits).is_err());
@@ -253,8 +253,8 @@ fn a_revised_extension_can_take_a_new_patch_and_then_edit_its_source() {
 fn standalone() -> Release {
     Release::compile_project(
         &[
-            ("base.fx", BASE, false),
-            ("fee.fx", "module fee : sim\nfn factor()->i32 { 3 }", true),
+            ("base.fox", BASE, false),
+            ("fee.fox", "module fee : sim\nfn factor()->i32 { 3 }", true),
         ]
         .map(|(name, text, is_mod)| SourceFile {
             path: name.into(),
@@ -328,7 +328,7 @@ fn batches_append_in_edit_order_and_do_not_recreate_a_removed_module() {
     assert_eq!(amount(&reopen(&ordered)), 8);
     assert_eq!(amount(&reopen(&reversed)), 12);
     let replaced = original
-        .change(&json!([{"remove":"base"},{"add":BASE.replace("{ 2 }","{ 3 }"),"path":"base.fx"}]))
+        .change(&json!([{"remove":"base"},{"add":BASE.replace("{ 2 }","{ 3 }"),"path":"base.fox"}]))
         .unwrap();
     assert!(original.derive_batch(&[change, replaced]).is_err());
 }
@@ -371,7 +371,7 @@ fn replacement_arity_and_adjustment_expressions_survive_republication() {
                 {"patch":"fee::rep","target":"base::sum","op":"replace","value":6},
                 {"patch":"fee::floor","target":"base::amount","op":"atLeast","value":7},
                 {"remove":"base"},
-                {"add":format!("{BASE}fn sum(a:i32,b:i32)->i32 {{ a+b }}\n"),"path":"base.fx"},
+                {"add":format!("{BASE}fn sum(a:i32,b:i32)->i32 {{ a+b }}\n"),"path":"base.fox"},
             ]))
             .unwrap(),
     );
@@ -567,14 +567,14 @@ fn module_and_state_origins_include_the_selected_append_without_changing_old_roo
         .without_project()
         .edit(&json!([
             {"remove":"fee"},
-            {"add":"module fee : sim\nvar saved:i32=0\nfn factor()->i32 { 3 }","path":"fee.fx"}
+            {"add":"module fee : sim\nvar saved:i32=0\nfn factor()->i32 { 3 }","path":"fee.fox"}
         ]))
         .unwrap();
     let fork = |n| {
         let added = root
             .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
             .unwrap();
-        let fresh = reopen(&added.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer on fee.raise { map(v){v*2} }","path":"tax.fx"}])).unwrap());
+        let fresh = reopen(&added.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer on fee.raise { map(v){v*2} }","path":"tax.fox"}])).unwrap());
         assert_eq!(origin(&fresh, "fee::saved"), origin(&root, "fee::saved"));
         Migration::default()
             .validate_origins(&root, &fresh)
@@ -621,8 +621,8 @@ fn order_dependencies_see_the_selected_append_but_ignore_unrelated_ones() {
             .edit(&json!([{"patch":"fee::other","target":"fee::factor","op":"add","value":y}]))
             .unwrap();
         let next=reopen(&more.edit(&json!([
-            {"add":"module tax : sim\npatch late on base.amount { order after fee.raise\n map(v){ v*2 } }","path":"tax.fx"},
-            {"add":"module charge : sim\nfn rate()->i32 { fee.factor() }","path":"charge.fx"}
+            {"add":"module tax : sim\npatch late on base.amount { order after fee.raise\n map(v){ v*2 } }","path":"tax.fox"},
+            {"add":"module charge : sim\nfn rate()->i32 { fee.factor() }","path":"charge.fox"}
         ])).unwrap());
         (origin(&next, "tax::late"), origin(&next, "charge::rate"))
     };
@@ -640,7 +640,7 @@ fn a_single_batch_can_bind_new_modules_and_appended_targets_both_ways() {
     let fork = |value| {
         let next = reopen(&root.edit(&json!([
             {"patch":"fee::bonus","target":"tax::total","op":"add","value":3},
-            {"add":"module tax : sim\nfn total()->i32 { 9 }\npatch outer on fee.raise {map(v){v*2}}","path":"tax.fx"},
+            {"add":"module tax : sim\nfn total()->i32 { 9 }\npatch outer on fee.raise {map(v){v*2}}","path":"tax.fox"},
             {"patch":"fee::raise","target":"base::amount","op":"add","value":value}
         ])).unwrap());
         assert_eq!(amount(&next), (2 + value) * 2);
@@ -684,7 +684,7 @@ fn inactive_advice_still_binds_the_selected_addition() {
         let first = root
             .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":value}]))
             .unwrap();
-        let inactive=reopen(&first.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer when false on fee.raise { map(v){v*2} }","path":"tax.fx"}])).unwrap());
+        let inactive=reopen(&first.edit(&json!([{"add":"module tax : sim\nvar counter:i32=0\npatch outer when false on fee.raise { map(v){v*2} }","path":"tax.fox"}])).unwrap());
         assert_eq!(amount(&inactive), 2 + value);
         let active = reopen(
             &inactive
@@ -707,7 +707,6 @@ fn consumers_without_an_explicit_group_keep_their_published_origin() {
     let current = first
         .edit(&json!([{"patch":"tax::outer","target":"fee::raise","op":"scale","value":2}]))
         .unwrap();
-    // 3c71427 只保存原模块的引入记录。以下版本与来源取自用该版在本机生成的独立归档。
     let mut stored: Value =
         serde_json::from_str(&current.without_project().encode().unwrap()).unwrap();
     let explicit = stored["introductions"]
@@ -719,7 +718,12 @@ fn consumers_without_an_explicit_group_keep_their_published_origin() {
         explicit["group"][0]["additions"]["fee::raise"],
         stored["introductions"]["fee"]["additions"][0]["batch"]
     );
-    let old = Release::decode(&stored.to_string()).unwrap();
+    let implicit = Release::decode(&stored.to_string()).unwrap();
+    assert_ne!(implicit.version(), current.version());
+    assert_ne!(origin(&implicit, "tax::outer"), origin(&current, "tax::outer"));
+
+    // 用 3c71427 对同一批编辑调用 without_project().encode()，保留当时的 .fx 路径。
+    let old = Release::decode(include_str!("fixtures/consumer-3c71427.json")).unwrap();
     assert_eq!(
         old.version(),
         "9548fb96249a7122b072d5e37e51238d48c220d494c41652b193c0baee8a1d95"
@@ -732,14 +736,15 @@ fn consumers_without_an_explicit_group_keep_their_published_origin() {
         origin(&old, "tax::outer")["change"],
         "e2885f2d728e4db5973a2a098d98e26f93b5899b6030b354e04ab36edf170d2f"
     );
-    assert_ne!(old.version(), current.version());
-    assert_ne!(origin(&old, "tax::outer"), origin(&current, "tax::outer"));
-    let added = reopen(
-        &old.edit(&json!([{"patch":"fee::extra","target":"tax::outer","op":"add","value":1}]))
-            .unwrap(),
-    );
-    assert_eq!(amount(&added), 13);
-    assert_eq!(origin(&added, "tax::outer"), origin(&old, "tax::outer"));
+    for release in [&old, &implicit] {
+        let added = reopen(
+            &release
+                .edit(&json!([{"patch":"fee::extra","target":"tax::outer","op":"add","value":1}]))
+                .unwrap(),
+        );
+        assert_eq!(amount(&added), 13);
+        assert_eq!(origin(&added, "tax::outer"), origin(release, "tax::outer"));
+    }
 }
 
 #[test]
@@ -750,8 +755,8 @@ fn an_initial_mutual_group_keeps_its_append_binding_as_a_whole() {
             .edit(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":n}]))
             .unwrap();
         let linked = reopen(&first.edit(&json!([
-            {"add":"module scale : sim\nfn cost()->i32 { tax.one()+1 }","path":"scale.fx"},
-            {"add":"module tax : sim\nfn one()->i32 { 1 }\npatch outer on fee.raise { map(v){v*scale.cost()} }","path":"tax.fx"}
+            {"add":"module scale : sim\nfn cost()->i32 { tax.one()+1 }","path":"scale.fox"},
+            {"add":"module tax : sim\nfn one()->i32 { 1 }\npatch outer on fee.raise { map(v){v*scale.cost()} }","path":"tax.fox"}
         ])).unwrap());
         let revised = reopen(
             &linked

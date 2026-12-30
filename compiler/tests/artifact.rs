@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 #[test]
 fn declaration_owns_default_forest() {
     let dir = std::env::temp_dir().join(format!("faux-forest-{}", std::process::id()));
-    let source = faux::SourceFile { path: "test.fx".into(), is_mod: false, text: "module base : sim\nextern fn host(a:i32, b:i32?=a+1) -> i32\nfn local(a:i32=3)->i32 { a }".into() };
+    let source = faux::SourceFile { path: "test.fox".into(), is_mod: false, text: "module base : sim\nextern fn host(a:i32, b:i32?=a+1) -> i32\nfn local(a:i32=3)->i32 { a }".into() };
     faux::emit::write(&[source], &dir).unwrap();
     let artifact = decode(&fs::read_to_string(dir.join("base.json")).unwrap()).unwrap();
     for decl in artifact.decls {
@@ -58,7 +58,7 @@ fn function_values_round_trip_the_core_encoding() {
 fn emits_function_types_in_signatures() {
     let dir = std::env::temp_dir().join(format!("faux-function-types-{}", std::process::id()));
     let source = faux::SourceFile {
-        path: "test.fx".into(), is_mod: false,
+        path: "test.fox".into(), is_mod: false,
         text: "module t : sim\nextern fn accept(callback: escaping sim fn(inout i32, ref bool) -> i32)".into(),
     };
     faux::emit::write(&[source], &dir).unwrap();
@@ -116,12 +116,12 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
     let sources = [
         support::runner(),
         faux::SourceFile {
-            path: "host.fx".into(),
+            path: "host.fox".into(),
             is_mod: false,
             text: "module host : sim; use std.game.*\nphase p\nstruct CounterState { n: i32 }; var counter: CounterState = default\nfn step_val(a: i32, b: i32 = 2) -> i32 { a + b }\nsystem tick in p { counter.n = step_val(counter.n) }".into(),
         },
         faux::SourceFile {
-            path: "addon.fx".into(),
+            path: "addon.fox".into(),
             is_mod: true,
             text: "module addon : sim\npatch bump on host.step_val { around(a, b) { next(a, b) + 1 } }".into(),
         },
@@ -141,12 +141,12 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
 fn emits_while_and_while_let_loops() {
     let sources = [
         faux::SourceFile {
-            path: "core.fx".into(),
+            path: "core.fox".into(),
             is_mod: false,
-            text: include_str!("../../std/core.fx").into(),
+            text: include_str!("../../std/core.fox").into(),
         },
         faux::SourceFile {
-            path: "while_test.fx".into(),
+            path: "while_test.fox".into(),
             is_mod: false,
             text: r#"
 module t : sim
@@ -220,7 +220,7 @@ fn bounded(items: inout Array<i32>, limit: inout i32) -> i32 {
 #[test]
 fn emits_record_update_expression() {
     let source = faux::SourceFile {
-        path: "update_test.fx".into(),
+        path: "update_test.fox".into(),
         is_mod: false,
         text: r#"
 module t : sim
@@ -269,7 +269,7 @@ fn identity_point(p: Point) -> Point {
 #[test]
 fn cyclic_patch_guards_report_a_conflict_and_shared_constants_are_not_cycles() {
     let source = |value: &str| faux::SourceFile {
-        path: "conditional.fx".into(),
+        path: "conditional.fox".into(),
         is_mod: false,
         text: format!("module changes : sim
 const flag:bool = {value}
@@ -290,7 +290,7 @@ patch maybe when flag and other on total {{ add 1 }}"),
 
 #[test]
 fn folded_away_clauses_still_have_targets_and_condition_dependencies() {
-    let file = faux::SourceFile { path: "fee.fx".into(), is_mod: false, text:
+    let file = faux::SourceFile { path: "fee.fox".into(), is_mod: false, text:
         "module fees : sim
 const active:bool = false
 fn price(n:i32)->i32 { #amount (n+1) }
@@ -316,7 +316,7 @@ fn long_binary_chains_preserve_order_and_expression_anchors() {
         text.push_str(" - x");
     }
     text.push_str(" }");
-    let files = [faux::SourceFile { path: "wide.fx".into(), text, is_mod: false }];
+    let files = [faux::SourceFile { path: "wide.fox".into(), text, is_mod: false }];
     let mut session = faux::run::Session::new(faux::build(&files).unwrap().code, &[]).unwrap();
     let result = session.call("t.total", vec![faux::code::Value::Int(3)]).unwrap();
     assert_eq!(session.value_json(&result), "250");
@@ -338,7 +338,7 @@ fn nested_calls_unary_operators_and_fields_use_the_same_expression_depth() {
         fn negations(x:bool)->bool {{ {}x }}
         fn fields(x:Row)->Row {{ x{} }}",
         "step(".repeat(n), ")".repeat(n), "not ".repeat(n), ".next!".repeat(n));
-    let files = [faux::SourceFile { path: "nested.fx".into(), text, is_mod: false }];
+    let files = [faux::SourceFile { path: "nested.fox".into(), text, is_mod: false }];
     let modules = faux::emit_artifacts(&files).unwrap();
     assert_eq!(modules[0].decls.len(), 5);
 }

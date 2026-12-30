@@ -74,7 +74,7 @@ fn assert_all_aot(instance: &Instance) {
 #[test]
 fn self_recursion_and_a_new_back_edge_keep_their_arguments_faults_and_state() {
     let base = Release::compile(&[SourceFile {
-        path: "scan.fx".into(),
+        path: "scan.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])
@@ -152,7 +152,7 @@ fn self_recursion_and_a_new_back_edge_keep_their_arguments_faults_and_state() {
 fn one_changed_member_of_a_cycle_alternates_between_native_and_delta() {
     let source = BASE.replace("{ seen }", RIGHT);
     let base = Release::compile(&[SourceFile {
-        path: "scan.fx".into(),
+        path: "scan.fox".into(),
         text: source,
         is_mod: false,
     }])
@@ -226,7 +226,7 @@ fn one_changed_member_of_a_cycle_alternates_between_native_and_delta() {
 fn old_catalog_rechecks_new_cycles_and_fixed_old_plan_requests_rebuild() {
     use faux_native::{aot::AotModule, bundle::StaticBundle};
     let release = Release::compile(&[SourceFile {
-        path: "scan.fx".into(),
+        path: "scan.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])

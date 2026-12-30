@@ -65,11 +65,11 @@ fn run(session: &mut AotSession, entry: &str, args: &[Value]) -> i64 {
 
 fn main() -> Result<(), String> {
     let release = Release::compile(&[SourceFile {
-        path: "base.fx".into(),
-        text: include_str!("../../bench/evolution/base.fx").into(),
+        path: "base.fox".into(),
+        text: include_str!("../../bench/evolution/base.fox").into(),
         is_mod: false,
     }])?;
-    let edit = include_str!("../../bench/evolution/edit.fx");
+    let edit = include_str!("../../bench/evolution/edit.fox");
     let next = release.derive(&release.change(&json!([{"add":edit}]))?)?;
     let cache = std::env::temp_dir().join(format!("faux-bridge-alloc-{}", std::process::id()));
     if std::env::args().nth(1).as_deref() == Some("--sites") {

@@ -9,8 +9,8 @@ pub fn fixture(path: &str) -> String {
 
 pub fn runner() -> faux::SourceFile {
     faux::SourceFile {
-        path: "std/game.fx".into(),
-        text: fixture("std/game.fx"),
+        path: "std/game.fox".into(),
+        text: fixture("std/game.fox"),
         is_mod: false,
     }
 }

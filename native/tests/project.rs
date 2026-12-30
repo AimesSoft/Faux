@@ -10,24 +10,24 @@ use std::{fs, path::Path, rc::Rc};
 
 const MESSAGE: &str = "service::receive";
 const WEIGHT: &str = "rule::weight";
-const RULE: &str = include_str!("../../examples/evolving/rule.fx");
+const RULE: &str = include_str!("../../examples/evolving/rule.fox");
 
 fn sources() -> Vec<SourceFile> {
     [
         (
-            "service.fx",
-            include_str!("../../examples/evolving/service.fx"),
+            "service.fox",
+            include_str!("../../examples/evolving/service.fox"),
             false,
         ),
         (
-            "source_project.fx",
-            include_str!("../../examples/evolving/source_project.fx"),
+            "source_project.fox",
+            include_str!("../../examples/evolving/source_project.fox"),
             false,
         ),
-        ("rule.fx", RULE, true),
+        ("rule.fox", RULE, true),
         (
-            "correction.fx",
-            include_str!("../../examples/evolving/correction.fx"),
+            "correction.fox",
+            include_str!("../../examples/evolving/correction.fox"),
             true,
         ),
     ]
@@ -42,7 +42,7 @@ fn sources() -> Vec<SourceFile> {
 
 fn edit_file(base: &Release, dir: &Path, before: u8, after: u8) -> Release {
     ProjectStore::checkout_release(base, dir).unwrap();
-    let path = dir.join("rule.fx");
+    let path = dir.join("rule.fox");
     let text = fs::read_to_string(&path).unwrap();
     let edited = text.replace(&format!("value * {before}"), &format!("value * {after}"));
     assert_ne!(text, edited);
@@ -93,7 +93,7 @@ fn verify_project(release: &Release, original: &Value, factor: u8) {
     let mut expected = faux::library::complete(sources());
     expected
         .iter_mut()
-        .find(|file| file.path == "rule.fx")
+        .find(|file| file.path == "rule.fox")
         .unwrap()
         .text = RULE.replace("value * 2", &format!("value * {factor}"));
     assert_eq!(release.project_files().unwrap(), expected);

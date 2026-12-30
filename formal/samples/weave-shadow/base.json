@@ -8,9 +8,9 @@
       {"key": "host.x", "ty": {"prim": {"name": "bool"}}, "mode": "val", "defaultRoot": "default"}
     ], "result": {"prim": {"name": "i32"}}, "captures": []},
     "defaultNodes": [{"key": "default", "op": {"lit": {"v": false}}, "ty": {"prim": {"name": "bool"}},
-      "access": "value", "edges": [], "site": {"pkg": "base", "file": "base.fx", "line": 1, "column": 1}, "tick": null}],
+      "access": "value", "edges": [], "site": {"pkg": "base", "file": "base.fox", "line": 1, "column": 1}, "tick": null}],
     "body": {"root": "body", "nodes": [{"key": "body", "op": {"local": {"slot": "x"}}, "ty": {"prim": {"name": "i32"}},
-      "access": "value", "edges": [], "site": {"pkg": "base", "file": "base.fx", "line": 1, "column": 1}, "tick": null}]},
+      "access": "value", "edges": [], "site": {"pkg": "base", "file": "base.fox", "line": 1, "column": 1}, "tick": null}]},
     "members": [], "initial": null, "effects": {"read": false, "write": false, "suspend": false},
     "stage": null, "after": [], "nosuspend": false
   }]

@@ -4,7 +4,7 @@
       "name": "faux",
       "scope": "source.faux",
       "path": ".",
-      "file-types": ["fx"],
+      "file-types": ["fox"],
       "highlights": "queries/highlights.scm",
       "tags": "queries/tags.scm",
       "indents": "queries/indents.scm"

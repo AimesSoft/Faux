@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "loop-exit"]}
+{"reject": ["host.fox", 5, "loop-exit"]}

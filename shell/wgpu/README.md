@@ -34,7 +34,7 @@ fn draw_sample_chunk() {
 
 分块网格的约定如下：
 
-- **编码与显存布局**：`faces` 每三个 `i32` 描述一个面，字节编码与四角遮蔽顺序见 [gfx.fx](api/gfx.fx)。世界原点加上面偏移须落在有符号 16 位整数范围内。每个面占 16 字节显存，由顶点着色器展开为两个三角形。
+- **编码与显存布局**：`faces` 每三个 `i32` 描述一个面，字节编码与四角遮蔽顺序见 [gfx.fox](api/gfx.fox)。世界原点加上面偏移须落在有符号 16 位整数范围内。每个面占 16 字节显存，由顶点着色器展开为两个三角形。
 - **编号与卸载**：分块与 `begin_mesh` 录制的盒网格共享 `mesh_id` 编号空间，应避开冲突；不再需要的网格用 `forget_mesh(id)` 同时从显存和版本表中移除。
 - **可见性剔除与水面**：绘制时按包围盒分别对相机和日光做视锥筛选；水面按分块从远到近绘制，分块中的水面应避免相互穿插。
 
@@ -83,7 +83,7 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 
 ## 声音
 
-`wgpu.sound` 提供实时合成和 Ogg Vorbis 采样播放。将 [sound.fx](api/sound.fx) 加入源文件列表，在表现域调用。
+`wgpu.sound` 提供实时合成和 Ogg Vorbis 采样播放。将 [sound.fox](api/sound.fox) 加入源文件列表，在表现域调用。
 
 ```fx
 module demo.chime : view
@@ -110,8 +110,8 @@ system ambience in render {
 
 ```sh
 ./target/release/faux-wgpu \
-  api/input.fx api/gfx.fx api/sound.fx \
-  examples/sound/score.fx examples/sound/view.fx \
+  api/input.fox api/gfx.fox api/sound.fox \
+  examples/sound/score.fox examples/sound/view.fox \
   --call tune.score.setup \
   --frames 1360 --headless-png out/tune.png --sound-wav out/tune.wav
 ```
@@ -127,7 +127,7 @@ system ambience in render {
 
 ## 目录结构
 
-- `api/`：外壳声明给 Faux 的接口（`gfx.fx` 为 `wgpu.gfx`，`sound.fx` 为 `wgpu.sound`，`input.fx` 为 `wgpu.input`）。
+- `api/`：外壳声明给 Faux 的接口（`gfx.fox` 为 `wgpu.gfx`，`sound.fox` 为 `wgpu.sound`，`input.fox` 为 `wgpu.input`）。
 - `apple/`：面向 iOS 与 macOS 的原生 Metal 打包脚本、Swift 界面与默认触控配置（见 [apple/README.md](apple/README.md)）。
 - `src/main.rs`：命令行入口、交互窗口事件循环与无头离屏驱动。
 - `src/host.rs`：与窗口解耦的 `SessionHost`，统一封装 `interp` / `vm` / `native` 三种后端，负责模拟域故障捕获、原样重试、停用故障模组重开、输出/日志增量转发与原生故障覆盖层。
@@ -139,11 +139,11 @@ system ambience in render {
 - `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
 - `src/renderer.rs`、`src/renderer/`、`src/scene.wgsl`、`src/geometry.wgsl`、`src/look.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
 - `src/sound.rs`、`src/sound/`：声音合成（`tone.rs` 音色、`space.rs` 混响与限幅、`synth.rs` 声部分配）、送命令的无锁队列、桌面声卡输出与离线录音。合成部分不依赖设备，运行时不分配内存、不加锁。
-- `examples/sound/`：用随机数种子写出的生成式小曲，乐谱在模拟域（`score.fx`），发声在表现域（`view.fx`）。
-- `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
+- `examples/sound/`：用随机数种子写出的生成式小曲，乐谱在模拟域（`score.fox`），发声在表现域（`view.fox`）。
+- `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fox` + `view.fox`）与日落胶片后处理模组（`mods/sunset_retro.fox`）。
 - `examples/look/`：自定义画风示例，包含平滑曲面、镜面、常驻草地与带骨骼的物体。
-- `examples/strider/`：一只在沙丘上散步的四脚长腿兽（`world.fx` + `view.fx`），没有预制动画；落脚、屈膝和身体倾斜由 `std.rig` 现算，飘带和触须由 `std.cloth` 推动，网格也由代码生成，不需要任何素材。
-- `tests/`：着色器错误隔离等测试用模组（如 `broken_filter.fx`、`broken_look.fx`）。
+- `examples/strider/`：一只在沙丘上散步的四脚长腿兽（`world.fox` + `view.fox`），没有预制动画；落脚、屈膝和身体倾斜由 `std.rig` 现算，飘带和触须由 `std.cloth` 推动，网格也由代码生成，不需要任何素材。
+- `tests/`：着色器错误隔离等测试用模组（如 `broken_filter.fox`、`broken_look.fox`）。
 - `verify.sh`：编译、单测与无头 GPU 离屏渲染对比验证脚本。
 
 ## 输入与绘制接口补充
@@ -182,15 +182,15 @@ system ambience in render {
 - `--backend native`：第二档 LLVM AOT 原生动态库（`faux-native` + `clang -O3`），按内容 SHA-256 复用磁盘缓存；无模组时将开局入口、模拟系统与表现视图整编为原生机器码，挂载模组时自动执行「本体缓存 AOT + 模组共享世界 VM」混合模式，同样完整支持磁盘存档互通。
 - `--aot-cache <目录>`：指定 `native` 后端与导出制品包时使用的 AOT 动态库缓存目录（默认使用系统临时目录下的 `faux-wgpu-aot-cache`）。
 - `--export-aot-bundle <目录>`：将源码（含可选 `--mod` 与 `--call` 开局入口）编译并导出为包含预编译动态库与紧凑清单 `bundle.json` 的制品包目录后退出。
-- `--aot-bundle <目录>`：零源码、零 `clang` 直接加载预编译 AOT 制品包运行（无需传入 `.fx` 源文件；完整支持窗口模式、无头离屏 `--headless-png`、`--send-input <[帧:]JSON>`、`--save-dir`、`--load-save`、`F5`/`F9` 与 `Shift+R` 重开）。
+- `--aot-bundle <目录>`：零源码、零 `clang` 直接加载预编译 AOT 制品包运行（无需传入 `.fox` 源文件；完整支持窗口模式、无头离屏 `--headless-png`、`--send-input <[帧:]JSON>`、`--save-dir`、`--load-save`、`F5`/`F9` 与 `Shift+R` 重开）。
 
-使用 `native` AOT 后端运行体素示例（用到的 `std/` 模块按 `use` 自动补上，只需传入外壳接口 `api/input.fx`、`api/gfx.fx` 与程序文件）：
+使用 `native` AOT 后端运行体素示例（用到的 `std/` 模块按 `use` 自动补上，只需传入外壳接口 `api/input.fox`、`api/gfx.fox` 与程序文件）：
 
 ```sh
 ./target/release/faux-wgpu \
   --backend native \
-  api/input.fx api/gfx.fx \
-  examples/voxel/world.fx examples/voxel/view.fx \
+  api/input.fox api/gfx.fox \
+  examples/voxel/world.fox examples/voxel/view.fox \
   --call voxel.world.setup \
   --title "Faux Native Voxel (AOT)"
 ```
@@ -201,11 +201,11 @@ system ambience in render {
 # 1. 构建并导出制品包（记录开局入口、视图与故障源码映射）
 ./target/release/faux-wgpu \
   --export-aot-bundle out/voxel-bundle \
-  api/input.fx api/gfx.fx \
-  examples/voxel/world.fx examples/voxel/view.fx \
+  api/input.fox api/gfx.fox \
+  examples/voxel/world.fox examples/voxel/view.fox \
   --call voxel.world.setup
 
-# 2. 无需 .fx 源码与 clang，直接加载制品包运行（支持窗口与 --headless-png / --save-dir / --load-save）
+# 2. 无需 .fox 源码与 clang，直接加载制品包运行（支持窗口与 --headless-png / --save-dir / --load-save）
 ./target/release/faux-wgpu \
   --aot-bundle out/voxel-bundle \
   --save-dir out/saves \
@@ -245,19 +245,19 @@ cargo build --release
 
 ```sh
 ./target/release/faux-wgpu \
-  api/input.fx api/gfx.fx \
-  examples/voxel/world.fx examples/voxel/view.fx \
+  api/input.fox api/gfx.fox \
+  examples/voxel/world.fox examples/voxel/view.fox \
   --call voxel.world.setup \
   --title "Faux Native Voxel"
 ```
 
-挂入表现域模组 `mods/sunset_retro.fx`（改写天空和光照、增加浮空灯标并挂载 WGSL 日落暖色暗角后处理）：
+挂入表现域模组 `mods/sunset_retro.fox`（改写天空和光照、增加浮空灯标并挂载 WGSL 日落暖色暗角后处理）：
 
 ```sh
 ./target/release/faux-wgpu \
-  api/input.fx api/gfx.fx \
-  examples/voxel/world.fx examples/voxel/view.fx \
-  --mod examples/voxel/mods/sunset_retro.fx \
+  api/input.fox api/gfx.fox \
+  examples/voxel/world.fox examples/voxel/view.fox \
+  --mod examples/voxel/mods/sunset_retro.fox \
   --call voxel.world.setup \
   --title "Faux Native Voxel (Sunset Mod)"
 ```
@@ -269,7 +269,7 @@ cd shell/wgpu
 ./verify.sh
 ```
 
-脚本运行单元测试，并用真实 GPU 离屏渲染 `out/base.png`（无模组）与 `out/modded.png`（挂入 `sunset_retro.fx`），检查两张 PNG 有效且画面存在差异；随后验证越界贴图路径会被拒绝，以及损坏的后处理着色器（`tests/broken_filter.fx`）只会被隔离并回退到默认直通画面。最后在三档引擎里渲染 `examples/look/`，要求画面一致，并检查写错的画风会退回内置画风。
+脚本运行单元测试，并用真实 GPU 离屏渲染 `out/base.png`（无模组）与 `out/modded.png`（挂入 `sunset_retro.fox`），检查两张 PNG 有效且画面存在差异；随后验证越界贴图路径会被拒绝，以及损坏的后处理着色器（`tests/broken_filter.fox`）只会被隔离并回退到默认直通画面。最后在三档引擎里渲染 `examples/look/`，要求画面一致，并检查写错的画风会退回内置画风。
 
 ## 贴图路径限制
 

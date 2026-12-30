@@ -7,7 +7,7 @@ use faux_exec::reference::FrameMeter;
 use faux_native::aot::AotModule;
 
 fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
-    let files = complete(vec![support::runner(), SourceFile { path: "test.fx".into(), text: source.into(), is_mod: false }]);
+    let files = complete(vec![support::runner(), SourceFile { path: "test.fox".into(), text: source.into(), is_mod: false }]);
     let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let artifacts = faux::emit_artifacts(&files).unwrap_or_else(|errors| {
         panic!("{}", errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))
@@ -209,7 +209,7 @@ system collect in p {
 fn iteration_rechecks_positions_without_changing_the_key_snapshot() {
     macro_rules! case {
         ($case:literal, $ok:literal) => {
-            check($case, include_str!(concat!("../../conformance/values/", $case, "/host.fx")),
+            check($case, include_str!(concat!("../../conformance/values/", $case, "/host.fox")),
                 &["s"], &[("s", $ok)]);
         };
     }
@@ -225,15 +225,15 @@ fn iteration_rechecks_positions_without_changing_the_key_snapshot() {
 
 #[test]
 fn borrowed_entries_and_inline_calls() {
-    let pass = include_str!("../../conformance/functions/pass-modes/host.fx");
+    let pass = include_str!("../../conformance/functions/pass-modes/host.fox");
     check("pass", pass, &["s","bump"], &[("s",true)]);
     // 有环的函数不会被 VM 在装载时内联。只循环一次，结果仍为 6。
     let mixed = pass.replace("x += old + step", "for i in 0..1 { x += old + step }")
         .replace("system s in p {", "task pause() { yield }\nsystem vm_s in p { start pause()");
     check("pass-mixed", &mixed, &["bump"], &[("vm_s",true),("vm_s",true)]);
     for (tag, source, success) in [
-        ("disjoint", include_str!("../../conformance/functions/disjoint/host.fx"), true),
-        ("overlap", include_str!("../../conformance/functions/runtime-overlap/host.fx"), false),
+        ("disjoint", include_str!("../../conformance/functions/disjoint/host.fox"), true),
+        ("overlap", include_str!("../../conformance/functions/runtime-overlap/host.fox"), false),
     ] {
         check(tag, source, &["bump"], &[("s",success)]);
         let mixed = source.replace("a += 2; b += 3", "for j in 0..1 { a += 2; b += 3 }")
@@ -272,8 +272,8 @@ system vm_lost in p { start pause(); stale(&grid[0]) }
 fn borrowed_parameters_follow_the_selected_mod_session() {
     use faux_native::aot::infer_domains;
     let files = complete(vec![support::runner(), SourceFile {
-        path: "base.fx".into(),
-        text: include_str!("../../conformance/functions/pass-modes/host.fx").into(),
+        path: "base.fox".into(),
+        text: include_str!("../../conformance/functions/pass-modes/host.fox").into(),
         is_mod: false,
     }]);
     let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
@@ -283,7 +283,7 @@ fn borrowed_parameters_follow_the_selected_mod_session() {
     let base = load(&files);
     let mut patched = files.clone();
     patched.push(SourceFile {
-        path: "addon.fx".into(), is_mod: true,
+        path: "addon.fox".into(), is_mod: true,
         text: "module addon : sim\nuse t.*\npatch extra on bump { after { host.x += 7 } }".into(),
     });
     let dir = std::env::temp_dir().join(format!("faux-hosted-mod-borrow-{}", std::process::id()));
@@ -303,7 +303,7 @@ fn borrowed_parameters_follow_the_selected_mod_session() {
 
 #[test]
 fn forwarding_two_writable_map_entries_compares_their_witnesses() {
-    let stale = include_str!("../../conformance/values/stale-forward/host.fx");
+    let stale = include_str!("../../conformance/values/stale-forward/host.fox");
     check("forward", stale, &["keep","s"], &[("s",true)]);
     let same = stale.replace("table.remove(key)", "");
     check("forward-same", &same, &["keep","s"], &[("s",false)]);
@@ -313,8 +313,8 @@ fn forwarding_two_writable_map_entries_compares_their_witnesses() {
 fn numeric_patches_round_once_across_the_native_vm_boundary() {
     use faux_native::aot::infer_domains;
     let mut files = complete(vec![support::runner(), SourceFile {
-        path: "host.fx".into(), is_mod: false,
-        text: include_str!("../../conformance/patches/adjust-exact/host.fx").into(),
+        path: "host.fox".into(), is_mod: false,
+        text: include_str!("../../conformance/patches/adjust-exact/host.fox").into(),
     }]);
     let hosts = files.len();
     let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
@@ -323,8 +323,8 @@ fn numeric_patches_round_once_across_the_native_vm_boundary() {
     };
     let base = load(&files);
     for (path, text) in [
-        ("mod_1.fx", include_str!("../../conformance/patches/adjust-exact/mod_1.fx")),
-        ("mod_2.fx", include_str!("../../conformance/patches/adjust-exact/mod_2.fx")),
+        ("mod_1.fox", include_str!("../../conformance/patches/adjust-exact/mod_1.fox")),
+        ("mod_2.fox", include_str!("../../conformance/patches/adjust-exact/mod_2.fox")),
     ] {
         files.push(SourceFile { path: path.into(), is_mod: true, text: text.into() });
     }

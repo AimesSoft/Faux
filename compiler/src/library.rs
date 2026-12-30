@@ -13,7 +13,7 @@ pub const MODULES: &[(&str, &str)] = &[];
 macro_rules! modules {
     ($($(#[$attr:meta])* $name:literal)*) => {
         /// 标准库的全部模块：模块名和源码。
-        pub const MODULES: &[(&str, &str)] = &[$($(#[$attr])* ($name, include_str!(concat!("../../std/", $name, ".fx")))),*];
+        pub const MODULES: &[(&str, &str)] = &[$($(#[$attr])* ($name, include_str!(concat!("../../std/", $name, ".fox")))),*];
     };
 }
 #[cfg(not(faux_structured_only))]
@@ -78,7 +78,7 @@ pub fn complete_from(sources: Vec<SourceFile>, modules: &[(&str, &str)]) -> Vec<
     let mut complete = wanted.into_iter().map(|index| {
         let (name, text) = modules[index];
         SourceFile {
-            path: format!("std/{name}.fx"),
+            path: format!("std/{name}.fox"),
             text: text.into(),
             is_mod: false,
         }

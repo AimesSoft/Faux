@@ -22,8 +22,8 @@ mod legacy;
 mod relay;
 use board::*;
 const LAST_MODE: i32 = 5;
-const SDK: &str = include_str!("sdk.fx");
-const CORE: &str = include_str!("../../../../std/core.fx");
+const SDK: &str = include_str!("sdk.fox");
+const CORE: &str = include_str!("../../../../std/core.fox");
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
@@ -70,7 +70,7 @@ pub struct Response {
 
 fn source_error(message: String, text: &str) -> String {
     if let Some((head, tail)) = message
-        .strip_prefix("island.fx:")
+        .strip_prefix("island.fox:")
         .and_then(|s| s.split_once(':'))
         && let Ok(line) = head.parse::<usize>()
         && let Some((col, reason)) = tail.split_once(':')
@@ -138,10 +138,10 @@ fn assemble(text: &str) -> Result<faux::code::Program, String> {
         is_mod: false,
     };
     let code = faux::build(&[
-        source("core.fx", CORE.into()),
-        source("studio.fx", SDK.into()),
+        source("core.fox", CORE.into()),
+        source("studio.fox", SDK.into()),
         source(
-            "island.fx",
+            "island.fox",
             format!("module made.island : sim\nuse studio.*; use std.game.system\n{program}\n"),
         ),
     ])
@@ -177,7 +177,7 @@ fn compile(text: &str) -> Result<Session, String> {
 
 fn diagnostic(record: &faux::run::Record) -> String {
     FIELD.with_borrow(|s| s.fault.clone()).unwrap_or_else(|| {
-        let line = if record.file == "island.fx" {
+        let line = if record.file == "island.fox" {
             record.line.saturating_sub(2)
         } else {
             record.line

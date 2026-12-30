@@ -22,7 +22,7 @@ fn run_profiles(
     run: impl Fn(&mut Instance, &Release, &Release),
 ) {
     source.push(SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: base.into(),
         is_mod: false,
     });
@@ -304,7 +304,7 @@ patch in_cents on meter.record { around(delta) { next(scale(delta)) } }
 "#;
     profiles(
         "self-migration",
-        include_str!("../../examples/evolving/units.fx"),
+        include_str!("../../examples/evolving/units.fox"),
         DELTA,
         |i, base, next| {
             let edits = json!([{"add":DELTA}]).to_string();
@@ -492,7 +492,7 @@ fn removing_base_roots_keeps_old_and_new_access_plans_at_their_own_ids() {
     let source = faux::library::complete(vec![
         support::runner(),
         SourceFile {
-            path: "shared.fx".into(),
+            path: "shared.fox".into(),
             text: r#"
 module shared : sim
 use std.game.*
@@ -507,7 +507,7 @@ fn add() { for (_, item) in query1::<&Stable>() { item.n += 1; total += item.n }
             is_mod: false,
         },
         SourceFile {
-            path: "old.fx".into(),
+            path: "old.fox".into(),
             text: r#"
 module aa : sim
 use std.game.*
@@ -1030,7 +1030,7 @@ fn compact_enum_checkpoints_restore_legacy_ordinals_only_for_the_same_execution(
 #[test]
 fn discarding_a_result_does_not_export_its_closures_or_block_the_callers_update() {
     let source = concat!(
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
         r#"
 struct Results { hooks:[escaping fn(i32)->i32] }
 fn submit_and_return() -> Results {
@@ -1043,7 +1043,7 @@ fn wait_for_result() -> Results { yield; submit_and_return() }
 "#
     );
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
+        path: "notebook.fox".into(),
         is_mod: false,
         text: source.into(),
     }]))

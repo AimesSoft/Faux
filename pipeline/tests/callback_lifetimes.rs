@@ -5,7 +5,7 @@ use serde_json::json;
 
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
-        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
         text: text.into(),
         is_mod,
     }

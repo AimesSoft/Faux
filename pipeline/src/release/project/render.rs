@@ -599,7 +599,7 @@ mod tests {
     pub(super) fn parse(input: &str) -> File {
         let source = faux::SourceFile {
             text: format!("{HEADER}{input}\n"),
-            path: "test.fx".into(),
+            path: "test.fox".into(),
             is_mod: false,
         };
         faux::parse_sources(&[source])

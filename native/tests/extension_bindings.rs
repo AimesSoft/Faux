@@ -28,7 +28,7 @@ fn change(again:bool)->Text {
     read_property(reader,"/bindings/"+provider)
 }"#;
     let base = Release::compile(&[SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         text: source.into(),
         is_mod: false,
     }])
@@ -112,7 +112,7 @@ fn tune(layer:Text,owner:Text)->Text {
     read_property(site,"/op/lit/v")
 }"#;
     let base = Release::compile(&[SourceFile {
-        path: "missing.fx".into(),
+        path: "missing.fox".into(),
         text: source.into(),
         is_mod: false,
     }])

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cargo build --locked --offline --manifest-path runtime/host/Cargo.toml --no-default-features --features native --lib --example link
-faux_release pack "$tmp/program.json" runtime/host/tests/service.fx runtime/host/tests/storage.fx
+faux_release pack "$tmp/program.json" runtime/host/tests/service.fox runtime/host/tests/storage.fox
 faux_release change "$tmp/program.json" "$tmp/change.json" runtime/host/tests/change.json
 faux_release derive "$tmp/program.json" "$tmp/next.json" "$tmp/change.json"
 printf '[{"remove":"adjust"}]' > "$tmp/remove"
@@ -44,8 +44,8 @@ fi
 "${CC:-clang}" -O3 -c "$tmp/hosted.c" -o "$tmp/hosted.o"
 # 同样的入口名和布局，只有函数里的常量不同。替换任一对象都要在链接时发现。
 mkdir "$tmp/other"
-sed 's|12/n|13/n|' runtime/host/tests/service.fx > "$tmp/other/service.fx"
-faux_release pack "$tmp/other/program.json" "$tmp/other/service.fx" runtime/host/tests/storage.fx
+sed 's|12/n|13/n|' runtime/host/tests/service.fox > "$tmp/other/service.fox"
+faux_release pack "$tmp/other/program.json" "$tmp/other/service.fox" runtime/host/tests/storage.fox
 "$target/examples/link" "$tmp/other/program.json" "$tmp/other" --static-only
 printf 'int main(void) {return 0;}\n' > "$tmp/main.c"
 for object in program hosted; do

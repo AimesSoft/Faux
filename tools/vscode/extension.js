@@ -11,7 +11,7 @@ function activate(context) {
   const index = new WorkspaceIndex();
   const states = new Map(); // folderRoot -> { collection, controller, timer }
 
-  // 启动时扫描工作区全部 .fx 文件，并同步当前已打开的缓冲区
+  // 启动时扫描工作区全部 .fox 文件，并同步当前已打开的缓冲区
   for (const folder of vscode.workspace.workspaceFolders || []) {
     if (folder.uri.scheme === 'file') {
       index.scanDirectory(folder.uri.fsPath);
@@ -132,7 +132,7 @@ function activate(context) {
     return doc.languageId === 'faux' || doc.uri.fsPath === path.join(folder.uri.fsPath, 'faux.json');
   }
 
-  const watcher = vscode.workspace.createFileSystemWatcher('**/*.fx');
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*.fox');
   const syncFromDiskIfNotDirty = async uri => {
     if (uri.scheme !== 'file') return;
     const openDoc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && d.uri.fsPath === uri.fsPath);

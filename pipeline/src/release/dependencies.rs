@@ -46,7 +46,7 @@ fn resolve(mut provided: BTreeSet<String>, mut pending: Vec<String>) -> Check<Ve
         }
         let files = parsed(&[SourceFile {
             text: source.into(),
-            path: format!("std/{name}.fx"),
+            path: format!("std/{name}.fox"),
             is_mod: false,
         }])?;
         for (path, file) in files {
@@ -83,7 +83,7 @@ impl Release {
                 Edit::Revise(edit) => body.push(edit.pinned(raw.clone())?),
                 Edit::Add { add, path } => {
                     let path =
-                        path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
+                        path.unwrap_or_else(|| format!("change/{}.fox", digest(add.as_bytes())));
                     for (path, file) in parsed(&[SourceFile {
                         text: add.clone(),
                         path,

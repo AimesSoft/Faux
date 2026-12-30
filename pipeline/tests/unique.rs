@@ -11,7 +11,7 @@ fn input(body: &str) -> [SourceFile; 1] {
              extern fn sink<T>(value:own T)
              {body}"
         ),
-        path: "jobs.fx".into(),
+        path: "jobs.fox".into(),
         is_mod: false,
     }]
 }

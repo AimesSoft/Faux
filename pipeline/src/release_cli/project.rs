@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs::File, io::Write, path::Path};
 
 const USAGE: &str = "用法：faux-pipeline release project
-  build 仓库 工程目录 [相对路径.fx… [--mods 扩展.fx…]]
+  build 仓库 工程目录 [相对路径.fox… [--mods 扩展.fox…]]
   checkout 仓库 新草稿目录
   inspect 仓库
   preview|publish 仓库 草稿目录 [--moves 移动.json] [--edits 编辑.json]

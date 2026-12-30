@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "polymorphic-recursion"]}
+{"reject": ["host.fox", 5, "polymorphic-recursion"]}

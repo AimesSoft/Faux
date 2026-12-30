@@ -1,6 +1,6 @@
 # Faux 参考文档生成器（`fauxdoc`）
 
-`fauxdoc` 扫描 `.fx` 源码中的全部声明和 `///` 文档注释，按模块输出带目录与交叉链接的 Markdown 参考页，并自动生成总索引页 `INDEX.md`。
+`fauxdoc` 扫描 `.fox` 源码中的全部声明和 `///` 文档注释，按模块输出带目录与交叉链接的 Markdown 参考页，并自动生成总索引页 `INDEX.md`。
 
 ## 运行方式
 
@@ -12,7 +12,7 @@ cargo test --locked --manifest-path tools/fauxdoc/Cargo.toml
 cargo run --locked --manifest-path tools/fauxdoc/Cargo.toml -- std tools/fauxdoc/out
 ```
 
-命令行支持传入 **1 个或多个**输入路径（单个 `.fx` 文件或递归扫描的源目录），最后一个位置参数为输出目录（完全兼容原有的 `<输入> <输出>` 两参数用法）：
+命令行支持传入 **1 个或多个**输入路径（单个 `.fox` 文件或递归扫描的源目录），最后一个位置参数为输出目录（完全兼容原有的 `<输入> <输出>` 两参数用法）：
 
 ```sh
 cargo run --locked --manifest-path tools/fauxdoc/Cargo.toml -- std shell/wgpu/api /tmp/fauxdoc-out

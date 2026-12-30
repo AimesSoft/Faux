@@ -1,6 +1,6 @@
 [
   {
-    "path": "late.fx",
+    "path": "late.fox",
     "add": "module late : sim; use std.game.*\nphase extra\nstruct Proof { n: i32 }; var proof: Proof = default\ntask pending() { loop { yield } }\nsystem tick in extra {\n    if proof.n == 0 { start pending() }\n    proof.n += 1\n}"
   }
 ]

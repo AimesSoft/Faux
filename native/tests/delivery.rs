@@ -31,7 +31,7 @@ fn invoke(exe: &Executable, id: &str, n: i32) -> i32 {
 fn separate_implementations_preserve_nested_clause_and_reuse() {
     let cache = std::env::temp_dir().join(format!("faux-delivery-{}", std::process::id()));
     let release = Release::compile(&[SourceFile {
-        path: "c.fx".into(),
+        path: "c.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])
@@ -108,7 +108,7 @@ fn restart_then_edit_a_published_clause_and_make_it_the_new_aot_base() {
     let cache = dir.join("cache");
     let app = dir.join("app");
     let release = Release::compile(&[SourceFile {
-        path: "c.fx".into(),
+        path: "c.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])
@@ -165,7 +165,7 @@ fn outer(x:i32)->i32 { target(x) + 5 }";
     let edit = "module delta : sim
 patch call on base.target { around(x) { base.other(x) } }";
     let release = Release::compile(&[SourceFile {
-        path: "b.fx".into(),
+        path: "b.fox".into(),
         text: src.into(),
         is_mod: false,
     }])
@@ -207,7 +207,7 @@ fn scalar_jit_rechecks_literals_and_preserves_fault_sites_and_fuel() {
 fn step(x:i32)->i32 { x }
 fn caller(x:i32)->i32 { step(x) + 1 }";
     let p = Release::compile(&[SourceFile {
-        path: "chain.fx".into(),
+        path: "chain.fox".into(),
         text: source.into(),
         is_mod: false,
     }])
@@ -262,7 +262,7 @@ patch adjust on chain.step {{ replace(x) {{
 fn reverse_scalar_call_preserves_nested_faults_and_relinks_reused_callers() {
     let dir = std::env::temp_dir().join(format!("faux-jit-back-{}", std::process::id()));
     let p = Release::compile(&[SourceFile {
-        path: "reciprocal.fx".into(),
+        path: "reciprocal.fox".into(),
         text: "module reciprocal : sim
 fn divide(x:i32, n:i32)->i32 { n / x }
 fn adjust(x:i32)->i32 { x + 1 }
@@ -320,7 +320,7 @@ fn loader_rejects_mixed_catalog_library_and_execution_configuration() {
     let build = |delta, budget| {
         let source = BASE.replace("n + 1", if delta == 1 { "n * 3" } else { "n + 2" });
         let p = Release::compile(&[SourceFile {
-            path: "same.fx".into(),
+            path: "same.fox".into(),
             text: source,
             is_mod: false,
         }])
@@ -362,7 +362,7 @@ fn same_shape_different_literal_does_not_keep_a_baked_result() {
     let dir = std::env::temp_dir().join(format!("faux-revise-literal-{}", std::process::id()));
     let build = |value| {
         Release::compile(&[SourceFile {
-            path: "original.fx".into(),
+            path: "original.fox".into(),
             text: format!(
                 "module source : sim
 fn step(x:i32)->i32 {{ x + {value} }}
@@ -393,7 +393,7 @@ fn optimized_leaf_windows_match_rebuilt_and_reference_work_with_both_meters() {
     use faux_exec::reference::Session;
     let cache = std::env::temp_dir().join(format!("faux-leaf-windows-{}", std::process::id()));
     let base = Release::compile(&[SourceFile {
-        path: "leaf.fx".into(),
+        path: "leaf.fox".into(),
         text: "module arithmetic : sim
 var history:i32 = 0
 fn term(x:i32, n:i32, divisor:i32)->i32 { x + n + divisor }
@@ -480,7 +480,7 @@ fn changing_leaves_keeps_intermediate_inlines_until_their_own_premises_change() 
     use faux_exec::reference::Session;
     let cache = std::env::temp_dir().join(format!("faux-partial-{}", std::process::id()));
     let base = Release::compile(&[SourceFile {
-        path: "rates.fx".into(),
+        path: "rates.fox".into(),
         text: "module rates : sim
 fn unit(x:i32)->i32 { x+1 }
 fn price(x:i32)->i32 { unit(x)*3 }

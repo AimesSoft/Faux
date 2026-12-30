@@ -185,10 +185,10 @@ fn check(seed: u64, patched: bool) {
     let (source, names) = program(seed, 40);
     let name = format!("nested-{seed}{}", if patched { "-patched" } else { "" });
     let dir = std::env::temp_dir().join(format!("faux-{name}-{}", std::process::id()));
-    let base = complete(vec![support::runner(), SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
+    let base = complete(vec![support::runner(), SourceFile { path: "base.fox".into(), text: source.clone(), is_mod: false }]);
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let mut all = base.clone();
-    if patched { all.push(SourceFile { path: "addon.fx".into(), text: addon(seed), is_mod: true }); }
+    if patched { all.push(SourceFile { path: "addon.fox".into(), text: addon(seed), is_mod: true }); }
     let artifacts = |files: &[SourceFile]| faux::emit_artifacts(files).unwrap_or_else(|errors| {
         for error in &errors { eprintln!("{error}"); }
         for (n, line) in source.lines().enumerate().skip(30) { eprintln!("{} {line}", n + 1); }

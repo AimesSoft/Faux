@@ -14,7 +14,7 @@ fn files(parts: &[&str]) -> Vec<SourceFile> {
         .iter()
         .enumerate()
         .map(|(i, s)| SourceFile {
-            path: format!("absent/{i}.fx"),
+            path: format!("absent/{i}.fox"),
             text: s.to_string(),
             is_mod: i > 0,
         })

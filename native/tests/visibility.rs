@@ -8,13 +8,13 @@ use std::fs;
 fn a_distributed_program_can_revise_and_patch_another_modules_internal_rule() {
     let files = faux::library::complete(
         [
-            include_str!("../../examples/evolving/quote.fx"),
-            include_str!("../../examples/evolving/reprice.fx"),
+            include_str!("../../examples/evolving/quote.fox"),
+            include_str!("../../examples/evolving/reprice.fox"),
         ]
         .into_iter()
         .enumerate()
         .map(|(index, text)| SourceFile {
-            path: format!("absent/{index}.fx"),
+            path: format!("absent/{index}.fox"),
             text: text.into(),
             is_mod: index > 0,
         })

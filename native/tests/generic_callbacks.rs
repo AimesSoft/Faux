@@ -31,7 +31,7 @@ patch log on callbacks.receive at #here {
 #[test]
 fn checked_inputs_and_higher_order_calls_remain_valid_after_an_edit() {
     let release = Release::compile(&[SourceFile {
-        path: "callbacks.fx".into(),
+        path: "callbacks.fox".into(),
         text: SOURCE.into(),
         is_mod: false,
     }])

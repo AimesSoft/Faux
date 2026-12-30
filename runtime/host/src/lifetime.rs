@@ -9,8 +9,8 @@ use std::{
 
 fn service() -> Host {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "service.fx".into(),
-        text: include_str!("../tests/service.fx").into(),
+        path: "service.fox".into(),
+        text: include_str!("../tests/service.fox").into(),
         is_mod: false,
     }]))
     .unwrap();

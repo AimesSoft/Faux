@@ -49,12 +49,12 @@ fn bill(base: &Release) -> Value {
 fn same_files_after_each_withdrawal_still_produce_distinct_introductions() {
     let files = [
         source(
-            "invoice.fx",
+            "invoice.fox",
             "module reader : sim\nfn bill()->i32 { 2 }",
             false,
         ),
         source(
-            "tax.fx",
+            "tax.fox",
             "module tax : sim\npatch add_tax on reader.bill { map(v){v+3} }",
             true,
         ),
@@ -94,17 +94,17 @@ fn same_files_after_each_withdrawal_still_produce_distinct_introductions() {
 fn the_manifest_orders_reused_extensions_and_moves_with_their_comments() {
     let mut files = [
         source(
-            "invoice.fx",
+            "invoice.fox",
             "module reader : sim\nfn bill()->i32 { 2 }",
             false,
         ),
         source(
-            "scale.fx",
+            "scale.fox",
             "module scale : sim\npatch times on reader.bill { around(){next()*2} }",
             true,
         ),
         source(
-            "tax.fx",
+            "tax.fox",
             "// 价外税\r\nmodule tax : sim\r\npatch add_tax on reader.bill { around(){next()+3} }\r\n",
             true,
         ),
@@ -123,7 +123,7 @@ fn the_manifest_orders_reused_extensions_and_moves_with_their_comments() {
         origin(&reordered, "tax::add_tax"),
         origin(&original, "tax::add_tax")
     );
-    files[1].path = "local/extra.fx".into();
+    files[1].path = "local/extra.fox".into();
     let moved = apply(&reordered, &files);
     assert_eq!(moved.version(), reordered.version());
     assert_ne!(moved.project_revision(), reordered.project_revision());
@@ -134,12 +134,12 @@ fn the_manifest_orders_reused_extensions_and_moves_with_their_comments() {
 fn a_renamed_import_requires_both_file_edits_and_rebuilds_the_new_binding() {
     let mut files = [
         source(
-            "table.fx",
+            "table.fox",
             "module rates : sim\nfn amount()->i32 { 3 }",
             false,
         ),
         source(
-            "invoice.fx",
+            "invoice.fox",
             "module reader : sim\nuse rates.*\nfn bill()->i32 { amount() }",
             false,
         ),
@@ -170,17 +170,17 @@ fn a_renamed_import_requires_both_file_edits_and_rebuilds_the_new_binding() {
 fn rearranging_mutually_recursive_files_preserves_all_initial_local_bindings() {
     let mut files = [
         source(
-            "meter.fx",
+            "meter.fox",
             "module meter : sim\nfn value(n:i32)->i32 { if n==0 { 1 } else { scale.total(n-1) } }",
             false,
         ),
         source(
-            "scale.fx",
+            "scale.fox",
             "module scale : sim\nfn total(n:i32)->i32 { if n==0 { 2 } else { meter.value(n-1) } }",
             false,
         ),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nfn bill()->i32 { meter.value(1) }",
             false,
         ),
@@ -203,12 +203,12 @@ fn rearranging_mutually_recursive_files_preserves_all_initial_local_bindings() {
 fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
     let files = [
         source(
-            "invoice.fx",
+            "invoice.fox",
             "module reader : sim\nfn bill()->i32 { 2 }",
             false,
         ),
         source(
-            "tax.fx",
+            "tax.fox",
             "module tax : sim\nuse std.math.*\npatch add_tax on reader.bill { map(v){v+gcd(15,9)} }",
             true,
         ),
@@ -217,10 +217,10 @@ fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
     let added = apply(&original, &files);
     assert_eq!(bill(&added), 5);
     let mut draft = added.project_files().unwrap();
-    for path in ["std/core.fx", "std/math.fx", "std/bits.fx"] {
+    for path in ["std/core.fox", "std/math.fox", "std/bits.fox"] {
         assert!(draft.iter().any(|f| f.path == path));
     }
-    let math = draft.iter_mut().find(|f| f.path == "std/math.fx").unwrap();
+    let math = draft.iter_mut().find(|f| f.path == "std/math.fox").unwrap();
     math.text = math.text.replace("\n    abs(x)\n}", "\n    abs(x)+1\n}");
     let changed = apply(&added, &draft);
     assert_eq!(bill(&changed), 6);
@@ -229,7 +229,7 @@ fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
         origin(&added, "std.math::gcd")
     );
     draft.push(source(
-        "other.fx",
+        "other.fox",
         "module other : sim\nuse std.math.*\nfn amount()->i32 { gcd(12,8) }",
         true,
     ));
@@ -248,18 +248,18 @@ fn a_new_dependency_is_editable_and_its_contents_survive_later_imports() {
 fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
     let mut files = vec![
         source(
-            "invoice.fx",
+            "invoice.fox",
             "module reader : sim\nfn scale(n:i32)->i32 { n*2 }\nfn bill()->i32 { scale(1) }",
             false,
         ),
         source(
-            "tax.fx",
+            "tax.fox",
             "module tax : sim\nuse reader.*\npatch add_tax on bill at call scale { around(x){next(x)+3} }",
             true,
         ),
     ];
     let old = Release::compile_project(&files).unwrap();
-    files[0].path = "local/账目.fx".into();
+    files[0].path = "local/账目.fox".into();
     files[0].text = format!(
         "// 新费率\r\n{}",
         files[0]
@@ -270,7 +270,7 @@ fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
     for additional in [false, true] {
         if additional {
             files.push(source(
-                "audit.fx",
+                "audit.fox",
                 "module audit : sim\nfn active()->bool { true }",
                 true,
             ));
@@ -312,10 +312,10 @@ fn split_choices_are_checked_at_the_path_and_offsets_in_the_draft() {
 #[test]
 fn an_unedited_call_cannot_follow_a_different_wildcard_provider() {
     let files = [
-        source("a.fx", "module a : sim\nfn rate()->i32 { 1 }", false),
-        source("b.fx", "module b : sim\nfn fee()->i32 { 2 }", false),
+        source("a.fox", "module a : sim\nfn rate()->i32 { 1 }", false),
+        source("b.fox", "module b : sim\nfn fee()->i32 { 2 }", false),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { rate() }\nfn other()->i32 { 0 }",
             false,
         ),
@@ -401,10 +401,10 @@ fn an_earlier_wildcard_cannot_capture_an_initializer_type_or_declaration() {
         ),
     ] {
         let mut files = [
-            source("a.fx", "module a : sim\nfn unrelated()->i32 { 1 }", false),
-            source("b.fx", &format!("module b : sim\n{declaration}"), false),
+            source("a.fox", "module a : sim\nfn unrelated()->i32 { 1 }", false),
+            source("b.fox", &format!("module b : sim\n{declaration}"), false),
             source(
-                "reader.fx",
+                "reader.fox",
                 &format!("module reader : sim\nuse a.*\nuse b.*\n{read}"),
                 true,
             ),
@@ -429,10 +429,10 @@ fn an_earlier_wildcard_cannot_capture_an_initializer_type_or_declaration() {
 #[test]
 fn separate_valid_dependencies_must_not_collide() {
     let files = [
-        source("a.fx", "module a : sim\nfn rate()->i32 { 1 }", false),
-        source("b.fx", "module b : sim\nfn fee()->i32 { 2 }", false),
+        source("a.fox", "module a : sim\nfn rate()->i32 { 1 }", false),
+        source("b.fox", "module b : sim\nfn fee()->i32 { 2 }", false),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { 9 }\nfn other()->i32 { 0 }",
             false,
         ),
@@ -454,10 +454,10 @@ fn separate_valid_dependencies_must_not_collide() {
 #[test]
 fn a_sibling_change_cannot_redirect_a_fresh_reference_even_if_its_number_shifted() {
     let files = [
-        source("a.fx", "module a : sim\nfn other()->i32 { 1 }", false),
-        source("b.fx", "module b : sim\nfn rate()->i32 { 2 }", false),
+        source("a.fox", "module a : sim\nfn other()->i32 { 1 }", false),
+        source("b.fox", "module b : sim\nfn rate()->i32 { 2 }", false),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nuse a.*\nuse b.*\nfn bill()->i32 { 9 }\nfn helper()->i32 { 0 }",
             false,
         ),
@@ -485,9 +485,9 @@ fn a_sibling_change_cannot_redirect_a_fresh_reference_even_if_its_number_shifted
 #[test]
 fn declared_access_requires_confirmation_even_if_the_body_does_not_write() {
     let files = [
-        source("b.fx", "module b : sim\nvar hint:i32=2", false),
+        source("b.fox", "module b : sim\nvar hint:i32=2", false),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nfn quiet()->i32 touches b.hint { 0 }",
             true,
         ),
@@ -509,18 +509,18 @@ fn declared_access_requires_confirmation_even_if_the_body_does_not_write() {
 #[test]
 fn a_new_patch_cannot_capture_an_existing_order_edge() {
     let host = source(
-        "base.fx",
+        "base.fox",
         "module base : sim\nfn amount()->i32 { 3 }",
         false,
     );
-    let a = source("a.fx", "module a : sim\nfn unrelated()->i32 { 1 }", true);
+    let a = source("a.fox", "module a : sim\nfn unrelated()->i32 { 1 }", true);
     let b = source(
-        "b.fx",
+        "b.fox",
         "module b : sim\npatch tip on base.amount { map(v){ v+9 } }",
         true,
     );
     let reader = source(
-        "reader.fx",
+        "reader.fox",
         "module reader : sim\nuse a.*\nuse b.*
 patch cost on base.amount { order after optional extra.outer after tip
     map(v){ v*2 }
@@ -544,7 +544,7 @@ patch cost on base.amount { order after optional extra.outer after tip
     };
     files[1].text = "module a : sim\npatch tip on base.amount { map(v){ v+4 } }".into();
     conflict(base.with_project_files(&files, &Default::default(), &json!([])));
-    let replace = json!([{"remove":"a"}, {"add":files[1].text, "path":"a.fx"}]);
+    let replace = json!([{"remove":"a"}, {"add":files[1].text, "path":"a.fox"}]);
     conflict(base.without_project().edit(&replace));
     let append = json!([{"patch":"a::tip","target":"base::amount","op":"add","value":4}]);
     conflict(base.edit(&append));
@@ -556,7 +556,7 @@ patch cost on base.amount { order after optional extra.outer after tip
     assert_eq!(amount(&reopened(installed.remove(&["extra"]).unwrap())), 15);
     // 显式指定原提供者后，同名定义可以并存。
     let mut explicit = base.project_files().unwrap();
-    let reader = explicit.iter_mut().find(|f| f.path == "reader.fx").unwrap();
+    let reader = explicit.iter_mut().find(|f| f.path == "reader.fox").unwrap();
     reader.text = reader.text.replace("after tip", "after b.tip");
     let pinned = apply(&base, &explicit);
     assert_eq!(amount(&reopened(pinned.edit(&replace).unwrap())), 23);

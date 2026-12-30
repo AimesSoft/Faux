@@ -8,7 +8,7 @@ fn scheduled(source: &str) -> Vec<SourceFile> {
     vec![
         support::runner(),
         SourceFile {
-            path: "schedule.fx".into(),
+            path: "schedule.fox".into(),
             is_mod: false,
             text: source.into(),
         },
@@ -95,7 +95,7 @@ fn inputs_follow_the_declared_module_and_round_trip_through_the_runner() {
         system count in tick { for item in inputs::<Change>() { sum += item.n } }",
     );
     files.push(SourceFile {
-        path: "report.fx".into(),
+        path: "report.fox".into(),
         text: "module report : view
         struct Change { n: i32 }
         fn render() -> i32 { 1 }"
@@ -162,7 +162,7 @@ fn snapshots_keep_distinct_modules_when_one_stops_sending_events() {
     let mut files = vec![support::runner()];
     for (name, n) in [("shop.stock", 7), ("ledger", 11)] {
         files.push(SourceFile {
-            path: format!("{name}.fx"),
+            path: format!("{name}.fox"),
             is_mod: false,
             text: format!("module {name} : sim
                 use std.game.*
@@ -182,7 +182,7 @@ fn snapshots_keep_distinct_modules_when_one_stops_sending_events() {
         });
     }
     files.push(SourceFile {
-        path: "panel.fx".into(),
+        path: "panel.fox".into(),
         is_mod: false,
         text: "module panel : sim
             use std.game.*
@@ -226,7 +226,7 @@ fn nested_input_variants_use_declared_tags_and_validate_the_payload() {
     use serde_json::json;
 
     let files = [SourceFile {
-        path: "inbox.fx".into(),
+        path: "inbox.fox".into(),
         text: "module inbox : sim
         enum Light { Red, Green }
         enum Message { Clear, Change(Light, u8), Wait(i32?) }
@@ -266,7 +266,7 @@ fn nested_input_variants_use_declared_tags_and_validate_the_payload() {
 fn empty_records_with_shell_names_keep_their_own_layouts() {
     use faux_exec::abi::Layout;
     let files = [SourceFile {
-        path: "ordinary.fx".into(),
+        path: "ordinary.fox".into(),
         text: "module std.shell : sim
             struct SaveSlot {}
             struct SaveTicket {}
@@ -300,9 +300,9 @@ fn empty_records_with_shell_names_keep_their_own_layouts() {
 #[test]
 fn legacy_opaque_save_handles_keep_their_adapter_layouts() {
     use faux_exec::abi::Layout;
-    let shell = support::fixture("std/shell.fx");
+    let shell = support::fixture("std/shell.fox");
     let mut modules = faux::emit_artifacts(&[SourceFile {
-        path: "shell.fx".into(),
+        path: "shell.fox".into(),
         text: shell,
         is_mod: false,
     }])
@@ -321,11 +321,11 @@ fn legacy_opaque_save_handles_keep_their_adapter_layouts() {
 fn a_snapshot_remains_a_world_read_after_relinking() {
     use faux_exec::abi::Fact;
     let files = faux::library::complete(vec![SourceFile {
-        path: "std/shell.fx".into(),
-        text: support::fixture("std/shell.fx"),
+        path: "std/shell.fox".into(),
+        text: support::fixture("std/shell.fox"),
         is_mod: false,
     }, SourceFile {
-        path: "report.fx".into(),
+        path: "report.fox".into(),
         text: "module report : sim
             use std.shell.snapshot
             fn capture() { let _ = snapshot() }

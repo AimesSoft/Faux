@@ -7,12 +7,12 @@ private fn Row.n(self:Row)->i32 { #increase self.n+10 }
 fn sample()->i32 { let row=Row{}; 100*row.n+row.n() }";
     [
         SourceFile {
-            path: "cart.fx".into(),
+            path: "cart.fox".into(),
             text: original.into(),
             is_mod: false,
         },
         SourceFile {
-            path: "change.fx".into(),
+            path: "change.fox".into(),
             text: format!("module change : sim\n{body}"),
             is_mod: true,
         },
@@ -64,7 +64,7 @@ fn extended_fallback_and_its_namesake_method_can_both_be_layered() {
     };
     let files = [
         source(
-            "enums.fx",
+            "enums.fox",
             "module forms.ship : sim
 enum Kind { Basic(i32) }
 fn Kind.Alt(self:Kind)->i32 { 2 }
@@ -74,7 +74,7 @@ fn sample()->i32 { let k=get(); view(k)*100+k.Alt() }",
             false,
         ),
         source(
-            "feature.fx",
+            "feature.fox",
             "module feature : sim
 use forms.ship.*
 extend Kind { Alt(n:i32) else Kind.Basic(#bump (n+1)) }
@@ -82,7 +82,7 @@ patch choose on get { replace(){ Kind.Alt(4) } }",
             true,
         ),
         source(
-            "edits.fx",
+            "edits.fox",
             "module edits : sim
 patch increase on forms.ship.Kind.#member.Alt at #bump {map(v){v+2}}
 patch triple on forms.ship.#method.Kind.Alt {map(n){n*3}}",

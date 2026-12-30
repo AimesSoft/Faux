@@ -29,7 +29,7 @@ def request(case):
     control = case / 'control.json'
     return dict(name=case.relative_to(ROOT / 'conformance').as_posix(),
                 hosts=[f.relative_to(ROOT).as_posix() for f in host_files(case)],
-                mods=[f.relative_to(ROOT).as_posix() for f in sorted(case.glob('mod_*.fx'))],
+                mods=[f.relative_to(ROOT).as_posix() for f in sorted(case.glob('mod_*.fox'))],
                 script=script, controls=json.loads(control.read_text()) if control.exists() else [])
 
 

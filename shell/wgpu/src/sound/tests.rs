@@ -214,11 +214,11 @@ const WORLD: &str = "module demo.world : sim\nuse std.game.*\nstruct Clock { n: 
 fn host(program: &str, backend: EngineBackend) -> SessionHost {
     let entry = |path: &str, text: &str| SourceEntry { path: path.into(), text: text.into(), is_mod: false };
     let sources = vec![
-        entry("api/input.fx", include_str!("../../api/input.fx")),
-        entry("api/gfx.fx", include_str!("../../api/gfx.fx")),
-        entry("api/sound.fx", include_str!("../../api/sound.fx")),
-        entry("world.fx", WORLD),
-        entry("tune.fx", program),
+        entry("api/input.fox", include_str!("../../api/input.fox")),
+        entry("api/gfx.fox", include_str!("../../api/gfx.fox")),
+        entry("api/sound.fox", include_str!("../../api/sound.fox")),
+        entry("world.fox", WORLD),
+        entry("tune.fox", program),
     ];
     SessionHost::start_with_backend(sources, None, backend, None).unwrap()
 }

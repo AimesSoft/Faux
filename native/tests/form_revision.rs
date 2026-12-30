@@ -4,14 +4,14 @@ use faux_pipeline::release::Release;
 use serde_json::json;
 use std::fs;
 
-const RULES: &str = include_str!("../../examples/evolving/rules/registry.fx");
-const ACTIONS: &str = include_str!("../../examples/evolving/rules/choices.fx");
-const MORE: &str = include_str!("../../examples/evolving/rules/bonus.fx");
+const RULES: &str = include_str!("../../examples/evolving/rules/registry.fox");
+const ACTIONS: &str = include_str!("../../examples/evolving/rules/choices.fox");
+const MORE: &str = include_str!("../../examples/evolving/rules/bonus.fox");
 
 #[test]
 fn optional_rule_invalidation_and_retraction_match_the_rebuilt_native_program() {
     let source = SourceFile {
-        path: "absent/rules.fx".into(),
+        path: "absent/rules.fox".into(),
         text: RULES.into(),
         is_mod: false,
     };
@@ -82,7 +82,7 @@ fn faux_retains_an_extension_as_data_while_the_republished_program_has_no_such_m
     let sources = [
         RULES,
         ACTIONS,
-        include_str!("../../examples/evolving/rules/controller.fx"),
+        include_str!("../../examples/evolving/rules/controller.fox"),
         MORE,
     ];
     let files = faux::library::complete(
@@ -91,7 +91,7 @@ fn faux_retains_an_extension_as_data_while_the_republished_program_has_no_such_m
             .enumerate()
             .map(|(i, text)| SourceFile {
                 text: (*text).into(),
-                path: format!("absent/{i}.fx"),
+                path: format!("absent/{i}.fox"),
                 is_mod: i == 3,
             })
             .collect(),
@@ -165,7 +165,7 @@ fn faux_retains_an_extension_as_data_while_the_republished_program_has_no_such_m
 #[test]
 fn a_running_program_can_find_and_change_a_registry_value_through_its_registration() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/rates.fx".into(),
+        path: "absent/rates.fox".into(),
         is_mod: false,
         text: r#"module rates : sim
 use std.program.*
@@ -238,7 +238,7 @@ fn status()->Text { read_property(adoption_result(ticket),"/status") }
 #[test]
 fn a_published_form_rechecks_optional_dependencies_contributed_with_define() {
     let source = SourceFile {
-        path: "menu.fx".into(),
+        path: "menu.fox".into(),
         text: r#"module menu : sim
             use std.program.*
             struct Item { deps:[Id<Items>] }
@@ -320,7 +320,7 @@ fn change_field(reapply:bool)->Text {
 }
 "#;
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "catalog.fx".into(), is_mod: false, text: source.into(),
+        path: "catalog.fox".into(), is_mod: false, text: source.into(),
     }])).unwrap().edit(&json!([
         {"add":"module syntax : sim\nuse catalog.Items\nform item for Items { count:stock }"},
         {"add":"module client : sim\nuse syntax.item\nitem regular count 7"}
@@ -387,7 +387,7 @@ fn change()->i32 {
 }
 "#;
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "offers.fx".into(), is_mod: false, text: source.into(),
+        path: "offers.fox".into(), is_mod: false, text: source.into(),
     }])).unwrap();
     let root = std::env::temp_dir().join(format!("faux-form-arguments-{}", std::process::id()));
     let cache = root.join("cache");

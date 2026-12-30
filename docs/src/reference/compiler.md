@@ -27,10 +27,10 @@ cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pi
 
 ## 检查与运行
 
-将以下两个模块分别保存为 `report.fx` 和 `wide.fx`。
+将以下两个模块分别保存为 `report.fox` 和 `wide.fox`。
 
 ```fx
-// report.fx
+// report.fox
 module report : sim
 
 fn width() -> i32 { 80 }
@@ -38,7 +38,7 @@ fn main() -> i32 { width() }
 ```
 
 ```fx
-// wide.fx
+// wide.fox
 module wide : sim
 
 patch wider on report.width {
@@ -49,7 +49,7 @@ patch wider on report.width {
 检查程序及扩展。
 
 ```sh
-fauxc report.fx --mod wide.fx
+fauxc report.fox --mod wide.fox
 ```
 
 检查通过后，`fauxc` 输出声明、表达式和指令统计，以及每条补丁的绑定位置。上例的补丁 `wide.wider` 绑定到 `report.width` 的函数入口。
@@ -57,8 +57,8 @@ fauxc report.fx --mod wide.fx
 分别运行原程序和加载扩展后的程序。
 
 ```sh
-fauxc run report.fx --call report.main
-fauxc run report.fx --mod wide.fx --call report.main
+fauxc run report.fox --call report.main
+fauxc run report.fox --mod wide.fox --call report.main
 ```
 
 第一次调用 `report.main` 返回 `80`，第二次返回 `120`。两条命令都在入口返回后结束。
@@ -83,13 +83,13 @@ fauxc run report.fx --mod wide.fx --call report.main
 `emit` 为每个模块写出一份 `<模块名>.json` 核心形制品。必须通过 `-o` 指定输出目录。
 
 ```sh
-fauxc emit report.fx --mod wide.fx --base 1 -o out/v1
+fauxc emit report.fox --mod wide.fox --base 1 -o out/v1
 ```
 
 发布下一版时用 `--prior` 指向上一版的制品目录。`api` 可为单个制品生成版本记录，并将结果输出为 JSON。可选的 `--anchors` 指定手工提供的锚点映射。
 
 ```sh
-fauxc emit report.fx --base 2 --prior out/v1 -o out/v2
+fauxc emit report.fox --base 2 --prior out/v1 -o out/v2
 fauxc compat out/v1/report.json out/v2/report.json out/v1/wide.json
 ```
 

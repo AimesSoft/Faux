@@ -1,6 +1,6 @@
 // 挖一个洞穴，找出离入口最远的角落，把去那里的路标出来。
 //
-//     fauxc run examples/cave.fx --call cave.main --frames 0
+//     fauxc run examples/cave.fox --call cave.main --frames 0
 module cave : any
 use std.canvas.*
 use std.grid.*

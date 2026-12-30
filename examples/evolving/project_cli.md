@@ -1,6 +1,6 @@
 # 编辑随应用发布的 Faux 工程
 
-[服务](service.fx) 收到 `"two"` 时调用 [rule.fx](rule.fx) 中的 `weight(1)`。[correction.fx](correction.fx) 只给这次调用加 3。下面先在文件里把系数 2 改为 4，再让 [source_project.fx](source_project.fx) 用 `std.program` 把同一处改为 6。
+[服务](service.fox) 收到 `"two"` 时调用 [rule.fox](rule.fox) 中的 `weight(1)`。[correction.fox](correction.fox) 只给这次调用加 3。下面先在文件里把系数 2 改为 4，再让 [source_project.fox](source_project.fox) 用 `std.program` 把同一处改为 6。
 
 从仓库根目录开始，在同一个 Bash 会话中运行。示例使用 Rust、LLVM 和 Python 3，两个工具都关闭了可选的展示库。运行前需要本机已有依赖。示例工作目录由 `mktemp` 新建。
 
@@ -22,8 +22,8 @@ faux_live() {
 }
 cd "$work"
 mkdir source
-cp "$repo"/examples/evolving/{service,source_project,rule,correction}.fx source/
-faux_project build store source service.fx source_project.fx --mods rule.fx correction.fx
+cp "$repo"/examples/evolving/{service,source_project,rule,correction}.fox source/
+faux_project build store source service.fox source_project.fox --mods rule.fox correction.fox
 faux_project export store first.json
 faux_live import app first.json
 mv source original-away
@@ -32,7 +32,7 @@ faux_project checkout store mine > first-info.json
 faux_project inspect store > metadata.json
 ```
 
-`build` 接受相对于源码目录的路径。也可在目录中放 `.faux-project.json`，只传仓库和目录。清单的 `files` 数组按编译顺序列出本体和扩展，例如 `{"files":[{"path":"service.fx"},{"path":"rule.fx","is_mod":true}]}`。编译时补齐的标准库源码也随工程签出。
+`build` 接受相对于源码目录的路径。也可在目录中放 `.faux-project.json`，只传仓库和目录。清单的 `files` 数组按编译顺序列出本体和扩展，例如 `{"files":[{"path":"service.fox"},{"path":"rule.fox","is_mod":true}]}`。编译时补齐的标准库源码也随工程签出。
 
 仓库的 `current.json` 指向一份不可变归档。签出目录含完整文件、清单和基础归档 `.faux-base.json`。增删或移动文件时同步修改清单的 `files`，保留 `base`。只有整批保存完后才提交。
 
@@ -43,7 +43,7 @@ faux_project inspect store > metadata.json
 ```sh
 python3 - <<'PY'
 from pathlib import Path
-rule = Path("mine/rule.fx")
+rule = Path("mine/rule.fox")
 rule.write_bytes(rule.read_bytes().replace(b"value * 2", b"value * 4"))
 PY
 faux_project preview store mine
@@ -82,7 +82,7 @@ assert [rows[i]["result"] for i in (0,4,5,6,7)] == [5,12,"Pending","Adopted",21]
 assert [rows[i]["generation"] for i in (0,4,7)] == [0,1,2]
 PY
 faux_live project edited extracted > third-info.json
-grep 'value \* 6' extracted/rule.fx
+grep 'value \* 6' extracted/rule.fox
 faux_live --profile jit resume edited state.json <<'JSON'
 {"op":"call","entry":"service::receive","args":["two"]}
 JSON
@@ -134,7 +134,7 @@ faux_project import rebuilt third.source.json --source
 faux_project checkout rebuilt another
 python3 - <<'PY'
 from pathlib import Path
-rule = Path("another/rule.fx")
+rule = Path("another/rule.fox")
 rule.write_bytes(rule.read_bytes().replace(b"value * 6", b"value * 8"))
 PY
 faux_project publish rebuilt another
@@ -161,6 +161,6 @@ cd "$repo"
 - 使用通配导入的函数可能在其他文件修改后解析到另一模块。若旧代码仍写着 `rate()`，实际提供者却要从 `a` 换成 `b`，提交会报告绑定冲突。可以在同一批中将调用改为 `b.rate()`。见[跨模块调用测试](../../pipeline/tests/project_delta.rs)。
 - 新增补丁也可能改变先后顺序。若 `order after tip` 原来指向 `b.tip`，在更靠前引入的模块中追加同名补丁会触发冲突。要保留原目标，可明确写成 `order after b.tip`。
 - 新写的 `@行:列` 或节点号按草稿中的目标声明定位。可以用同一批 `--edits` 修订其他函数，检查以整批结果为准。若要选中结构化修订才会新增的调用，可在草稿中直接写出该调用，或使用能在最终候选上唯一命中的调用选择器。见[混合编辑测试](../../pipeline/tests/project_selectors.rs)。
-- `preview`、`merge` 和 `publish` 可附加 `--moves 移动.json`，内容如 `{"rule.fx":"pricing.fx"}`。用 `--edits 编辑.json` 将结构化编辑和文件变更一同检查。合并过期草稿时，要先核对附加编辑在当前版本上的含义，传入 `{"base":"当前程序版本","projectRevision":"当前工程修订","edits":[…]}`。两个选项都只用于本次命令。合并输出的是文件草稿，下一次发布仍须传入相同选项。
-- 在 `--edits` 中写 `[{"remove":"rule"}]`，同时让草稿清单保留 `rule.fx`，表示显式撤下再重交。即使名称和内容不变，新声明也有新来源。仍引用它的 `correction::premium` 须在同一批中用 `retarget` 确认目标。核对预检报告中候选的 `projectSource`，把选定候选的 `operation` 追加到该编辑数组。原地修改函数体或用编辑器的临时文件替换原文件都会保留声明来源。
+- `preview`、`merge` 和 `publish` 可附加 `--moves 移动.json`，内容如 `{"rule.fox":"pricing.fox"}`。用 `--edits 编辑.json` 将结构化编辑和文件变更一同检查。合并过期草稿时，要先核对附加编辑在当前版本上的含义，传入 `{"base":"当前程序版本","projectRevision":"当前工程修订","edits":[…]}`。两个选项都只用于本次命令。合并输出的是文件草稿，下一次发布仍须传入相同选项。
+- 在 `--edits` 中写 `[{"remove":"rule"}]`，同时让草稿清单保留 `rule.fox`，表示显式撤下再重交。即使名称和内容不变，新声明也有新来源。仍引用它的 `correction::premium` 须在同一批中用 `retarget` 确认目标。核对预检报告中候选的 `projectSource`，把选定候选的 `operation` 追加到该编辑数组。原地修改函数体或用编辑器的临时文件替换原文件都会保留声明来源。
 - 把原有的 `weight(1)` 调用拆成两处时，查看错误报告的 `error.selectors`。若新源码显式标记 `#two` 和 `#four`，作者可通过 `[{"retarget":"correction::premium","target":"rule::double","key":"four"}]` 选择后者。检查通过后再发布，详见[命令行回归](../../pipeline/tests/project_cli.rs)。

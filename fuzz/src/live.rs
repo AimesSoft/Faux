@@ -18,21 +18,21 @@ fn scenario(seed: u64) -> (Vec<SourceFile>, [usize; 3], usize) {
         .map(|index| format!("let initial{index} = spawn(Item {{ n:{index} }})"))
         .collect::<Vec<_>>()
         .join("; ");
-    let body = include_str!("live.fx")
+    let body = include_str!("live.fox")
         .replace("OFFSET", &random.pick(12).to_string())
         .replace("LIMIT", &(6 + random.pick(9)).to_string())
         .replace("BATCH", &batch);
-    let mut files = vec![source("sample.fx", body, false)];
+    let mut files = vec![source("sample.fox", body, false)];
     for (name, change) in [
         ("alpha", "add 1"),
         ("beta", "scale 2"),
         ("gamma", "at_most 28"),
     ] {
-        files.push(source(&format!("{name}.fx"), format!("module {name} : sim\nuse sample.*\npatch effect on adjust at expr #amount {{ {change} }}"), true));
+        files.push(source(&format!("{name}.fox"), format!("module {name} : sim\nuse sample.*\npatch effect on adjust at expr #amount {{ {change} }}"), true));
     }
-    files.push(source("silent.fx", "module silent : sim\nuse sample.*\npatch nop when false on adjust { replace(value) { 900 } }".into(), true));
-    files.push(source("layers.fx", include_str!("layers.fx").into(), true));
-    files.push(source("outer.fx", "module outer : sim\nuse sample.*\npatch wrapper on score { around(value) { next(value) + next(value + 1) } }".into(), true));
+    files.push(source("silent.fox", "module silent : sim\nuse sample.*\npatch nop when false on adjust { replace(value) { 900 } }".into(), true));
+    files.push(source("layers.fox", include_str!("layers.fox").into(), true));
+    files.push(source("outer.fox", "module outer : sim\nuse sample.*\npatch wrapper on score { around(value) { next(value) + next(value + 1) } }".into(), true));
     let mut order = [1, 5, 6];
     for index in (1..order.len()).rev() { order.swap(index, random.pick((index + 1) as u64) as usize); }
     (files, order, 40 + random.pick(89) as usize)

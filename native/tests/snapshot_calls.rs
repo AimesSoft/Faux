@@ -33,7 +33,7 @@ fn read()->i32 { n }"#;
 #[test]
 fn synchronous_arguments_and_results_preserve_the_snapshot_across_changed_calls() {
     let base = Release::compile(&[SourceFile {
-        path: "save.fx".into(),
+        path: "save.fox".into(),
         text: SOURCE.into(),
         is_mod: false,
     }])
@@ -135,7 +135,7 @@ fn a_snapshot_in_a_generic_closure_can_cross_calls_but_cannot_leave_the_work() {
     "#
     );
     let base = Release::compile(&[SourceFile {
-        path: "save.fx".into(),
+        path: "save.fox".into(),
         text: source,
         is_mod: false,
     }])

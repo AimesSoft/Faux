@@ -11,7 +11,7 @@ const FIELD: &str = "cart::Row.#member.n";
 
 fn module(text: &str) -> SourceFile {
     SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         text: text.into(),
         is_mod: false,
     }

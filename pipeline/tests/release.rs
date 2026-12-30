@@ -13,7 +13,7 @@ patch tip on growth.wrap at call scale { around(x) { next(x) + 3 } }";
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         text: text.into(),
-        path: format!("/absent/{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("/absent/{}.fox", text.split_whitespace().nth(1).unwrap()),
         is_mod,
     }
 }
@@ -199,15 +199,15 @@ fn cli_edits_without_the_project_files() {
         );
         String::from_utf8(output.stdout).unwrap()
     };
-    for (file, code) in [("base.fx", BASE), ("a.fx", A), ("b.fx", B)] {
+    for (file, code) in [("base.fox", BASE), ("a.fox", A), ("b.fox", B)] {
         fs::write(dir.join(file), code).unwrap();
     }
-    run(&["pack", "p", "base.fx"]);
-    fs::remove_file(dir.join("base.fx")).unwrap();
-    run(&["append", "p", "pa", "a.fx"]);
-    fs::remove_file(dir.join("a.fx")).unwrap();
-    run(&["append", "pa", "pab", "b.fx"]);
-    fs::remove_file(dir.join("b.fx")).unwrap();
+    run(&["pack", "p", "base.fox"]);
+    fs::remove_file(dir.join("base.fox")).unwrap();
+    run(&["append", "p", "pa", "a.fox"]);
+    fs::remove_file(dir.join("a.fox")).unwrap();
+    run(&["append", "pa", "pab", "b.fox"]);
+    fs::remove_file(dir.join("b.fox")).unwrap();
     assert_eq!(run(&["reference", "pab", "counter::step", "[1]"]), "7\n");
     let bonus: Value = serde_json::from_str(&run(&["inspect", "pab", "bonus::tip"])).unwrap();
     let anchor = bonus["sites"]

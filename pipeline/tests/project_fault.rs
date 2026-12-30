@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn initial() -> Release {
     Release::compile_project(&[SourceFile {
-        path: "math.fx".into(),
+        path: "math.fox".into(),
         text: "module math : sim\nfn divide(n:i32)->i32 { 42 / n }\n".into(),
         is_mod: false,
     }])
@@ -14,7 +14,7 @@ fn initial() -> Release {
 
 fn move_file(base: &Release) -> Release {
     let mut files = base.project_files().unwrap();
-    files[0].path = "业务/除法.fx".into();
+    files[0].path = "业务/除法.fox".into();
     files[0].text =
         "// 说明\r\nmodule math : sim\r\nfn divide(n:i32)->i32 {\r\n\t42 / n\r\n}\r\n".into();
     let moved = base
@@ -32,9 +32,9 @@ fn execution_and_serialized_fault_maps_retain_their_snapshot() {
     let script = serde_json::from_value(json!({"frames":0})).unwrap();
     let mut diagnostics = Vec::new();
     for (release, path, line, column) in [
-        (&moved, "业务/除法.fx", 4, 2),
-        (&base, "math.fx", 2, 25),
-        (&moved.without_project(), "math.fx", 2, 28),
+        (&moved, "业务/除法.fox", 4, 2),
+        (&base, "math.fox", 2, 25),
+        (&moved.without_project(), "math.fox", 2, 28),
     ] {
         let mut live = release.instantiate().unwrap();
         let Error::Fault(fault) = live.invoke("math::divide", &[json!(0)]).unwrap_err() else {

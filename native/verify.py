@@ -117,7 +117,7 @@ shuffle = random.Random(6)
 for kernel in roots:
     prefix = []
     for frames in range(1,18):
-        state = json.loads(run(target/'debug/fauxc','run','--frames',str(frames),'--dump','../bench/faux/common.fx',f'../bench/faux/{kernel}.fx').splitlines()[-1])
+        state = json.loads(run(target/'debug/fauxc','run','--frames',str(frames),'--dump','../bench/faux/common.fox',f'../bench/faux/{kernel}.fox').splitlines()[-1])
         assert (state['fault'],state['frame'],state['resources']['out']['turn']) == (None,frames,frames)
         total = state['resources']['out']['total']
         for image in images.values():

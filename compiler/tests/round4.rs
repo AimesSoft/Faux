@@ -7,16 +7,16 @@ use faux::{Built, SourceFile, build};
 #[path = "../web/src/handler.rs"]
 mod web;
 
-const CORE: &str = include_str!("../../std/core.fx");
+const CORE: &str = include_str!("../../std/core.fox");
 
 fn sources(text: &str, patches: &[&str]) -> Vec<SourceFile> {
     let mut sources = vec![
         support::runner(),
-        SourceFile { path: "core.fx".into(), text: CORE.into(), is_mod: false },
-        SourceFile { path: "t.fx".into(), text: text.into(), is_mod: false },
+        SourceFile { path: "core.fox".into(), text: CORE.into(), is_mod: false },
+        SourceFile { path: "t.fox".into(), text: text.into(), is_mod: false },
     ];
     sources.extend(patches.iter().enumerate().map(|(index, text)| SourceFile {
-        path: format!("mod{index}.fx"), text: (*text).into(), is_mod: true,
+        path: format!("mod{index}.fox"), text: (*text).into(), is_mod: true,
     }));
     sources
 }
@@ -44,13 +44,13 @@ fn snapshot_has(session: &Session, expected: &str) {
 }
 
 macro_rules! fixture {
-    ($name:literal) => { include_str!(concat!("round4/", $name, ".fx")) };
+    ($name:literal) => { include_str!(concat!("round4/", $name, ".fox")) };
 }
 
 #[test]
 fn failed_load_keeps_the_session_and_ready_retry_does_not_step() {
     let load = |text: &str, setup: &str| web::handle(&format!(
-        r#"{{"op":"load","files":[{{"path":"core.fx","text":{}}},{{"path":"t.fx","text":{}}}],"setup":{}}}"#,
+        r#"{{"op":"load","files":[{{"path":"core.fox","text":{}}},{{"path":"t.fox","text":{}}}],"setup":{}}}"#,
         quote(CORE), quote(text), quote(setup),
     ));
     let ready = load("module t : sim\nstruct OutState { n: i32 = 7 }; var out: OutState = default", "");

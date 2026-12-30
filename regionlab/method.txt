@@ -3,7 +3,7 @@
 先看 comparisons.csv 的 stage=function；同一文件中 stage=session 是未插计时器的整次原生根调用，对照用，不要混算。time.json 内的 ns、delta 分别是绝对耗时、相对同进程理想版差值的 [中位数, MAD]。ratio 是逐进程相除后的中位数。因此，汇总列相减、相除不一定得到配对列。raw.json 保存版序、样本、故障和状态或状态摘要。尺寸见 volume.json、families/results.json、census.json。nodes.csv 每个树节点一行，含所在最外循环、循环层数、循环嵌套大小及子树大小。
 
 来源与边界
-1. 四个 bench 是 fauxc 对 common.fx 和相应完整源文件发射的核心形。demo 使用 native/generated/program/demo 的未去任务核心形，不使用 demo-no-tasks，也不以移除 swim 的执行路径代替原游戏。树统计纳入游戏模块的函数、系统、动作、任务，不含 std 和登记条目。四个外部函数均无体、无默认树；没有把参数默认表达式挪入函数体。demo 源有四个显式 # 锚。核心形文件摘要见 census.json。
+1. 四个 bench 是 fauxc 对 common.fox 和相应完整源文件发射的核心形。demo 使用 native/generated/program/demo 的未去任务核心形，不使用 demo-no-tasks，也不以移除 swim 的执行路径代替原游戏。树统计纳入游戏模块的函数、系统、动作、任务，不含 std 和登记条目。四个外部函数均无体、无默认树；没有把参数默认表达式挪入函数体。demo 源有四个显式 # 锚。核心形文件摘要见 census.json。
 2. 使用同一批编译好的 Rust 依赖经过 pipeline 和 native 生成完整 LLVM，而不是用 C 摹写查询。fixture-input 的临时接口只供编译 prepare/无参测试入口；装载时严格只取 fixture-core/lab.json 加完整游戏制品。真实六函数及其可达被调用函数没有替换。计时前创建的世界不进入 function 计时。prepare 设置 N 行：drift 和 nearest 为 Mote；absorb 为一座过滤礁和 N 个同类微粒；harvest 为 N 个过滤礁带空库存；shelter 为 N 个庇礁；advance 为 N 个导流礁，同时保留原有 1024 格更新。故 N 是查询候选数而非每条语句执行次数。等距微粒只在首行改写最优距离，rare 是确实每次查询只命中一次的体内补丁。advance 的相位从零开始，周期回绕分支在主计时输入中未命中；不要把它当作补丁体热开销。
 3. math/fields/calls 改原循环上界；array 只改 pass 上界，内层和数组长度恒为 64。N=100000 时源码的 i32 total 在第一次调用就溢出；faults.json 的 array_preflight 是独立整数递推的首个越界位置，不是原生长程时间。未把 total 改宽、缩小数据或把故障之前的时间除以十万。截断在故障处不能检验完成十万圈的延迟上界。
 4. 节点选择用已有声明身份和核心形键；map.json 的操作保留已实例化源节点、派生路径、节点内序号。split.py 只按树归属和实际控制流分组；不重新编号故障，不重写计费、状态出口、世界/位置/游标操作。测试只处理同步正常/提前退出/故障，不生成、接入或跨版本恢复续体。任务的树计入体积估算，不表示生成了可恢复任务的所有原生版本。

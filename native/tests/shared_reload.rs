@@ -10,7 +10,7 @@ fn another_owner_rechecks_the_batch_and_outlives_its_first_session() {
     let dir = std::env::temp_dir().join(format!("faux-shared-reload-{}", std::process::id()));
     let package = dir.join("application");
     let source = Release::compile(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         is_mod: false,
         text: "module ledger : sim\nvar total:i32=0\nfn credit(n:i32)->i32 { total+=n; total }"
             .into(),
@@ -83,7 +83,7 @@ fn another_owner_rechecks_the_batch_and_outlives_its_first_session() {
 fn ready_background_plan_keeps_only_the_batches_it_actually_selected() {
     let dir = std::env::temp_dir().join(format!("faux-selected-reload-{}", std::process::id()));
     let src = Release::compile(&[SourceFile {
-        path: "stamp.fx".into(),
+        path: "stamp.fox".into(),
         is_mod: false,
         text: "module stamp : sim\nfn value()->i32 { 4 }".into(),
     }])
@@ -133,7 +133,7 @@ fn active_calls_keep_their_own_host_while_the_publishing_thread_unloads() {
     let dir = std::env::temp_dir().join(format!("faux-call-reload-{}", std::process::id()));
     let package = dir.join("app");
     let base = Release::compile(&[SourceFile {
-        path: "account.fx".into(),
+        path: "account.fox".into(),
         is_mod: false,
         text: "module account : sim\nvar total:i32=0\nfn credit(n:i32)->i32 { total+=n; total }"
             .into(),

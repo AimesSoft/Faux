@@ -6,7 +6,7 @@ fn src(text: &str, extension: bool) -> SourceFile {
     SourceFile {
         text: text.into(),
         is_mod: extension,
-        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
     }
 }
 
@@ -71,7 +71,7 @@ fn the_optional_protocol_must_be_in_the_archive_when_used() {
         );
     } else {
         let error = package.err().expect("缺少 std.game 时必须显式提供");
-        assert!(error.contains("app.fx"), "{error}");
+        assert!(error.contains("app.fox"), "{error}");
         let plain = src(
             "module app : sim\nuse std.game.*\nfn read()->i32 { 42 }",
             false,
@@ -395,7 +395,7 @@ fn independently_pinned_libraries_can_be_shared_without_merging_explicit_definit
     );
     let pending = serde_json::to_value(&changes[1]).unwrap();
     let mut different = pending.clone();
-    different["edits"][1]["path"] = json!("elsewhere/std/bits.fx");
+    different["edits"][1]["path"] = json!("elsewhere/std/bits.fox");
     let different: Change = serde_json::from_value(different).unwrap();
     assert!(base.derive(&different).is_ok());
     assert!(base.derive_batch(&[changes[0].clone(), different]).is_err());

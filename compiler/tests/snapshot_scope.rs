@@ -3,7 +3,7 @@ use faux::{SourceFile, build, emit_artifacts, emit_release, parse_sources};
 
 fn module(defs: &str) -> SourceFile {
     SourceFile {
-        path: "shell.fx".into(),
+        path: "shell.fox".into(),
         is_mod: false,
         text: format!(
             r#"module std.shell : sim
@@ -336,7 +336,7 @@ fn synchronous_parameters_and_return_values_remain_usable_in_each_segment() {
 fn a_same_named_ordinary_record_is_not_a_save_handle() {
     for package in ["std.shell", "other"] {
         let file = SourceFile {
-            path: "ordinary.fx".into(),
+            path: "ordinary.fox".into(),
             is_mod: false,
             text: format!(
                 "module {package} : sim

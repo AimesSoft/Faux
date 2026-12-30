@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn base(text: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "absent/config.fx".into(),
+        path: "absent/config.fox".into(),
         text: text.into(),
         is_mod: false,
     }])

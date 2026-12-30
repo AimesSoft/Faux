@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 10, "duplicate-impl"]}
+{"reject": ["host.fox", 10, "duplicate-impl"]}

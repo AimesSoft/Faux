@@ -6,11 +6,11 @@ use std::{
     process::{Command, Output},
 };
 
-const SERVICE: &str = include_str!("../../examples/evolving/service.fx");
-const CORRECTION: &str = include_str!("../../examples/evolving/correction.fx");
+const SERVICE: &str = include_str!("../../examples/evolving/service.fox");
+const CORRECTION: &str = include_str!("../../examples/evolving/correction.fox");
 
 fn rule(factor: u32) -> String {
-    include_str!("../../examples/evolving/rule.fx")
+    include_str!("../../examples/evolving/rule.fox")
         .replace("\r\n", "\n")
         .replace(
             "{ value * 2 }",
@@ -33,17 +33,17 @@ impl Workspace {
         fs::create_dir(&dir).unwrap();
         let ws = Self(dir);
         fs::create_dir(ws.0.join("src")).unwrap();
-        ws.write("src/service.fx", SERVICE);
-        ws.write("src/rule.fx", rule(2));
-        ws.write("src/correction.fx", CORRECTION);
+        ws.write("src/service.fox", SERVICE);
+        ws.write("src/rule.fox", rule(2));
+        ws.write("src/correction.fox", CORRECTION);
         ws.project(&[
             "build",
             "store",
             "src",
-            "service.fx",
+            "service.fox",
             "--mods",
-            "rule.fx",
-            "correction.fx",
+            "rule.fox",
+            "correction.fox",
         ]);
         fs::remove_dir_all(ws.0.join("src")).unwrap();
         ws
@@ -114,20 +114,20 @@ fn pair(report: &Value) -> (&str, &str) {
 fn a_manifest_build_keeps_the_declared_order_and_cannot_replace_an_existing_export() {
     let ws = Workspace::build("manifest");
     fs::create_dir(ws.0.join("input")).unwrap();
-    ws.write("input/service.fx", SERVICE);
-    ws.write("input/rule.fx", rule(4));
-    ws.write("input/correction.fx", CORRECTION);
+    ws.write("input/service.fox", SERVICE);
+    ws.write("input/rule.fox", rule(4));
+    ws.write("input/correction.fox", CORRECTION);
     ws.write(
         "input/.faux-project.json",
         json!({"files":[
-            {"path":"service.fx"},
-            {"path":"rule.fx", "is_mod":true},
-            {"path":"correction.fx","is_mod":true}
+            {"path":"service.fox"},
+            {"path":"rule.fox", "is_mod":true},
+            {"path":"correction.fox","is_mod":true}
         ]})
         .to_string(),
     );
-    ws.reject(&["build", "declared", "input", "service.fx", "--mods"]);
-    ws.reject(&["build", "declared", "input", "../input/service.fx"]);
+    ws.reject(&["build", "declared", "input", "service.fox", "--mods"]);
+    ws.reject(&["build", "declared", "input", "../input/service.fox"]);
     let built = ws.project(&["build", "declared", "input"]);
     let info = ws.project(&["inspect", "declared"]);
     assert_eq!(pair(&built), pair(&info));
@@ -145,14 +145,14 @@ fn alternating_file_and_structured_edits_survive_independent_republication() {
     ws.project(&["export", "store", "first.source", "--source"]);
     let draft = ws.project(&["checkout", "store", "draft"]);
     assert_eq!(pair(&draft), pair(&initial));
-    assert_eq!(ws.read("draft/rule.fx"), rule(2));
+    assert_eq!(ws.read("draft/rule.fox"), rule(2));
     // 编辑器用临时文件替换原件，原声明与调用位置仍然有效。
     ws.write("replacement", rule(4));
-    fs::rename(ws.0.join("replacement"), ws.0.join("draft/rule.fx")).unwrap();
+    fs::rename(ws.0.join("replacement"), ws.0.join("draft/rule.fox")).unwrap();
     let preview = ws.project(&["preview", "store", "draft"]);
     let files = preview["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
-    assert_eq!(files[0]["path"], "rule.fx");
+    assert_eq!(files[0]["path"], "rule.fox");
     assert_eq!(files[0]["before"], rule(2));
     assert_eq!(files[0]["after"], rule(4));
     assert!(preview["impact"].is_object());
@@ -215,9 +215,9 @@ fn alternating_file_and_structured_edits_survive_independent_republication() {
         let restored = ws.project(&["import", "restored", &source, "--source"]);
         assert_eq!(pair(&restored), pair(report));
         ws.project(&["checkout", "restored", "fresh"]);
-        assert_eq!(ws.read("fresh/service.fx"), SERVICE);
-        assert_eq!(ws.read("fresh/correction.fx"), CORRECTION);
-        assert_eq!(ws.read("fresh/rule.fx"), rule(factor));
+        assert_eq!(ws.read("fresh/service.fox"), SERVICE);
+        assert_eq!(ws.read("fresh/correction.fox"), CORRECTION);
+        assert_eq!(ws.read("fresh/rule.fox"), rule(factor));
         ws.project(&["export", "restored", "copy"]);
         assert_eq!(ws.receive("copy"), factor + 3);
         let listing = ws.query(&["inspect", "copy"]);
@@ -248,7 +248,7 @@ fn alternating_file_and_structured_edits_survive_independent_republication() {
             fs::remove_file(ws.0.join("copy")).unwrap();
         }
     }
-    ws.write("fresh/rule.fx", rule(8));
+    ws.write("fresh/rule.fox", rule(8));
     ws.project(&["publish", "restored", "fresh"]);
     ws.project(&["export", "restored", "fourth"]);
     assert_eq!(ws.receive("fourth"), 11);
@@ -268,8 +268,8 @@ fn conflicting_publications_preserve_both_the_winner_and_the_unpublished_draft()
     let ws = Workspace::build("conflict");
     let original = ws.project(&["checkout", "store", "a"]);
     ws.project(&["checkout", "store", "b"]);
-    ws.write("a/rule.fx", rule(4));
-    ws.write("b/rule.fx", rule(6));
+    ws.write("a/rule.fox", rule(4));
+    ws.write("b/rule.fox", rule(6));
     let winner = ws.project(&["publish", "store", "a"]);
     let stale = ws.diagnostic(&["publish", "store", "b"]);
     assert_eq!(pair(&stale["base"]), pair(&original));
@@ -278,7 +278,7 @@ fn conflicting_publications_preserve_both_the_winner_and_the_unpublished_draft()
     assert_eq!(stale["publishedFiles"][0]["after"], rule(4));
     ws.reject(&["merge", "store", "b", "combined"]);
     ws.reject(&["checkout", "store", "b"]);
-    assert_eq!(ws.read("b/rule.fx"), rule(6));
+    assert_eq!(ws.read("b/rule.fox"), rule(6));
     ws.project(&["export", "store", "winner"]);
     assert_eq!(ws.receive("winner"), 7);
 }
@@ -290,8 +290,8 @@ fn stale_ranges_require_a_new_draft_even_when_other_files_merge_cleanly() {
     ws.project(&["checkout", "store", "pricing"]);
     let commented = format!("// 移动后续定义的位置\r\n{}", rule(2));
     let pricing = CORRECTION.replace("+ 3", "+ 17");
-    ws.write("comments/rule.fx", &commented);
-    ws.write("pricing/correction.fx", &pricing);
+    ws.write("comments/rule.fox", &commented);
+    ws.write("pricing/correction.fox", &pricing);
     let current = ws.project(&["publish", "store", "comments"]);
     assert_eq!(pair(&base).0, pair(&current).0);
     assert_ne!(pair(&base).1, pair(&current).1);
@@ -309,14 +309,14 @@ fn stale_ranges_require_a_new_draft_even_when_other_files_merge_cleanly() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|file| file["path"] == "rule.fx"
+            .any(|file| file["path"] == "rule.fox"
                 && file["after"].as_str().unwrap().contains("value * 8"))
     );
-    assert_eq!(ws.read("with-edit/rule.fx"), commented);
+    assert_eq!(ws.read("with-edit/rule.fox"), commented);
     ws.project(&["merge", "store", "pricing", "merged"]);
-    assert_eq!(ws.read("pricing/rule.fx"), rule(2));
-    assert_eq!(ws.read("merged/rule.fx"), commented);
-    assert_eq!(ws.read("merged/correction.fx"), pricing);
+    assert_eq!(ws.read("pricing/rule.fox"), rule(2));
+    assert_eq!(ws.read("merged/rule.fox"), commented);
+    assert_eq!(ws.read("merged/correction.fox"), pricing);
     let before = ws.project(&["export", "store", "before"]);
     assert_eq!(pair(&before), pair(&current));
     assert_eq!(ws.receive("before"), 5);
@@ -330,20 +330,20 @@ fn stale_ranges_require_a_new_draft_even_when_other_files_merge_cleanly() {
 fn an_invalid_batch_never_exposes_the_valid_half() {
     let ws = Workspace::build("batch");
     let original = ws.project(&["checkout", "store", "batch"]);
-    ws.write("batch/rule.fx", rule(4));
+    ws.write("batch/rule.fox", rule(4));
     ws.write(
-        "batch/correction.fx",
+        "batch/correction.fox",
         CORRECTION.replace("rule.double", "rule.missing"),
     );
     let invalid = ws.diagnostic(&["preview", "store", "batch"]);
     assert_eq!(invalid["files"].as_array().unwrap().len(), 2);
     ws.diagnostic(&["publish", "store", "batch"]);
-    assert_eq!(ws.read("batch/rule.fx"), rule(4));
-    assert!(ws.read("batch/correction.fx").contains("rule.missing"));
+    assert_eq!(ws.read("batch/rule.fox"), rule(4));
+    assert!(ws.read("batch/correction.fox").contains("rule.missing"));
     let failed = ws.project(&["export", "store", "before"]);
     assert_eq!(pair(&original), pair(&failed));
     assert_eq!(ws.receive("before"), 5);
-    ws.write("batch/correction.fx", CORRECTION.replace("+ 3", "+ 7"));
+    ws.write("batch/correction.fox", CORRECTION.replace("+ 3", "+ 7"));
     ws.project(&["publish", "store", "batch"]);
     ws.project(&["export", "store", "after"]);
     assert_eq!(ws.receive("after"), 11);
@@ -360,19 +360,19 @@ fn a_move_and_a_body_change_preserve_the_same_declaration() {
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|file| file["path"] == "rule.fx")
+        .find(|file| file["path"] == "rule.fox")
         .unwrap();
-    input["path"] = json!("pricing.fx");
+    input["path"] = json!("pricing.fox");
     ws.write(manifest, files.to_string());
     ws.reject(&["publish", "store", "draft"]);
-    fs::rename(ws.0.join("draft/rule.fx"), ws.0.join("draft/pricing.fx")).unwrap();
-    ws.write("draft/pricing.fx", rule(8));
-    ws.write("moves", r#"{"rule.fx":"pricing.fx"}"#);
+    fs::rename(ws.0.join("draft/rule.fox"), ws.0.join("draft/pricing.fox")).unwrap();
+    ws.write("draft/pricing.fox", rule(8));
+    ws.write("moves", r#"{"rule.fox":"pricing.fox"}"#);
     ws.project(&["publish", "store", "draft", "--moves", "moves"]);
     ws.project(&["export", "store", "after"]);
     ws.project(&["checkout", "store", "again"]);
-    assert!(!ws.0.join("again/rule.fx").exists());
-    assert_eq!(ws.read("again/pricing.fx"), rule(8));
+    assert!(!ws.0.join("again/rule.fox").exists());
+    assert_eq!(ws.read("again/pricing.fox"), rule(8));
     let original = ws.query(&["inspect", "before", "rule::weight"]);
     let changed = ws.query(&["inspect", "after", "rule::weight"]);
     assert_eq!(changed["origin"], original["origin"]);
@@ -388,7 +388,7 @@ fn split_calls_require_a_reviewed_target_and_preserve_it_after_reopening() {
         "{ weight(1) } else",
         r#"{ #two weight(1) } else if message == "four" { #four weight(2) } else"#,
     );
-    ws.write("draft/rule.fx", &split);
+    ws.write("draft/rule.fox", &split);
     let report = ws.diagnostic(&["preview", "store", "draft"]);
     let selector = &report["error"]["selectors"][0];
     assert_eq!(selector["clause"], "correction::premium");
@@ -402,7 +402,7 @@ fn split_calls_require_a_reviewed_target_and_preserve_it_after_reopening() {
         );
     }
     ws.reject(&["publish", "store", "draft"]);
-    assert_eq!(ws.read("draft/rule.fx"), split);
+    assert_eq!(ws.read("draft/rule.fox"), split);
     ws.write(
         "edits",
         r#"[{"retarget":"correction::premium","target":"rule::double","key":"four"}]"#,
@@ -414,7 +414,7 @@ fn split_calls_require_a_reviewed_target_and_preserve_it_after_reopening() {
     fs::remove_dir_all(ws.0.join("store")).unwrap();
     ws.project(&["import", "restored", "chosen", "--source"]);
     ws.project(&["checkout", "restored", "again"]);
-    assert_eq!(ws.read("again/rule.fx"), split);
+    assert_eq!(ws.read("again/rule.fox"), split);
     ws.project(&["export", "restored", "copy"]);
     let owner = ws.query(&["inspect", "copy", "rule::double"]);
     assert_eq!(owner["layers"][0]["key"], "four");
@@ -474,34 +474,34 @@ fn publication_rechecks_the_entire_input_batch_after_waiting_for_the_lock() {
     };
 
     let initial = ws.project(&["checkout", "store", "draft"]);
-    ws.write("draft/rule.fx", rule(4));
+    ws.write("draft/rule.fox", rule(4));
     ws.write("moves", "{}");
     ws.write("edits", "[]");
     let publish = [
         "publish", "store", "draft", "--moves", "moves", "--edits", "edits",
     ];
-    late_save(&publish, "moves", r#"{"rule.fx":"price.fx"}"#);
+    late_save(&publish, "moves", r#"{"rule.fox":"price.fox"}"#);
     ws.write("moves", "{}");
     late_save(&publish, "edits", r#"[{"remove":"correction"}]"#);
     ws.write("edits", "[]");
-    late_save(&publish, "draft/rule.fx", &rule(6));
+    late_save(&publish, "draft/rule.fox", &rule(6));
     assert_eq!(pair(&ws.project(&["inspect", "store"])), pair(&initial));
     ws.project(&publish);
     ws.project(&["export", "store", "copy"]);
     assert_eq!(ws.receive("copy"), 9);
 
     fs::create_dir(ws.0.join("src")).unwrap();
-    ws.write("src/service.fx", SERVICE);
-    let build = ["build", "new", "src", "service.fx"];
+    ws.write("src/service.fox", SERVICE);
+    let build = ["build", "new", "src", "service.fox"];
     late_save(
         &build,
-        "src/service.fx",
+        "src/service.fox",
         &format!("// 新保存的原文\n{SERVICE}"),
     );
     assert!(!ws.0.join("new/current.json").exists());
     ws.project(&build);
     ws.project(&["checkout", "new", "fresh"]);
-    assert_eq!(ws.read("fresh/service.fx"), ws.read("src/service.fx"));
+    assert_eq!(ws.read("fresh/service.fox"), ws.read("src/service.fox"));
 
     ws.project(&["export", "new", "other", "--source"]);
     ws.project(&["export", "store", "source", "--source"]);

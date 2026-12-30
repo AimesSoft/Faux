@@ -161,7 +161,7 @@ fn sum() -> i32 {
         support::runner(),
         faux::SourceFile {
             text: source.into(),
-            path: "metric.fx".into(),
+            path: "metric.fox".into(),
             is_mod: false,
         },
     ]))

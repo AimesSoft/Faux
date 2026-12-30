@@ -27,7 +27,7 @@ fn files(first: i32, second: i32) -> [SourceFile; 3] {
     ];
     std::array::from_fn(|index| SourceFile {
         text: texts[index].clone(),
-        path: format!("{index}.fx"),
+        path: format!("{index}.fox"),
         is_mod: index > 0,
     })
 }

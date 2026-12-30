@@ -30,7 +30,7 @@ patch wrap on service.change {
 #[test]
 fn recursive_call_inherits_fuel_from_the_immediate_patch_and_rolls_back_on_exhaustion() {
     let base = Release::compile(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])

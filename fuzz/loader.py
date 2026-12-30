@@ -80,10 +80,10 @@ def main():
     randomizer = random.Random(args.seed)
     batch = '; '.join(f'let initial{index} = spawn(Item {{ n:{index} }})'
                       for index in range(randomizer.randint(2, 6)))
-    template = Path(__file__).with_name('src').joinpath('live.fx').read_text()
+    template = Path(__file__).with_name('src').joinpath('live.fox').read_text()
     body = template.replace('BATCH', batch).replace('OFFSET', str(randomizer.randrange(12)))
     with TemporaryDirectory() as temp:
-        host, empty = (Path(temp) / name for name in ('sample.fx', 'empty.fx'))
+        host, empty = (Path(temp) / name for name in ('sample.fox', 'empty.fox'))
         host.write_text(body.replace('LIMIT', str(randomizer.randint(6, 14))))
         empty.write_text('module empty : sim\n')
         for frame in range(args.frames + 1):

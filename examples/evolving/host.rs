@@ -9,14 +9,14 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 macro_rules! source {
     ($name:literal) => {
-        ($name, include_str!(concat!($name, ".fx")))
+        ($name, include_str!(concat!($name, ".fox")))
     };
 }
 
 // 每个作者只拿到上一次发布的包和自己的新模块。
 fn build(files: [(&str, &str); 3]) -> Result<(Release, SourceFile, SourceFile)> {
     let [base, first, second] = files.map(|(name, text)| SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         text: text.into(),
         is_mod: name != files[0].0,
     });

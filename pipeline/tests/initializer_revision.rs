@@ -21,7 +21,7 @@ fn restore(program: Release) -> Release {
 
 fn base(source: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "absent/billing.fx".into(),
+        path: "absent/billing.fox".into(),
         text: source.into(),
         is_mod: false,
     }])
@@ -440,7 +440,7 @@ fn reference(texts: &[&str], name: &str) -> i64 {
         .iter()
         .enumerate()
         .map(|(i, text)| SourceFile {
-            path: format!("{i}.fx"),
+            path: format!("{i}.fox"),
             text: (*text).into(),
             is_mod: i > 0,
         })

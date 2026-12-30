@@ -8,6 +8,6 @@
     "api": {"params": [], "result": {"prim": {"name": "i32"}}, "captures": []},
     "advice": {"extraCase": {"pattern": {"tag": {"name": "Ghost", "payload": []}}}}, "after": [],
     "body": {"root": "body", "nodes": [{"key": "body", "op": {"lit": {"v": 1}}, "ty": {"prim": {"name": "i32"}},
-      "access": "value", "edges": [], "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null}]}
+      "access": "value", "edges": [], "site": {"pkg": "mod", "file": "mod.fox", "line": 1, "column": 1}, "tick": null}]}
   }]
 }

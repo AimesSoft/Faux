@@ -98,7 +98,7 @@ fn check_counts(delta: Option<Profile>, levels: u64, stats: count::Stats) {
 #[test]
 fn recursive_next_suspends_twice_retries_and_returns_to_aot() {
     let base = Release::compile(&[SourceFile {
-        path: "layers.fx".into(),
+        path: "layers.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])

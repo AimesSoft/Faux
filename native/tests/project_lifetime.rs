@@ -26,7 +26,7 @@ fn edit(base: &Release, from: &str, to: &str) -> Release {
     let mut files = base.project_files().unwrap();
     let file = files
         .iter_mut()
-        .find(|file| file.path == "counter.fx")
+        .find(|file| file.path == "counter.fox")
         .unwrap();
     assert!(file.text.contains(from));
     file.text = file.text.replace(from, to);
@@ -36,7 +36,7 @@ fn edit(base: &Release, from: &str, to: &str) -> Release {
 
 fn versions() -> [Release; 4] {
     let initial = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: SOURCE.replace('\n', "\r\n"),
         is_mod: false,
     }])
@@ -76,7 +76,7 @@ fn failed_conversion(error: Error, active: &Release, candidate: &Release) {
     );
     assert!(!message.contains(active.project_revision().unwrap()));
     // 计入候选才插入的注释行，从表达式开头计列。
-    assert!(message.contains("counter.fx:10:23"), "{message}");
+    assert!(message.contains("counter.fox:10:23"), "{message}");
 }
 
 fn request(base: &Release) -> Value {
@@ -108,7 +108,7 @@ fn branch_edited(original: &Release, branch: &Release, result: Value) {
         Some((original.version(), original.project_revision().unwrap()))
     );
     let mut files = original.project_files().unwrap();
-    let file = files.iter_mut().find(|f| f.path == "counter.fx").unwrap();
+    let file = files.iter_mut().find(|f| f.path == "counter.fox").unwrap();
     file.text = file.text.replace("{ 4 }", "{ 8 }");
     assert_eq!(branch.project_files().unwrap(), files);
 }
@@ -385,7 +385,7 @@ fn same_program_different_source_keeps_independent_checkpoints_and_exports() {
 #[test]
 fn saved_work_keeps_the_source_it_read_even_if_collection_waits_for_an_update() {
     let base = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         is_mod: false,
         text: r#"module std.shell : sim
 extern struct SaveSlot
@@ -451,7 +451,7 @@ fn save()->i32 {
 fn direct_preparation_checks_source_ancestry_and_an_explicit_archive_can_restore_history() {
     let [base, text, _, _] = versions();
     let extra = [SourceFile {
-        path: "bonus.fx".into(),
+        path: "bonus.fox".into(),
         text: "module bonus : sim\nfn fixed()->i32 { 4 }".into(),
         is_mod: true,
     }];

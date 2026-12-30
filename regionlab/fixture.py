@@ -90,10 +90,10 @@ def main():
     args = parser.parse_args()
     for name, owner, value in [('math', 'tick', 17), ('fields', 'tick', 1),
                                ('array', 'tick', 3), ('calls', 'mix', 3)]:
-        sources = [BENCH / 'faux' / file for file in ['common.fx', name + '.fx']]
+        sources = [BENCH / 'faux' / file for file in ['common.fox', name + '.fox']]
         compare(args.tools, args.output, name, sources, ['kernel::tick'], [('kernel::' + owner, value)])
-    sources = [BENCH / 'stream/base' / (name + '.fx') for name in ['data', 'model', 'transform']]
-    compare(args.tools, args.output, 'stream', sources + [HERE / 'fixture.fx'],
+    sources = [BENCH / 'stream/base' / (name + '.fox') for name in ['data', 'model', 'transform']]
+    compare(args.tools, args.output, 'stream', sources + [HERE / 'fixture.fox'],
             ['lab::run', 'lab::prepare', 'stream.transform::ingest'],
             [('lab::score', 1), ('lab::score', 5), ('lab::score', 7),
              ('stream.transform::gain', 2), ('stream.transform::update', 2),

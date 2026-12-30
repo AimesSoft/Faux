@@ -13,24 +13,24 @@ project() {
 }
 mkdir "$tmp/input"
 for file in service rule correction; do
-    cp "examples/evolving/$file.fx" "$tmp/input/"
+    cp "examples/evolving/$file.fox" "$tmp/input/"
 done
 # 故障前写入同一持久根，下一次接收消息时也会检查这一段已经回滚。
-printf '\nfn broken(n:i32)->i32 { connection.total += 100; 14/n }\n' >> "$tmp/input/service.fx"
-printf 'fn reject(old:Connection)->Connection { Connection {accepted:old.accepted,total:1/(old.total-5)} }\n' >> "$tmp/input/service.fx"
-project build "$tmp/input" service.fx --mods rule.fx correction.fx > /dev/null
+printf '\nfn broken(n:i32)->i32 { connection.total += 100; 14/n }\n' >> "$tmp/input/service.fox"
+printf 'fn reject(old:Connection)->Connection { Connection {accepted:old.accepted,total:1/(old.total-5)} }\n' >> "$tmp/input/service.fox"
+project build "$tmp/input" service.fox --mods rule.fox correction.fox > /dev/null
 project export "$tmp/base" > "$tmp/base.id"
 project checkout "$tmp/draft" > /dev/null
 {
     printf '// 只增加注释\r\n'
-    cat "$tmp/input/service.fx"
-} > "$tmp/draft/service.fx"
+    cat "$tmp/input/service.fox"
+} > "$tmp/draft/service.fox"
 project publish "$tmp/draft" > /dev/null
 project export "$tmp/notes" > "$tmp/notes.id"
 project export "$tmp/detached" --structured > /dev/null
 project checkout "$tmp/later" > /dev/null
-sed 's/value \* 2/value * 4/' "$tmp/later/rule.fx" > "$tmp/revised"
-mv "$tmp/revised" "$tmp/later/rule.fx"
+sed 's/value \* 2/value * 4/' "$tmp/later/rule.fox" > "$tmp/revised"
+mv "$tmp/revised" "$tmp/later/rule.fox"
 project publish "$tmp/later" > /dev/null
 project export "$tmp/edited" > "$tmp/edited.id"
 
@@ -63,7 +63,7 @@ select_release 1 edited base '[]' > "$tmp/back"
 # 故障所在行只有 ASCII。用原文字节单独计算行、列和起始字节。
 location() {
     LC_ALL=C awk 'index($0, "14/n") {col = index($0, "14/n"); print NR ":" col ":" bytes + col - 1; exit}
-                  {bytes += length($0) + 1}' "$tmp/$1/service.fx"
+                  {bytes += length($0) + 1}' "$tmp/$1/service.fox"
 }
 original=$(location input)
 annotated=$(location draft)

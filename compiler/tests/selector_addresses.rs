@@ -11,7 +11,7 @@ fn files(source: &[&str]) -> Vec<SourceFile> {
         .iter()
         .enumerate()
         .map(|(n, text)| SourceFile {
-            path: format!("{n}.fx"),
+            path: format!("{n}.fox"),
             text: text.to_string(),
             is_mod: n > 0,
         })

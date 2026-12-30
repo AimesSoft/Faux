@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "coverage"]}
+{"reject": ["host.fox", 5, "coverage"]}

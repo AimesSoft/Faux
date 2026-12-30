@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def corpus():
     for folder in ('std', 'bench/stream', 'conformance'):
-        for path in sorted((ROOT / folder).rglob('*.fx')):
+        for path in sorted((ROOT / folder).rglob('*.fox')):
             yield str(path.relative_to(ROOT)), path.read_bytes()
     fence = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
     for path in sorted((ROOT / 'docs/src').rglob('*.md')):

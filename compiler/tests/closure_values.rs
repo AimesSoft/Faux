@@ -3,7 +3,7 @@ use faux::{SourceFile, build, code::Value, run::Session};
 
 fn session(operation: &str) -> Session {
     let source = SourceFile {
-        path: "callbacks.fx".into(),
+        path: "callbacks.fox".into(),
         is_mod: false,
         text: r#"module callbacks : sim
 fn make(bias:i32)->escaping fn(i32)->i32 { fn(n:i32){ n+bias } }

@@ -18,9 +18,9 @@ fn stream(mods: &[&str]) -> Session {
 /// 一段独立的程序，模块名 `t`。
 fn program(text: &str, patch: &str) -> Session {
     let mut sources = vec![support::runner()];
-    sources.push(SourceFile { path: "t.fx".into(), text: format!("module t : sim; use std.game.*\nphase p\n{text}"), is_mod: false });
+    sources.push(SourceFile { path: "t.fox".into(), text: format!("module t : sim; use std.game.*\nphase p\n{text}"), is_mod: false });
     if !patch.is_empty() {
-        sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim; use std.game.*\nuse t.*\n{patch}"), is_mod: true });
+        sources.push(SourceFile { path: "m.fox".into(), text: format!("module m : sim; use std.game.*\nuse t.*\n{patch}"), is_mod: true });
     }
     let built = build(&faux::library::complete(sources)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     Session::new(built.code, &[]).unwrap()

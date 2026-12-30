@@ -109,7 +109,7 @@ def last_snapshot(stdout):
 
 
 def case_files(case):
-    files = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
+    files = [case / 'host.fox', *sorted(case.glob('mod_*.fox'))]
     sources = [files[0], *(arg for mod in files[1:] for arg in ['--mod', mod])]
     return files, sources
 

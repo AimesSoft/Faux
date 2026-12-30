@@ -219,7 +219,7 @@
             "edges": [],
             "site": {
               "pkg": "mod",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },
@@ -279,7 +279,7 @@
             "edges": [],
             "site": {
               "pkg": "mod",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },
@@ -339,7 +339,7 @@
             "edges": [],
             "site": {
               "pkg": "mod",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },

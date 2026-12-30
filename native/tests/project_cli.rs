@@ -97,7 +97,7 @@ fn check_version(info: &Value, release: &Release) {
 #[test]
 fn an_explicit_archive_can_attach_its_source_to_a_running_definition_only_application() {
     let project = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim\nvar n:i32 = 0\nfn tick()->i32 { n+=1; n }".into(),
         is_mod: false,
     }])
@@ -134,25 +134,25 @@ fn an_explicit_archive_can_attach_its_source_to_a_running_definition_only_applic
 fn prepare_checks_program_text_and_generation_and_offline_checkout_preserves_the_adopted_pair() {
     let files = [
         SourceFile {
-            path: "service.fx".into(),
-            text: include_str!("../../examples/evolving/service.fx").into(),
+            path: "service.fox".into(),
+            text: include_str!("../../examples/evolving/service.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "rule.fx".into(),
-            text: include_str!("../../examples/evolving/rule.fx").replace('\n', "\r\n"),
+            path: "rule.fox".into(),
+            text: include_str!("../../examples/evolving/rule.fox").replace('\n', "\r\n"),
             is_mod: true,
         },
         SourceFile {
-            path: "correction.fx".into(),
-            text: include_str!("../../examples/evolving/correction.fx").into(),
+            path: "correction.fox".into(),
+            text: include_str!("../../examples/evolving/correction.fox").into(),
             is_mod: true,
         },
     ];
     let base = Release::compile_project(&files).unwrap();
     let app = App::import("service", &base);
     let mut draft = base.project_files().unwrap();
-    let rule = draft.iter().position(|f| f.path == "rule.fx").unwrap();
+    let rule = draft.iter().position(|f| f.path == "rule.fox").unwrap();
     let mut competing = draft.clone();
     competing[rule].text = competing[rule].text.replace("value * 2", "value * 8");
     let stale = base
@@ -256,7 +256,7 @@ fn prepare_checks_program_text_and_generation_and_offline_checkout_preserves_the
     check_version(&command_json(offline().args(["project", "jit-app"])), &next);
     let checkout = ["project", "jit-app", "offline"];
     check_version(&command_json(offline().args(checkout)), &next);
-    let path = app.0.join("offline/rule.fx");
+    let path = app.0.join("offline/rule.fox");
     assert_eq!(fs::read_to_string(&path).unwrap(), draft[rule].text);
     fs::write(&path, "unfinished").unwrap();
     assert!(!offline().args(checkout).output().unwrap().status.success());
@@ -266,16 +266,16 @@ fn prepare_checks_program_text_and_generation_and_offline_checkout_preserves_the
 #[test]
 fn faults_use_the_source_of_the_running_trial_or_live_instance() {
     let base = Release::compile_project(&[SourceFile {
-        path: "rate.fx".into(),
+        path: "rate.fox".into(),
         text: "module rate : sim\nfn quote(d:i32)->i32 { 9 / d }".into(),
         is_mod: false,
     }])
     .unwrap();
     let app = App::import("faults", &base);
     let mut files = base.project_files().unwrap();
-    let index = files.iter().position(|f| f.path == "rate.fx").unwrap();
+    let index = files.iter().position(|f| f.path == "rate.fox").unwrap();
     let file = &mut files[index];
-    file.path = "lib/费率.fx".into();
+    file.path = "lib/费率.fox".into();
     file.text = format!("// 调整位置\r\n{}", file.text.replace('\n', "\r\n"));
     let moved = base
         .with_project_files(&files, &Default::default(), &json!([]))
@@ -337,7 +337,7 @@ fn faults_use_the_source_of_the_running_trial_or_live_instance() {
 #[test]
 fn migration_fault_keeps_the_old_project_and_its_checkpoint_usable() {
     let base = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim
 var n:i32 = 0
 fn tick()->i32 { n+=1; n }
@@ -348,7 +348,7 @@ fn convert(x:i32)->i32 { x }"
     .unwrap();
     let app = App::import("migration", &base);
     let mut files = base.project_files().unwrap();
-    let counter = files.iter_mut().find(|f| f.path == "counter.fx").unwrap();
+    let counter = files.iter_mut().find(|f| f.path == "counter.fox").unwrap();
     counter.text = counter
         .text
         .replace("n+=1", "n+=10")
@@ -403,7 +403,7 @@ fn convert(x:i32)->i32 { x }"
 #[test]
 fn select_a_published_archive_across_missed_versions_and_roll_back_without_losing_state() {
     let base = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim
 var n:i32 = 0
 fn tick()->i32 { n+=1; n }
@@ -416,7 +416,7 @@ fn convert(x:i32)->i32 { x }"
         let mut files = parent.project_files().unwrap();
         let counter = files
             .iter_mut()
-            .find(|file| file.path == "counter.fx")
+            .find(|file| file.path == "counter.fox")
             .unwrap();
         counter.text = counter.text.replace(from, to);
         parent

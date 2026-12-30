@@ -16,7 +16,7 @@ for frames in (1, 2, 3):
         options = json.loads((sample/'script.json').read_text())
         options['frames'] = frames
         script.write_text(json.dumps(options))
-        rust = subprocess.check_output([compiler,'run',repo/'std/core.fx',repo/'std/shell.fx',case/'host.fx','--mod',case/'mod_1.fx','--mod',case/'mod_2.fx','--frames',str(frames),'--dump'],text=True)
+        rust = subprocess.check_output([compiler,'run',repo/'std/core.fox',repo/'std/shell.fox',case/'host.fox','--mod',case/'mod_1.fox','--mod',case/'mod_2.fox','--frames',str(frames),'--dump'],text=True)
         lean = subprocess.check_output(['lake','exe','fauxcore',script,sample/'base.json',sample/'mod_a.json',sample/'mod_b.json'],cwd=formal,text=True)
         actual = json.loads(lean.splitlines()[-1]); reference = json.loads(rust.splitlines()[-1])
         if actual != reference: raise AssertionError((frames,actual,reference))

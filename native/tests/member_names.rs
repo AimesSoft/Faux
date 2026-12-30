@@ -38,7 +38,7 @@ fn call(app: &mut Instance, name: &str) -> Value {
 #[test]
 fn the_running_program_can_distinguish_a_field_from_its_method_after_republication() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "absent/cart.fx".into(),
+        path: "absent/cart.fox".into(),
         text: APP.into(),
         is_mod: false,
     }]))

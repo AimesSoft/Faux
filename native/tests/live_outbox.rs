@@ -25,7 +25,7 @@ fn post(n:i32) { forward(n) }
 #[test]
 fn unclaimed_requests_keep_their_original_layout_after_drain_and_unload() {
     let base = Release::compile(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: "module service : sim\nfn tick() {}".into(),
         is_mod: false,
     }])
@@ -90,7 +90,7 @@ fn unclaimed_requests_keep_their_original_layout_after_drain_and_unload() {
 #[test]
 fn generic_requests_keep_each_call_layout_and_pin_only_the_published_closure() {
     let base = Release::compile(&[SourceFile {
-        path: "queue.fx".into(),
+        path: "queue.fox".into(),
         text: "module queue : sim
 extern fn post<T>(x:T)
 fn send(n:i32) { post(n) }
@@ -199,7 +199,7 @@ task later() { yield; send_text(\"queued\"); publish(8) }"}]))
 #[test]
 fn a_legacy_request_without_a_result_needs_one_matching_signature() {
     let base = Release::compile(&[SourceFile {
-        path: "queue.fx".into(),
+        path: "queue.fox".into(),
         text: "module queue : sim
 struct First {}
 extern fn empty<T>()->T

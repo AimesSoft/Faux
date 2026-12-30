@@ -2,9 +2,9 @@ use faux::SourceFile;
 use faux_pipeline::release::Release;
 use serde_json::{Value, json};
 
-const RULES: &str = include_str!("../../examples/evolving/rules/registry.fx");
-const ACTIONS: &str = include_str!("../../examples/evolving/rules/choices.fx");
-const MORE: &str = include_str!("../../examples/evolving/rules/bonus.fx");
+const RULES: &str = include_str!("../../examples/evolving/rules/registry.fox");
+const ACTIONS: &str = include_str!("../../examples/evolving/rules/choices.fox");
+const MORE: &str = include_str!("../../examples/evolving/rules/bonus.fox");
 
 fn restore(program: Release) -> Release {
     let encoded = program.encode().unwrap();
@@ -15,7 +15,7 @@ fn restore(program: Release) -> Release {
 }
 fn base() -> Release {
     let base = Release::compile(&[SourceFile {
-        path: "absent/rules.fx".into(),
+        path: "absent/rules.fox".into(),
         text: RULES.into(),
         is_mod: false,
     }])
@@ -364,7 +364,7 @@ define Rules.bonus = Rule { run: fn(x:i32) { x+1 } }"}
 #[test]
 fn a_form_dependency_tracks_imported_definitions_across_republication() {
     let base = restore(Release::compile(&[SourceFile {
-        path: "menu.fx".into(),
+        path: "menu.fox".into(),
         is_mod: false,
         text: "module menu : sim
             struct Item { needs:[Id<Items>] }
@@ -431,7 +431,7 @@ fn imported_form_dependencies_are_bound_to_each_source_argument() {
         ("client", "use syntax.command
             command run after optional top, optional stop, optional routes.Routes.top {}"),
     ].map(|(name, body)| SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         text: format!("module {name} : sim\n{body}"),
         is_mod: false,
     });
@@ -460,7 +460,7 @@ fn imported_form_dependencies_are_bound_to_each_source_argument() {
 #[test]
 fn lowered_callbacks_keep_their_optional_order_checks() {
     let source = SourceFile {
-        path: "timer.fx".into(),
+        path: "timer.fox".into(),
         is_mod: false,
         text: "module std.game : sim
             struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
@@ -508,7 +508,7 @@ const CLIENT: &str = "module client : sim
 
 fn stock() -> Release {
     restore(Release::compile(&[SourceFile {
-        path: "catalog.fx".into(), is_mod: false, text: STOCK.into(),
+        path: "catalog.fox".into(), is_mod: false, text: STOCK.into(),
     }]).unwrap())
 }
 
@@ -573,7 +573,7 @@ fn an_unused_form_still_binds_its_registry_and_cannot_move_to_another_import() {
 #[test]
 fn a_registry_key_does_not_hide_a_callback_body_or_its_defaults() {
     let input = SourceFile {
-        path: "bookings.fx".into(),
+        path: "bookings.fox".into(),
         text: "module bookings : sim
             struct Slot { n:i32 }
             registry Slots:Slot
@@ -611,7 +611,7 @@ fn a_registry_key_does_not_hide_a_callback_body_or_its_defaults() {
 #[test]
 fn anonymous_functions_in_separate_form_arguments_keep_their_source_when_revised() {
     let base = restore(Release::compile(&[SourceFile {
-        path: "flow.fx".into(),
+        path: "flow.fox".into(),
         is_mod: false,
         text: "module flow : sim
             struct Pipeline { step:sim fn(i32)->i32, plus:sim fn(i32)->i32 }
@@ -663,7 +663,7 @@ fn anonymous_functions_in_separate_form_arguments_keep_their_source_when_revised
 #[test]
 fn editing_form_arguments_tracks_the_original_position_and_requires_explicit_moves() {
     let base = restore(Release::compile(&[SourceFile {
-        path: "tax.fx".into(),
+        path: "tax.fox".into(),
         is_mod: false,
         text: "module tax : sim
             struct Invoice { rates:[i32], charge:i32 }
@@ -732,7 +732,7 @@ fn editing_form_arguments_tracks_the_original_position_and_requires_explicit_mov
 #[test]
 fn optional_form_edits_cannot_hide_invalid_paths_or_lose_the_contributor() {
     let base = restore(Release::compile(&[SourceFile {
-        path: "rules.fx".into(),
+        path: "rules.fox".into(),
         is_mod: false,
         text: "module rules : sim
             struct Item { needs:[Id<Items>] }
@@ -775,7 +775,7 @@ fn optional_form_edits_cannot_hide_invalid_paths_or_lose_the_contributor() {
 #[test]
 fn an_optional_probe_inside_a_form_argument_or_default_keeps_its_binding() {
     let base = restore(Release::compile(&[SourceFile {
-        path: "orders.fx".into(), is_mod: false,
+        path: "orders.fox".into(), is_mod: false,
         text: "module orders : sim
             struct Item { cost:i32 }
             registry Items:Item

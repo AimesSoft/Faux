@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 4, "array-count"]}
+{"reject": ["host.fox", 4, "array-count"]}

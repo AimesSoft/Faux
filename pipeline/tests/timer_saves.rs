@@ -8,7 +8,7 @@ use faux_pipeline::{evolution::Error, release::Release};
 
 fn release() -> Release {
     Release::compile(&[SourceFile {
-        path: "timer.fx".into(),
+        path: "timer.fox".into(),
         is_mod: false,
         text: r#"module std.shell : sim
 extern struct SaveSlot
@@ -85,7 +85,7 @@ fn frame_roots_keep_their_existing_snapshot_scope() {
 #[test]
 fn host_cannot_export_a_raw_snapshot_or_reenter_with_one() {
     let files = [SourceFile {
-        path: "local.fx".into(),
+        path: "local.fox".into(),
         is_mod: false,
         text: r#"module std.shell : sim
 extern struct WorldSnapshot
@@ -144,7 +144,7 @@ fn run()->i32 { use_item(pack()); n }"#
 #[test]
 fn linking_an_older_snapshot_declaration_rechecks_closure_environments() {
     let files = [SourceFile {
-        path: "saved.fx".into(),
+        path: "saved.fox".into(),
         is_mod: false,
         text: "module std.shell : sim
             struct WorldSnapshot {}
@@ -173,7 +173,7 @@ fn linking_an_older_snapshot_declaration_rechecks_closure_environments() {
 #[test]
 fn closure_results_keep_local_snapshots_within_the_synchronous_call() {
     let files = [SourceFile {
-        path: "capture.fx".into(),
+        path: "capture.fox".into(),
         is_mod: false,
         text: "module std.shell : sim
             extern struct WorldSnapshot

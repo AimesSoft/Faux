@@ -64,7 +64,7 @@ fn source(path: &Path, is_mod: bool) -> SourceFile {
 fn report(shape: &str, case: &str) -> Report {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = root.join(case);
-    let host = source(&dir.join("host.fx"), false);
+    let host = source(&dir.join("host.fox"), false);
     let mut mods = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -78,7 +78,7 @@ fn report(shape: &str, case: &str) -> Report {
     let _ = fs::remove_dir_all(&out);
     let mut hosts = vec![support::runner(), host.clone()];
     if faux::emit::write(&hosts, &out.join("probe")).is_err() {
-        hosts = ["std/core.fx", "std/shell.fx"]
+        hosts = ["std/core.fox", "std/shell.fox"]
             .iter()
             .map(|path| source(&root.join(path), false))
             .chain([support::runner(), host])

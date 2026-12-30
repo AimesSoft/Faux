@@ -9,7 +9,7 @@ use std::{fs, process::Command};
 fn inspect_edit_and_rebuild_a_derived_release_without_its_source_target_or_jit() {
     let dir = std::env::temp_dir().join(format!("faux-portable-{}", std::process::id()));
     let original = Release::compile(&[SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: "module base : sim; fn step(n:i32)->i32 { n+1 }".into(),
         is_mod: false,
     }])

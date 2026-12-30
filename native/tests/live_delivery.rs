@@ -25,7 +25,7 @@ fn both(label: &str, source: &str, test: impl Fn(Rc<Executable>)) {
     let dir = std::env::temp_dir().join(format!("faux-live-{label}-{}", std::process::id()));
     let base = Release::compile(&[SourceFile {
         // 独立案例各自验证最后一个活动实例的释放，同一案例仍共享基础镜像。
-        path: format!("base-{label}.fx"),
+        path: format!("base-{label}.fox"),
         text: source.into(),
         is_mod: false,
     }])

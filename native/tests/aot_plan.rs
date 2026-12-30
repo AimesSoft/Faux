@@ -68,7 +68,7 @@ system launch in p { start later() }
         if extra {
             text.push_str("system add in p { n += 1 }\n");
         }
-        let files = complete(vec![support::runner(), SourceFile { path: "t.fx".into(), text, is_mod: false }]);
+        let files = complete(vec![support::runner(), SourceFile { path: "t.fox".into(), text, is_mod: false }]);
         let artifacts = faux::emit_artifacts(&files).unwrap();
         let script = serde_json::from_value(json!({"frames": 3})).unwrap();
         let load = || faux_pipeline::load_modules(artifacts.clone(), files.len(), &script).unwrap();
@@ -159,7 +159,7 @@ main:2 - Return "x""#)
 fn fixed_program_keeps_closed_optimizations_without_compiling_edit_candidates() {
     use faux_pipeline::release::Release;
     let release = Release::compile(&[SourceFile {
-        path: "scalar.fx".into(),
+        path: "scalar.fox".into(),
         is_mod: false,
         text: "module scalar : sim
 fn step(n:i32)->i32 { n+1 }
@@ -213,7 +213,7 @@ fn run(n:i32)->i32 { 2*step(n) }"
 fn import_preserves_timer_metering_even_without_current_patches() {
     use faux_pipeline::release::Release;
     let release = Release::compile(&[SourceFile {
-        path: "meters.fx".into(),
+        path: "meters.fox".into(),
         is_mod: false,
         text: "module meters : sim
 var total:i32=0

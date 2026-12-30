@@ -4,7 +4,7 @@ use faux::{SourceFile, code::Value, emit_artifacts, library, run::Session};
 
 fn file(module: &str, body: &str) -> SourceFile {
     SourceFile {
-        path: format!("{module}.fx"),
+        path: format!("{module}.fox"),
         text: format!("module {module} : sim\n{body}"),
         is_mod: false,
     }

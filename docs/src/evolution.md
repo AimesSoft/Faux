@@ -7,8 +7,8 @@
 `fauxc emit` 为主程序的声明和补丁目标记录标识符。`--base` 指定版本号，`--prior` 指定上一版的制品目录。生成新版制品时，编译器根据上一版的记录匹配声明、参数和锚点。
 
 ```sh
-fauxc emit v1/app.fx --mod ext.fx --base 1 -o build/v1
-fauxc emit v2/app.fx --base 2 --prior build/v1 -o build/v2
+fauxc emit v1/app.fox --mod ext.fox --base 1 -o build/v1
+fauxc emit v2/app.fox --base 2 --prior build/v1 -o build/v2
 fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
 ```
 

@@ -72,7 +72,7 @@ fn call_key(base: &Release) -> String {
 
 #[test]
 fn structured_selector_uses_the_number_in_the_current_host_text() {
-    let base = project(&[("quote.fx", HOST)]);
+    let base = project(&[("quote.fox", HOST)]);
     let revised = base
         .edit(&json!([{"revise":"quote::tick","body":"{ seen+=1; 2+2 }"}]))
         .unwrap();
@@ -86,7 +86,7 @@ fn structured_selector_uses_the_number_in_the_current_host_text() {
         let target = format!("{key}{suffix}");
         let next = reopen(patch(&revised, &target), expected);
         let files = next.project_files().unwrap();
-        assert!(text(&files, "fee.fx").contains(&format!("at {prefix}node {number}")));
+        assert!(text(&files, "fee.fox").contains(&format!("at {prefix}node {number}")));
         assert_eq!(
             next.inspect("fee::change").unwrap()["editableTarget"]["key"],
             target
@@ -96,16 +96,16 @@ fn structured_selector_uses_the_number_in_the_current_host_text() {
 
 #[test]
 fn changing_an_earlier_function_updates_the_number_and_keeps_a_patch_comment() {
-    let base = project(&[("quote.fx", HOST)]);
+    let base = project(&[("quote.fox", HOST)]);
     let key = call_key(&base);
     let edited = reopen(patch(&base, &key), 109);
-    let old = text(&edited.project_files().unwrap(), "fee.fx");
+    let old = text(&edited.project_files().unwrap(), "fee.fox");
     for comment in ["", "// 客户草稿\r\n"] {
         let mut draft = edited.project_files().unwrap();
         for file in &mut draft {
             match file.path.as_str() {
-                "quote.fx" => file.text = HOST.replace("seen+=1; 4", "seen+=2; 3+1"),
-                "fee.fx" => file.text = format!("{comment}{old}"),
+                "quote.fox" => file.text = HOST.replace("seen+=1; 4", "seen+=2; 3+1"),
+                "fee.fox" => file.text = format!("{comment}{old}"),
                 _ => {}
             }
         }
@@ -122,7 +122,7 @@ fn changing_an_earlier_function_updates_the_number_and_keeps_a_patch_comment() {
             &format!("node {}", &key[1..]),
             &format!("node {}", &renumbered[1..]),
         );
-        assert_eq!(text(&files, "fee.fx"), format!("{comment}{expected}"));
+        assert_eq!(text(&files, "fee.fox"), format!("{comment}{expected}"));
         assert_eq!(
             next.inspect("fee::change").unwrap()["editableTarget"],
             edited.inspect("fee::change").unwrap()["editableTarget"]
@@ -134,7 +134,7 @@ fn changing_an_earlier_function_updates_the_number_and_keeps_a_patch_comment() {
 
         // 草稿把编号改回归档内部的旧号。当前源码里它并非该调用，不能悄悄改回。
         let mut stale = files.clone();
-        let fee = stale.iter_mut().find(|file| file.path == "fee.fx").unwrap();
+        let fee = stale.iter_mut().find(|file| file.path == "fee.fox").unwrap();
         fee.text = format!("{comment}{old}");
         assert!(faux::build(&stale).is_err());
         assert!(
@@ -144,7 +144,7 @@ fn changing_an_earlier_function_updates_the_number_and_keeps_a_patch_comment() {
 
         // 现在工程的选择器已经是新编号。只改该补丁的体时，仍然沿用同一引入。
         let mut more = files;
-        let fee = more.iter_mut().find(|file| file.path == "fee.fx").unwrap();
+        let fee = more.iter_mut().find(|file| file.path == "fee.fox").unwrap();
         let amount = fee.text.rfind('9').unwrap();
         fee.text.replace_range(amount..amount + 1, "8");
         let changed = reopen(
@@ -165,16 +165,16 @@ fn changing_an_earlier_function_updates_the_number_and_keeps_a_patch_comment() {
 #[test]
 fn split_calls_require_a_choice_and_reopen_with_the_selected_unnamed_call() {
     let base = project(&[
-        ("quote.fx", HOST),
+        ("quote.fox", HOST),
         (
-            "fee.fx",
+            "fee.fox",
             "module fee : sim\npatch change on quote.read at call inc { replace(n){9} } // 原补丁\n",
         ),
     ]);
     let mut draft = base.project_files().unwrap();
     let source = draft
         .iter_mut()
-        .find(|file| file.path == "quote.fx")
+        .find(|file| file.path == "quote.fox")
         .unwrap();
     source.text = source
         .text
@@ -203,7 +203,7 @@ fn split_calls_require_a_choice_and_reopen_with_the_selected_unnamed_call() {
             .unwrap() as i32;
         let next = reopen(next, answer);
         answers.push(answer);
-        let patch = text(&next.project_files().unwrap(), "fee.fx");
+        let patch = text(&next.project_files().unwrap(), "fee.fox");
         assert!(
             patch.contains("at node ") && patch.ends_with("// 原补丁\n"),
             "{patch}"
@@ -221,14 +221,14 @@ fn split_calls_require_a_choice_and_reopen_with_the_selected_unnamed_call() {
 fn generated_registrations_and_later_clause_entries_are_editable() {
     let base = project(&[
         (
-            "quote.fx",
+            "quote.fox",
             "module quote : sim
 registry Stock:i32
 define Stock.item=2
 fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }",
         ),
         (
-            "tax.fx",
+            "tax.fox",
             "module tax : sim\npatch pair on quote.read { map(x){x*3}, map(x){x+1} }",
         ),
     ]);
@@ -240,7 +240,7 @@ fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }",
         ]))
         .unwrap();
     let next = reopen(next, 30);
-    let module = text(&next.project_files().unwrap(), "fee.fx");
+    let module = text(&next.project_files().unwrap(), "fee.fox");
     assert!(
         module.contains(r#"quote.#generated."$Stock.item""#),
         "{module}"
@@ -269,11 +269,11 @@ fn position_selectors_follow_the_bound_call_when_only_comments_move_it() {
     let host = TWO_CALLS;
     let fee =
         "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} } // 仅第二处\n";
-    let base = reopen(project(&[("quote.fx", host), ("fee.fx", fee)]), 29);
+    let base = reopen(project(&[("quote.fox", host), ("fee.fox", fee)]), 29);
     let mut draft = base.project_files().unwrap();
     let file = draft
         .iter_mut()
-        .find(|file| file.path == "quote.fx")
+        .find(|file| file.path == "quote.fox")
         .unwrap();
     file.text = host.replace("    let a", "    // 插入注释\n    let a");
     // 不看旧工程的绑定，直接重编这份草稿会让坐标碰巧选中另一处同名调用。
@@ -292,7 +292,7 @@ fn position_selectors_follow_the_bound_call_when_only_comments_move_it() {
     );
     let next = reopen(next, 29);
     assert_eq!(
-        text(&next.project_files().unwrap(), "fee.fx"),
+        text(&next.project_files().unwrap(), "fee.fox"),
         fee.replace("@5:11", "@6:11")
     );
 }
@@ -301,7 +301,7 @@ fn move_call(base: &Release, host: &str, expected: i32) -> Release {
     let mut draft = base.project_files().unwrap();
     draft
         .iter_mut()
-        .find(|f| f.path == "quote.fx")
+        .find(|f| f.path == "quote.fox")
         .unwrap()
         .text = host.into();
     let next = base
@@ -318,16 +318,16 @@ fn a_wider_position_moves_the_literal_selected_by_another_patch() {
         "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} } // 仅第二处\n";
     let plus = "module plus : sim\npatch more on fee.change at @2:50 { map(n){n+1} }\n";
     let base = reopen(
-        project(&[("quote.fx", TWO_CALLS), ("fee.fx", fee), ("plus.fx", plus)]),
+        project(&[("quote.fox", TWO_CALLS), ("fee.fox", fee), ("plus.fox", plus)]),
         30,
     );
     // 只移动宿主中的调用。补丁坐标多一位会把同一行的 9 推到下一列。
     let host = format!("{}{TWO_CALLS}", "// 说明\n".repeat(5));
     let moved = move_call(&base, &host, 30);
     let files = moved.project_files().unwrap();
-    assert_eq!(text(&files, "quote.fx"), host);
-    assert_eq!(text(&files, "fee.fx"), fee.replace("@5:11", "@10:11"));
-    assert_eq!(text(&files, "plus.fx"), plus.replace("@2:50", "@2:51"));
+    assert_eq!(text(&files, "quote.fox"), host);
+    assert_eq!(text(&files, "fee.fox"), fee.replace("@5:11", "@10:11"));
+    assert_eq!(text(&files, "plus.fox"), plus.replace("@2:50", "@2:51"));
     for patch in ["fee::change", "plus::more"] {
         assert_eq!(
             moved.inspect(patch).unwrap()["editableTarget"],
@@ -354,11 +354,11 @@ fn relocating_one_coordinate_keeps_the_other_spelling_and_trivia() {
         let fee = format!(
             "module fee : sim\r\npatch change on quote.read at\t @ {old} {{ replace(n){{9}} }} // 保留 @ {old}\r\n"
         );
-        let base = reopen(project(&[("quote.fx", TWO_CALLS), ("fee.fx", &fee)]), 29);
+        let base = reopen(project(&[("quote.fox", TWO_CALLS), ("fee.fox", &fee)]), 29);
         let moved = move_call(&base, &host, 29);
         let files = moved.project_files().unwrap();
-        assert_eq!(text(&files, "quote.fx"), host);
-        assert_eq!(text(&files, "fee.fx"), fee.replacen(old, new, 1));
+        assert_eq!(text(&files, "quote.fox"), host);
+        assert_eq!(text(&files, "fee.fox"), fee.replacen(old, new, 1));
     }
 }
 
@@ -369,7 +369,7 @@ fn cost()->i32 { 2 }
 registry Stock:i32
 define Stock.item=cost()
 fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }";
-    let base = project(&[("quote.fx", host)]);
+    let base = project(&[("quote.fox", host)]);
     let value = &base.inspect("quote::Stock").unwrap()["registrations"][0]["valueOwner"];
     let key = base.inspect(value.as_str().unwrap()).unwrap()["definition"]["body"]["root"].clone();
     let numbered = base
@@ -389,17 +389,17 @@ fn read()->i32 { var n=0; for (_,item) in Stock { n+=item }; n }";
     reopen(next, 8);
 
     let positioned = project(&[
-        ("quote.fx", host),
+        ("quote.fox", host),
         (
-            "fee.fx",
+            "fee.fox",
             r#"module fee : sim
 patch raise on quote.#generated."$Stock.item" at @4:1 { map(n){ n+3 } }"#,
         ),
     ]);
     let structural = project(&[
-        ("quote.fx", host),
+        ("quote.fox", host),
         (
-            "fee.fx",
+            "fee.fox",
             r#"module fee : sim
 patch raise on quote.#generated."$Stock.item" at body { map(n){ n+3 } }"#,
         ),
@@ -411,14 +411,14 @@ patch raise on quote.#generated."$Stock.item" at body { map(n){ n+3 } }"#,
     ] {
         let base = reopen(base, 5);
         let mut files = base.project_files().unwrap();
-        let file = files.iter_mut().find(|f| f.path == "quote.fx").unwrap();
+        let file = files.iter_mut().find(|f| f.path == "quote.fox").unwrap();
         file.text = host.replace("{ 2 }", "{ 1+3 }\n// 新原文");
         let next = reopen(
             base.with_project_files(&files, &Default::default(), &json!([]))
                 .unwrap(),
             7,
         );
-        let patch = text(&next.project_files().unwrap(), "fee.fx");
+        let patch = text(&next.project_files().unwrap(), "fee.fox");
         assert!(patch.contains(selector), "{patch}");
     }
 }
@@ -433,7 +433,7 @@ fn cost()->i32 { 3 }
 rule first weight 2
 rule second weight cost()
 fn read()->i32 { var n=0; for (_,item) in Rules { n+=item.value }; n }";
-    let base = project(&[("quote.fx", source)]);
+    let base = project(&[("quote.fox", source)]);
     let owner = "quote::$Rules.second";
     let root = base.inspect(owner).unwrap()["definition"]["body"]["root"].clone();
     let patch = format!(
@@ -459,12 +459,12 @@ patch raise on quote.#generated."$Rules.second" at expr node {} {{ map(v){{ quot
 
 #[test]
 fn a_new_position_uses_the_current_text_even_if_the_old_line_is_another_call() {
-    let old = project(&[("quote.fx", TWO_CALLS)]);
+    let old = project(&[("quote.fox", TWO_CALLS)]);
     let host = format!("// 增加一行\n{TWO_CALLS}");
     let moved = move_call(&old, &host, 23);
     let mut draft = moved.project_files().unwrap();
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} }".into(),
         is_mod: true,
     });
@@ -503,7 +503,7 @@ fn a_new_position_uses_the_current_text_even_if_the_old_line_is_another_call() {
 
 #[test]
 fn a_new_number_uses_the_reparsed_host_with_or_without_a_prior_publication() {
-    let base = project(&[("quote.fx", HOST)]);
+    let base = project(&[("quote.fox", HOST)]);
     let revised = base
         .edit(&json!([{"revise":"quote::tick","body":"{ seen+=1; 2+2 }"}]))
         .unwrap();
@@ -511,7 +511,7 @@ fn a_new_number_uses_the_reparsed_host_with_or_without_a_prior_publication() {
     let key = call_key(&Release::compile(&draft).unwrap());
     assert_ne!(key, call_key(&base));
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: format!(
             "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
             &key[1..]
@@ -535,11 +535,11 @@ fn a_new_number_uses_the_reparsed_host_with_or_without_a_prior_publication() {
 #[test]
 fn a_new_site_and_an_unchanged_site_in_the_same_batch_use_their_own_coordinates() {
     let fee = "module fee : sim\npatch change on quote.read at @5:11 { replace(n){9} }";
-    let old = project(&[("quote.fx", TWO_CALLS), ("fee.fx", fee)]);
+    let old = project(&[("quote.fox", TWO_CALLS), ("fee.fox", fee)]);
     let mut draft = old.project_files().unwrap();
     draft[0].text = format!("// 两行\n// 增补\n{TWO_CALLS}");
     draft.push(SourceFile {
-        path: "tax.fx".into(),
+        path: "tax.fox".into(),
         text: "module tax : sim\npatch change on quote.read at @6:11 { replace(n){7} }".into(),
         is_mod: true,
     });
@@ -569,11 +569,11 @@ fn a_new_site_and_an_unchanged_site_in_the_same_batch_use_their_own_coordinates(
 
 #[test]
 fn a_new_site_can_share_a_batch_with_another_body_in_the_same_file() {
-    let base = project(&[("quote.fx", HOST)]);
+    let base = project(&[("quote.fox", HOST)]);
     let mut draft = base.project_files().unwrap();
     let key = call_key(&base);
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: format!(
             "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
             &key[1..]
@@ -590,7 +590,7 @@ fn a_new_site_can_share_a_batch_with_another_body_in_the_same_file() {
         key
     );
     assert_eq!(
-        text(&next.project_files().unwrap(), "quote.fx"),
+        text(&next.project_files().unwrap(), "quote.fox"),
         HOST.replace("1; 4", "1; 6")
     );
     for body in ["{ 8 }", "{ inc(1)+inc(2) }", "{ inc(2) }"] {
@@ -603,13 +603,13 @@ fn a_new_site_can_share_a_batch_with_another_body_in_the_same_file() {
 
 #[test]
 fn a_new_site_is_relocated_if_a_structured_edit_shifts_the_host() {
-    let base = project(&[("quote.fx", HOST)]);
+    let base = project(&[("quote.fox", HOST)]);
     let key = call_key(&base);
     let replacement = "{ seen+=2; 3+4 }";
     for selector in [format!("node {}", &key[1..]), "@5:24".to_owned()] {
         let mut draft = base.project_files().unwrap();
         draft.push(SourceFile {
-            path: "fee.fx".into(),
+            path: "fee.fox".into(),
             text: format!(
                 "module fee : sim\npatch change on quote.read at {selector} {{ replace(n){{9}} }}"
             ),
@@ -637,12 +637,12 @@ fn a_new_site_is_relocated_if_a_structured_edit_shifts_the_host() {
 #[test]
 fn a_new_site_can_target_a_file_receiving_an_unrelated_appended_clause() {
     let base = project(&[
-        ("table.fx", "module table : sim\nfn value()->i32 { 7 }"),
-        ("quote.fx", HOST),
+        ("table.fox", "module table : sim\nfn value()->i32 { 7 }"),
+        ("quote.fox", HOST),
     ]);
     let mut draft = base.project_files().unwrap();
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: "module fee : sim\npatch change on quote.read at @5:24 { replace(n){9} }".into(),
         is_mod: true,
     });
@@ -672,10 +672,10 @@ var seen<T>:i32=1
 fn tick()->i32 { seen<i32> }
 fn inc(n:i32)->i32 { n+1 }
 fn read()->i32 { inc(seen<i32>) }";
-    let base = project(&[("quote.fx", host)]);
+    let base = project(&[("quote.fox", host)]);
     let mut draft = base.project_files().unwrap();
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: format!(
             "module fee : sim\npatch change on quote.read at node {} {{ replace(n){{9}} }}",
             &call_key(&base)[1..]
@@ -703,18 +703,18 @@ fn inc(n:i32)->i32 {n+1}
 fn step(n:i32)->i32 { inc(n) }
 fn other()->i32 { 1 }
 fn read()->i32 { 10*step(1)+other() }";
-    let base = project(&[("quote.fx", host)]);
+    let base = project(&[("quote.fox", host)]);
     let used = base.inspect("quote::inc").unwrap()["uses"][0]["key"].clone();
     let number = used.as_str().unwrap().strip_prefix('e').unwrap();
     for selector in ["call inc", "@3:23", &format!("node {number}")] {
         let mut draft = base.project_files().unwrap();
         draft.push(SourceFile {
-            path: "growth.fx".into(),
+            path: "growth.fox".into(),
             text: format!("module growth : sim\nfn scale(n:i32)->i32{{2*n}}\npatch wrap on quote.step at {selector} {{ around(n){{ scale(next(n)) }} }}"),
             is_mod: true,
         });
         draft.push(SourceFile {
-            path: "bonus.fx".into(),
+            path: "bonus.fox".into(),
             text: "module bonus : sim\npatch tip on quote.other at call inc { map(x){x+3} }".into(),
             is_mod: true,
         });
@@ -758,10 +758,10 @@ fn a_new_position_cannot_acquire_a_call_created_later_at_the_same_coordinate() {
     let host = "module quote : sim
 fn inc(n:i32)->i32 {n+1}
 fn read()->i32 { 1 }";
-    let base = project(&[("quote.fx", host)]);
+    let base = project(&[("quote.fox", host)]);
     let mut draft = base.project_files().unwrap();
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: "module fee : sim\npatch change on quote.read at @3:18 { replace(n){9} }".into(),
         is_mod: true,
     });
@@ -788,13 +788,13 @@ fn step(n:i32)->i32 { inc(n) }
 fn other()->i32 { rate.old() }
 fn read()->i32 { 10*step(1)+other() }";
     let base = project(&[
-        ("quote.fx", host),
-        ("rate.fx", "module rate : sim\nfn old()->i32 { 3 }"),
+        ("quote.fox", host),
+        ("rate.fox", "module rate : sim\nfn old()->i32 { 3 }"),
     ]);
     let mut draft = base.project_files().unwrap();
     draft[1].text = draft[1].text.replace("old", "latest");
     draft.push(SourceFile {
-        path: "fee.fx".into(),
+        path: "fee.fox".into(),
         text: "module fee : sim\npatch change on quote.step at @3:23 { replace(n){9} }".into(),
         is_mod: true,
     });

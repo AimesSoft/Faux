@@ -34,7 +34,7 @@ fn adopt(instance: &mut Instance, edit: Value) {
 #[test]
 fn folded_conditions_and_values_are_rechecked_after_a_request_from_the_distributed_program() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/bill.fx".into(),
+        path: "absent/bill.fox".into(),
         text: BILL.into(),
         is_mod: false,
     }]);
@@ -121,7 +121,7 @@ fn folded_conditions_and_values_are_rechecked_after_a_request_from_the_distribut
 #[test]
 fn state_initializers_are_editable_objects_and_only_replay_when_explicitly_requested() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/preferences.fx".into(),
+        path: "absent/preferences.fox".into(),
         is_mod: false,
         text: r#"module preferences : sim
 use std.program.*
@@ -212,7 +212,7 @@ fn reset()->i32 {
 #[test]
 fn faux_can_patch_an_unexecuted_call_and_activate_it_after_republishing() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/billing.fx".into(),
+        path: "absent/billing.fox".into(),
         is_mod: false,
         text: r#"module billing : sim
 use std.program.*
@@ -310,7 +310,7 @@ patch adjust when active on billing.step { around(n) { #price scale(next(n)) } }
 #[test]
 fn a_running_module_can_revise_a_computed_adjustment_and_reuse_the_original_aot_after_undo() {
     let sources = faux::library::complete(vec![SourceFile {
-        path: "absent/batch.fx".into(),
+        path: "absent/batch.fox".into(),
         is_mod: false,
         text: r#"module batch : sim
 use std.program.*
@@ -431,7 +431,7 @@ fn adjust()->i32 {
 }
 fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
     let base = Release::compile(&[SourceFile {
-        path: "absent/state.fx".into(),
+        path: "absent/state.fox".into(),
         text: text.into(),
         is_mod: false,
     }])

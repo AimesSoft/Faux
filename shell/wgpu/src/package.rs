@@ -87,8 +87,8 @@ fn parse_package(root: &Path, user: &Path, args: Vec<String>) -> Result<CliArgs,
     for s in scripts {
         let rel = s
             .as_str()
-            .filter(|x| x.ends_with(".fx"))
-            .ok_or("需要 .fx 脚本")?;
+            .filter(|x| x.ends_with(".fox"))
+            .ok_or("需要 .fox 脚本")?;
         let path = asset_path(root, rel)?;
         if !path.is_file() {
             return Err(format!("{rel} 不是文件"));
@@ -164,8 +164,8 @@ mod tests {
         let profile = root.join("TestGame");
         std::fs::create_dir_all(&profile).unwrap();
         std::fs::write(profile.join("flash.key"), "").unwrap();
-        std::fs::write(root.join("game.fx"), "module demo.game : sim").unwrap();
-        let mut manifest = serde_json::json!({"title":"游戏","id":"TestGame","files":["game.fx"],"entry":"demo.game.setup","assistant":"prompt.txt"});
+        std::fs::write(root.join("game.fox"), "module demo.game : sim").unwrap();
+        let mut manifest = serde_json::json!({"title":"游戏","id":"TestGame","files":["game.fox"],"entry":"demo.game.setup","assistant":"prompt.txt"});
         let write =
             |data: &Value| std::fs::write(root.join("neko-game.json"), data.to_string()).unwrap();
         write(&manifest);
@@ -191,7 +191,7 @@ mod tests {
         .unwrap();
         assert!(trial.assistant_key.is_none() && trial.await_reply);
         write(&manifest);
-        let modded = parse_package(&root, &root, vec!["--mod".into(), "m.fx".into()]).unwrap();
+        let modded = parse_package(&root, &root, vec!["--mod".into(), "m.fox".into()]).unwrap();
         assert_eq!(modded.save_dir, Some(profile.join("mod-saves")));
         assert!(modded.assistant_key.is_none());
         assert!(
@@ -202,7 +202,7 @@ mod tests {
             )
             .is_err()
         );
-        manifest["files"] = serde_json::json!(["../test.fx"]);
+        manifest["files"] = serde_json::json!(["../test.fox"]);
         write(&manifest);
         assert!(parse_package(&root, &root, vec![]).is_err());
         manifest["id"] = serde_json::json!("../bad");

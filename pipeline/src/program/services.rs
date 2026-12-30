@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn installed_standard_libraries_match_the_service_contracts() {
         let files = faux::library::complete(vec![faux::SourceFile {
-            path: "client.fx".into(),
+            path: "client.fox".into(),
             text: "module client : sim
                 use std.io.*
                 use std.tasks.*

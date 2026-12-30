@@ -4,8 +4,8 @@
 //! 期望文件逐项比较。期望文件是 `serde_json::to_string_pretty` 的输出，所以比较是
 //! "序列化文本相等"，任何一项多一或少一都直接失败。
 //!
-//! 覆盖两条路径：不带模组的会话（`bench/faux/fields.fx`），和带模组的会话
-//! （`bench/faux/patch.fx` 加三个透明 `around` 补丁）。
+//! 覆盖两条路径：不带模组的会话（`bench/faux/fields.fox`），和带模组的会话
+//! （`bench/faux/patch.fox` 加三个透明 `around` 补丁）。
 
 #![cfg(feature = "count")]
 
@@ -19,7 +19,7 @@ fn artifacts(sources: &[SourceFile]) -> Vec<faux::core::Artifact> {
     faux::emit_artifacts(sources).unwrap()
 }
 
-/// 从仓库里读一个 `.fx`，`is_mod` 决定它是本体还是模组。
+/// 从仓库里读一个 `.fox`，`is_mod` 决定它是本体还是模组。
 fn source(root: &Path, path: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         path: (*path).into(),
@@ -65,7 +65,7 @@ fn bench_fields_counts_match_the_committed_expectation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fox", "bench/faux/common.fox", "bench/faux/fields.fox"],
         &[],
         300,
     );
@@ -78,11 +78,11 @@ fn three_around_patch_session_counts_match_the_committed_expectation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["std/game.fx", "bench/faux/common.fx", "bench/faux/patch.fx"],
+        &["std/game.fox", "bench/faux/common.fox", "bench/faux/patch.fox"],
         &[
-            "bench/faux/first.fx",
-            "bench/faux/second.fx",
-            "bench/faux/third.fx",
+            "bench/faux/first.fox",
+            "bench/faux/second.fox",
+            "bench/faux/third.fox",
         ],
         300,
     );
@@ -95,13 +95,13 @@ fn counts_are_repeatable_and_leave_the_switch_off() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let first = counts(
         &root,
-        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fox", "bench/faux/common.fox", "bench/faux/fields.fox"],
         &[],
         17,
     );
     let second = counts(
         &root,
-        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fox", "bench/faux/common.fox", "bench/faux/fields.fox"],
         &[],
         17,
     );
@@ -115,7 +115,7 @@ fn shape_reports_root_and_projection_kinds_not_identities() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let actual = counts(
         &root,
-        &["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"],
+        &["std/game.fox", "bench/faux/common.fox", "bench/faux/fields.fox"],
         &[],
         5,
     );
@@ -137,7 +137,7 @@ fn steady_counts_subtract_the_kickoff() {
     // 稳态计数。带开局调用的样例上，稳态计数必须比整条脚本的计数小（少了开局那一份），
     // 且逐项非负。
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let sources = ["std/game.fx", "bench/faux/common.fx", "bench/faux/fields.fx"]
+    let sources = ["std/game.fox", "bench/faux/common.fox", "bench/faux/fields.fox"]
         .iter()
         .map(|path| source(&root, path, false))
         .collect::<Vec<_>>();

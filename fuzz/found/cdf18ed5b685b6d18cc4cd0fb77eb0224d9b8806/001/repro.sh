@@ -8,7 +8,7 @@ cargo build --offline --manifest-path "$root/compiler/Cargo.toml" --bin fauxc
 cargo build --locked --offline --release --manifest-path "$root/pipeline/Cargo.toml"
 (cd "$root/formal" && lake build fauxcore)
 cd "$case_dir"
-"$CARGO_TARGET_DIR/debug/fauxc" run host.fx --mod mod.fx --frames 3 --dump
-"$CARGO_TARGET_DIR/debug/fauxc" emit host.fx --mod mod.fx -o "$work"
+"$CARGO_TARGET_DIR/debug/fauxc" run host.fox --mod mod.fox --frames 3 --dump
+"$CARGO_TARGET_DIR/debug/fauxc" emit host.fox --mod mod.fox -o "$work"
 "$CARGO_TARGET_DIR/release/faux-pipeline" "$work" script.json t --mods m
 "$root/formal/.lake/build/bin/fauxcore" script.json "$work/t.json" "$work/m.json"

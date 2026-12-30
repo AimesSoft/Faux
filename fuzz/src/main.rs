@@ -42,12 +42,12 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
     let mut extras = Vec::new();
     if random.pick(3) == 0 {
         body.push_str("enum Mode { Idle, Busy }\nstruct Item { value: i32 }; impl Component for Item {}\ntask later() { yield\ncounter.value += 1 }\nsystem queue in tick after advance { start later()\nfor (_, item) in query1::<Item>() { counter.value += item.value } }\n");
-        extras.push(source("addon.fx", format!("module addon : sim\nuse sample.*\nextend Mode {{ Pause else Mode.Idle }}\npatch change on adjust at expr #amount {{ add {} }}\n", random.pick(12)), true));
+        extras.push(source("addon.fox", format!("module addon : sim\nuse sample.*\nextend Mode {{ Pause else Mode.Idle }}\npatch change on adjust at expr #amount {{ add {} }}\n", random.pick(12)), true));
     }
     if random.pick(6) == 0 {
         extras.push(source(
-            "data.fx",
-            include_str!("../../bench/stream/base/data.fx")
+            "data.fox",
+            include_str!("../../bench/stream/base/data.fox")
                 .replace("value: 8", &format!("value: {}", random.pick(200))),
             false,
         ));
@@ -61,12 +61,12 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
             .unwrap()
             .0;
         extras.push(source(
-            "core.fx",
-            include_str!("../../std/core.fx").into(),
+            "core.fox",
+            include_str!("../../std/core.fox").into(),
             false,
         ));
         extras.push(source(
-            "values.fx",
+            "values.fox",
             block.replace("= 100", &format!("= {}", random.pick(200))),
             false,
         ));
@@ -82,7 +82,7 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
         6 => body.replacen("struct Signal { value: i32 }", "", 1),
         7 => {
             extras.push(source(
-                "mistarget.fx",
+                "mistarget.fox",
                 "module mistarget : sim\nuse sample.*\npatch boost on nowhere { add 1 }".into(),
                 true,
             ));
@@ -90,7 +90,7 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
         }
         _ => body,
     };
-    extras.insert(0, source("sample.fx", body, false));
+    extras.insert(0, source("sample.fox", body, false));
     (extras, mutation < 8)
 }
 

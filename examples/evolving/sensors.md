@@ -1,6 +1,6 @@
 # 给已有对象逐个换算读数
 
-[初版模块](sensor.fx) 用 `std.game` 提供的实体和组件来存储传感器数据。每个传感器挂有读数、标记和一个带捕获的回调。[修订版](sensor_update.fx) 用百分之一作为新单位，给标记增加权重，移除回调类型。
+[初版模块](sensor.fox) 用 `std.game` 提供的实体和组件来存储传感器数据。每个传感器挂有读数、标记和一个带捕获的回调。[修订版](sensor_update.fox) 用百分之一作为新单位，给标记增加权重，移除回调类型。
 
 在仓库根目录运行。命令使用 Bash、Python 3 和本机 LLVM。按 `--mods` 引入的模块可以整体撤下。
 
@@ -8,13 +8,13 @@
 work=$(mktemp -d)
 cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
 tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
-printf 'module lab : sim\nuse std.game.*\n' > "$work/lab.fx"
-"$tool" --cache "$work/cache" build "$work/base" "$work/lab.fx" --mods examples/evolving/sensor.fx
+printf 'module lab : sim\nuse std.game.*\n' > "$work/lab.fox"
+"$tool" --cache "$work/cache" build "$work/base" "$work/lab.fox" --mods examples/evolving/sensor.fox
 python3 - <<'PY' > "$work/operations.jsonl"
 import json
 from pathlib import Path
 
-source = Path("examples/evolving/sensor_update.fx").read_text()
+source = Path("examples/evolving/sensor_update.fox").read_text()
 change = [{"remove": "sensor"}, {"add": source}]
 migration = [
     {"convert": ["sensor::Reading", "sensor::Reading", "sensor::scale"]},

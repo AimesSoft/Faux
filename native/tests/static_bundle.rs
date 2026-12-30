@@ -16,7 +16,7 @@ use serde_json::json;
 #[test]
 fn static_catalog_and_live_audit_choose_the_same_versions_for_a_late_patch() {
     let base = SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim; use std.game.*
 phase tick
@@ -45,7 +45,7 @@ system right in tick { out.n += 2 }"
             .all(|item| item["source"] == "" && symbols.contains(item["symbol"].as_str().unwrap()))
     );
     let extra = SourceFile {
-        path: "extra.fx".into(),
+        path: "extra.fox".into(),
         is_mod: true,
         text: "module extra : sim
 use base.*

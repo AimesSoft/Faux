@@ -23,7 +23,7 @@ fn change(form:Text,donor:Text)->Text {
     provider
 }"#;
     let base = Release::compile(&[SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         is_mod: false,
         text: source.into(),
     }])

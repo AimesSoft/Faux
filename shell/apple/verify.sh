@@ -30,7 +30,7 @@ if grep -E ':faux_native-.* _(dlopen|dlsym|dlclose)$' out/iphoneos-symbols.log; 
   echo "真机 Faux 仍然引用动态装载接口" >&2
   exit 1
 fi
-if find "$phone" \( -name '*.fx' -o -name '*.ll' -o -name '*.c' -o -name '*.dylib' \) | grep .; then
+if find "$phone" \( -name '*.fox' -o -name '*.ll' -o -name '*.c' -o -name '*.dylib' \) | grep .; then
   echo "真机包中出现非预期的源码或动态库" >&2
   exit 1
 fi

@@ -62,7 +62,7 @@ static void fault(const char *trial, Publication expected, unsigned generation) 
         assert(sscanf(expected.location, "%lu:%lu:%lu", &line, &column, &start) == 3);
         check_number(field(detail, "\"line\":"), line);
         check_number(field(detail, "\"column\":"), column);
-        check_string(field(location, "\"path\":"), "service.fx");
+        check_string(field(location, "\"path\":"), "service.fox");
         const char *range = field(location, "\"range\":");
         check_number(field(range, "\"start\":"), start);
         check_number(field(range, "\"end\":"), start + strlen("14/n"));
@@ -168,7 +168,7 @@ static void history(char **paths, Publication base, Publication edited, FauxBuff
     assert(strstr(error, edited.version) && strstr(error, edited.source));
     char location[64];
     /* reject follows broken on the next line of the generated service fixture. */
-    int size = snprintf(location, sizeof(location), "service.fx:%lu:", strtoul(edited.location, NULL, 10) + 1);
+    int size = snprintf(location, sizeof(location), "service.fox:%lu:", strtoul(edited.location, NULL, 10) + 1);
     assert(size > 0 && (size_t)size < sizeof(location) && strstr(error, location));
     free(error);
     same_output("\"export\"", original);

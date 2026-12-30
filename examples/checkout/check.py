@@ -10,8 +10,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "compiler/target")).resolve()
 FAUXC = TARGET / "release" / ("fauxc.exe" if os.name == "nt" else "fauxc")
-HOST = HERE / "checkout.fx"
-PATCH = HERE / "free_shipping.fx"
+HOST = HERE / "checkout.fox"
+PATCH = HERE / "free_shipping.fox"
 
 
 def fauxc(*args):
@@ -42,7 +42,7 @@ def check_revision(original, edited, directory):
 def main():
     source = HOST.read_text(encoding="utf-8")
     with TemporaryDirectory() as tmp:
-        edited = Path(tmp) / "checkout.fx"
+        edited = Path(tmp) / "checkout.fox"
         for expression, before, after in [
             ("total(99, 2)", 105, 105),
             ("total(100, 2)", 106, 100),

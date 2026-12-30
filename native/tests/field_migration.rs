@@ -16,7 +16,7 @@ fn versions(
     old: &str,
     new: &str,
 ) -> (Release, Change, Release) {
-    for (path, text, is_mod) in [("host.fx", host, false), ("source.fx", old, true)] {
+    for (path, text, is_mod) in [("host.fox", host, false), ("source.fox", old, true)] {
         files.push(SourceFile {
             path: path.into(),
             text: text.into(),

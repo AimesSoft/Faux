@@ -35,7 +35,7 @@ patch fee on billing.charge {
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         text: text.into(),
-        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
         is_mod,
     }
 }

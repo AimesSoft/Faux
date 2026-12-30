@@ -32,10 +32,10 @@
 
 只有源码中公开的普通函数与任务可以作为实例的工作入口。内部补丁层与匿名函数实现不能直接作为根入口调用。
 
-下面的 `counter.fx` 演示在同一实例上连续采用两份扩展，其中第二份修改第一份新增的函数。
+下面的 `counter.fox` 演示在同一实例上连续采用两份扩展，其中第二份修改第一份新增的函数。
 
 ```fx
-// counter.fx
+// counter.fox
 module counter : sim
 
 var count: i32 = 0
@@ -46,7 +46,7 @@ fn tick() -> i32 { count += amount(); count }
 构建应用目录并以交互方式运行（构建方法见 [`faux-live` 参考](../reference/faux-live.md)）：
 
 ```sh
-faux-live build app counter.fx
+faux-live build app counter.fox
 faux-live --profile interpreter run app <<'JSON'
 {"op":"call","entry":"counter::tick"}
 {"op":"prepare","change":[{"add":"module extra : sim\nfn stride() -> i32 { 2 }\npatch use_stride on counter.amount { replace() { stride() } }"}]}
@@ -78,7 +78,7 @@ JSON
 
 | 工具 | 输入 | 是否执行程序 | 版本变化与状态 | 适用范围 |
 | --- | --- | --- | --- | --- |
-| [`fauxc run`](../reference/compiler.md) | 源码 `.fx` 与 `--mod` | 用参考解释器执行 | 启动前固定模块集合，运行中不换版 | 开发期快速检查源码、验证补丁语义与推进帧 |
+| [`fauxc run`](../reference/compiler.md) | 源码 `.fox` 与 `--mod` | 用参考解释器执行 | 启动前固定模块集合，运行中不换版 | 开发期快速检查源码、验证补丁语义与推进帧 |
 | [`fauxc compat`](../evolution.md) | `fauxc emit` 导出的旧/新版及扩展 JSON 制品 | 不执行 | 静态检查单个旧扩展绑定，不迁移状态 | 主程序升级前离线检查旧扩展制品兼容性 |
 | [`faux-live`](../reference/faux-live.md) | 可编辑应用目录（`release.json` 与基础镜像）或归档 JSON | 用 AOT 与增量后端执行（`inspect`/`archive`/`republish` 除外） | 同一实例在工作边界采用新版本并保留或迁移状态 | 运行中更新、程序自修改、分支试验、检查点与重新发布 |
 

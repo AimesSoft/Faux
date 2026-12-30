@@ -14,7 +14,7 @@ fn tick(instance: &mut Instance<'_>) -> Result<(), Error> {
 
 fn main() -> Result<(), Error> {
     let host = SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim
                var count: i32 = 0
                fn amount() -> i32 { 1 }
@@ -28,7 +28,7 @@ fn main() -> Result<(), Error> {
     tick(&mut instance)?;
 
     sources.push(SourceFile {
-        path: "extra.fx".into(),
+        path: "extra.fox".into(),
         text: "module extra : sim
                fn stride() -> i32 { 2 }
                patch use_stride on counter.amount { replace() { stride() } }"
@@ -42,7 +42,7 @@ fn main() -> Result<(), Error> {
 
     // 第二个扩展修改第一个扩展引入的函数。
     sources.push(SourceFile {
-        path: "revise.fx".into(),
+        path: "revise.fox".into(),
         text: "module revise : sim
                patch change_stride on extra.stride { replace() { 5 } }"
             .into(),

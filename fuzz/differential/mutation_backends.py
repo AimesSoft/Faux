@@ -68,8 +68,8 @@ def main():
     def invoke(command, **options):
         return subprocess.run(command,capture_output=True,text=True,timeout=args.timeout,**options)
     def run(script):
-        case=script.parent; files=[case/'host.fx',*sorted(case.glob('mod_*.fx'))]; row={'case':str(case.relative_to(args.corpus))}
-        flags=[files[0],*(item for mod in files[1:] for item in ('--mod',mod))]; libs=[args.snapshot/'std/core.fx',args.snapshot/'std/shell.fx']
+        case=script.parent; files=[case/'host.fox',*sorted(case.glob('mod_*.fox'))]; row={'case':str(case.relative_to(args.corpus))}
+        flags=[files[0],*(item for mod in files[1:] for item in ('--mod',mod))]; libs=[args.snapshot/'std/core.fox',args.snapshot/'std/shell.fox']
         if invoke([compiler,*libs,*flags]).returncode:
             return dict(row,source='拒绝')
         if not invoke([compiler,*flags]).returncode: libs=[]

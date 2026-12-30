@@ -500,7 +500,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(at, text)| SourceFile {
-                path: format!("{at}.fx"),
+                path: format!("{at}.fox"),
                 text: text.to_string(),
                 is_mod: at > 0,
             })
@@ -542,10 +542,10 @@ mod tests {
     #[test]
     fn older_index_must_match_in_full_and_only_changes_on_an_actual_edit() {
         let files = [
-            ("base.fx", "module b : sim\nfn f(x:i32=if true { #pick: let k=2; k } else { 3 })->i32 { x }"),
-            ("extra.fx", "module m : sim\npatch first on b.f { map(v) { v*3 } }\npatch second on b.f { order after first\n map(v) { v+2 } }"),
+            ("base.fox", "module b : sim\nfn f(x:i32=if true { #pick: let k=2; k } else { 3 })->i32 { x }"),
+            ("extra.fox", "module m : sim\npatch first on b.f { map(v) { v*3 } }\npatch second on b.f { order after first\n map(v) { v+2 } }"),
         ].map(|(path, text)| SourceFile {
-            path: path.into(), text: text.into(), is_mod: path == "extra.fx",
+            path: path.into(), text: text.into(), is_mod: path == "extra.fox",
         });
         let current = Release::compile_project(&files).unwrap();
         let legacy = legacy_snapshot(&current).unwrap();
@@ -569,14 +569,14 @@ mod tests {
             assert_eq!(next.version(), current.version());
             assert_ne!(next.project_revision(), old.project_revision());
             let order = &next.inspect("m::second").unwrap()["order"][0];
-            assert_eq!(order["projectSource"]["path"], "extra.fx");
+            assert_eq!(order["projectSource"]["path"], "extra.fox");
             let sites = &next.inspect("b::f").unwrap()["sites"];
             assert!(
                 sites
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|s| s["key"] == "pick" && s["projectSource"]["path"] == "base.fx")
+                    .any(|s| s["key"] == "pick" && s["projectSource"]["path"] == "base.fox")
             );
         }
         // 旧表、新表各取一部分，即便重新计算 S，仍不符合任何一版规则。

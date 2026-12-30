@@ -9,15 +9,15 @@ use std::{fs, process::Command};
 
 fn source() -> Vec<SourceFile> {
     faux::library::complete(vec![SourceFile {
-        path: "/absent/notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "/absent/notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }])
 }
 
 fn extra() -> SourceFile {
     SourceFile {
-        path: "/absent/scale.fx".into(),
+        path: "/absent/scale.fox".into(),
         text: "module scale : sim\nfn factor()->i32 { 2 }".into(),
         is_mod: true,
     }
@@ -28,7 +28,7 @@ fn an_isolated_observation_can_read_the_graph_and_request_a_change_without_publi
     let mut files = source();
     files
         .iter_mut()
-        .find(|src| src.path.ends_with("notebook.fx"))
+        .find(|src| src.path.ends_with("notebook.fox"))
         .unwrap()
         .text
         .push_str(

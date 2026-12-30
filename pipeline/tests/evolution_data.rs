@@ -5,9 +5,9 @@ use serde_json::json;
 
 fn pair(host: &str, edits: &str) -> (Revision, Revision) {
     let sources = [
-        ("std/core.fx", include_str!("../../std/core.fx"), false),
-        ("host.fx", host, false),
-        ("delta.fx", edits, true),
+        ("std/core.fox", include_str!("../../std/core.fox"), false),
+        ("host.fox", host, false),
+        ("delta.fox", edits, true),
     ]
     .map(|(path, text, is_mod)| SourceFile {
         path: path.into(),
@@ -309,12 +309,12 @@ fn non_prefix_changes_validate_origins_before_reusing_live_roots_and_extended_fi
     use faux_pipeline::release::Release;
     let files = faux::library::complete(vec![
         SourceFile {
-            path: "base.fx".into(),
+            path: "base.fox".into(),
             text: DATA.into(),
             is_mod: false,
         },
         SourceFile {
-            path: "fields.fx".into(),
+            path: "fields.fox".into(),
             text: FIELDS.into(),
             is_mod: true,
         },
@@ -326,7 +326,7 @@ fn non_prefix_changes_validate_origins_before_reusing_live_roots_and_extended_fi
     let change = release
         .change(&json!([
             {"remove":"quality"},
-            {"add":FIELDS.replace("= 9","= 27"),"path":"new-origin.fx"}
+            {"add":FIELDS.replace("= 9","= 27"),"path":"new-origin.fox"}
         ]))
         .unwrap();
     let target = release.derive(&change).unwrap();
@@ -346,9 +346,9 @@ fn same_root_text_with_a_replaced_transitive_dependency_requires_a_mapping() {
     use faux_pipeline::release::Release;
     let release = |factor| {
         Release::compile(&[
-        SourceFile { path:"unit.fx".into(), text:format!("module unit : sim\nfn factor() -> i32 {{ {factor} }}"), is_mod:false },
-        SourceFile { path:"reading.fx".into(), text:"module reading : sim\nuse unit.*\nfn count() -> i32 { factor() }".into(), is_mod:false },
-        SourceFile { path:"ledger.fx".into(), text:"module ledger : sim\nuse reading.*\nvar total:i32 = 0\nfn collect() { total += count() }".into(), is_mod:false },
+        SourceFile { path:"unit.fox".into(), text:format!("module unit : sim\nfn factor() -> i32 {{ {factor} }}"), is_mod:false },
+        SourceFile { path:"reading.fox".into(), text:"module reading : sim\nuse unit.*\nfn count() -> i32 { factor() }".into(), is_mod:false },
+        SourceFile { path:"ledger.fox".into(), text:"module ledger : sim\nuse reading.*\nvar total:i32 = 0\nfn collect() { total += count() }".into(), is_mod:false },
     ]).unwrap()
     };
     let old = release(1);
@@ -369,7 +369,7 @@ fn same_root_text_with_a_replaced_transitive_dependency_requires_a_mapping() {
 fn relocated_root_keeps_nested_handles_but_a_new_homonym_does_not() {
     use faux_pipeline::release::Release;
     let source = SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: "module storage : sim\nstruct Point { value:i32 }".into(),
         is_mod: false,
     };
@@ -443,13 +443,13 @@ impl Event for Mark {}
 fn send() { emit(Mark {id:8}) }"#;
     let base = Release::compile(&[
         SourceFile {
-            path: "protocol.fx".into(),
+            path: "protocol.fox".into(),
             text: "module std.game : sim\ninterface Event {}\nextern fn emit<T: Event>(value:T)"
                 .into(),
             is_mod: false,
         },
         SourceFile {
-            path: "notice.fx".into(),
+            path: "notice.fox".into(),
             text: notice.into(),
             is_mod: true,
         },

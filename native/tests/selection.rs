@@ -340,11 +340,11 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
     let dir = std::env::temp_dir().join(format!("N6-c31-selection-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
-        path: "base.fx".into(), is_mod: false,
+        path: "base.fox".into(), is_mod: false,
         text: "module base : sim\nstruct OutState { n: i32 }; var out: OutState = default\nfn changed() -> i32 { 1 }\nfn leaf() -> i32 { 2 }\nfn left() { out.n = changed() }\nfn right() { out.n = 3 }\nfn work(x: inout i32) { x = leaf() + 5 }\ntask worker() { work(&out.n); out.n += 1 }\nfn begin() { start worker() }".into(),
     };
     let addon = faux::SourceFile {
-        path: "addon.fx".into(), is_mod: true,
+        path: "addon.fox".into(), is_mod: true,
         text: "module addon : sim\nuse base.{changed, leaf, work}\npatch replace_value on changed { around() { leaf() } }\npatch pause on work { before { yield } }".into(),
     };
     faux::emit::write(&[host, addon], &dir).unwrap();
@@ -492,11 +492,11 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     let dir = std::env::temp_dir().join(format!("N6-c31-table-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
-        path: "base.fx".into(), is_mod: false,
+        path: "base.fox".into(), is_mod: false,
         text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nstruct OutState { item: Item }; var out: OutState = default\nfn leaf() -> i32 { #value (1) }\nfn run() { out.item.n = interval + leaf() }\nfn construct() { out.item = Item { n: 3 } }".into(),
     };
     let addon = faux::SourceFile {
-        path: "addon.fx".into(), is_mod: true,
+        path: "addon.fox".into(), is_mod: true,
         text: "module addon : sim\nuse base.*\nextend Item { bonus: i64 = 5 }\npatch cap on interval { at_most 2 }\npatch change_leaf on leaf at expr #value { add 9 }".into(),
     };
     faux::emit::write(&[host, addon], &dir).unwrap();
@@ -612,11 +612,11 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
     let dir = std::env::temp_dir().join(format!("N6-shared-regions-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
-        path: "base.fx".into(), is_mod: false,
+        path: "base.fox".into(), is_mod: false,
         text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nstruct OutState { pair: Pair, n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nfn keep() {\n    let p = out.pair\n    out.pair = p\n}\nfn pick() -> i32 {\n    let items = [1, 2]\n    return items[out.n % 2]\n}".into(),
     };
     let addon = faux::SourceFile {
-        path: "addon.fx".into(), is_mod: true,
+        path: "addon.fox".into(), is_mod: true,
         text: "module addon : sim\nuse base.*\nextend Pair { c: i64 = 5 }".into(),
     };
     faux::emit::write(&[host, addon], &dir).unwrap();

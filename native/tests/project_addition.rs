@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 
 const CHARGE: &str = "billing::charge";
 const BONUS: &str = "policy::bonus";
-const PATH: &str = "extensions/费用.fx";
+const PATH: &str = "extensions/费用.fox";
 const POLICY: &str = "module policy : sim\r\n// 固定费用\r\nfn fee()->i32 {\r\n\t3\r\n}\r\npatch existing on billing.charge { map(n) { n+fee() } }\r\n";
 
 const BILLING: &str = r#"module billing : sim
@@ -42,7 +42,7 @@ fn amend(delta:Text)->i32 {
 
 fn initial() -> Release {
     let files =
-        [("billing.fx", BILLING, false), (PATH, POLICY, true)].map(|(path, text, is_mod)| {
+        [("billing.fox", BILLING, false), (PATH, POLICY, true)].map(|(path, text, is_mod)| {
             SourceFile {
                 path: path.into(),
                 text: text.into(),

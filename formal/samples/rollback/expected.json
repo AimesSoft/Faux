@@ -11,7 +11,7 @@
       "segment": 0,
       "semanticSite": {"decl":{"pkg":"base","name":"tick"},"key":"6","path":[],"operation":0},
       "module": "base",
-      "file": "sample.fx",
+      "file": "sample.fox",
       "line": 6,
       "col": 1,
       "function": "tick",

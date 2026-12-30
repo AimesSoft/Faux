@@ -1,1 +1,1 @@
-{"reject": ["mod_1.fx", 3, "bool-condition"]}
+{"reject": ["mod_1.fox", 3, "bool-condition"]}

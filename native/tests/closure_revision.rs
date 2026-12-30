@@ -24,7 +24,7 @@ fn status()->Text { read_property(adoption_result(ticket),"/status") }
 #[test]
 fn editing_the_captured_function_rechecks_the_lease_and_only_changes_future_work() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/rules.fx".into(),
+        path: "absent/rules.fox".into(),
         text: RULES.into(),
         is_mod: false,
     }]);
@@ -116,7 +116,7 @@ fn undo()->i32 {
 }"#
     );
     let base = Release::compile(&[SourceFile {
-        path: "absent/repeated.fx".into(),
+        path: "absent/repeated.fox".into(),
         text: code,
         is_mod: false,
     }])
@@ -185,7 +185,7 @@ fn undo()->i32 {
 #[test]
 fn nested_callbacks_keep_their_environments_across_checkpoints_and_republication() {
     let initial = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "absent/chain.fx".into(),
+        path: "absent/chain.fox".into(),
         is_mod: false,
         text: r#"module chain : sim
 fn inc(x:i32)->i32 { x+1 }

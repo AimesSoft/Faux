@@ -56,9 +56,9 @@ def measure(engine, case, count, log=None):
         depth = int(case[-1]) if case.startswith('patch') else 0
         kernel = 'patch' if case.startswith('patch') else case
         frames = count * (2 if case == 'tasks' else 1)
-        args = [CLI, 'run', '--frames', str(frames), '--dump', 'faux/common.fx', f'faux/{kernel}.fx']
+        args = [CLI, 'run', '--frames', str(frames), '--dump', 'faux/common.fox', f'faux/{kernel}.fox']
         for layer in ('first', 'second', 'third')[:depth]:
-            args.extend(['--mod', f'faux/{layer}.fx'])
+            args.extend(['--mod', f'faux/{layer}.fox'])
         env = os.environ.copy()
         env.pop('FAUX_PC_LOG', None)
         if log:

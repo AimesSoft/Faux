@@ -7,7 +7,7 @@
 `faux-properties` 提供四种运行模式：
 
 1. **批量种子模式**（`faux-properties <起始种子> <数量>`）：按种子生成合法程序与 8 类故意破坏的程序，覆盖模块、结构、枚举、模块状态、组件、函数、系统、任务、查询、表达式补丁、枚举扩展及 `docs/src/tour/values-and-variables.md` 的首个代码块。对错例检查编译拒绝且每条诊断都包含有效文件、行号、列号和消息；对合法用例两次独立编译装载并推进 40～128 帧，校验逐帧快照逐字节一致；触发运行时故障时校验状态回到帧首（比较快照时只排除 `fault` 字段）且原样重试得到完全相同的故障快照。
-2. **活跃场景模式**（`faux-properties live <种子>`）：基于 `src/live.fx` 与 `src/layers.fx` 构造带非空实体集的场景，覆盖组件增删、实体销毁与重生、`events::<...>()` 消费、多阶段数据生成、`yield` 任务、`schedule` 动作以及多层补丁，推进 40～128 帧并检验三组等价关系：
+2. **活跃场景模式**（`faux-properties live <种子>`）：基于 `src/live.fox` 与 `src/layers.fox` 构造带非空实体集的场景，覆盖组件增删、实体销毁与重生、`events::<...>()` 消费、多阶段数据生成、`yield` 任务、`schedule` 动作以及多层补丁，推进 40～128 帧并检验三组等价关系：
    - 仅本体、本体加空模组列表、本体加 `when false` 补丁三者状态完全相同；
    - 三个可交换补丁（`add 1`、`scale 2`、`at_most 28`）的 6 种加载排列状态完全相同；
    - 多层补丁（`around` 两次 `next`、`before { yield }`、`after`、`map`、`replace`、`case`、`extend`）两次独立运行快照一致。
@@ -19,7 +19,7 @@
 - `places`（`src/bin/places.rs`）：按种子构造数组整体赋回、Map 整体赋回、Map 删键重插以及实体组件摘除重装场景，检查旧位置访问报失效、编辑后新形成的位置可正常读写。
 - `loader.py`（单元测试见 `test_loader.py`）：逐帧对照“仅本体”与“本体加空模组”的快照差异；若发现差异，按行缩小复现源码并归档到 `found/`。
 
-`campaign.py` 在独立子进程中并行调度 `faux-properties` 的语料解析、活跃场景与批量种子，为每个用例设置超时上限，并自动扫描 `std/`、`conformance/` 下的全部 `.fx` 文件以及 `docs/src/` 中所有 `fx` 代码块送入 `parse` 模式。
+`campaign.py` 在独立子进程中并行调度 `faux-properties` 的语料解析、活跃场景与批量种子，为每个用例设置超时上限，并自动扫描 `std/`、`conformance/` 下的全部 `.fox` 文件以及 `docs/src/` 中所有 `fx` 代码块送入 `parse` 模式。
 
 ## 运行方式
 

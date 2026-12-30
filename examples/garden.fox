@@ -1,6 +1,6 @@
 // 三株从几个字母长出来的植物，和一片三角形。
 //
-//     fauxc run examples/garden.fx --call garden.main --frames 0
+//     fauxc run examples/garden.fox --call garden.main --frames 0
 module garden : any
 use std.canvas.*
 use std.text.*

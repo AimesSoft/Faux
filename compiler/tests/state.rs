@@ -1,7 +1,7 @@
 use faux::{SourceFile, build, run::Session};
 
 fn source(name: &str, text: &str, is_mod: bool) -> SourceFile {
-    SourceFile { path: format!("{name}.fx"), text: format!("module {name} : sim\n{text}"), is_mod }
+    SourceFile { path: format!("{name}.fox"), text: format!("module {name} : sim\n{text}"), is_mod }
 }
 
 #[test]

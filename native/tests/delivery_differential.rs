@@ -224,7 +224,7 @@ fn independent_program_rebuilds_and_profile_deltas_match_every_step() {
     let before = Release::compile(&[
         support::runner(),
         SourceFile {
-            path: "stream.fx".into(),
+            path: "stream.fox".into(),
             text: BASE.into(),
             is_mod: false,
         },
@@ -458,7 +458,7 @@ fn migration_keeps_event_ordinals_and_root_effects_separate() {
     let release = Release::compile(&[
         support::runner(),
         SourceFile {
-            path: "log.fx".into(),
+            path: "log.fox".into(),
             text: r#"
 module log : sim
 use std.game.*
@@ -557,12 +557,12 @@ fn capture(bias:i32) {
     let base = Release::compile(&[
         support::runner(),
         SourceFile {
-            path: "store.fx".into(),
+            path: "store.fox".into(),
             text: "module store : sim\nvar n:i32=2".into(),
             is_mod: false,
         },
         SourceFile {
-            path: "notice.fx".into(),
+            path: "notice.fox".into(),
             text: NOTICE.into(),
             is_mod: true,
         },
@@ -666,7 +666,7 @@ fn pending_event_fields_are_checked_before_converters_and_can_expire_while_drain
     let base = Release::compile(&[
         support::runner(),
         SourceFile {
-            path: "notice.fx".into(),
+            path: "notice.fox".into(),
             text: r#"
 module notice : sim
 use std.game.*

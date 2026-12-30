@@ -106,7 +106,7 @@ struct CliArgs {
 }
 
 const USAGE: &str = "用法：
-    faux-wgpu <源文件>… [--mod <模组.fx>]… [选项]
+    faux-wgpu <源文件>… [--mod <模组.fox>]… [选项]
     faux-wgpu --aot-bundle <目录> [选项]
         --call <模块.函数>              开局先调用的函数
         --backend <interp|vm|native>    执行引擎后端（默认 interp）
@@ -271,7 +271,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
     }
     if cli.aot_bundle.is_some() {
         if !cli.sources.is_empty() {
-            return Err("--aot-bundle 模式直接加载预编译制品包，不需要传入 .fx 源文件".into());
+            return Err("--aot-bundle 模式直接加载预编译制品包，不需要传入 .fox 源文件".into());
         }
     } else if cli.sources.is_empty() {
         return Err(USAGE.into());
@@ -1382,7 +1382,7 @@ mod tests {
                 "/tmp/out-bundle",
                 "--call",
                 "voxel.world.setup",
-                "world.fx",
+                "world.fox",
             ]
             .into_iter()
             .map(String::from),
@@ -1404,7 +1404,7 @@ mod tests {
         );
         assert!(
             parse_args_from(
-                ["--aot-bundle", "/tmp/a", "world.fx"]
+                ["--aot-bundle", "/tmp/a", "world.fox"]
                     .into_iter()
                     .map(String::from),
             )

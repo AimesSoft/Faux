@@ -6,8 +6,8 @@ from emit_compare import allowed, compare_rejection, compare_snapshots
 
 
 class LoadRejection(unittest.TestCase):
-    expectation = {'reject': ['host.fx', 8, 'duplicate-impl']}
-    rust = CompletedProcess([], 1, '', '/src/host.fx:8:12: 装载失败：实现冲突')
+    expectation = {'reject': ['host.fox', 8, 'duplicate-impl']}
+    rust = CompletedProcess([], 1, '', '/src/host.fox:8:12: 装载失败：实现冲突')
     lean = CompletedProcess([], 1, '', 'uncaught exception: 实现冲突')
 
     def test_matching_rules(self):
@@ -15,7 +15,7 @@ class LoadRejection(unittest.TestCase):
         self.assertIn(status, allowed)
 
     def test_wrong_location(self):
-        for location in ['host.fx:7', 'other.fx:8']:
+        for location in ['host.fox:7', 'other.fox:8']:
             with self.subTest(location=location):
                 wrong = CompletedProcess([], 1, '', f'{location}:12: 装载失败：实现冲突')
                 status, _ = compare_rejection(self.expectation, wrong, self.lean)
@@ -24,7 +24,7 @@ class LoadRejection(unittest.TestCase):
     def test_both_loaders_must_reject_for_the_expected_reason(self):
         for code, message in [(1, '不满足接口约束'), (0, '实现冲突'), (-9, '实现冲突')]:
             with self.subTest(code=code):
-                bad = CompletedProcess([], code, '', f'host.fx:8:12: {message}')
+                bad = CompletedProcess([], code, '', f'host.fox:8:12: {message}')
                 for rust, lean in [(bad, self.lean), (self.rust, bad)]:
                     status, _ = compare_rejection(self.expectation, rust, lean)
                     self.assertNotIn(status, allowed)

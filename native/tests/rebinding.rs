@@ -9,15 +9,15 @@ use std::fs;
 fn the_service_rechecks_its_own_rebinding_against_the_reviewed_version() {
     let files = faux::library::complete(
         [
-            include_str!("../../examples/evolving/service.fx"),
-            include_str!("../../examples/evolving/rule.fx"),
-            include_str!("../../examples/evolving/correction.fx"),
-            include_str!("../../examples/evolving/rebind.fx"),
+            include_str!("../../examples/evolving/service.fox"),
+            include_str!("../../examples/evolving/rule.fox"),
+            include_str!("../../examples/evolving/correction.fox"),
+            include_str!("../../examples/evolving/rebind.fox"),
         ]
         .into_iter()
         .enumerate()
         .map(|(n, text)| SourceFile {
-            path: format!("absent/{n}.fx"),
+            path: format!("absent/{n}.fox"),
             text: text.into(),
             is_mod: n > 0,
         })
@@ -121,7 +121,7 @@ fn pick(report:Text, choice:i32)->i32 {
 }
 fn status()->Text {read_property(adoption_result(ticket),"/status")}"#,
         "module rules : sim\npatch large on counter.step at #a {replace(x){7}}\npatch small on counter.step at #b {replace(x){4}}",
-    ].into_iter().enumerate().map(|(i,text)|SourceFile{path:format!("absent/{i}.fx"), text:text.into(),is_mod:i>0}).collect::<Vec<_>>();
+    ].into_iter().enumerate().map(|(i,text)|SourceFile{path:format!("absent/{i}.fox"), text:text.into(),is_mod:i>0}).collect::<Vec<_>>();
     let base = Release::compile(&files).unwrap();
     let edits = json!([{"revise":"counter::step","body":"{#first cost(n)*100+#last cost(n+1)}"}]);
     let report = base.preview_report(&edits, "counter::step").unwrap_err();

@@ -62,10 +62,10 @@ python3 pipeline/check_projects.py 'patches/*'
 cargo build --locked --offline --manifest-path pipeline/Cargo.toml
 tool="${CARGO_TARGET_DIR:-pipeline/target}/debug/faux-pipeline"
 out=$(mktemp -d)
-"$tool" release pack "$out/p" examples/evolving/service.fx
-"$tool" release append "$out/p" "$out/pa" examples/evolving/rule.fx
+"$tool" release pack "$out/p" examples/evolving/service.fox
+"$tool" release append "$out/p" "$out/pa" examples/evolving/rule.fox
 "$tool" release inspect "$out/pa" rule::double
-"$tool" release append "$out/pa" "$out/pab" examples/evolving/correction.fx
+"$tool" release append "$out/pa" "$out/pab" examples/evolving/correction.fox
 "$tool" release frames "$out/pab" service::receive
 "$tool" release impact "$out/pa" "$out/pab"
 "$tool" release reference "$out/pab" service::receive '["two"]'
@@ -79,7 +79,7 @@ out=$(mktemp -d)
 完整发布物的参考实例与两种原生交付配置共用 `std.program`。下面第一项调用返回发布物版本，第二项由程序查询自己的定义，第三项申请修改 `score`，发起请求的旧工作仍返回 2。
 
 ```sh
-"$tool" release pack "$out/notebook" examples/evolving/self_edit.fx
+"$tool" release pack "$out/notebook" examples/evolving/self_edit.fox
 "$tool" release reference "$out/notebook" notebook::version '[]'
 "$tool" release reference "$out/notebook" notebook::describe '["notebook::score"]'
 "$tool" release reference "$out/notebook" notebook::revise '[3]'
@@ -305,8 +305,8 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 `inspect` 同样接受 `模块::记录.字段` 和 `模块::枚举.变体`。`origin` 记引入包、位置与传递依赖来源，扩展字段指向引入它的扩展。`implementations` 列出全速与开放两种优化形依赖该成员或其布局的前提。`through` 表示被内联的区域。如果无法获得优化形，`unavailable` 会说明原因。
 
 ```sh
-"$tool" release pack "$out/panel" examples/evolving/panel.fx
-"$tool" release append "$out/panel" "$out/ui" examples/evolving/inspector.fx
+"$tool" release pack "$out/panel" examples/evolving/panel.fox
+"$tool" release append "$out/panel" "$out/ui" examples/evolving/inspector.fox
 "$tool" release inspect "$out/ui" panel::State.width
 "$tool" release observe "$out/ui" panel::edit '["abc"]' > "$out/record"
 "$tool" release inspect "$out/ui" panel::State.input "$out/record"
@@ -329,14 +329,14 @@ printf '%s\n' '[{"remove":"rule"}]' > "$out/drop"
 需要[完整源码工程](../examples/evolving/project_cli.md)时，用 `release project build` 编制。接上面的 `tool` 和 `out`，从仓库根目录执行。
 
 ```sh
-"$tool" release project build "$out/store" examples/evolving service.fx --mods rule.fx correction.fx
+"$tool" release project build "$out/store" examples/evolving service.fox --mods rule.fox correction.fox
 "$tool" release project inspect "$out/store"
 "$tool" release project export "$out/store" "$out/full.json"
 "$tool" release inspect "$out/full.json" rule::weight
 "$tool" release inspect "$out/full.json" correction::premium
 ```
 
-`rule::weight` 的 `projectSource` 指向声明。它的 `uses[0].projectSource` 和 `correction::premium` 的 `targetSource` 都指向 `rule.fx` 里的 `weight(1)`。读取 `path` 对应文件的 UTF-8 原始字节，从 `range.start` 取到 `range.end` 之前。移动文件、修改注释或换行后，程序版本 `version` 可以不变，字节区间须按新的 `projectRevision` 重新查询。子句的 `clauseRange` 指向对应通知，`selectorRange` 包含 `at`。
+`rule::weight` 的 `projectSource` 指向声明。它的 `uses[0].projectSource` 和 `correction::premium` 的 `targetSource` 都指向 `rule.fox` 里的 `weight(1)`。读取 `path` 对应文件的 UTF-8 原始字节，从 `range.start` 取到 `range.end` 之前。移动文件、修改注释或换行后，程序版本 `version` 可以不变，字节区间须按新的 `projectRevision` 重新查询。子句的 `clauseRange` 指向对应通知，`selectorRange` 包含 `at`。
 
 完整归档的 `Release::decode` 在启动时读取和核验内嵌工程。有文本前端时重建对应表，无文本接收端核对发布记录、内容摘要和模块对应。核验后只保留工程头和规范字节。普通调用、版本核对和原样导出不展开文件表，首次查原文、定位故障或编辑时才展开。编辑还会按需解析原文，归档本身不依赖磁盘工作副本。
 

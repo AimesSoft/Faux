@@ -226,7 +226,7 @@ fn merged_adds_fault_at_second_notification() {
     ];
     let mut inputs = vec![support::runner()];
     inputs.extend(sources.iter().enumerate().map(|(index, (name, text))| faux::SourceFile {
-        path: format!("{name}.fx"), text: (*text).into(), is_mod: index != 0,
+        path: format!("{name}.fox"), text: (*text).into(), is_mod: index != 0,
     }));
     faux::emit::write(&inputs, &dir).unwrap();
     let artifacts = sources.iter().map(|(name, _)| {

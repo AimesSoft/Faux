@@ -186,7 +186,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
-                path: format!("{i}.fx"),
+                path: format!("{i}.fox"),
                 text: text.to_string(),
                 is_mod: i > 0,
             })
@@ -292,13 +292,13 @@ mod tests {
         let consumer = "module stats : sim
             fn read()->i32 { clock.total }";
         let inputs = [framework, host, consumer].map(|text| SourceFile {
-            path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+            path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
             text: text.into(),
             is_mod: text == consumer,
         });
         let base = Release::compile_project(&inputs).unwrap();
         let mut draft = base.project_files().unwrap();
-        let i = draft.iter().position(|f| f.path == "clock.fx").unwrap();
+        let i = draft.iter().position(|f| f.path == "clock.fox").unwrap();
         for (from, to) in [("+=2", "+=4"), ("+=3", "+=5")] {
             draft[i].text = host.replace(from, to);
             let next = base

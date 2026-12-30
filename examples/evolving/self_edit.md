@@ -1,6 +1,6 @@
 # 一个会给自己加分的程序
 
-[self_edit.fx](self_edit.fx) 的 `score(n)` 初始返回 `n + 1`。`revise(3)` 使用 `std.program` 构造变更、分析影响并申请采用。该函数最后调用一次 `score(1)`。利用这个返回值可以检查本次工作是否一直执行原版本。
+[self_edit.fox](self_edit.fox) 的 `score(n)` 初始返回 `n + 1`。`revise(3)` 使用 `std.program` 构造变更、分析影响并申请采用。该函数最后调用一次 `score(1)`。利用这个返回值可以检查本次工作是否一直执行原版本。
 
 以下命令在仓库根目录开始，使用同一个 Bash 会话。构建机需要原生后端使用的 LLVM 工具和 Rust，示例第二步还用了 Python 3。应用目录含可执行代码，请只加载可信构建。
 
@@ -14,7 +14,7 @@ faux_live() {
         --bin faux-live -- --cache "$work/cache" "$@"
 }
 cd "$work"
-faux_live build initial "$faux_root/examples/evolving/self_edit.fx"
+faux_live build initial "$faux_root/examples/evolving/self_edit.fox"
 faux_live inspect initial notebook::score
 faux_live --profile interpreter run initial <<'JSON'
 {"op":"call","entry":"notebook::revise","args":[3]}
@@ -230,7 +230,7 @@ cd "$faux_root"
 ## 有限次观察现场字段
 
 ```sh
-faux_live build "$work/panel" "$faux_root/examples/evolving/panel.fx"
+faux_live build "$work/panel" "$faux_root/examples/evolving/panel.fox"
 faux_live --profile interpreter run "$work/panel" <<'JSON'
 {"op":"observe","field":"panel::State.input","limit":2}
 {"op":"call","entry":"panel::edit","args":["abc"]}
@@ -267,10 +267,10 @@ JSON
 
 ## 程序内申请单位变更
 
-[units.fx](units.fx) 通过 `request_migration(change, migration)` 同时申请行为和状态变更。第二个参数是上面迁移数组的 JSON 文本。程序拿到票据后又按旧单位记了一笔，候选版本的纯函数必须把这笔也换算进去。
+[units.fox](units.fox) 通过 `request_migration(change, migration)` 同时申请行为和状态变更。第二个参数是上面迁移数组的 JSON 文本。程序拿到票据后又按旧单位记了一笔，候选版本的纯函数必须把这笔也换算进去。
 
 ```sh
-faux_live build "$work/meter" "$faux_root/examples/evolving/units.fx"
+faux_live build "$work/meter" "$faux_root/examples/evolving/units.fox"
 python3 - <<'PY' > "$work/meter.jsonl"
 import json
 code = """module units : sim

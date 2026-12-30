@@ -27,7 +27,7 @@ fn restore(release: Release) -> Release {
 }
 fn initial() -> Release {
     let base = Release::compile(&[SourceFile {
-        path: "absent/inventory.fx".into(),
+        path: "absent/inventory.fox".into(),
         text: HOST.into(),
         is_mod: false,
     }])
@@ -171,7 +171,7 @@ fn revising_a_variant_fallback_rebinds_payload_rechecks_exits_and_republishes() 
 fn a_default_or_fallback_can_retain_and_edit_its_own_nested_closure() {
     let host = format!("{HOST}\nfn eval(f:fn(i32)->i32)->i32 {{ f(4) }}");
     let initial = Release::compile(&[SourceFile {
-        path: "absent/item.fx".into(),
+        path: "absent/item.fox".into(),
         text: host,
         is_mod: false,
     }])
@@ -250,7 +250,7 @@ use quote.*
 extend Item {margin:i32=rate(4)}
 fn total()->i32 {fresh()*10+Item{}.margin}";
     let src = |text: &str| SourceFile {
-        path: format!("absent/{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("absent/{}.fox", text.split_whitespace().nth(1).unwrap()),
         text: text.to_string(),
         is_mod: text != host,
     };
@@ -326,7 +326,7 @@ var seen:i32=0
 fn fresh()->i32{Item{}.cost+Item{}.tax}";
     let base = restore(
         Release::compile(&[SourceFile {
-            path: "absent/quote.fx".into(),
+            path: "absent/quote.fox".into(),
             text: host.into(),
             is_mod: false,
         }])
@@ -356,7 +356,7 @@ fn fresh()->i32{Item{}.cost+Item{}.tax}";
 #[test]
 fn a_variant_fallback_exposes_calls_within_the_named_payload() {
     let src = |text: String| SourceFile {
-        path: "absent/inventory.fx".into(),
+        path: "absent/inventory.fox".into(),
         text,
         is_mod: false,
     };
@@ -411,7 +411,7 @@ fn fallback_changes_must_still_construct_earlier_tags_and_remain_pure() {
         [host.as_str(), extra.as_str(), addon]
             .into_iter()
             .map(|s| SourceFile {
-                path: format!("{}.fx", s.split_whitespace().nth(1).unwrap()),
+                path: format!("{}.fox", s.split_whitespace().nth(1).unwrap()),
                 text: s.into(),
                 is_mod: !s.starts_with("module inventory"),
             })
@@ -462,7 +462,7 @@ fn fallback_changes_must_still_construct_earlier_tags_and_remain_pure() {
     let initial = Release::compile(&inputs).unwrap();
     let invalid = "module other : sim\npatch bad on bonus.tip at #keep { replace { inventory.Grade.Beta(0) } }";
     inputs.push(SourceFile {
-        path: "other.fx".into(),
+        path: "other.fox".into(),
         text: invalid.into(),
         is_mod: true,
     });
@@ -498,7 +498,7 @@ fn a_fallback_return_leaves_the_fallback_and_retries_the_match_in_both_stages() 
     );
     let base = restore(
         Release::compile(&[SourceFile {
-            path: "inventory.fx".into(),
+            path: "inventory.fox".into(),
             text: host,
             is_mod: false,
         }])
@@ -522,7 +522,7 @@ fn omitted_arguments_and_inline_frames_refer_to_the_editable_member() {
         .replace("margin:i32 = 7", "margin:i32 = level(6)");
     let base = restore(
         Release::compile(&[SourceFile {
-            path: "inventory.fx".into(),
+            path: "inventory.fox".into(),
             text: host,
             is_mod: false,
         }])
@@ -675,7 +675,7 @@ fn adding_and_removing_a_default_preserves_declared_fields_and_requires_valid_co
 fn adding_a_callback_default_does_not_shift_later_origins_and_unsetting_it_retires_the_callback() {
     let base = restore(
         Release::compile(&[SourceFile {
-            path: "absent/callback.fx".into(),
+            path: "absent/callback.fox".into(),
             text: "module row : sim
 struct Row {n:i32,fee:i32=cost(3)}
 fn cost(n:i32)->i32{n+1}

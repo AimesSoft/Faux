@@ -14,7 +14,7 @@ patch wrap on notebook.score { around(n){ scale(next(n)) } }";
 
 fn base(source: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "notebook.fx".into(),
+        path: "notebook.fox".into(),
         text: source.into(),
         is_mod: false,
     }])
@@ -27,7 +27,7 @@ fn replace_tags() -> Value {
 
 #[test]
 fn a_program_can_locate_the_read_by_its_state_argument_and_reject_silent_rebinding() {
-    let base = base(include_str!("../../examples/evolving/self_edit.fx"));
+    let base = base(include_str!("../../examples/evolving/self_edit.fox"));
     let dir = std::env::temp_dir().join(format!("faux-state-args-{}", std::process::id()));
     let add = json!([{"add":TAGS},{"add":GROWTH}]);
     for profile in [Profile::Interpreter, Profile::Jit] {

@@ -6,14 +6,14 @@
 
 在仓库根目录运行 `pack.cjs`，依赖 Apple Silicon、Rust 的三个 arm64 Apple 目标（`aarch64-apple-darwin`、`aarch64-apple-ios`、`aarch64-apple-ios-sim`）、Xcode、XcodeGen 和 Node.js。
 
-源码参数列出游戏本体以及外壳的输入与绘制声明（`shell/wgpu/api/input.fx`、`shell/wgpu/api/gfx.fx`，用到声音时再加上 `shell/wgpu/api/sound.fx`）；本体用到的 `std/` 标准库模块会按 `use` 自动补上，不必手列。每个模组单独给一个 `--mod`。应用名称、标识、资源根、触控描述和输出位置都由调用方指定，路径可以在仓库之外：
+源码参数列出游戏本体以及外壳的输入与绘制声明（`shell/wgpu/api/input.fox`、`shell/wgpu/api/gfx.fox`，用到声音时再加上 `shell/wgpu/api/sound.fox`）；本体用到的 `std/` 标准库模块会按 `use` 自动补上，不必手列。每个模组单独给一个 `--mod`。应用名称、标识、资源根、触控描述和输出位置都由调用方指定，路径可以在仓库之外：
 
 ```sh
 node shell/wgpu/apple/pack.cjs --out shell/wgpu/out/apple --name 岛屿 \
   --call voxel.world.setup --controls shell/wgpu/apple/controls.json \
-  --mod shell/wgpu/examples/voxel/mods/sunset_retro.fx \
-  shell/wgpu/api/input.fx shell/wgpu/api/gfx.fx \
-  shell/wgpu/examples/voxel/world.fx shell/wgpu/examples/voxel/view.fx
+  --mod shell/wgpu/examples/voxel/mods/sunset_retro.fox \
+  shell/wgpu/api/input.fox shell/wgpu/api/gfx.fox \
+  shell/wgpu/examples/voxel/world.fox shell/wgpu/examples/voxel/view.fox
 ```
 
 常用选项：

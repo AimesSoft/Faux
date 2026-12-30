@@ -5,9 +5,9 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cargo build --no-default-features --locked --offline --manifest-path runtime/host/Cargo.toml
-faux_release pack "$tmp/program.json" runtime/host/tests/service.fx runtime/host/tests/storage.fx
-faux_release pack "$tmp/self.json" examples/evolving/self_edit.fx
-faux_release pack "$tmp/receiver.json" examples/evolving/receiver.fx
+faux_release pack "$tmp/program.json" runtime/host/tests/service.fox runtime/host/tests/storage.fox
+faux_release pack "$tmp/self.json" examples/evolving/self_edit.fox
+faux_release pack "$tmp/receiver.json" examples/evolving/receiver.fox
 faux_release change "$tmp/program.json" "$tmp/change.json" runtime/host/tests/change.json
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I runtime/include runtime/host/tests/abi.c \
     "${CARGO_TARGET_DIR:-runtime/host/target}/debug/libfaux_host.a" -lpthread -ldl -lm -o "$tmp/abi"

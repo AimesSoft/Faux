@@ -13,7 +13,7 @@ cases = [('002','values/collection-clone','operand use'),('003','patches/loop-ex
          ('004','patches/host-return','尚未检查带语句的块表达式'),('005','patches/loop-exits','尚未检查嵌套表达式选择器')]
 for number, name, signature in cases:
     source = root/'mutations/changed'/name
-    original = [(path.name,path.read_text()) for path in [source/'host.fx',*sorted(source.glob('mod_*.fx'))]]
+    original = [(path.name,path.read_text()) for path in [source/'host.fox',*sorted(source.glob('mod_*.fox'))]]
     destination = output/number
     destination.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
@@ -31,7 +31,7 @@ for number, name, signature in cases:
             if number!='002':
                 rust=run([target/'fauxc',*args]); lean=run([root/'formal-front/.lake/build/bin/fauxfront','check',*args])
                 return rust.returncode==0 and lean.returncode in (1,3) and signature in lean.stderr,records
-            std=[root/'std/core.fx',root/'std/shell.fx']; script=work/'script.json'
+            std=[root/'std/core.fox',root/'std/shell.fox']; script=work/'script.json'
             script.write_text('{"frames":1,"inputs":[],"budget":10000000,"fuel":5000000,"depth":1024}')
             rust=run([target/'fauxc','run',*std,*args,'--frames','1','--dump'])
             if rust.returncode: return False,records
@@ -48,6 +48,6 @@ for number, name, signature in cases:
         if number=='002':
             for filename in ('script.json','sample.json'): (destination/filename).write_bytes((work/filename).read_bytes())
         commands = [record['command'].replace(str(root),'"$snapshot"').replace(str(target),'"$target"').replace(str(work),'"$work"') for record in records]
-        text='#!/bin/sh\nset -eu\nsnapshot=$1; target=$2; case_dir=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d /tmp/faux-repro.XXXXXX)\ncd "$work"\ncp "$case_dir"/*.fx .\n'
+        text='#!/bin/sh\nset -eu\nsnapshot=$1; target=$2; case_dir=$(cd "$(dirname "$0")" && pwd); work=$(mktemp -d /tmp/faux-repro.XXXXXX)\ncd "$work"\ncp "$case_dir"/*.fox .\n'
         if number=='002':text+='cp "$case_dir/script.json" .\n'
         (destination/'repro.sh').write_text(text+'\n'.join(commands)+'\n')

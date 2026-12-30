@@ -53,7 +53,7 @@ fn reference(files: &[SourceFile], case: &Case) -> Check<Vec<Value>> {
         match op {
             Control::BadLoad => {
                 let bad = SourceFile {
-                    path: "invalid.fx".into(),
+                    path: "invalid.fox".into(),
                     text: "not a module".into(),
                     is_mod: false,
                 };

@@ -112,7 +112,7 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 是否能转交，取决于形参声明。比如 `cb: fn(T) -> T` 明确承诺只在调用期间借用回调，而 `x: T`、`x: Self` 或 `x: T.Item` 允许保存值，即使本次推导出的类型恰好是函数，也不能接收借来的回调。在调用点的 `around` 中，`next` 可以在类型相同的这类普通值参数之间调换原实参，但不能换入从宿主或其他形参借来的回调。
 
 ```fx
-// fn_values.fx
+// fn_values.fox
 module demo.fn_values : sim
 use std.list.*
 
@@ -142,7 +142,7 @@ fn demo() -> i32 {
 }
 ```
 
-直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 `xs.map(fn(x: i32) { x * 10 })` 和 `apply(4, double)`）；单独绑定到 `let` 的函数值默认带有 `escaping`，既可以存进 `Handler.run` 字段，也可以传给不逃逸的 `fn(...)` 形参；反过来，不逃逸的函数值不能用在需要 `escaping` 的地方。运行 `fauxc run fn_values.fx --call demo.fn_values.demo --frames 0` 返回 `82`（`60 + 8 + 6 + 8`）。
+直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 `xs.map(fn(x: i32) { x * 10 })` 和 `apply(4, double)`）；单独绑定到 `let` 的函数值默认带有 `escaping`，既可以存进 `Handler.run` 字段，也可以传给不逃逸的 `fn(...)` 形参；反过来，不逃逸的函数值不能用在需要 `escaping` 的地方。运行 `fauxc run fn_values.fox --call demo.fn_values.demo --frames 0` 返回 `82`（`60 + 8 + 6 + 8`）。
 
 ## 可选断言：`pure`、`touches`、`nosuspend`
 

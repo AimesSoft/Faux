@@ -340,7 +340,7 @@ fn collect(root: &Path) -> Result<(Manifest, Vec<SourceFile>), String> {
             let path = entry.path();
             if kind.is_dir() {
                 dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "fx") {
+            } else if super::source_path(&path) {
                 let name = path
                     .strip_prefix(root)
                     .unwrap()
@@ -417,7 +417,7 @@ mod tests {
 
     fn source(value: i32) -> SourceFile {
         SourceFile {
-            path: "src/服务.fx".into(),
+            path: "src/服务.fox".into(),
             text: format!(
                 "module service : sim\r\n// 原稿\r\nvar total: i32 = 0\r\nfn sample()->i32 {{ total += {value}; total }}\r\n"
             ),
@@ -443,6 +443,23 @@ mod tests {
     }
 
     #[test]
+    fn checkout_preserves_legacy_paths_and_detects_new_fox_files() {
+        let ws = Workspace::new();
+        let mut file = source(5);
+        file.path = "src/服务.fx".into();
+        let base = Release::compile_project(&[file.clone()]).unwrap();
+        let archive = Release::decode(&base.encode().unwrap()).unwrap();
+        let draft = ws.0.join("draft");
+        ProjectStore::checkout_files(&archive, &[file.clone()], &draft).unwrap();
+        let (restored, files) = ProjectStore::open_draft(&draft).unwrap();
+        assert_eq!(restored.project_revision(), base.project_revision());
+        assert_eq!(files, [file]);
+        fs::write(draft.join("addon.fox"), "module addon : sim").unwrap();
+        let err = ProjectStore::open_draft(&draft).err().unwrap();
+        assert!(err.contains("addon.fox"), "{err}");
+    }
+
+    #[test]
     fn manifest_covers_the_whole_batch_in_compilation_order() {
         let ws = Workspace::new();
         let root = &ws.0;
@@ -451,35 +468,35 @@ mod tests {
             fs::write(root.join(MANIFEST), json!({"files": files}).to_string()).unwrap();
         };
         fs::create_dir(root.join("src")).unwrap();
-        // 单独的点文件没有扩展名，无法作为 .fx 源码在清单中登记。
-        fs::write(root.join(".fx"), "metadata").unwrap();
+        // 单独的点文件没有扩展名，无法作为 .fox 源码在清单中登记。
+        fs::write(root.join(".fox"), "metadata").unwrap();
         let file = source(5);
         fs::write(root.join(&file.path), &file.text).unwrap();
         let host = json!({"path": file.path});
-        let addon = json!({"path":"addon.fx","is_mod":true});
+        let addon = json!({"path":"addon.fox","is_mod":true});
         manifest(json!([host, addon]));
-        assert!(read().unwrap_err().contains("addon.fx"));
-        fs::write(root.join("addon.fx"), "unfinished").unwrap();
+        assert!(read().unwrap_err().contains("addon.fox"));
+        fs::write(root.join("addon.fox"), "unfinished").unwrap();
         let files = read().unwrap();
         assert_eq!(files[0], file);
-        assert_eq!(files[1].path, "addon.fx");
+        assert_eq!(files[1].path, "addon.fox");
         assert!(files[1].is_mod);
         for invalid in [
             json!([]),
             json!([host]),
             json!([addon, host]),
             json!([host, host, addon]),
-            json!([{"path":"../outside.fx"}, addon]),
+            json!([{"path":"../outside.fox"}, addon]),
         ] {
             manifest(invalid);
             assert!(read().is_err());
         }
-        fs::rename(root.join("addon.fx"), root.join("patch.fx")).unwrap();
+        fs::rename(root.join("addon.fox"), root.join("patch.fox")).unwrap();
         manifest(json!([host, addon]));
-        assert!(read().unwrap_err().contains("patch.fx"));
-        manifest(json!([host, {"path":"patch.fx","is_mod":true}]));
-        assert_eq!(read().unwrap()[1].path, "patch.fx");
-        fs::remove_file(root.join("patch.fx")).unwrap();
+        assert!(read().unwrap_err().contains("patch.fox"));
+        manifest(json!([host, {"path":"patch.fox","is_mod":true}]));
+        assert_eq!(read().unwrap()[1].path, "patch.fox");
+        fs::remove_file(root.join("patch.fox")).unwrap();
         assert!(read().is_err());
         manifest(json!([host]));
         assert_eq!(read().unwrap(), [file]);

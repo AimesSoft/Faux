@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
-        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
         text: text.into(),
         is_mod,
     }
@@ -48,9 +48,9 @@ fn setup() {{ register(callback) }}"
     );
     for host in [explicit, external] {
         let release = Release::compile(&[source(&host, false), source(ROUTE, true)]).unwrap();
-        let error = release.edit(&json!([{"add":DELAY,"path":"latency.fx"}])).err().unwrap();
+        let error = release.edit(&json!([{"add":DELAY,"path":"latency.fox"}])).err().unwrap();
         check_path(&error, ".");
-        assert!(error.contains("latency.fx:2:"), "{error}");
+        assert!(error.contains("latency.fox:2:"), "{error}");
         let expected = release.observe("service::callback", &[json!(1)]).unwrap();
         assert_eq!(serde_json::to_value(expected).unwrap()["result"], 4);
         // 交付物可由不同作者分别编译。装载时用真实基础模块再次计算效果。

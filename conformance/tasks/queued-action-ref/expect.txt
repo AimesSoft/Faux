@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 2, "queue-owned"]}
+{"reject": ["host.fox", 2, "queue-owned"]}

@@ -115,7 +115,7 @@ fn demo() -> i32 {
 }
 ```
 
-单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：`uses<Sample>` 与 `uses<Flag>`、`values<Sample>` 与 `values<Flag>` 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 `fauxc run generic_state.fx --call demo.generic_state.demo --frames 0` 返回 `230`（`2 * 100 + 1 * 10 + 20`）。
+单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：`uses<Sample>` 与 `uses<Flag>`、`values<Sample>` 与 `values<Flag>` 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 `fauxc run generic_state.fox --call demo.generic_state.demo --frames 0` 返回 `230`（`2 * 100 + 1 * 10 + 20`）。
 
 库常用泛型状态为不同类型分别建表（例如按类型保存缓存或索引），再结合下一页的类型下标提供统一的访问写法。
 
@@ -130,7 +130,7 @@ fn demo() -> i32 {
 下面的例子在常量、字段默认值和模块级 `var` 中组合使用了集合字面量、泛型函数、匿名函数、`sqrt(2.0)` 和 `rng(7)`：
 
 ```fx
-// init_expr.fx（主程序）
+// init_expr.fox（主程序）
 module demo.init_expr : sim
 use std.list.*
 use std.math.sqrt
@@ -163,7 +163,7 @@ fn demo() -> (i32, i32, i32) {
 下列扩展把常量 `base` 乘以 2。
 
 ```fx
-// double_base.fx（扩展）
+// double_base.fox（扩展）
 module double_base : sim
 use demo.init_expr.base
 
@@ -172,6 +172,6 @@ patch bigger on base {
 }
 ```
 
-直接运行 `fauxc run init_expr.fx --call demo.init_expr.demo --frames 0`，`base` 为 `3`、`weights` 为 `[3, 4, 5]`、`scaled` 为 `[30, 40, 50]`，返回 `[3,3,120]`。加上 `--mod double_base.fx` 后，`base` 在装载期变为 `6`，依赖它的 `weights`、`scaled`、`cfg.head` 以及函数里新构造的 `fresh.head` 一并更新，返回 `[6,6,210]`。
+直接运行 `fauxc run init_expr.fox --call demo.init_expr.demo --frames 0`，`base` 为 `3`、`weights` 为 `[3, 4, 5]`、`scaled` 为 `[30, 40, 50]`，返回 `[3,3,120]`。加上 `--mod double_base.fox` 后，`base` 在装载期变为 `6`，依赖它的 `weights`、`scaled`、`cfg.head` 以及函数里新构造的 `fresh.head` 一并更新，返回 `[6,6,210]`。
 
 下一节为[类型下标与声明形式](type-index-and-forms.md)。

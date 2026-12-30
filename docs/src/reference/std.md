@@ -58,7 +58,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run print_ex.fx --call print_ex.main --frames 0` 可看到输出行 `n = 42`。
+运行 `fauxc run print_ex.fox --call print_ex.main --frames 0` 可看到输出行 `n = 42`。
 
 ### 数组操作
 
@@ -243,7 +243,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run bits_ex.fx --call demo.bits_ex.main --frames 0` 输出 `5, 0.75`。
+运行 `fauxc run bits_ex.fox --call demo.bits_ex.main --frames 0` 输出 `5, 0.75`。
 
 ### `std.math`
 
@@ -269,7 +269,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run math_ex.fx --call demo.math_ex.main --frames 0` 输出 `-4, 12.50, 1.414, 0.25`。
+运行 `fauxc run math_ex.fox --call demo.math_ex.main --frames 0` 输出 `-4, 12.50, 1.414, 0.25`。
 
 ### `std.list`
 
@@ -297,7 +297,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run list_ex.fx --call demo.list_ex.main --frames 0` 输出 `3, 15, 3`。
+运行 `fauxc run list_ex.fox --call demo.list_ex.main --frames 0` 输出 `3, 15, 3`。
 
 ### `std.text`
 
@@ -325,7 +325,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run text_ex.fx --call demo.text_ex.main --frames 0` 输出 `样本 字数=2 宽度=4 合计=45.5`。
+运行 `fauxc run text_ex.fox --call demo.text_ex.main --frames 0` 输出 `样本 字数=2 宽度=4 合计=45.5`。
 
 ### `std.hash`
 
@@ -347,7 +347,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run hash_ex.fx --call demo.hash_ex.main --frames 0` 输出 `1297669941, 0.8495`。
+运行 `fauxc run hash_ex.fox --call demo.hash_ex.main --frames 0` 输出 `1297669941, 0.8495`。
 
 ### `std.stats`
 
@@ -372,7 +372,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run stats_ex.fx --call demo.stats_ex.main --frames 0` 输出 `平均=16.0 中位=14.0 标准差=5.22`。
+运行 `fauxc run stats_ex.fox --call demo.stats_ex.main --frames 0` 输出 `平均=16.0 中位=14.0 标准差=5.22`。
 
 ### `std.vec`
 
@@ -396,7 +396,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run vec_ex.fx --call demo.vec_ex.main --frames 0` 输出 `5.0, (0.0,1.0), 5`。
+运行 `fauxc run vec_ex.fox --call demo.vec_ex.main --frames 0` 输出 `5.0, (0.0,1.0), 5`。
 
 ### `std.random`
 
@@ -419,7 +419,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run random_ex.fx --call demo.random_ex.main --frames 0` 输出 `2`。
+运行 `fauxc run random_ex.fox --call demo.random_ex.main --frames 0` 输出 `2`。
 
 ### `std.noise`
 
@@ -443,7 +443,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run noise_ex.fx --call demo.noise_ex.main --frames 0` 输出 `-0.168, 0.626, 边距=0.468`。
+运行 `fauxc run noise_ex.fox --call demo.noise_ex.main --frames 0` 输出 `-0.168, 0.626, 边距=0.468`。
 
 ### `std.grid`
 
@@ -469,7 +469,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run grid_ex.fx --call demo.grid_ex.main --frames 0` 输出 `邻格=2 直线格数=5`。
+运行 `fauxc run grid_ex.fox --call demo.grid_ex.main --frames 0` 输出 `邻格=2 直线格数=5`。
 
 ### `std.collections`
 
@@ -498,7 +498,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run collections_ex.fx --call demo.collections_ex.main --frames 0` 输出 `先中晚 同组=是 组数=2`。
+运行 `fauxc run collections_ex.fox --call demo.collections_ex.main --frames 0` 输出 `先中晚 同组=是 组数=2`。
 
 ### `std.path`
 
@@ -528,7 +528,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run path_ex.fx --call demo.path_ex.main --frames 0` 输出 `步数=8 可见格=9`。
+运行 `fauxc run path_ex.fox --call demo.path_ex.main --frames 0` 输出 `步数=8 可见格=9`。
 
 ### `std.voxel`
 
@@ -558,7 +558,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run voxel_ex.fx --call demo.voxel_ex.main --frames 0` 输出 `区块=(-1,0,1) 命中x=3 落距=0.0`。
+运行 `fauxc run voxel_ex.fox --call demo.voxel_ex.main --frames 0` 输出 `区块=(-1,0,1) 命中x=3 落距=0.0`。
 
 ### `std.names`
 
@@ -582,7 +582,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run names_ex.fx --call demo.names_ex.main --frames 0` 输出 `鹤洲、寒台、听台`。
+运行 `fauxc run names_ex.fox --call demo.names_ex.main --frames 0` 输出 `鹤洲、寒台、听台`。
 
 ### `std.motion`
 
@@ -611,7 +611,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run motion_ex.fx --call demo.motion_ex.main --frames 0` 输出 `半程=75.0 冷却=正常`。
+运行 `fauxc run motion_ex.fox --call demo.motion_ex.main --frames 0` 输出 `半程=75.0 冷却=正常`。
 
 ### `std.rig`
 
@@ -645,7 +645,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run rig_ex.fx --call demo.rig_ex.main --frames 0` 输出 `膝盖=(1.70,0.60,0.00) 矩阵数=24`。
+运行 `fauxc run rig_ex.fox --call demo.rig_ex.main --frames 0` 输出 `膝盖=(1.70,0.60,0.00) 矩阵数=24`。
 
 ### `std.cloth`
 
@@ -685,7 +685,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run cloth_ex.fx --call demo.cloth_ex.main --frames 0` 输出 `编号=0 骨节=3 末端=(0.19,0.43)`。
+运行 `fauxc run cloth_ex.fox --call demo.cloth_ex.main --frames 0` 输出 `编号=0 骨节=3 末端=(0.19,0.43)`。
 
 ### `std.color`
 
@@ -708,7 +708,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run color_ex.fx --call demo.color_ex.main --frames 0` 输出 `#829997 亮度=0.58`。
+运行 `fauxc run color_ex.fox --call demo.color_ex.main --frames 0` 输出 `#829997 亮度=0.58`。
 
 ### `std.canvas`
 
@@ -731,7 +731,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run canvas_ex.fx --call demo.canvas_ex.main --frames 0` 输出：
+运行 `fauxc run canvas_ex.fox --call demo.canvas_ex.main --frames 0` 输出：
 
 ```text
 项目 │ 进度
@@ -766,7 +766,7 @@ fn main() {
 }
 ```
 
-运行 `fauxc run machine_ex.fx --call demo.machine_ex.main --frames 0` 输出 `开门后=开 可达数=3`。
+运行 `fauxc run machine_ex.fox --call demo.machine_ex.main --frames 0` 输出 `开门后=开 可达数=3`。
 
 ### `std.toys`
 
@@ -789,6 +789,6 @@ fn main() {
 }
 ```
 
-运行 `fauxc run toys_ex.fx --call demo.toys_ex.main --frames 0` 输出 `ABAABABAABAAB 长度=13 线段=3`。
+运行 `fauxc run toys_ex.fox --call demo.toys_ex.main --frames 0` 输出 `ABAABABAABAAB 长度=13 线段=3`。
 
 参见[用标准库写小程序](../tour/using-std.md)、[编译器 `fauxc`](compiler.md)和[运行与发布工具 `faux-live`](faux-live.md)。

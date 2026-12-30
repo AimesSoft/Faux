@@ -75,7 +75,7 @@ for i in 0..4 { v = v + 1 }
         ));
     }
     let start = Release::compile(&[SourceFile {
-        path: "inputs.fx".into(),
+        path: "inputs.fox".into(),
         text: src,
         is_mod: false,
     }])

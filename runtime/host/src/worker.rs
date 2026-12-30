@@ -174,7 +174,7 @@ fn typed_callback_and_outbox_report_the_same_published_layout_as_inspection() {
     use faux_pipeline::release::Release;
     use serde_json::json;
     let release = Release::compile(&[faux::SourceFile {
-        path: "messages.fx".into(),
+        path: "messages.fox".into(),
         is_mod: false,
         text: "module messages : sim
 enum State { Draft, Final }
@@ -210,7 +210,7 @@ fn resuming_a_faulting_trial_uses_the_revision_it_adopted_inside_the_branch() {
     use faux_pipeline::release::Release;
 
     let base = Release::compile_project(&[faux::SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         is_mod: false,
         text: "module service : sim
 use std.program.*
@@ -262,10 +262,10 @@ task delayed(n:i32) { yield; total = divide(n) }"
         assert_eq!(info["version"], updated.version());
         assert_eq!(info["projectRevision"], updated.project_revision().unwrap());
         let place = &info["fault"]["projectSource"];
-        assert_eq!(place["path"], "service.fx");
+        assert_eq!(place["path"], "service.fox");
         let range: std::ops::Range<usize> = serde_json::from_value(place["range"].clone()).unwrap();
         let files = updated.project_files().unwrap();
-        let source = files.iter().find(|f| f.path == "service.fx").unwrap();
+        let source = files.iter().find(|f| f.path == "service.fox").unwrap();
         assert_eq!(&source.text[range], "347/n");
         assert_eq!(run(Command::Status).unwrap()["version"], base.version());
     };

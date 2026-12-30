@@ -559,7 +559,7 @@ mod tests {
     }
 
     fn rewrite(source: &str, desired: &str) -> String {
-        revise("rule.fx", source, &parse(source), &parse(desired)).unwrap()
+        revise("rule.fox", source, &parse(source), &parse(desired)).unwrap()
     }
 
     #[test]
@@ -573,7 +573,7 @@ mod tests {
         };
         routine.body = Some(block);
         assert_eq!(
-            revise("rule.fx", source, &old, &next).unwrap(),
+            revise("rule.fox", source, &old, &next).unwrap(),
             source.replace("4 )", "6 )")
         );
     }
@@ -735,15 +735,15 @@ mod tests {
         assert!(splice("文", &mut [edit(1..2)]).is_err());
         let source = "module app : sim\nconst value: i32 = 4";
         let old = parse(source);
-        assert!(revise("rule.fx", &source.replace("4", "5"), &old, &old).is_err());
+        assert!(revise("rule.fox", &source.replace("4", "5"), &old, &old).is_err());
         let mut next = old.clone();
         let DeclKind::Const { value, .. } = &mut next.decls[0].kind else {
             unreachable!()
         };
         value.kind = ExprKind::Tuple(vec![value.clone()]);
-        let err = revise("rule.fx", source, &old, &next).unwrap_err();
+        let err = revise("rule.fox", source, &old, &next).unwrap_err();
         assert!(
-            err.contains(&format!("rule.fx:字节 {}", source.len() - 1)),
+            err.contains(&format!("rule.fox:字节 {}", source.len() - 1)),
             "{err}"
         );
         let DeclKind::Const { value, .. } = &mut next.decls[0].kind else {
@@ -751,7 +751,7 @@ mod tests {
         };
         value.kind = ExprKind::Name("vrai".into());
         assert!(
-            revise("rule.fx", source, &old, &next)
+            revise("rule.fox", source, &old, &next)
                 .unwrap_err()
                 .contains("重新解析")
         );

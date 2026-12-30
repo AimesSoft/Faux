@@ -476,7 +476,7 @@ fn unoptimized_samples_match_exec_fault_kind_and_site() {
 }
 
 fn load_probe(text: &str) -> Loaded {
-    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
+    let source = SourceFile { path: "probe.fox".into(), text: text.into(), is_mod: false };
     let sources = faux::library::complete(vec![support::runner(), source]);
     let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
     let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();

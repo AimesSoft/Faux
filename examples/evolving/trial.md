@@ -1,6 +1,6 @@
 # 用记录试验读数换算
 
-[meter.fx](meter.fx) 累计实际读数。新规则把每次收到的数乘二。先让分支用两条历史读数试算，线上继续按旧规则记账。
+[meter.fox](meter.fox) 累计实际读数。新规则把每次收到的数乘二。先让分支用两条历史读数试算，线上继续按旧规则记账。
 
 在仓库根目录执行。每条命令独占一行，记录里的 `Ok` 表示外部调用成功交付这个值，`Err` 携带宿主故障文本。对于返回和类型的 Faux 函数，还需要把实际的业务值放进 `Ok`。
 
@@ -8,7 +8,7 @@
 work=$(mktemp -d)
 cargo build --locked --offline --manifest-path native/Cargo.toml --bin faux-live
 live="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
-"$live" --cache "$work/cache" build "$work/base" examples/evolving/meter.fx
+"$live" --cache "$work/cache" build "$work/base" examples/evolving/meter.fox
 cat >"$work/steps.jsonl" <<'JSON'
 {"op":"call","entry":"readings::record","args":[5]}
 {"op":"prepare","change":[{"revise":"readings::adjust","body":"{ n*2 }"}]}

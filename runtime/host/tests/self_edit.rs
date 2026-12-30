@@ -4,11 +4,11 @@ use faux_host::{Command, Host};
 use faux_pipeline::release::Release;
 use serde_json::{Value, json};
 
-const NOTEBOOK: &str = include_str!("../../../examples/evolving/self_edit.fx");
+const NOTEBOOK: &str = include_str!("../../../examples/evolving/self_edit.fox");
 
 fn exercise(text: &str, test: impl Fn(&mut Host, &Release, &str)) {
     let files = faux::library::complete(vec![SourceFile {
-        path: "application.fx".into(),
+        path: "application.fox".into(),
         text: text.into(),
         is_mod: false,
     }]);
@@ -201,7 +201,7 @@ fn lose(n:i32) -> i32 { record(n); 1/(n-n) }
 #[test]
 fn migration_failure_leaves_the_last_committed_write_in_the_old_unit() {
     let text = concat!(
-        include_str!("../../../examples/evolving/units.fx"),
+        include_str!("../../../examples/evolving/units.fox"),
         "\nfn read()->i32 { total }"
     );
     let change = json!([{"add":"
@@ -329,7 +329,7 @@ patch wrap on notebook.score { around(n) { scale(next(n)) } }"}]);
 #[test]
 fn a_registered_listener_rebuilds_its_captures_from_live_data_after_self_revision() {
     exercise(
-        include_str!("../../../examples/evolving/receiver.fx"),
+        include_str!("../../../examples/evolving/receiver.fox"),
         |host, base, _| {
             let entry = "receiver::receive";
             let id = run(
@@ -573,7 +573,7 @@ fn submitted_io_outlives_a_fault_without_committing_the_failed_work() {
     use faux_pipeline::evolution::Error;
     use std::time::{Duration, Instant};
     let text = concat!(
-        include_str!("../../../examples/evolving/io.fx"),
+        include_str!("../../../examples/evolving/io.fox"),
         r#"
 var attempts:i32=0
 var divisor:i32=0
@@ -657,7 +657,7 @@ fn trial_replays_io_and_faults_in_order_without_touching_the_host_or_replacing_l
     use faux_pipeline::evolution::Error;
     use std::sync::Arc;
     let text = concat!(
-        include_str!("../../../examples/evolving/io.fx"),
+        include_str!("../../../examples/evolving/io.fox"),
         r#"
 var total:i32=0
 fn add(n:i32)->i32 { total+=n; total }
@@ -895,7 +895,7 @@ fn io_receipts_and_local_cancellation_commit_with_the_calling_segment() {
         time::{Duration, Instant},
     };
     let text = concat!(
-        include_str!("../../../examples/evolving/io.fx"),
+        include_str!("../../../examples/evolving/io.fox"),
         r#"
 var received:i32=0
 var ticket:i64=0
@@ -984,7 +984,7 @@ patch stop on client.cancel { replace(id) { cancel_io(id) } }"}]))
 #[test]
 fn child_cancellation_settles_io_before_switching_the_callers_version() {
     exercise(
-        include_str!("../../../examples/evolving/cleanup.fx"),
+        include_str!("../../../examples/evolving/cleanup.fox"),
         |host, base, _| {
             use faux_pipeline::evolution::Error;
             // 更换关闭操作的实现，覆盖来自解释器或 JIT 的清理。
@@ -1342,7 +1342,7 @@ fn limit()->i32 { 1 }";
             json!([{"add":"module fields : sim\nuse api.*\nextend Row { active:bool=true }"}]);
         for edits in [
             extended.clone(),
-            json!([{"remove":"api"},{"add":text,"path":"other.fx"}]),
+            json!([{"remove":"api"},{"add":text,"path":"other.fox"}]),
         ] {
             let id = start(host, &edits);
             let current = run(

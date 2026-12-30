@@ -559,7 +559,7 @@ function classifyRecords(doc, scope, modules) {
 }
 
 /**
- * 容错解析单个 .fx 文档，提取模块、导入、全部顶层声明、子符号与 #anchor 锚点。
+ * 容错解析单个 .fox 文档，提取模块、导入、全部顶层声明、子符号与 #anchor 锚点。
  */
 function parseDocument(filePath, text, standalone = true) {
   const normalizedPath = filePath ? path.resolve(filePath) : '';
@@ -1876,7 +1876,7 @@ class WorkspaceIndex {
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(entry.name)) continue;
           walk(path.join(dir, entry.name));
-        } else if (entry.isFile() && entry.name.endsWith('.fx')) {
+        } else if (entry.isFile() && entry.name.endsWith('.fox')) {
           const full = path.join(dir, entry.name);
           try {
             const text = fs.readFileSync(full, 'utf8');

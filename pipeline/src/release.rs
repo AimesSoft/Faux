@@ -469,7 +469,7 @@ impl Release {
                 Edit::Retarget(edit) => moves.push(edit),
                 Edit::Add { add, path } => {
                     let path =
-                        path.unwrap_or_else(|| format!("change/{}.fx", digest(add.as_bytes())));
+                        path.unwrap_or_else(|| format!("change/{}.fox", digest(add.as_bytes())));
                     let files = parsed(&[SourceFile {
                         text: add,
                         path,
@@ -484,7 +484,7 @@ impl Release {
                         project::verify_source(&module, text)?;
                     }
                     added.source((
-                        path.unwrap_or_else(|| format!("{}.fx", module.module.join("."))),
+                        path.unwrap_or_else(|| format!("{}.fox", module.module.join("."))),
                         *module,
                     ))?;
                 }

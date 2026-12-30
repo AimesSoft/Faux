@@ -1,6 +1,6 @@
 # 任务与挂起
 
-`task` 声明任务，`start` 将任务加入队列，`yield` 暂停当前任务。将下面的程序保存为 `reports.fx`。
+`task` 声明任务，`start` 将任务加入队列，`yield` 暂停当前任务。将下面的程序保存为 `reports.fox`。
 
 ```fx
 module reports : sim
@@ -21,7 +21,7 @@ fn main() {
 ```
 
 ```sh
-fauxc run reports.fx --call reports.main --frames 2
+fauxc run reports.fox --call reports.main --frames 2
 ```
 
 `main` 返回时，任务已入队。参数 `--frames 2` 让运行器推进两个执行步。第一步打印 `1` 并挂起，第二步从 `yield` 之后继续，打印 `2`。将参数改为 `--frames 1`，任务只打印 `1`。
@@ -36,7 +36,7 @@ fauxc run reports.fx --call reports.main --frames 2
 
 ## 补丁中的挂起
 
-下面的扩展在调用 `report` 时先挂起一次。保存为 `delay.fx`。
+下面的扩展在调用 `report` 时先挂起一次。保存为 `delay.fox`。
 
 ```fx
 module delay : sim
@@ -51,7 +51,7 @@ patch wait on report {
 ```
 
 ```sh
-fauxc run reports.fx --mod delay.fx --call reports.main --frames 4
+fauxc run reports.fox --mod delay.fox --call reports.main --frames 4
 ```
 
 两次输出分别发生在第二步和第四步。第一次恢复后，`next(n)` 继续执行原有的 `report`，返回到 `process_rows` 后又在 `#pause` 处挂起。

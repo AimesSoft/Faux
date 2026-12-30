@@ -46,7 +46,7 @@ impl Drop for TempDir {
 }
 
 fn std_sources() -> Vec<SourceFile> {
-    ["core.fx", "shell.fx", "game.fx"]
+    ["core.fox", "shell.fox", "game.fox"]
         .into_iter()
         .map(|name| {
             let path = format!("{ROOT}/../std/{name}");
@@ -62,7 +62,7 @@ fn std_sources() -> Vec<SourceFile> {
 fn compile_session(host: &str, mods: &[(&str, &str)]) -> Session {
     let mut sources = std_sources();
     sources.push(SourceFile {
-        path: "host.fx".into(),
+        path: "host.fox".into(),
         text: host.into(),
         is_mod: false,
     });
@@ -83,7 +83,7 @@ fn snapshots_distinguish_module_names_and_preserve_save_identities() {
     let mut files = std_sources();
     for (name, n) in [("shop.stock", 7), ("ledger", 11)] {
         files.push(SourceFile {
-            path: format!("{name}.fx"),
+            path: format!("{name}.fox"),
             is_mod: false,
             text: format!("module {name} : sim
                 var count: i32 = {n}
@@ -93,7 +93,7 @@ fn snapshots_distinguish_module_names_and_preserve_save_identities() {
         });
     }
     files.push(SourceFile {
-        path: "panel.fx".into(),
+        path: "panel.fox".into(),
         is_mod: false,
         text: "module panel : sim
                var width: i32 = 15".into(),
@@ -366,7 +366,7 @@ system show_hud in render {
 "#;
 
     let dir = TempDir::new("e2e");
-    let mut live = compile_session(host, &[("hud.fx", view_mod)]);
+    let mut live = compile_session(host, &[("hud.fox", view_mod)]);
     live.set_save_dir(Some(dir.path().to_path_buf()));
     live.call("game.setup", vec![]).unwrap();
 
@@ -391,7 +391,7 @@ system show_hud in render {
     // 新建干净会话，从磁盘 slot1 读档。
     // 注意：slot1 是在第 2 帧 input 阶段拍摄的（frame == 2，尚未跑第 2 帧的 tick），
     // 所以恢复后立即同步 overlay（ticks == 2），再推进帧 2..6 共 5 帧即可到达第 7 帧！
-    let mut restored = compile_session(host, &[("hud.fx", view_mod)]);
+    let mut restored = compile_session(host, &[("hud.fox", view_mod)]);
     restored.set_save_dir(Some(dir.path().to_path_buf()));
     let report = restored.load_slot_from_disk("slot1").unwrap();
     assert_eq!(report.frame, 2);
@@ -752,7 +752,7 @@ system boost in p {
     let dir = TempDir::new("mod_unload");
 
     // 1. 启用模组运行并存档。
-    let mut with_mod = compile_session(host, &[("extra.fx", mod_src)]);
+    let mut with_mod = compile_session(host, &[("extra.fox", mod_src)]);
     with_mod.set_save_dir(Some(dir.path().to_path_buf()));
     with_mod.call("game.setup", vec![]).unwrap();
     assert!(with_mod.step(vec![]), "{:?}", with_mod.fault());
@@ -792,7 +792,7 @@ system boost in p {
 #[test]
 fn cli_save_dir_and_load_save_roundtrip() {
     let dir = TempDir::new("cli_roundtrip");
-    let host_path = dir.path().join("host.fx");
+    let host_path = dir.path().join("host.fox");
     let host_src = r#"
 module game : sim; use std.game.*
 use std.shell
@@ -827,9 +827,9 @@ system step_counter in tick {
 
     let save_dir = dir.path().join("saves");
     let fauxc = env!("CARGO_BIN_EXE_fauxc");
-    let core_fx = format!("{ROOT}/../std/core.fx");
-    let shell_fx = format!("{ROOT}/../std/shell.fx");
-    let game_fx = format!("{ROOT}/../std/game.fx");
+    let core_fx = format!("{ROOT}/../std/core.fox");
+    let shell_fx = format!("{ROOT}/../std/shell.fox");
+    let game_fx = format!("{ROOT}/../std/game.fox");
 
     // 第 1 次运行：推进 3 帧（帧 0、1、2），在第 2 帧 input 阶段写盘到 cli_slot。
     let run1 = Command::new(fauxc)
@@ -1008,7 +1008,7 @@ fn arm_fault() {
 fn timer_restoration_checks_the_current_action_before_replacing_state() {
     fn load(action: &str) -> Session {
         let source = SourceFile {
-            path: "queue.fx".into(),
+            path: "queue.fox".into(),
             is_mod: false,
             text: format!(
                 r#"module jobs : sim
@@ -1063,7 +1063,7 @@ fn queue() { total=1; schedule(apply(3), frames:1) }"#,
 fn timer_restoration_checks_unselected_snapshot_types_in_the_signature() {
     let load = |body: &str| {
         let source = SourceFile {
-            path: "queue.fx".into(),
+            path: "queue.fox".into(),
             is_mod: false,
             text: format!(
                 r#"module std.shell : sim
@@ -1095,7 +1095,7 @@ fn queue() { schedule(step([]), frames:1) }"#,
 #[test]
 fn generic_task_and_timer_keep_the_callers_specialization_after_return() {
     let source = SourceFile {
-        path: "queue.fx".into(),
+        path: "queue.fox".into(),
         is_mod: false,
         text: r#"module jobs : sim
 struct Request {}

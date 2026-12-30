@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 6, "readonly"]}
+{"reject": ["host.fox", 6, "readonly"]}

@@ -7,13 +7,13 @@ import sys
 from effects import decode,queries
 
 base,tools,out=map(Path,sys.argv[1:]);out.mkdir(exist_ok=True,parents=True)
-sources=sorted((base/'std').glob('*.fx'))+sorted((base/'demo/src/game').glob('*.fx')); mods=sorted((base/'demo/src/mods').glob('*.fx'))
-source=next(path for path in sources if path.name=='weather.fx');weather=out/'weather.fx';weather.write_text(source.read_text().replace('reef.durability + 1','#growth (reef.durability + 1)'));sources[sources.index(source)]=weather
+sources=sorted((base/'std').glob('*.fox'))+sorted((base/'demo/src/game').glob('*.fox')); mods=sorted((base/'demo/src/mods').glob('*.fox'))
+source=next(path for path in sources if path.name=='weather.fox');weather=out/'weather.fox';weather.write_text(source.read_text().replace('reef.durability + 1','#growth (reef.durability + 1)'));sources[sources.index(source)]=weather
 script=out/'script.json';script.write_text('{"frames":0}')
 for variant,expression in {'plain':None,'arithmetic':'value + 2','conditional':'if value > 0 { value + 2 } else { value - 1 }','call':'change(value)','divide':'value / (value - 1000000)'}.items():
     subset=mods.copy();art=out/variant
     if expression:
-        patch=out/'trial.fx';patch.write_text('module trial : sim\nuse tidegarden.weather.mend\nfn change(value:i32)->i32 { value + 3 }\npatch alter on mend at expr #growth { map(value) { '+expression+' } }\n');subset.append(patch)
+        patch=out/'trial.fox';patch.write_text('module trial : sim\nuse tidegarden.weather.mend\nfn change(value:i32)->i32 { value + 3 }\npatch alter on mend at expr #growth { map(value) { '+expression+' } }\n');subset.append(patch)
     subprocess.run([tools/'fauxc','emit',*sources,*[item for path in subset for item in ('--mod',path)],'-o',art],check=True)
     modules=[json.loads(path.read_text())['pkg'] for path in sorted(art.glob('*.json'))]; hosts=[name for name in modules if name.startswith(('std.','tidegarden.'))]
     program=subprocess.check_output([tools/'batchdump',art,script,*hosts,'--mods',*[path.stem for path in subset]],text=True)

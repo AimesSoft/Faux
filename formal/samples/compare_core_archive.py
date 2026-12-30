@@ -43,7 +43,7 @@ def rejected(result, expectation):
 def extra_cases(root):
     cases = [
         ('woven-return', 'fn f() -> i32 { #exit: return 4 }',
-         'patch omit on f at #exit { replace {} }', {'reject': ['host.fx', 3, 'exact-type']}),
+         'patch omit on f at #exit { replace {} }', {'reject': ['host.fox', 3, 'exact-type']}),
         ('nested-stale', 'struct Box { items:[i32] }\nsystem s in p { var s = Box { items:[0] }; alias a = s.items[0]; let t = s; s = t; let n = a }', '',
          {'frame': 0, 'fault': 'missing-place', 'fields': {}}),
         ('stale-before-overlap', 'fn take(a:inout i32,b:inout i32,c:inout i32) {}\nsystem s in p { var xs = [0]; alias a = xs[0]; xs = [0]; let i = 0; take(&xs[0], &xs[i], &a) }', '',
@@ -52,19 +52,19 @@ def extra_cases(root):
     for name, body, patch, expect in cases:
         case = root / name
         case.mkdir()
-        (case / 'host.fx').write_text('module t : sim\nphase p\n' + body + '\n')
+        (case / 'host.fox').write_text('module t : sim\nphase p\n' + body + '\n')
         if patch:
-            (case / 'mod_1.fx').write_text('module m : sim\nuse t.*\n' + patch + '\n')
+            (case / 'mod_1.fox').write_text('module m : sim\nuse t.*\n' + patch + '\n')
         (case / 'expect.txt').write_text(json.dumps(expect))
         (case / 'run.txt').write_text('--frames 1 --dump')
         yield 'core/' + name, case
 
 
 def compare(case, out, compiler, lean):
-    mods = sorted(case.glob('mod_*.fx'))
-    host = case / 'host.fx'
+    mods = sorted(case.glob('mod_*.fox'))
+    host = case / 'host.fox'
     local = [host, *(arg for mod in mods for arg in ('--mod', mod))]
-    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', *local]
+    full = [ROOT / 'std/core.fox', ROOT / 'std/shell.fox', *local]
     options = argparse.ArgumentParser(add_help=False)
     options.add_argument('--frames', type=int, default=60)
     options.add_argument('--dump', action='store_true')
@@ -109,7 +109,7 @@ def compare(case, out, compiler, lean):
     try:
         execution = invoke([lean, script, *artifacts], case)
     except subprocess.TimeoutExpired:
-        return LEAN, 'Lean 在 60 秒内没有返回。见本例 host.fx 与 run.txt'
+        return LEAN, 'Lean 在 60 秒内没有返回。见本例 host.fox 与 run.txt'
     if execution.returncode:
         reason = execution.stderr.strip()
         extension_ops = {'openCursor', 'advanceRow', 'conditions', 'snapshot', 'registerValue', 'entryId', 'entryName'}

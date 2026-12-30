@@ -8,7 +8,7 @@ pub const MODS: [&str; 8] = [
 pub fn sources(mods: &[&str]) -> Vec<SourceFile> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/stream");
     let read = |name: &str, is_mod| {
-        let path = format!("{}/{name}.fx", if is_mod { "mods" } else { "base" });
+        let path = format!("{}/{name}.fox", if is_mod { "mods" } else { "base" });
         SourceFile {
             text: std::fs::read_to_string(root.join(&path)).unwrap(),
             path,
@@ -25,7 +25,7 @@ pub fn sources(mods: &[&str]) -> Vec<SourceFile> {
     let protocols = ["game", "shell"].into_iter()
         .filter(|name| !faux::library::MODULES.iter().any(|(module, _)| module == name))
         .map(|name| {
-            let path = format!("std/{name}.fx");
+            let path = format!("std/{name}.fox");
             let text = std::fs::read_to_string(root.join("../..").join(&path)).unwrap();
             SourceFile { path, text, is_mod: false }
         });

@@ -3,7 +3,7 @@
 用法（仓库根，需先有 release 构建的 `program`；如传 `--sources` 另需 `fauxc`）：
 
     python3 native/region_probe/check.py \
-        --sources bench/faux/common.fx bench/faux/fields.fx \
+        --sources bench/faux/common.fox bench/faux/fields.fox \
         --script <脚本.json> --modules bench kernel \
         --expected native/region_probe/expected/bench_fields_300.json
 
@@ -195,7 +195,7 @@ def main():
     parser.add_argument("--worktree", default=".")
     source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument("--artifacts", help="已有制品目录")
-    source_group.add_argument("--sources", nargs="+", help="源码 .fx 列表（现场用 fauxc emit 编译）")
+    source_group.add_argument("--sources", nargs="+", help="源码 .fox 列表（现场用 fauxc emit 编译）")
     parser.add_argument("--script", required=True)
     parser.add_argument("--modules", nargs="+", required=True)
     parser.add_argument("--expected", required=True)

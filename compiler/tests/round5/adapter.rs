@@ -159,8 +159,8 @@ fn unique_values_cannot_escape_or_be_copied() {
         files.insert(
             0,
             SourceFile {
-                path: "shell.fx".into(),
-                text: support::fixture("std/shell.fx"),
+                path: "shell.fox".into(),
+                text: support::fixture("std/shell.fox"),
                 is_mod: false,
             },
         );

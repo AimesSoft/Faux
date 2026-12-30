@@ -23,7 +23,7 @@ patch adjust on notes.line at #cost { around(n) { next(n)+host.value } }";
 fn nested_advice_observes_the_completed_value_and_keeps_its_lexical_scope() {
     let host = SourceFile {
         text: HOST.into(),
-        path: "absent/bill.fx".into(),
+        path: "absent/bill.fox".into(),
         is_mod: false,
     };
     let base = Release::compile(&[host]).unwrap();
@@ -75,7 +75,7 @@ fn a_late_ordering_constraint_can_reorder_existing_layers_without_running_its_ow
 fn charge(n:i32)->i32 { n+1 }
 fn sibling(n:i32)->i32 { n-1 }"
             .into(),
-        path: "absent/bill.fx".into(),
+        path: "absent/bill.fox".into(),
         is_mod: false,
     };
     let fee = "module tax : sim

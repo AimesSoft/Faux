@@ -6,7 +6,7 @@
 
 ## 示例
 
-`batch.fx` 计算批处理所需的容量。
+`batch.fox` 计算批处理所需的容量。
 
 ```fx
 module batch : sim
@@ -20,7 +20,7 @@ fn capacity(n: i32) -> i32 {
 fn main() -> i32 { capacity(1) }
 ```
 
-扩展 `reserve.fx` 在计算结果上加 5。
+扩展 `reserve.fox` 在计算结果上加 5。
 
 ```fx
 module reserve : sim
@@ -29,7 +29,7 @@ use batch.capacity
 patch spare on capacity at expr #size { add 5 }
 ```
 
-扩展 `grow.fx` 在同一位置加 3 并将容量翻倍，另行限制常量 `limit` 的上限。
+扩展 `grow.fox` 在同一位置加 3 并将容量翻倍，另行限制常量 `limit` 的上限。
 
 ```fx
 module grow : sim
@@ -44,8 +44,8 @@ patch cap on limit { at_most 64 }
 ```
 
 ```sh
-fauxc run batch.fx --mod reserve.fx --mod grow.fx --call batch.main --frames 0
-fauxc run batch.fx --mod grow.fx --mod reserve.fx --call batch.main --frames 0
+fauxc run batch.fox --mod reserve.fox --mod grow.fox --call batch.main --frames 0
+fauxc run batch.fox --mod grow.fox --mod reserve.fox --call batch.main --frames 0
 ```
 
 两次都返回 `40`，即 `(12 + 5 + 3) * 2`。两种顺序下 `limit` 都是 `64`。

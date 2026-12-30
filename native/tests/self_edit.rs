@@ -11,8 +11,8 @@ fn read(i: &mut Instance, entry: &str) -> Value {
 #[test]
 fn program_changes_itself_from_the_distributed_graph() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }]);
     let base = Release::compile(&files).unwrap();
@@ -140,8 +140,8 @@ fn trials_inherit_settled_tickets_but_have_their_own_releases_and_new_requests()
     use faux_pipeline::evolution::{Error, Migration, Revision};
 
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }]))
     .unwrap();
@@ -203,8 +203,8 @@ fn trials_inherit_settled_tickets_but_have_their_own_releases_and_new_requests()
 #[test]
 fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }]))
     .unwrap();
@@ -218,7 +218,7 @@ fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically()
     let tip = change("bonus::tip", "add", 3);
     let earlier = base.derive(&tip).unwrap();
     let other = earlier.change(&json!([{"remove":"bonus"}])).unwrap();
-    let changed_source = include_str!("../../examples/evolving/self_edit.fx")
+    let changed_source = include_str!("../../examples/evolving/self_edit.fox")
         .replace("fn score(n: i32) -> i32 { n + 1 }", "fn score(n: i32) -> i32 { n + 51 }");
     let replacement = base
         .change(&json!([{"remove":"notebook"},{"add":changed_source}]))
@@ -279,10 +279,10 @@ fn program_combines_bound_changes_in_order_and_rejects_another_base_atomically()
 #[test]
 fn the_running_program_can_combine_two_changes_with_the_same_new_import() {
     let base = Release::compile(&[SourceFile {
-        path: "notebook.fx".into(),
+        path: "notebook.fox".into(),
         text: format!(
             "{}\nfn bind(text:Text)->Text {{ build_change(text) }}",
-            include_str!("../../examples/evolving/self_edit.fx")
+            include_str!("../../examples/evolving/self_edit.fox")
         ),
         is_mod: false,
     }])

@@ -1,6 +1,6 @@
 // 站在方块世界里往外看：每个字符朝外射出一条视线，看它先碰到哪个方块。
 //
-//     fauxc run examples/lookout.fx --call lookout.main --frames 0
+//     fauxc run examples/lookout.fox --call lookout.main --frames 0
 module lookout : any
 use std.canvas.*
 use std.text.*

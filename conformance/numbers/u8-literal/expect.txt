@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "literal-range"]}
+{"reject": ["host.fox", 5, "literal-range"]}

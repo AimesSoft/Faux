@@ -32,7 +32,7 @@ patch second when mode==0 on price at match Plan { case Plan.Extra(x) { return x
 fn source(text: &str, name: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         text: text.into(),
-        path: format!("absent/{name}.fx"),
+        path: format!("absent/{name}.fox"),
         is_mod,
     }
 }

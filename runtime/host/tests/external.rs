@@ -12,8 +12,8 @@ use std::{
 
 fn release() -> Release {
     Release::compile(&faux::library::complete(vec![SourceFile {
-        text: include_str!("service.fx").into(),
-        path: "service.fx".into(),
+        text: include_str!("service.fox").into(),
+        path: "service.fox".into(),
         is_mod: false,
     }]))
     .unwrap()
@@ -166,7 +166,7 @@ fn native_callbacks_convert_record_layouts_and_return_invalid_values_as_faults()
     use faux_native::delivery::{Executable, Profile};
     use std::sync::Arc;
     let source = SourceFile {
-        path: "types.fx".into(),
+        path: "types.fox".into(),
         text: r#"
             module typed : sim
             struct Packet { tag: i32, bytes: [i32] }
@@ -229,10 +229,10 @@ fn native_callbacks_convert_record_layouts_and_return_invalid_values_as_faults()
 #[test]
 fn self_programming_refreshes_the_host_entry_table_and_exported_version() {
     use faux_native::delivery::{Executable, Profile};
-    let text = include_str!("../../../examples/evolving/self_edit.fx");
+    let text = include_str!("../../../examples/evolving/self_edit.fox");
     let r = Release::compile(&faux::library::complete(vec![SourceFile {
         text: text.into(),
-        path: "notebook.fx".into(),
+        path: "notebook.fox".into(),
         is_mod: false,
     }]))
     .unwrap();
@@ -342,8 +342,8 @@ fn checked_migration_guards_the_generation_and_keeps_old_data_after_failure() {
 #[test]
 fn faux_can_issue_and_consume_its_own_host_operations() {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        text: include_str!("../../../examples/evolving/io.fx").into(),
-        path: "client.fx".into(),
+        text: include_str!("../../../examples/evolving/io.fox").into(),
+        path: "client.fox".into(),
         is_mod: false,
     }]))
     .unwrap();

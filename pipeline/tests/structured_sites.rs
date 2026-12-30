@@ -3,7 +3,7 @@ use faux_pipeline::release::Release;
 use serde_json::{Value, json};
 fn files(text: &str) -> Vec<SourceFile> {
     vec![SourceFile {
-        path: "absent/base.fx".into(),
+        path: "absent/base.fox".into(),
         text: text.into(),
         is_mod: false,
     }]
@@ -175,7 +175,7 @@ fn layered(texts: &[&str]) -> Vec<SourceFile> {
         .iter()
         .enumerate()
         .map(|(i, text)| SourceFile {
-            path: format!("absent/{i}.fx"),
+            path: format!("absent/{i}.fox"),
             text: text.to_string(),
             is_mod: i > 0,
         })

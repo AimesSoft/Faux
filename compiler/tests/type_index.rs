@@ -2,8 +2,8 @@ use faux::{SourceFile, build, run::Session};
 
 fn files(code: &str) -> [SourceFile; 2] {
     [
-        SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
-        SourceFile { path: "app.fx".into(), text: format!("module app : sim\n{code}"), is_mod: false },
+        SourceFile { path: "core.fox".into(), text: include_str!("../../std/core.fox").into(), is_mod: false },
+        SourceFile { path: "app.fox".into(), text: format!("module app : sim\n{code}"), is_mod: false },
     ]
 }
 

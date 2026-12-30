@@ -21,7 +21,7 @@ fn a_guard_call_is_edited_reopened_and_rolled_back_on_both_policies() {
             .into_iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
-                path: format!("absent/{i}.fx"),
+                path: format!("absent/{i}.fox"),
                 text: text.into(),
                 is_mod: i > 0,
             })
@@ -109,7 +109,7 @@ fn a_guard_call_is_edited_reopened_and_rolled_back_on_both_policies() {
 #[test]
 fn a_program_can_change_an_unreachable_callback_before_its_guard_is_reopened() {
     let input = faux::library::complete(vec![SourceFile {
-        path: "absent/bill.fx".into(),
+        path: "absent/bill.fox".into(),
         is_mod: false,
         text: r#"module bill : sim
 use std.program.*

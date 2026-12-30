@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-OPTIONAL = {f"{name}.fx" for name in (
+OPTIONAL = {f"{name}.fox" for name in (
     "game", "shell", "assets", "channel", "tide", "voxel", "worldgen",
     "motion", "canvas", "rig", "cloth", "toys",
 )}

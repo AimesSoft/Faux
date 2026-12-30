@@ -1,6 +1,6 @@
 # 可选注册项和自定义声明
 
-[registry.fx](registry.fx) 用普通结构体、注册表和 `form` 定义 `rule`。[choices.fx](choices.fx) 使用它定义 `repeat`，并在 `dispatch` 中优先查询可选的 `bonus`。[bonus.fx](bonus.fx) 由另一位作者添加这个条目。
+[registry.fox](registry.fox) 用普通结构体、注册表和 `form` 定义 `rule`。[choices.fox](choices.fox) 使用它定义 `repeat`，并在 `dispatch` 中优先查询可选的 `bonus`。[bonus.fox](bonus.fox) 由另一位作者添加这个条目。
 
 在仓库根目录执行。先复制源文件到临时目录供打包，打包后删除副本。修订只读上一个发布物和编辑数组。
 
@@ -8,13 +8,13 @@
 cargo build --locked --offline --manifest-path pipeline/Cargo.toml --no-default-features --bin faux-pipeline
 tool="${CARGO_TARGET_DIR:-pipeline/target}/debug/faux-pipeline"
 out=$(mktemp -d)
-cp examples/evolving/rules/registry.fx examples/evolving/rules/choices.fx examples/evolving/rules/bonus.fx "$out/"
-"$tool" release pack "$out/base" "$out/registry.fx" --mods "$out/choices.fx"
-rm "$out/registry.fx" "$out/choices.fx"
+cp examples/evolving/rules/registry.fox examples/evolving/rules/choices.fox examples/evolving/rules/bonus.fox "$out/"
+"$tool" release pack "$out/base" "$out/registry.fox" --mods "$out/choices.fox"
+rm "$out/registry.fox" "$out/choices.fox"
 "$tool" release reference "$out/base" actions::dispatch '[3]'
 "$tool" release inspect "$out/base" actions::present
-"$tool" release append "$out/base" "$out/added" "$out/bonus.fx"
-rm "$out/bonus.fx"
+"$tool" release append "$out/base" "$out/added" "$out/bonus.fox"
+rm "$out/bonus.fox"
 "$tool" release reference "$out/added" actions::dispatch '[3]'
 "$tool" release inspect "$out/added" more::bonus
 "$tool" release inspect "$out/added" rules::Rules
@@ -33,18 +33,18 @@ printf '%s\n' '[{"revise":"more::bonus","body":"{ n * 3 }"}]' > "$out/edits"
 
 ## 把可选模块保存为普通数据
 
-[controller.fx](controller.fx) 的 `disable` 先向运行中的版本查询 `more::*`，取出 `moduleEdits` 数组存入文本状态，再申请撤下 `more`。下面先把 `bonus` 改成乘三。离线重发时不带这个模块，重启后由 `enable` 从检查点里的数组构造变更。
+[controller.fox](controller.fox) 的 `disable` 先向运行中的版本查询 `more::*`，取出 `moduleEdits` 数组存入文本状态，再申请撤下 `more`。下面先把 `bonus` 改成乘三。离线重发时不带这个模块，重启后由 `enable` 从检查点里的数组构造变更。
 
 在仓库根目录用 Bash 执行。构建与重新编译需要本机原生工具。最后一步使用已交付的运行器、重新编译的应用和检查点。
 
 ```sh
 cargo build --locked --offline --manifest-path native/Cargo.toml --no-default-features --bin faux-live
 work=$(mktemp -d)
-cp "${CARGO_TARGET_DIR:-native/target}/debug/faux-live" examples/evolving/rules/*.fx "$work/"
+cp "${CARGO_TARGET_DIR:-native/target}/debug/faux-live" examples/evolving/rules/*.fox "$work/"
 (
     cd "$work"
-    ./faux-live --cache code build initial registry.fx choices.fx controller.fx --mods bonus.fx
-    rm registry.fx choices.fx controller.fx bonus.fx
+    ./faux-live --cache code build initial registry.fox choices.fox controller.fox --mods bonus.fox
+    rm registry.fox choices.fox controller.fox bonus.fox
     ./faux-live --cache code --profile interpreter run initial <<'JSON'
 {"op":"prepare","change":[{"revise":"more::bonus","body":"{ n * 3 }"}]}
 {"op":"adopt"}

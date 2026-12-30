@@ -41,7 +41,7 @@ fn attempt() {
 
 fn profiles(name: &str, run: impl Fn(&mut Instance, &Release)) {
     let release = Release::compile(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])

@@ -32,7 +32,7 @@ patch raise on price.bill at #extra { around(x) { next(x)+host.a } }";
 #[test]
 fn revising_two_defaults_updates_the_copies_at_omitting_calls_only() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/price.fx".into(),
+        path: "absent/price.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }]);

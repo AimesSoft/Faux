@@ -26,7 +26,7 @@ fn take_second(f:fn(escaping fn()->i32)->i32)->i32 { f(fn(){42}) }
 #[test]
 fn nested_callback_lifetimes_survive_dispatch_updates_and_republication() {
     let files = [SourceFile {
-        path: "absent/service.fx".into(),
+        path: "absent/service.fox".into(),
         text: SERVICE.into(),
         is_mod: false,
     }];

@@ -1,1 +1,1 @@
-{"reject":["host.fx",4,"capture-write"]}
+{"reject":["host.fox",4,"capture-write"]}

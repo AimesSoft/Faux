@@ -72,13 +72,13 @@ fn std_sources() -> Vec<SourceFile> {
     vec![
         support::runner(),
         SourceFile {
-            path: "std/core.fx".into(),
-            text: include_str!("../../std/core.fx").into(),
+            path: "std/core.fox".into(),
+            text: include_str!("../../std/core.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "std/shell.fx".into(),
-            text: support::fixture("std/shell.fx"),
+            path: "std/shell.fox".into(),
+            text: support::fixture("std/shell.fox"),
             is_mod: false,
         },
     ]
@@ -384,7 +384,7 @@ fn classify_mode(m: Mode) -> i32 {
 "#;
 
     SourceFile {
-        path: format!("{module}.fx"),
+        path: format!("{module}.fox"),
         text: format!("module {module} : sim{imports}{definitions}{entry}{body}"),
         is_mod: false,
     }
@@ -392,7 +392,7 @@ fn classify_mode(m: Mode) -> i32 {
 
 fn extend_point(module: &str) -> SourceFile {
     SourceFile {
-        path: "addon.fx".into(),
+        path: "addon.fox".into(),
         text: format!("module addon : sim\nuse {module}.*\nextend Point {{ z:i32=99 }}"),
         is_mod: true,
     }
@@ -404,7 +404,7 @@ fn ordinary_root_and_reopened_bundle_match_reference_and_vm() {
     let hosts = files.len();
     assert_eq!(
         files.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
-        ["std/core.fx", "inventory.fx"]
+        ["std/core.fox", "inventory.fox"]
     );
     files.push(extend_point("inventory"));
     let loaded = faux_pipeline::load_program(
@@ -688,7 +688,7 @@ system advance in tick {
 
     let mut sources = std_sources();
     sources.push(SourceFile {
-        path: "game.fx".into(),
+        path: "game.fox".into(),
         text: source.into(),
         is_mod: false,
     });
@@ -933,23 +933,23 @@ fn copy_bundle_dir(src: &Path, dst: &Path) {
 fn voxel_bundle_export_security_and_zero_clang_load() {
     let mut sources = std_sources();
     sources.push(SourceFile {
-        path: "shell/wgpu/api/input.fx".into(),
-        text: support::fixture("shell/wgpu/api/input.fx"),
+        path: "shell/wgpu/api/input.fox".into(),
+        text: support::fixture("shell/wgpu/api/input.fox"),
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "shell/wgpu/api/gfx.fx".into(),
-        text: support::fixture("shell/wgpu/api/gfx.fx"),
+        path: "shell/wgpu/api/gfx.fox".into(),
+        text: support::fixture("shell/wgpu/api/gfx.fox"),
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
+        path: "shell/wgpu/examples/voxel/world.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fox"),
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
+        path: "shell/wgpu/examples/voxel/view.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fox"),
         is_mod: false,
     });
 
@@ -1149,7 +1149,7 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
 #[test]
 fn source_and_aot_exchange_nested_closure_environments_on_disk() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "history.fx".into(),
+        path: "history.fox".into(),
         text: r#"module history : sim
 fn inc(n:i32)->i32 { n+1 }
 fn apply(f:escaping fn(i32)->i32,n:i32)->i32 { f(n) }

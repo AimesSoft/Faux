@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn base(text: &str) -> Release {
     Release::compile(&[SourceFile {
-        path: "absent/stage.fx".into(),
+        path: "absent/stage.fox".into(),
         text: text.into(),
         is_mod: false,
     }])
@@ -94,7 +94,7 @@ patch skip on stock.supply { replace { } }";
             .into_iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
-                path: format!("{i}.fx"),
+                path: format!("{i}.fox"),
                 text: text.into(),
                 is_mod: i > 0,
             })
@@ -145,12 +145,12 @@ patch keep on swap.flip at call apply { around(x) { next(host.a) } }"}]),
 fn a_pure_builtin_boundary_uses_the_same_plan_when_frozen() {
     let root = Release::compile(&[
         SourceFile {
-            path: "absent/core.fx".into(),
-            text: include_str!("../../std/core.fx").into(),
+            path: "absent/core.fox".into(),
+            text: include_str!("../../std/core.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "absent/calc.fx".into(),
+            path: "absent/calc.fox".into(),
             text: "module calc : sim
 fn compute()->i32 { max(3,8) }
 const stored:i32 = compute()

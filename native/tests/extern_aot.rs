@@ -48,23 +48,23 @@ fn base_wgpu_sources() -> Vec<SourceFile> {
     vec![
         support::runner(),
         SourceFile {
-            path: "std/core.fx".into(),
-            text: include_str!("../../std/core.fx").into(),
+            path: "std/core.fox".into(),
+            text: include_str!("../../std/core.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "std/shell.fx".into(),
-            text: support::fixture("std/shell.fx"),
+            path: "std/shell.fox".into(),
+            text: support::fixture("std/shell.fox"),
             is_mod: false,
         },
         SourceFile {
-            path: "shell/wgpu/api/input.fx".into(),
-            text: support::fixture("shell/wgpu/api/input.fx"),
+            path: "shell/wgpu/api/input.fox".into(),
+            text: support::fixture("shell/wgpu/api/input.fox"),
             is_mod: false,
         },
         SourceFile {
-            path: "shell/wgpu/api/gfx.fx".into(),
-            text: support::fixture("shell/wgpu/api/gfx.fx"),
+            path: "shell/wgpu/api/gfx.fox".into(),
+            text: support::fixture("shell/wgpu/api/gfx.fox"),
             is_mod: false,
         },
     ]
@@ -308,21 +308,21 @@ fn frame_inputs(frame: usize) -> Vec<Event> {
 fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
     let mut base_sources = base_wgpu_sources();
     base_sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/world.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
+        path: "shell/wgpu/examples/voxel/world.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fox"),
         is_mod: false,
     });
     base_sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/view.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
+        path: "shell/wgpu/examples/voxel/view.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fox"),
         is_mod: false,
     });
     let hosts = base_sources.len();
 
     let mut modded_sources = base_sources.clone();
     modded_sources.push(SourceFile {
-        path: "shell/wgpu/examples/voxel/mods/sunset_retro.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fx"),
+        path: "shell/wgpu/examples/voxel/mods/sunset_retro.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/mods/sunset_retro.fox"),
         is_mod: true,
     });
 
@@ -521,7 +521,7 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
 fn extern_call_14_args_and_host_error_consistency() {
     let mut sources = base_wgpu_sources();
     sources.push(SourceFile {
-        path: "demo/sim.fx".into(),
+        path: "demo/sim.fox".into(),
         is_mod: false,
         text: r#"module demo.sim : sim; use std.game.*
 phase update
@@ -535,7 +535,7 @@ system spin in update {
         .into(),
     });
     sources.push(SourceFile {
-        path: "demo/view.fx".into(),
+        path: "demo/view.fox".into(),
         is_mod: false,
         text: r#"module demo.view : view; use std.game.*
 use demo.sim.*
@@ -564,7 +564,7 @@ system draw in render {
         .into(),
     });
     sources.push(SourceFile {
-        path: "demo/mods/tint.fx".into(),
+        path: "demo/mods/tint.fox".into(),
         is_mod: true,
         text: r#"module mod_tint : view
 use wgpu.gfx.*
@@ -720,7 +720,7 @@ patch lift on wgpu.gfx.draw_box_rotated {
 fn view_domain_pure_fn_enters_shared_hosted_and_matches_all_engines() {
     let mut base_sources = base_wgpu_sources();
     base_sources.push(SourceFile {
-        path: "vh/sim.fx".into(),
+        path: "vh/sim.fox".into(),
         is_mod: false,
         text: r#"module vh.sim : sim; use std.game.*
 phase update
@@ -745,7 +745,7 @@ system rebuild_visible in update {
         .into(),
     });
     base_sources.push(SourceFile {
-        path: "vh/view.fx".into(),
+        path: "vh/view.fox".into(),
         is_mod: false,
         text: r#"module vh.view : view; use std.game.*
 use vh.sim.*
@@ -781,7 +781,7 @@ system chart in render after draw {
 
     let mut modded_sources = base_sources.clone();
     modded_sources.push(SourceFile {
-        path: "vh/mods/warm.fx".into(),
+        path: "vh/mods/warm.fox".into(),
         is_mod: true,
         text: r#"module vh.mod_warm : view
 use wgpu.gfx.*
@@ -932,13 +932,13 @@ fn voxel_render_trees_enter_hosted() {
     // examples/voxel (无模组基线)
     let mut voxel_sources = base_wgpu_sources();
     voxel_sources.push(SourceFile {
-        path: "examples/voxel/world.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/world.fx"),
+        path: "examples/voxel/world.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/world.fox"),
         is_mod: false,
     });
     voxel_sources.push(SourceFile {
-        path: "examples/voxel/view.fx".into(),
-        text: support::fixture("shell/wgpu/examples/voxel/view.fx"),
+        path: "examples/voxel/view.fox".into(),
+        text: support::fixture("shell/wgpu/examples/voxel/view.fox"),
         is_mod: false,
     });
     let voxel_hosts = voxel_sources.len();
@@ -985,7 +985,7 @@ fn frame_input_reaches_views_but_not_independent_host_calls() {
     let sources = [
         support::runner(),
         SourceFile {
-            path: "meter.fx".into(),
+            path: "meter.fox".into(),
             is_mod: false,
             text: "module meter : sim
                 use std.game.*
@@ -1004,7 +1004,7 @@ fn frame_input_reaches_views_but_not_independent_host_calls() {
                 }".into(),
         },
         SourceFile {
-            path: "panel.fx".into(),
+            path: "panel.fox".into(),
             is_mod: false,
             text: "module panel : view
                 use std.game.*
@@ -1083,7 +1083,7 @@ fn concurrent_builders_share_one_complete_artifact_in_the_same_cache() {
             .map(|_| {
                 scope.spawn(|| {
                     let base = faux_pipeline::release::Release::compile(&[SourceFile {
-                        path: "parallel.fx".into(),
+                        path: "parallel.fox".into(),
                         text: "module parallel : sim\nfn read(n:i32)->i32 { n+1 }".into(),
                         is_mod: false,
                     }])

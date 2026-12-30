@@ -14,7 +14,7 @@ fn sealed_roots_do_not_receive_or_replace_committed_frame_inputs() {
 
     let sources = [
         support::runner(),
-        SourceFile { path: "sensor.fx".into(), is_mod: false, text: "module sensor : sim
+        SourceFile { path: "sensor.fox".into(), is_mod: false, text: "module sensor : sim
             use std.game.*
             phase ingest
             struct Reading { value: i32 }
@@ -23,7 +23,7 @@ fn sealed_roots_do_not_receive_or_replace_committed_frame_inputs() {
                 seen = 0
                 for row in inputs::<Reading>() { seen += row.value }
             }".into() },
-        SourceFile { path: "report.fx".into(), is_mod: false, text: "module report : view
+        SourceFile { path: "report.fox".into(), is_mod: false, text: "module report : view
             use std.game.*
             use sensor.*
             extern fn display(value: i32)
@@ -2797,12 +2797,12 @@ fn shared_world_signed_integer_words_match_across_native_and_vm() {
     use faux_pipeline::{Script, load_modules};
 
     let std_core = SourceFile {
-        path: "std/core.fx".into(),
-        text: include_str!("../../std/core.fx").into(),
+        path: "std/core.fox".into(),
+        text: include_str!("../../std/core.fox").into(),
         is_mod: false,
     };
     let host = SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: r#"module base : sim; use std.game.*
 use std.core.*
 phase write_phase
@@ -2844,7 +2844,7 @@ system reader in read_phase {
         is_mod: false,
     };
     let addon = SourceFile {
-        path: "addon.fx".into(),
+        path: "addon.fox".into(),
         text: r#"module addon : sim
 use std.core.*
 use base.*
@@ -3003,12 +3003,12 @@ reader:14 - Return "u"
     // 2) 共享世界 AOT + 模组改常量走读表版 + export_bundle/load_bundle 零 clang 直载：
     //    保留共享静态文本、读表新增文本与多入口会话位点表。
     let std_core = SourceFile {
-        path: "std/core.fx".into(),
-        text: include_str!("../../std/core.fx").into(),
+        path: "std/core.fox".into(),
+        text: include_str!("../../std/core.fox").into(),
         is_mod: false,
     };
     let host = SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: r#"module base : sim; use std.game.*
 use std.core.*
 phase p
@@ -3035,7 +3035,7 @@ system right_sys in p {
         is_mod: false,
     };
     let addon = SourceFile {
-        path: "addon.fx".into(),
+        path: "addon.fox".into(),
         text: r#"module addon : sim
 use base.*
 patch boost on delta { add 15 }

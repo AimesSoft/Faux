@@ -11,7 +11,7 @@ fn implicit(n:i32)->i32 { calls=0; let amount=bill(n); amount*10+calls }
 fn explicit(n:i32)->i32 { calls=0; let amount=bill(n,4,5); amount*10+calls }";
 fn base() -> Release {
     Release::compile(&[SourceFile {
-        path: "absent.fx".into(),
+        path: "absent.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])
@@ -140,7 +140,7 @@ fn same_label_moved_to_a_different_default_needs_explicit_confirmation() {
 #[test]
 fn a_lambda_in_a_default_argument_remains_editable_across_body_revisions() {
     let base = Release::compile(&[SourceFile {
-        path: "closures.fx".into(),
+        path: "closures.fox".into(),
         text: "module price : sim
 fn bill(n:i32, f:fn(i32)->i32 = fn(x:i32) { x+n })->i32 { f(4) }
 fn implicit(n:i32)->i32 { bill(n) }"

@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 
 fn run(host: &str, libraries: &[SourceFile], extra: Option<&str>, entry: &str, key: &str, expected: Value) {
     let mut sources = vec![
-        SourceFile { path: "core.fx".into(), text: include_str!("../../std/core.fx").into(), is_mod: false },
-        SourceFile { path: "host.fx".into(), text: host.into(), is_mod: false },
+        SourceFile { path: "core.fox".into(), text: include_str!("../../std/core.fox").into(), is_mod: false },
+        SourceFile { path: "host.fox".into(), text: host.into(), is_mod: false },
     ];
     sources.extend_from_slice(libraries);
     let hosts = sources.len();
     if let Some(text) = extra {
-        sources.push(SourceFile { path: "extra.fx".into(), text: text.into(), is_mod: true });
+        sources.push(SourceFile { path: "extra.fox".into(), text: text.into(), is_mod: true });
     }
     let mut session = Session::new(faux::build(&sources).unwrap().code, &[]).unwrap();
     session.call(entry, vec![]).unwrap();
@@ -31,8 +31,8 @@ fn run(host: &str, libraries: &[SourceFile], extra: Option<&str>, entry: &str, k
 
 #[test]
 fn command_tool_with_and_without_new_step() {
-    let host = include_str!("../../conformance/general/calculator/host.fx");
-    let extra = include_str!("../../conformance/general/calculator/mod_step.fx");
+    let host = include_str!("../../conformance/general/calculator/host.fox");
+    let extra = include_str!("../../conformance/general/calculator/mod_step.fox");
     run(host, &[], None, "calculator.run", "tape", json!({"value":3,"memory":1,"count":4}));
     run(host, &[], Some(extra), "calculator.run", "tape", json!({"value":9,"memory":3,"count":4,"step":3}));
 }

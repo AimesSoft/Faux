@@ -1,7 +1,7 @@
 {
   "name": "faux-language",
   "displayName": "Faux 语言支持",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "faux-tools",
   "description": "Faux 语法高亮、代码片段、实时诊断与轻量语言服务（大纲、跳转定义、悬停文档、上下文补全）",
   "engines": {
@@ -18,7 +18,7 @@
   "activationEvents": [
     "onLanguage:faux",
     "workspaceContains:faux.json",
-    "workspaceContains:**/*.fx"
+    "workspaceContains:**/*.fox"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -29,7 +29,7 @@
           "Faux"
         ],
         "extensions": [
-          ".fx"
+          ".fox"
         ],
         "configuration": "./language-configuration.json"
       }
@@ -60,7 +60,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "是否在编辑未保存的 .fx 文件时自动防抖运行项目级实时诊断。"
+          "description": "是否在编辑未保存的 .fox 文件时自动防抖运行项目级实时诊断。"
         },
         "faux.checkDebounceMs": {
           "type": "integer",

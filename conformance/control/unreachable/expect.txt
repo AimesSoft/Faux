@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "unreachable"]}
+{"reject": ["host.fox", 5, "unreachable"]}

@@ -32,7 +32,7 @@ def main():
                if record.get('executable') and record['target']['name'] == 'demo']
     digest = hashlib.sha256(binary.read_bytes())
     for folder in ['std', 'bench/stream/base', 'bench/stream/mods']:
-        for source in sorted((ROOT/folder).glob('*.fx')):
+        for source in sorted((ROOT/folder).glob('*.fox')):
             digest.update(str(source.relative_to(ROOT)).encode() + b'\0' + source.read_bytes() + b'\0')
     directory = args.output / f'{digest.hexdigest()}-{args.frames}'
     directory.mkdir(parents=True, exist_ok=True)

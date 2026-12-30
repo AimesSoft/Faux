@@ -95,6 +95,9 @@ async function testStaticAssets() {
   assert.equal(props['faux.checkDebounceMs'].type, 'integer');
   assert.equal(props['faux.checkDebounceMs'].default, 350);
   assert.ok(pkg.activationEvents.includes('onLanguage:faux'));
+  assert.ok(pkg.activationEvents.includes('workspaceContains:**/*.fox'));
+  const faux = pkg.contributes.languages.find(lang => lang.id === 'faux');
+  assert.deepEqual(faux.extensions, ['.fox']);
 
   // 2. syntaxes/faux.tmLanguage.json
   const grammarText = fs.readFileSync(path.join(VSCODE_DIR, 'syntaxes/faux.tmLanguage.json'), 'utf8');
@@ -139,18 +142,18 @@ async function testIndexerRealFiles() {
 
   const index = new WorkspaceIndex();
 
-  const corePath = path.join(REPO_ROOT, 'std/core.fx');
-  const gfxPath = path.join(REPO_ROOT, 'shell/wgpu/api/gfx.fx');
-  const modelPath = path.join(REPO_ROOT, 'bench/stream/base/model.fx');
-  const dataPath = path.join(REPO_ROOT, 'bench/stream/base/data.fx');
-  const commandsPath = path.join(REPO_ROOT, 'bench/stream/base/commands.fx');
-  const shellPath = path.join(REPO_ROOT, 'std/shell.fx');
+  const corePath = path.join(REPO_ROOT, 'std/core.fox');
+  const gfxPath = path.join(REPO_ROOT, 'shell/wgpu/api/gfx.fox');
+  const modelPath = path.join(REPO_ROOT, 'bench/stream/base/model.fox');
+  const dataPath = path.join(REPO_ROOT, 'bench/stream/base/data.fox');
+  const commandsPath = path.join(REPO_ROOT, 'bench/stream/base/commands.fox');
+  const shellPath = path.join(REPO_ROOT, 'std/shell.fox');
 
   for (const p of [corePath, gfxPath, modelPath, dataPath, commandsPath, shellPath]) {
     index.updateDocument(p, fs.readFileSync(p, 'utf8'));
   }
 
-  // std/core.fx
+  // std/core.fox
   const coreDoc = index.getDocument(corePath);
   assert.equal(coreDoc.moduleName, 'std.core');
   assert.equal(coreDoc.domain, 'any');
@@ -160,7 +163,7 @@ async function testIndexerRealFiles() {
   const arrFirst = coreDoc.decls.find(d => d.name === 'Array.first');
   assert.ok(arrFirst && arrFirst.ownerType === 'Array' && arrFirst.shortName === 'first');
 
-  // shell/wgpu/api/gfx.fx
+  // shell/wgpu/api/gfx.fox
   const gfxDoc = index.getDocument(gfxPath);
   assert.equal(gfxDoc.moduleName, 'wgpu.gfx');
   assert.equal(gfxDoc.domain, 'view');
@@ -170,7 +173,7 @@ async function testIndexerRealFiles() {
   assert.ok(drawBox && drawBox.signature.includes('face_mask: i32 = 63'));
   assert.ok(drawBox.doc.includes('3D 立方体'));
 
-  // bench/stream/base/commands.fx
+  // bench/stream/base/commands.fox
   const cmdDoc = index.getDocument(commandsPath);
   assert.equal(cmdDoc.moduleName, 'stream.commands');
   assert.equal(cmdDoc.domain, 'sim');
@@ -223,7 +226,7 @@ async function testIndexerRealFiles() {
 
 function testPrivateNames() {
   const idx = new WorkspaceIndex();
-  const a = '/quote.fx', b = '/client.fx';
+  const a = '/quote.fox', b = '/client.fox';
   idx.updateDocument(a, [
     'module quote : sim',
     'private fn adjust(n:i32)->i32 { n+1 }',
@@ -247,7 +250,7 @@ function testPrivateNames() {
 
 function testPatchSelectors() {
   const idx = new WorkspaceIndex();
-  const quote = '/quote.fx', client = '/client.fx', extra = '/extra.fx';
+  const quote = '/quote.fox', client = '/client.fox', extra = '/extra.fox';
   const adjust = 'private fn adjust(n:i32)->i32 { #base (n+1) }';
   idx.updateDocument(quote, [
     'module quote : sim',
@@ -288,7 +291,7 @@ function testPatchSelectors() {
   assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), [['client', 'edit', '#base']]);
   cross(nested.replace('#base', '#absent'));
   assert.deepEqual(lookup(extra, 3, nested.indexOf('#base')), []);
-  idx.updateDocument('/settings.fx', [
+  idx.updateDocument('/settings.fox', [
     'module settings : sim',
     'private fn ready(n:i32)->bool { n>0 }',
     'patch activate when #status ready(1) on quote.total { map(x) { x+3 } }',
@@ -309,9 +312,9 @@ function testPatchSelectors() {
   assert.deepEqual(lookup(client, 2, full.indexOf('adjust')), [['store.helpers', undefined, 'adjust']]);
 
   // 调用选择器和匹配选择器按目标声明的模块与导入查找。
-  idx.updateDocument('/support.fx', 'module store.helpers : sim\nfn factor(n:i32)->i32 { n+1 }');
-  idx.updateDocument('/alternate.fx', 'module elsewhere.helpers : sim\nfn factor(n:i32)->i32 { n+2 }');
-  idx.updateDocument('/host.fx', [
+  idx.updateDocument('/support.fox', 'module store.helpers : sim\nfn factor(n:i32)->i32 { n+1 }');
+  idx.updateDocument('/alternate.fox', 'module elsewhere.helpers : sim\nfn factor(n:i32)->i32 { n+2 }');
+  idx.updateDocument('/host.fox', [
     'module hostproof : sim',
     'use store.helpers',
     'private enum State { Cold, Hot }',
@@ -327,7 +330,7 @@ function testPatchSelectors() {
 
 function testOptionalFramework() {
   const index = new WorkspaceIndex();
-  const app = '/client.fx', protocol = '/runner.fx', other = '/other.fx';
+  const app = '/client.fox', protocol = '/runner.fox', other = '/other.fox';
   const runner = [
     'module std.game : sim',
     'extern struct Entity',
@@ -402,8 +405,8 @@ async function testIndexerFullFeatures() {
   const index = new WorkspaceIndex();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-idx-'));
   try {
-    const modA = path.join(tmpRoot, 'traits.fx');
-    const modB = path.join(tmpRoot, 'consumer.fx');
+    const modA = path.join(tmpRoot, 'traits.fox');
+    const modB = path.join(tmpRoot, 'consumer.fox');
 
     const srcA = [
       'module demo.traits : sim',
@@ -521,7 +524,7 @@ async function testIndexerFullFeatures() {
 
     // Also create ignored directory to confirm scanDirectory ignores it
     fs.mkdirSync(path.join(tmpRoot, 'target'), { recursive: true });
-    fs.writeFileSync(path.join(tmpRoot, 'target', 'ignored.fx'), 'module ignored : sim\nfn nope() {}', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, 'target', 'ignored.fox'), 'module ignored : sim\nfn nope() {}', 'utf8');
 
     const scanned = index.scanDirectory(tmpRoot);
     assert.equal(scanned, 2, 'scanDirectory 应扫描 2 个文件并忽略 target/');
@@ -731,9 +734,9 @@ async function testIndexerFullFeatures() {
 
 async function testCheckDiagnosticsAndE2E() {
   // 1. Unix & Windows path diagnostic parsing + global error fallback
-  const unixFile = '/workspace/game/a.fx';
-  const winFile = 'C:\\Users\\dev\\proj\\a.fx';
-  const winFileSlash = 'D:/proj/b.fx';
+  const unixFile = '/workspace/game/a.fox';
+  const winFile = 'C:\\Users\\dev\\proj\\a.fox';
+  const winFileSlash = 'D:/proj/b.fox';
   const files = new Set([unixFile, winFile, winFileSlash]);
 
   const stderrSample = [
@@ -774,10 +777,10 @@ async function testCheckDiagnosticsAndE2E() {
 
   const projDir = fs.mkdtempSync(path.join(os.tmpdir(), 'faux-e2e-'));
   try {
-    const coreCopy = path.join(projDir, 'core.fx');
-    fs.copyFileSync(path.join(REPO_ROOT, 'std/core.fx'), coreCopy);
+    const coreCopy = path.join(projDir, 'core.fox');
+    fs.copyFileSync(path.join(REPO_ROOT, 'std/core.fox'), coreCopy);
 
-    const mainFx = path.join(projDir, 'main.fx');
+    const mainFx = path.join(projDir, 'main.fox');
     const cleanSource = [
       'module sample.app : sim',
       '',
@@ -791,7 +794,7 @@ async function testCheckDiagnosticsAndE2E() {
     const configPath = path.join(projDir, 'faux.json');
     fs.writeFileSync(
       configPath,
-      JSON.stringify({ base: ['core.fx', 'main.fx'], mods: [] }, null, 2),
+      JSON.stringify({ base: ['core.fox', 'main.fox'], mods: [] }, null, 2),
       'utf8'
     );
 
@@ -890,7 +893,7 @@ async function main() {
   await testStaticAssets();
   console.log('✓ 静态资产（package.json / 语法高亮 / 片段）校验通过');
   await testIndexerRealFiles();
-  console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
+  console.log('✓ 真实仓库文件解析（std/core.fox / gfx.fox / commands.fox）与跳转/悬停校验通过');
   testPrivateNames();
   testPatchSelectors();
   testOptionalFramework();

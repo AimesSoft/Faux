@@ -11,18 +11,18 @@ fn source(path: &str, text: &str, is_mod: bool) -> SourceFile {
 fn service() -> Vec<SourceFile> {
     vec![
         source(
-            "service.fx",
-            include_str!("../../../../../examples/evolving/service.fx"),
+            "service.fox",
+            include_str!("../../../../../examples/evolving/service.fox"),
             false,
         ),
         source(
-            "rule.fx",
-            include_str!("../../../../../examples/evolving/rule.fx"),
+            "rule.fox",
+            include_str!("../../../../../examples/evolving/rule.fox"),
             true,
         ),
         source(
-            "correction.fx",
-            include_str!("../../../../../examples/evolving/correction.fx"),
+            "correction.fox",
+            include_str!("../../../../../examples/evolving/correction.fox"),
             true,
         ),
     ]
@@ -50,7 +50,7 @@ fn moves_and_comments_keep_bindings_and_a_body_edit_keeps_the_declaration() {
     let files = service();
     let initial = Release::compile(&files).unwrap();
     let mut moved = files.clone();
-    moved[1].path = "extensions/cost.fx".into();
+    moved[1].path = "extensions/cost.fox".into();
     moved[1].text = format!("// 计费\r\n{}", files[1].text.replace('\n', "\r\n"));
     let same = submit(&initial, &files, &moved, json!([])).unwrap();
     assert_eq!(same.version(), initial.version());
@@ -68,7 +68,7 @@ fn moves_and_comments_keep_bindings_and_a_body_edit_keeps_the_declaration() {
     }
     let wrong = BTreeMap::from([(files[0].path.clone(), moved[1].path.clone())]);
     assert!(derive(&initial, &files, &moved, &wrong, &json!([]), "initial").is_err());
-    moved.push(source("third.fx", &files[1].text, true));
+    moved.push(source("third.fox", &files[1].text, true));
     assert!(submit(&initial, &files, &moved, json!([])).is_err());
 }
 
@@ -154,12 +154,12 @@ fn explicitly_deleting_and_reintroducing_an_identical_module_requires_rebinding(
 fn batch_rename_and_reordering_use_the_full_manifest() {
     let files = [
         source(
-            "meters.fx",
+            "meters.fox",
             "module meters : sim\nfn rate()->i32 { 3 }",
             false,
         ),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nuse meters.*\nfn bill()->i32 { rate() }",
             false,
         ),
@@ -211,12 +211,12 @@ fn batch_rename_and_reordering_use_the_full_manifest() {
 fn a_new_name_cannot_carry_other_uses_of_a_reintroduced_module() {
     let files = [
         source(
-            "meters.fx",
+            "meters.fox",
             "module meters : sim\nfn rate()->i32 { 3 }\nfn due()->i32 { 4 }",
             false,
         ),
         source(
-            "reader.fx",
+            "reader.fox",
             "module reader : sim\nuse meters.*\nfn bill()->i32 { rate() + due() }",
             false,
         ),

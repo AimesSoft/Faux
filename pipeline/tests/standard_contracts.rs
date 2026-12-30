@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 fn file(module: &str, body: &str) -> SourceFile {
     SourceFile {
-        path: format!("{module}.fx"),
+        path: format!("{module}.fox"),
         text: format!("module {module} : sim\n{body}"),
         is_mod: false,
     }
@@ -204,7 +204,7 @@ fn changing_the_print_contract_routes_requests_to_the_host() {
 #[test]
 fn incompatible_save_protocols_do_not_write_to_disk_or_copy_a_ticket_to_the_json_host() {
     let shell =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../std/shell.fx")).unwrap();
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../std/shell.fox")).unwrap();
     for claim in ["", " pure", " touches touched"] {
         let mut text = shell.replace(
             "state: WorldSnapshot)",
@@ -219,7 +219,7 @@ fn incompatible_save_protocols_do_not_write_to_disk_or_copy_a_ticket_to_the_json
             }"#,
         );
         let files = [SourceFile {
-            path: "shell.fx".into(),
+            path: "shell.fox".into(),
             text,
             is_mod: false,
         }];

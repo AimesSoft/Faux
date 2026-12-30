@@ -12,7 +12,7 @@ use std::{
 
 fn bench_program(name: &str) -> (faux_exec::ir::Program, Vec<String>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let sources = ["std/game.fx", "bench/faux/common.fx", name]
+    let sources = ["std/game.fox", "bench/faux/common.fox", name]
         .iter()
         .map(|path| SourceFile {
             path: (*path).into(),
@@ -37,7 +37,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn variants_compile_and_do_not_overcount_conditional_host_calls() {
-    let (program, roots) = bench_program("bench/faux/query.fx");
+    let (program, roots) = bench_program("bench/faux/query.fox");
     let (image, _) = lower_all_native_auto(&program, &roots).unwrap();
     let (header, source) = image.hosted_source().expect("query 样例应生成托管区域 C");
     let dir = temp_dir("query");

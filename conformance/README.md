@@ -17,28 +17,28 @@ python3 conformance/run.py
 
 ```sh
 cargo build --locked --offline --release --manifest-path compiler/Cargo.toml -p faux -p faux-web --no-default-features
-python3 conformance/run.py --runner std/game.fx
+python3 conformance/run.py --runner std/game.fox
 python3 conformance/run.py 'general/*'
 ```
 
 还可选取用例或指定其他实现和会话驱动。
 
 ```sh
-python3 conformance/run.py 'queries/*' --runner std/game.fx
+python3 conformance/run.py 'queries/*' --runner std/game.fox
 python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path/to/session-adapter
 ```
 
 超时、崩溃、未匹配到任何用例或观察结果不符时返回非零退出码。脚本的进程超时属于测试失败，不等同于运行规范中的外壳放弃（`abandoned`）。
 
-除参考解释器外，本测试集也被 `pipeline/compare.py`（装载管线逐帧对照）、`formal/samples/emit_compare.py`（Lean 4 核心形参考实现对照）、`native/program_verify.py`（LLVM 原生后端对照）和 `formal-front/compare.py`（Lean 4 对照前端）复用。前三个对照脚本和 `conformance/compare_core.py` 也接受 `--runner std/game.fx`。运行 `pipeline/compare.py` 核对现有二进制时加 `--no-build`，防止自动重建覆盖所选配置。Lean 对照限于参考实现已定义的子集。
+除参考解释器外，本测试集也被 `pipeline/compare.py`（装载管线逐帧对照）、`formal/samples/emit_compare.py`（Lean 4 核心形参考实现对照）、`native/program_verify.py`（LLVM 原生后端对照）和 `formal-front/compare.py`（Lean 4 对照前端）复用。前三个对照脚本和 `conformance/compare_core.py` 也接受 `--runner std/game.fox`。运行 `pipeline/compare.py` 核对现有二进制时加 `--no-build`，防止自动重建覆盖所选配置。Lean 对照限于参考实现已定义的子集。
 
 ## 用例目录与契约格式
 
-每个用例目录是一个完整程序。驱动按固定顺序传入显式提供的运行器（如有）、`std/core.fx`、`std/shell.fx`（如存在）、`host.fx`、按文件名排序的 `--mod mod_*.fx`，再附带 `run.txt` 里的单行参数（按 shell 词法切分，不经过 shell 执行）。默认构建的编译器和会话库按引入关系补齐内嵌模块。
+每个用例目录是一个完整程序。驱动按固定顺序传入显式提供的运行器（如有）、`std/core.fox`、`std/shell.fox`（如存在）、`host.fox`、按文件名排序的 `--mod mod_*.fox`，再附带 `run.txt` 里的单行参数（按 shell 词法切分，不经过 shell 执行）。默认构建的编译器和会话库按引入关系补齐内嵌模块。
 
 `expect.txt` 为 JSON，只声明必须满足的可观察契约，不比对整段标准输出：
 
-- `{"reject": ["host.fx", 5, "overlap"]}`：构建阶段拒绝，且至少有一条诊断匹配指定源文件、1 起算行号和错误类别；不约束首诊断顺序、列号和具体中文文案。
+- `{"reject": ["host.fox", 5, "overlap"]}`：构建阶段拒绝，且至少有一条诊断匹配指定源文件、1 起算行号和错误类别；不约束首诊断顺序、列号和具体中文文案。
 - `{"frame": 1, "fields": {"resources.out.n": 7}}`：正常运行并提交 1 帧，指定路径字段与预期相等。
 - `{"frame": 0, "fault": "divide-zero", "fields": {"resources.out.n": 0, "events": []}}`：第 0 帧触发故障并停在帧首，提交帧号与故障帧号都必须匹配；`abandoned` 表示外壳超过整帧上限而放弃，与模组燃料耗尽不同。
 

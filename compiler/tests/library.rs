@@ -2,7 +2,7 @@ use faux::{SourceFile, build, library, run::Session};
 
 fn file(name: &str, body: &str) -> SourceFile {
     SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         is_mod: false,
         text: format!("module {name} : sim\n{body}"),
     }
@@ -12,15 +12,15 @@ fn file(name: &str, body: &str) -> SourceFile {
 fn embedded_modules_match_the_selected_standard_library() {
     let mut listed: Vec<_> = library::MODULES
         .iter()
-        .map(|(name, _)| format!("{name}.fx"))
+        .map(|(name, _)| format!("{name}.fox"))
         .collect();
     let mut present: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../std"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".fx"))
+        .filter(|name| name.ends_with(".fox"))
         .filter(|name| cfg!(feature = "embedded-game") || !matches!(name.as_str(),
-            "game.fx" | "voxel.fx" | "worldgen.fx" | "motion.fx" | "canvas.fx" | "rig.fx" |
-            "cloth.fx" | "toys.fx" | "assets.fx" | "channel.fx" | "shell.fx" | "tide.fx"))
+            "game.fox" | "voxel.fox" | "worldgen.fox" | "motion.fox" | "canvas.fox" | "rig.fox" |
+            "cloth.fox" | "toys.fox" | "assets.fox" | "channel.fox" | "shell.fox" | "tide.fox"))
         .collect();
     listed.sort();
     present.sort();
@@ -58,7 +58,7 @@ fn an_application_can_supply_a_library_even_with_embedding_disabled() {
     assert_eq!(session.call("service.report", vec![]).unwrap(), faux::code::Value::Int(42));
 
     let implicit = library::complete(vec![app]);
-    assert_eq!(implicit.iter().any(|s| s.path == "std/canvas.fx"), cfg!(feature = "embedded-game"));
+    assert_eq!(implicit.iter().any(|s| s.path == "std/canvas.fox"), cfg!(feature = "embedded-game"));
     if !cfg!(feature = "embedded-game") {
         assert!(build(&implicit).err().unwrap().join(" ").contains("std.canvas"));
     }
@@ -74,7 +74,7 @@ fn a_supplied_catalog_resolves_transitive_imports_without_an_implicit_runtime() 
     let app = file("service", "use std.canvas.*\nfn report()->i32 { count() }");
     let files = library::complete_from(vec![app], &modules);
     assert_eq!(files.iter().map(|f| &*f.path).collect::<Vec<_>>(),
-        ["std/canvas.fx", "std/support.fx", "service.fx"]);
+        ["std/canvas.fox", "std/support.fox", "service.fox"]);
     let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
     assert_eq!(session.call("service.report", vec![]).unwrap(), faux::code::Value::Int(17));
 }
@@ -133,7 +133,7 @@ fn supplied_library_can_add_regular_externs_and_registries() {
 
 #[test]
 fn cli_only_drives_a_scheduler_when_requested_or_needed() {
-    let path = std::env::temp_dir().join(format!("faux-plain-{}.fx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("faux-plain-{}.fox", std::process::id()));
     std::fs::write(
         &path,
         "module plain : sim
@@ -814,8 +814,8 @@ fn a_supplied_module_name_does_not_change_cli_output() {
     let dir = std::env::temp_dir().join(format!("faux-import-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let evaluate = |module: &str| {
-        let library = dir.join("library.fx");
-        let app = dir.join("service.fx");
+        let library = dir.join("library.fox");
+        let app = dir.join("service.fox");
         std::fs::write(&library, file(module, "fn sample()->i32 { 42 }").text).unwrap();
         let code = format!("use {module}.*\nfn receive()->i32 {{ sample() }}");
         std::fs::write(&app, file("service", &code).text).unwrap();

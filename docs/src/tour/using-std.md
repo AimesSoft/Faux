@@ -4,7 +4,7 @@
 
 ## 读取一行数值
 
-将下面的代码保存为 `samples.fx`。程序读取一行以逗号分隔的数据，忽略无法解析的字段，打印有效样本数和平均值。
+将下面的代码保存为 `samples.fox`。程序读取一行以逗号分隔的数据，忽略无法解析的字段，打印有效样本数和平均值。
 
 ```fx
 module samples : any
@@ -27,14 +27,14 @@ fn main() {
 `std.text` 提供拆分、去除首尾空白和解析数字的方法。`to_fix()` 返回 `fix?`，解析失败时返回 `none`。`std.stats.mean` 接受数组的只读位置。
 
 ```sh
-fauxc run samples.fx --call samples.main --frames 0
+fauxc run samples.fox --call samples.main --frames 0
 ```
 
 `print` 输出 `2 25.00`。第一项开头有字节顺序标记 U+FEFF，十进制码点为 65279。`trim()` 默认保留这个字符，所以第一项解析失败，参与计算的只有 20 和 30。
 
 ## 扩展标准库函数
 
-`Text.trim` 调用 `std.text.is_blank` 判断首尾字符是否为空白。将以下扩展保存为 `trim_bom.fx`。
+`Text.trim` 调用 `std.text.is_blank` 判断首尾字符是否为空白。将以下扩展保存为 `trim_bom.fox`。
 
 ```fx
 module trim_bom : any
@@ -50,7 +50,7 @@ patch accept_bom on is_blank {
 遇到 U+FEFF 时补丁返回 `true`，其余字符交给 `next(code)` 判断。
 
 ```sh
-fauxc run samples.fx --mod trim_bom.fx --call samples.main --frames 0
+fauxc run samples.fox --mod trim_bom.fox --call samples.main --frames 0
 ```
 
 这次 `print` 输出 `3 20.00`。补丁作用于本次装载的程序中所有对 `is_blank` 的调用，包括对字段末尾的检查。若只想处理输入行开头的标记，可以在拆分前检查并移除它。

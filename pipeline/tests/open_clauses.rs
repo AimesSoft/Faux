@@ -19,7 +19,7 @@ fn sources(texts: &[&str]) -> Vec<SourceFile> {
         .iter()
         .enumerate()
         .map(|(i, text)| SourceFile {
-            path: format!("{i}.fx"),
+            path: format!("{i}.fox"),
             is_mod: i > 0,
             text: (*text).into(),
         })

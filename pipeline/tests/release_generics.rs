@@ -16,12 +16,12 @@ fn source(path: &str, text: &str) -> SourceFile {
 #[test]
 fn interface_generic_archive_executes_and_can_be_revised() {
     let inputs = faux::library::complete(vec![
-        source("std/core.fx", include_str!("../../std/core.fx")),
-        source("std/shell.fx", &support::fixture("std/shell.fx")),
+        source("std/core.fox", include_str!("../../std/core.fox")),
+        source("std/shell.fox", &support::fixture("std/shell.fox")),
         support::runner(),
         source(
-            "host.fx",
-            &support::fixture("conformance/functions/interface-generic/host.fx"),
+            "host.fox",
+            &support::fixture("conformance/functions/interface-generic/host.fox"),
         ),
     ]);
     let original = Release::compile(&inputs).unwrap();
@@ -59,7 +59,7 @@ fn ordinary_generic_revisions_run_without_a_schedule() {
 fn score<T: Width>(value: ref T) -> i32 {{ value.width()+value.start() }}
 fn measure() -> i32 {{ let data:[i32;2]=[4,5]; score(&data) }}"
     );
-    let initial = Release::compile(&[source("span.fx", &text)]).unwrap();
+    let initial = Release::compile(&[source("span.fox", &text)]).unwrap();
     let opened = Release::decode(&initial.encode().unwrap()).unwrap();
     let revised = opened
         .edit(&json!([{"revise":"span::score","body":"{ value.width()+value.start()+1 }"}]))
@@ -80,7 +80,7 @@ fn measure() -> i32 {{ let data:[i32;2]=[4,5]; score(&data) }}"
 
 #[test]
 fn methods_only_share_the_declared_const_parameter_type() {
-    let source = source("span.fx", METHODS);
+    let source = source("span.fox", METHODS);
     let original = Release::compile(std::slice::from_ref(&source)).unwrap();
     assert_eq!(
         original
@@ -93,7 +93,7 @@ fn methods_only_share_the_declared_const_parameter_type() {
     let (_, file) = faux::parse_sources(&[source]).unwrap().pop().unwrap();
     let check = |file| {
         Release::from_syntax(
-            vec![("span.fx".into(), serde_json::from_value(file).unwrap())],
+            vec![("span.fox".into(), serde_json::from_value(file).unwrap())],
             1,
         )
     };

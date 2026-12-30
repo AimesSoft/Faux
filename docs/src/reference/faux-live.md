@@ -21,7 +21,7 @@ cargo build --locked --release --manifest-path native/Cargo.toml --bin faux-live
 
 ```text
 faux-live [--profile jit|interpreter] [--cache 目录] <子命令>
-  build 应用目录 本体.fx… [--mods 扩展.fx…]
+  build 应用目录 本体.fox… [--mods 扩展.fox…]
   import 应用目录 版本.json
   inspect 应用目录 [模块::定义]
   archive 应用目录 版本.json
@@ -47,7 +47,7 @@ AOT 复用、JIT 与解释执行的生效条件见[实例与程序版本](../liv
 
 | 子命令 | 行为与输出 | 依赖条件 |
 | --- | --- | --- |
-| `build 应用目录 本体.fx… [--mods 扩展.fx…]` | 检查源码、自动补齐标准库依赖、编译基础 AOT 动态库并导出到应用目录；标准输出打印交付报告 JSON。`--mods` 最多出现一次，其后所有文件均视为扩展模块。 | 需要本机 `clang` |
+| `build 应用目录 本体.fox… [--mods 扩展.fox…]` | 检查源码、自动补齐标准库依赖、编译基础 AOT 动态库并导出到应用目录；标准输出打印交付报告 JSON。`--mods` 最多出现一次，其后所有文件均视为扩展模块。 | 需要本机 `clang` |
 | `import 应用目录 版本.json` | 从 `archive` 或 `faux-pipeline release` 产出的纯定义 JSON 按默认限额构建基础 AOT 目录；标准输出打印交付报告 JSON。 | 需要本机 `clang` |
 | `inspect 应用目录 [模块::定义]` | 读取目录中 `release.json` 的当前定义并输出检查 JSON。省略定义名时列出完整目录；支持 `模块::记录.字段`、`模块::枚举.变体` 与 `模块::*`。 | 仅读 `release.json`，不装载原平台镜像，无需 LLVM |
 | `archive 应用目录 版本.json` | 从 `release.json` 导出不含机器码和运行状态的纯定义归档；输出 `{"version": ..., "path": ...}`。 | 仅读 `release.json`，不装载原平台镜像，无需 LLVM |

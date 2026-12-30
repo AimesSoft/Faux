@@ -4,7 +4,7 @@ use serde_json::json;
 
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
-        path: format!("absent/{is_mod}.fx"),
+        path: format!("absent/{is_mod}.fox"),
         text: text.to_owned(),
         is_mod,
     }

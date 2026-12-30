@@ -16,15 +16,15 @@ const QUERY: &str = "stream::twice_median";
 
 pub fn verify() -> Result<()> {
     let files = faux::library::complete(vec![SourceFile {
-        path: "totals.fx".into(),
-        text: include_str!("../../examples/evolving/totals.fx").into(),
+        path: "totals.fox".into(),
+        text: include_str!("../../examples/evolving/totals.fox").into(),
         is_mod: false,
     }]);
     let original = Release::compile(&files)?;
     let base = Release::decode(&original.encode()?)?;
     let change = base.change(&json!([
         {"remove":"stream"},
-        {"add":include_str!("../../examples/evolving/history.fx"),"path":"history.fx"}
+        {"add":include_str!("../../examples/evolving/history.fox"),"path":"history.fox"}
     ]))?;
     let next = base.derive(&change)?;
     assert_eq!(base.hosts(), base.modules().len());

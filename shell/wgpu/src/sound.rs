@@ -33,7 +33,7 @@ pub const DRONES: usize = 16;
 
 pub(crate) type Block = [f32; BLOCK];
 
-/// `api/sound.fx` 里的一次调用。
+/// `api/sound.fox` 里的一次调用。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Note { pitch: f32, loud: f32, seconds: f32, voice: i32, pan: f32, delay: f32 },

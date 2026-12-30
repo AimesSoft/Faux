@@ -20,7 +20,7 @@ from campaign import corpus
 from run import RULES, matches
 
 TARGET = Path('/tmp/faux-formal-front-target')
-STD = [ROOT / 'std' / file for file in ('core.fx', 'shell.fx')]
+STD = [ROOT / 'std' / file for file in ('core.fox', 'shell.fox')]
 DIAG = re.compile(r'^(.+?):(\d+):\d+: (.+)$', re.M)
 
 
@@ -38,22 +38,22 @@ def cases(work, seeds, sampler_path=TARGET/'debug/front-samples'):
     findings = ROOT/'fuzz/found/c7c55210ab79e59f3370d7ec3f27cb416b497f5d'
     for label in ('003', '004', '005'):
         folder = findings/label
-        mods = [arg for path in sorted(folder.glob('mod_*.fx')) for arg in ('--mod', path)]
-        yield 'regression', label, [folder/'host.fx', *mods], None
+        mods = [arg for path in sorted(folder.glob('mod_*.fox')) for arg in ('--mod', path)]
+        yield 'regression', label, [folder/'host.fox', *mods], None
     loop_patch = HERE/'examples/loop-patch'
-    yield 'regression', 'loop-patch', [loop_patch/'host.fx', '--mod', loop_patch/'mod_1.fx'], None
+    yield 'regression', 'loop-patch', [loop_patch/'host.fox', '--mod', loop_patch/'mod_1.fox'], None
     for contract in sorted((ROOT / 'conformance').glob('*/*/expect.txt')):
         folder = contract.parent
-        mods = [arg for path in sorted(folder.glob('mod_*.fx')) for arg in ('--mod', path)]
-        yield 'conformance', str(folder.relative_to(contract.parents[2])), [*STD, folder/'host.fx', *mods], json.loads(contract.read_text()).get('reject')
-    yield 'std', 'all', sorted((ROOT/'std').glob('*.fx')), None
-    stream = [*STD, ROOT/'std/math.fx', ROOT/'std/bits.fx', *sorted((ROOT/'bench/stream/base').glob('*.fx'))]
+        mods = [arg for path in sorted(folder.glob('mod_*.fox')) for arg in ('--mod', path)]
+        yield 'conformance', str(folder.relative_to(contract.parents[2])), [*STD, folder/'host.fox', *mods], json.loads(contract.read_text()).get('reject')
+    yield 'std', 'all', sorted((ROOT/'std').glob('*.fox')), None
+    stream = [*STD, ROOT/'std/math.fox', ROOT/'std/bits.fox', *sorted((ROOT/'bench/stream/base').glob('*.fox'))]
     yield 'stream', 'base', stream, None
-    for mod in sorted((ROOT/'bench/stream/mods').glob('*.fx')):
+    for mod in sorted((ROOT/'bench/stream/mods').glob('*.fox')):
         yield 'stream', mod.name, [*stream, '--mod', mod], None
     for index, (label, data) in enumerate(corpus()):
         if label.startswith('docs/src/'):
-            file = work / f'doc-{index}.fx'
+            file = work / f'doc-{index}.fox'
             file.write_bytes(data)
             own = re.search(rb'^module\s+std\.(core|shell)\s*:', data, re.M)
             deps = [path for path in STD if not own or own[1].decode() != path.stem]

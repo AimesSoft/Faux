@@ -1,6 +1,6 @@
 # 把消息规则的一次调用拆成两次
 
-[规则](rule.fx)把 `two` 解析成 `weight(1)`，值为 2。[修正](correction.fx)给这一次调用加 3，得到 5。[草案](rebind.fx)保留原有分支，增加 `four`，把它解析成 `weight(2)`。原来唯一的 `weight` 调用现在有两处。需要决定哪一条消息继续享有修正。
+[规则](rule.fox)把 `two` 解析成 `weight(1)`，值为 2。[修正](correction.fox)给这一次调用加 3，得到 5。[草案](rebind.fox)保留原有分支，增加 `four`，把它解析成 `weight(2)`。原来唯一的 `weight` 调用现在有两处。需要决定哪一条消息继续享有修正。
 
 `editor::draft` 的静态条件为假，只提供草案。服务通过 `std.program` 取出草案的结构化体，在 `rule::double` 的环境中校验，返回冲突和候选。以下命令在 Linux 的同一个 Bash 会话中执行。构建使用仓库根目录。之后进入临时目录，删除刚生成的编译缓存，运行器的 `PATH` 指向空路径。Python 3 只负责读写宿主协议。
 
@@ -10,8 +10,8 @@ repo=$(pwd)
 work=$(mktemp -d)
 tool="${CARGO_TARGET_DIR:-native/target}/debug/faux-live"
 src=examples/evolving
-"$tool" --cache "$work/code" build "$work/app" "$src/service.fx" \
-    --mods "$src/rule.fx" "$src/correction.fx" "$src/rebind.fx" > "$work/build"
+"$tool" --cache "$work/code" build "$work/app" "$src/service.fox" \
+    --mods "$src/rule.fox" "$src/correction.fox" "$src/rebind.fox" > "$work/build"
 cp "$tool" "$work/tool"
 cd "$work"
 rm -r code

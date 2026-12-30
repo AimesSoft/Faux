@@ -5,7 +5,7 @@ use serde_json::json;
 #[test]
 fn editing_rechecks_the_source_contract_while_woven_effects_follow_current_behavior() {
     let original = Release::compile(&[SourceFile {
-        path: "account.fx".into(),
+        path: "account.fox".into(),
         is_mod: false,
         text: "module account : sim
             var state:i32 = 0
@@ -54,7 +54,7 @@ fn editing_rechecks_the_source_contract_while_woven_effects_follow_current_behav
 
 fn source(pkg: &str, body: &str, is_mod: bool) -> SourceFile {
     SourceFile {
-        path: format!("{pkg}.fx"),
+        path: format!("{pkg}.fox"),
         is_mod,
         text: format!("module {pkg} : sim\n{body}"),
     }

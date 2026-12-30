@@ -10,6 +10,6 @@
       "captures": [{"key": "x", "ty": {"prim": {"name": "i32"}}, "mode": "val", "defaultRoot": null}]},
     "advice": "replace", "after": [],
     "body": {"root": "body", "nodes": [{"key": "body", "op": {"local": {"slot": "host.x"}}, "ty": {"prim": {"name": "i32"}},
-      "access": "value", "edges": [], "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null}]}
+      "access": "value", "edges": [], "site": {"pkg": "mod", "file": "mod.fox", "line": 1, "column": 1}, "tick": null}]}
   }]
 }

@@ -11,7 +11,7 @@ fn files(body: &str) -> [SourceFile; 2] {
         private fn Item.adjust(self:Item)->i32 { pass(inner(self.amount)) }
         fn step(n:i32)->i32 { let item = Item { amount:n }; item.adjust() }";
     [("lib.rules", library), ("client", body)].map(|(name, text)| SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         text: format!("module {name} : sim\n{text}"),
         is_mod: name == "client",
     })

@@ -10,12 +10,12 @@
 
 | 文件 | 内容 | 主要用到的模块 |
 | :--- | :--- | :--- |
-| `cave.fx` | 生成洞穴、保留最大连通空地、找最远角落并画出最短路线 | `std.worldgen`、`std.grid`、`std.path`、`std.list`、`std.canvas` |
-| `dice.fx` | 多次掷骰子画分布折线图、算均值与标准差，并演示抽签袋 | `std.random`、`std.stats`、`std.list`、`std.text`、`std.canvas` |
-| `garden.fx` | 用字符重写和海龟作图画三株植物，再画一维 90 号元胞自动机 | `std.toys`、`std.vec`、`std.math`、`std.grid`、`std.text`、`std.canvas` |
-| `island.fx` | 用分形噪声生成岛屿高度图，并在合适海拔上均匀种树 | `std.worldgen`、`std.grid`、`std.vec`、`std.canvas` |
-| `lookout.fx` | 从体素世界的一角逐格投射视线，用灰度字符渲染地形与洞穴 | `std.voxel`、`std.noise`、`std.vec`、`std.grid`、`std.math`、`std.canvas` |
-| `names.fx` | 用内置音节表起名，并从矿石样例学习规律生成新词后排成表格 | `std.names`、`std.random`、`std.text`、`std.canvas` |
+| `cave.fox` | 生成洞穴、保留最大连通空地、找最远角落并画出最短路线 | `std.worldgen`、`std.grid`、`std.path`、`std.list`、`std.canvas` |
+| `dice.fox` | 多次掷骰子画分布折线图、算均值与标准差，并演示抽签袋 | `std.random`、`std.stats`、`std.list`、`std.text`、`std.canvas` |
+| `garden.fox` | 用字符重写和海龟作图画三株植物，再画一维 90 号元胞自动机 | `std.toys`、`std.vec`、`std.math`、`std.grid`、`std.text`、`std.canvas` |
+| `island.fox` | 用分形噪声生成岛屿高度图，并在合适海拔上均匀种树 | `std.worldgen`、`std.grid`、`std.vec`、`std.canvas` |
+| `lookout.fox` | 从体素世界的一角逐格投射视线，用灰度字符渲染地形与洞穴 | `std.voxel`、`std.noise`、`std.vec`、`std.grid`、`std.math`、`std.canvas` |
+| `names.fox` | 用内置音节表起名，并从矿石样例学习规律生成新词后排成表格 | `std.names`、`std.random`、`std.text`、`std.canvas` |
 
 ## 模组示例
 
@@ -23,25 +23,25 @@
 
 | 模组文件 | 搭配程序 | 修改的标准库目标与效果 |
 | :--- | :--- | :--- |
-| `mods/wide_caves.fx` | `cave.fx` | 将 `std.worldgen.smooth_cave` 中的阈值字面量 `5` 减 `1`，让洞穴更宽敞连通 |
-| `mods/high_tide.fx` | `island.fx` | 用 `map` 把 `std.worldgen.island` 返回的高度整体降低 `0.2`，模拟海面上涨 |
-| `mods/accent.fx` | `names.fx` | 改写 `std.names.elven` 与 `std.names.chinese_place` 返回的结尾音节，改变口音并把地名结尾统一为“港” |
+| `mods/wide_caves.fox` | `cave.fox` | 将 `std.worldgen.smooth_cave` 中的阈值字面量 `5` 减 `1`，让洞穴更宽敞连通 |
+| `mods/high_tide.fox` | `island.fox` | 用 `map` 把 `std.worldgen.island` 返回的高度整体降低 `0.2`，模拟海面上涨 |
+| `mods/accent.fox` | `names.fox` | 改写 `std.names.elven` 与 `std.names.chinese_place` 返回的结尾音节，改变口音并把地名结尾统一为“港” |
 
 ## 运行方式
 
-以下六个程序使用可选的展示库。用默认特性构建 `fauxc` 后，在仓库根目录执行下列命令，工具按 `use` 自动补齐内嵌的标准库模块。关闭默认特性时，可在命令行显式提供用到的可选模块，例如 `fauxc run std/canvas.fx examples/names.fx --call names.main --frames 0`。
+以下六个程序使用可选的展示库。用默认特性构建 `fauxc` 后，在仓库根目录执行下列命令，工具按 `use` 自动补齐内嵌的标准库模块。关闭默认特性时，可在命令行显式提供用到的可选模块，例如 `fauxc run std/canvas.fox examples/names.fox --call names.main --frames 0`。
 
 ```sh
-fauxc run examples/cave.fx --call cave.main --frames 0
-fauxc run examples/cave.fx --mod examples/mods/wide_caves.fx --call cave.main --frames 0
+fauxc run examples/cave.fox --call cave.main --frames 0
+fauxc run examples/cave.fox --mod examples/mods/wide_caves.fox --call cave.main --frames 0
 
-fauxc run examples/island.fx --call island.main --frames 0
-fauxc run examples/island.fx --mod examples/mods/high_tide.fx --call island.main --frames 0
+fauxc run examples/island.fox --call island.main --frames 0
+fauxc run examples/island.fox --mod examples/mods/high_tide.fox --call island.main --frames 0
 
-fauxc run examples/names.fx --call names.main --frames 0
-fauxc run examples/names.fx --mod examples/mods/accent.fx --call names.main --frames 0
+fauxc run examples/names.fox --call names.main --frames 0
+fauxc run examples/names.fox --mod examples/mods/accent.fox --call names.main --frames 0
 
-fauxc run examples/dice.fx --call dice.main --frames 0
-fauxc run examples/garden.fx --call garden.main --frames 0
-fauxc run examples/lookout.fx --call lookout.main --frames 0
+fauxc run examples/dice.fox --call dice.main --frames 0
+fauxc run examples/garden.fox --call garden.main --frames 0
+fauxc run examples/lookout.fox --call lookout.main --frames 0
 ```

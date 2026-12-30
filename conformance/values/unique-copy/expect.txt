@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 8, "unique-copy"]}
+{"reject": ["host.fox", 8, "unique-copy"]}

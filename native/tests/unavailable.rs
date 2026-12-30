@@ -20,7 +20,7 @@ fn missing_llvm_never_changes_the_selected_backend_or_the_old_instance() {
         return;
     }
     let base = Release::compile(&[SourceFile {
-        path: "unit.fx".into(),
+        path: "unit.fox".into(),
         text: "module basic : sim
 var total:i32=0
 fn advance()->i32 { total += 1; total }"

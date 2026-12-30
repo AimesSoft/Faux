@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "build-effects"]}
+{"reject": ["host.fox", 5, "build-effects"]}

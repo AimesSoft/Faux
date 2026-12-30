@@ -18,7 +18,7 @@ def main(binary):
 
     with TemporaryDirectory() as temp, patch.object(loader, 'snapshot', injected):
         root = Path(temp)
-        host, mod = root / 'sample.fx', root / 'empty.fx'
+        host, mod = root / 'sample.fox', root / 'empty.fox'
         mod.write_text('module empty : sim\n')
         host.write_text('module sample : sim\nstruct Spare { n:i32 }\nphase tick\n'
                         'fn unused() -> i32 { 2 }\nresource counter { value:i32 }\n'

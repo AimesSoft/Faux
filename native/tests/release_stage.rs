@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 #[test]
 fn an_invalid_data_stage_is_a_definition_conflict_on_all_backends() {
     let text = concat!(
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
         r#"
 const amount:i32=3
 stage seed
@@ -18,7 +18,7 @@ fn build(edits:Text)->Text { build_change(edits) }
 "#
     );
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
+        path: "notebook.fox".into(),
         text: text.into(),
         is_mod: false,
     }]))
@@ -99,7 +99,7 @@ patch adjust on jobs.run at #charge { around(n,v) { next(v,move n) } }";
         (swap, transfer, "jobs::run", vec![json!(1)], 31, 13),
     ] {
         let base = Release::compile(&[SourceFile {
-            path: "jobs.fx".into(),
+            path: "jobs.fox".into(),
             text: source.into(),
             is_mod: false,
         }])

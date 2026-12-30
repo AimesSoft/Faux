@@ -1415,7 +1415,7 @@ fn saving_specialized_names_keeps_qualifiers_inside_their_arguments() {
 
 fn source_and_vm(text: &str) -> (faux::run::Session, Code) {
     let sources = faux::library::complete(vec![faux::SourceFile {
-        path: "usage.fx".into(),
+        path: "usage.fox".into(),
         text: text.into(),
         is_mod: false,
     }]);

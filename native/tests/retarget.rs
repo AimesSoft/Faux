@@ -49,7 +49,7 @@ fn program(rule: &str) -> Release {
             .into_iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
-                path: format!("absent/{i}.fx"),
+                path: format!("absent/{i}.fox"),
                 text: text.to_string(),
                 is_mod: i > 0,
             })
@@ -71,7 +71,7 @@ fn a_reissued_clause_can_split_the_old_site_without_choosing_a_branch_for_the_pr
             .into_iter()
             .enumerate()
             .map(|(i, text)| SourceFile {
-                path: format!("absent/{i}.fx"),
+                path: format!("absent/{i}.fox"),
                 text: text.into(),
                 is_mod: i > 0,
             })

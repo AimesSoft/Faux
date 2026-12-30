@@ -2,7 +2,7 @@
 
 `extern fn` 声明由运行时或宿主实现的函数。声明写出参数和返回类型，省略函数体。宿主提供的类型可以用 `extern struct` 声明，无需列出内部字段。
 
-将下面的程序保存为 `metrics.fx`。
+将下面的程序保存为 `metrics.fox`。
 
 ```fx
 module metrics : sim
@@ -32,8 +32,8 @@ fn read() -> i32 {
 普通的 `fauxc run` 没有登记上例的两个函数。下列命令可分别检查两种情况。
 
 ```sh
-fauxc run metrics.fx --call metrics.record --frames 0
-fauxc run metrics.fx --call metrics.read --frames 0
+fauxc run metrics.fox --call metrics.record --frames 0
+fauxc run metrics.fox --call metrics.read --frames 0
 ```
 
 第一条命令正常返回。`record_sample` 只产生请求，命令行工具不会自动保存该数据。第二条命令需要一个 `i32` 结果，因缺少 `metrics.read_sample` 的实现而报错。

@@ -18,7 +18,7 @@ fn memory() -> Option<u64> {
 
 fn exercise(cache: &Path, profile: Profile, cycles: u64) -> Result<(), String> {
     let base = Release::compile(&[SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module stats : sim
 var total:i32 = 0

@@ -76,7 +76,7 @@ fn check_layouts(i: &mut Instance, expected: &str) {
 #[test]
 fn live_sampling_observes_commits_in_the_current_generation_only() {
     let release = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: SOURCE.into(),
         is_mod: false,
     }]))
@@ -212,7 +212,7 @@ fn live_sampling_observes_commits_in_the_current_generation_only() {
 #[test]
 fn indirect_replacements_of_ancestor_records_match_offline_and_live_field_queries() {
     let program = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: format!(
             "{SOURCE}\n{}",
             r#"
@@ -306,7 +306,7 @@ fn reject(n:i32)->i32 { overwrite(n); 1/(n-n) }
 #[test]
 fn observers_report_only_selected_enum_members_by_name_and_payload() {
     let program = Release::compile(&[SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: r#"module ledger : sim
 enum Phase { New, Due, Done }
 enum Outcome { None, Cost(i32), Closed }

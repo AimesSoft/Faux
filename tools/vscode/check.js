@@ -17,7 +17,7 @@ function inputs(root, text) {
   for (const key of ['base', 'mods']) {
     if (!Array.isArray(manifest?.[key])) throw Error(`清单缺少数组 ${key}`);
     for (const entry of manifest[key]) {
-      if (typeof entry !== 'string' || !entry.endsWith('.fx')) throw Error(`${key} 中需要 .fx 文件路径`);
+      if (typeof entry !== 'string' || !entry.endsWith('.fox')) throw Error(`${key} 中需要 .fox 文件路径`);
       const file = path.resolve(root, entry);
       if (files.has(file)) throw Error(`重复的文件：${entry}`);
       files.add(file);
@@ -238,7 +238,7 @@ async function checkProjectWithOverrides({ configPath, compilerPath = 'fauxc', d
       for (let idx = 0; idx < projectDirtyFiles.length; idx++) {
         const realFile = projectDirtyFiles[idx];
         const base = path.basename(realFile);
-        const safeName = base.endsWith('.fx') ? `${idx}_${base}` : `${idx}_${base}.fx`;
+        const safeName = base.endsWith('.fox') ? `${idx}_${base}` : `${idx}_${base}.fox`;
         const tempFile = path.join(tempDir, safeName);
         await fs.writeFile(tempFile, normalizedDirty.get(pathLookupKey(realFile)), 'utf8');
         realToTemp.set(realFile, tempFile);

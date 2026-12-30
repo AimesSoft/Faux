@@ -34,7 +34,7 @@ fn read()->i32 {
 }";
 fn base() -> Release {
     Release::compile(&[SourceFile {
-        path: "gone.fx".into(),
+        path: "gone.fox".into(),
         is_mod: false,
         text: HOST.into(),
     }])
@@ -137,7 +137,7 @@ fn an_extended_callback_field_can_back_a_form_in_source_and_editable_programs() 
         .iter()
         .enumerate()
         .map(|(i, source)| SourceFile {
-            path: format!("{i}.fx"),
+            path: format!("{i}.fox"),
             text: (*source).into(),
             is_mod: i > 0,
         })

@@ -63,7 +63,7 @@ async function main() {
     for (const item of fs.readdirSync(dir, {withFileTypes: true})) {
       const file = path.join(dir, item.name);
       if (item.isDirectory()) visit(file);
-      else if (file.endsWith('.fx')) {
+      else if (file.endsWith('.fox')) {
         let stack = null;
         for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
           const result = grammar.tokenizeLine(line, stack);
@@ -77,7 +77,7 @@ async function main() {
     }
   }
   for (const dir of ['std', 'bench/stream', 'conformance', 'shell/wgpu/api', 'shell/wgpu/examples']) visit(path.join(__dirname, '../..', dir));
-  const project = inputs(__dirname, '{"base":["a.fx"],"mods":["b.fx"]}');
+  const project = inputs(__dirname, '{"base":["a.fox"],"mods":["b.fox"]}');
   assert.equal(project.args[1], '--mod');
   assert.deepEqual(messages(`${project.args[2]}:2:7: 错误\n1 处错误`, project.files).get(project.args[2]), [{row:1, col:6, message:'错误'}]);
   assert.deepEqual(columns('🩹 中文', 2), [3, 4]);

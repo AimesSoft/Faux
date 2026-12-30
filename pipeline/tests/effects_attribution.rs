@@ -37,12 +37,12 @@ fn patches(linked: &faux_pipeline::link::Linked, name: &str) -> Vec<String> {
 #[test]
 fn effects_changes_are_attributed_to_the_patch_that_added_them() {
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f() -> i32 { 1 }\nfn g() -> i32 { f() + 1 }\nsystem tick in active { out.n = g() }".into(),
     };
     let addon = faux::SourceFile {
-        path: "addon.fx".into(),
+        path: "addon.fox".into(),
         is_mod: true,
         text: "module addon : sim\nuse base.*\npatch bump on f { before { out.n = out.n + 1 } }".into(),
     };
@@ -70,17 +70,17 @@ fn effects_changes_from_separate_patches_name_only_the_patch_on_that_path() {
     // 两条补丁各改一个互不相干的小函数；合流的 `g` 同时受两条影响。
     // 要求：`f1` 的变化记录只点改 `f1` 的补丁，`f2` 只点改 `f2` 的，`g` 两条都点。
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { f1() + f2() }\nsystem tick in active { out.n = g() }".into(),
     };
     let left = faux::SourceFile {
-        path: "left.fx".into(),
+        path: "left.fox".into(),
         is_mod: true,
         text: "module left : sim\nuse base.*\npatch bump_left on f1 { before { out.n = out.n + 1 } }".into(),
     };
     let right = faux::SourceFile {
-        path: "right.fx".into(),
+        path: "right.fox".into(),
         is_mod: true,
         text: "module right : sim\nuse base.*\npatch bump_right on f2 { before { out.n = out.n + 1 } }".into(),
     };
@@ -105,7 +105,7 @@ fn effects_changes_from_separate_patches_name_only_the_patch_on_that_path() {
 fn a_program_without_mods_records_no_effects_change() {
     // 对照：不装模组时织入不会产生任何效果变化，`patch` 归因不会凭空造出记录。
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nsystem tick in active { bump() }".into(),
     };
@@ -127,17 +127,17 @@ fn effects_change_only_blames_patches_for_newly_added_bits() {
     // `only_read` 给 `f1` 加读，`add_write` 给 `f2` 加写。`g` 新增的效果位只有 `write`，
     // 不能把只加 `read` 的 `only_read` 一起算到 `g` 头上。
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { out.n + f1() + f2() }\nsystem tick in active { out.n = g() }".into(),
     };
     let only_read = faux::SourceFile {
-        path: "reader.fx".into(),
+        path: "reader.fox".into(),
         is_mod: true,
         text: "module reader : sim\nuse base.*\npatch peek on f1 { before { let _ = out.n } }".into(),
     };
     let add_write = faux::SourceFile {
-        path: "writer.fx".into(),
+        path: "writer.fox".into(),
         is_mod: true,
         text: "module writer : sim\nuse base.*\npatch store on f2 { before { out.n = 7 } }".into(),
     };
@@ -160,7 +160,7 @@ fn effects_added_by_mod_impl_and_suspend_patch_are_attributed() {
     // 1) 模组给接口加带世界写的 `impl` 方法，调用接口方法的本体函数多出 `write`，归因到该模组；
     // 2) 模组补丁给函数加 `yield`，多出 `suspend`，归因到该补丁。
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: r#"module base : sim; use std.game.*
 phase active
@@ -177,7 +177,7 @@ system tick in active {
 "#.into(),
     };
     let impl_mod = faux::SourceFile {
-        path: "impl_mod.fx".into(),
+        path: "impl_mod.fox".into(),
         is_mod: true,
         text: r#"module impl_mod : sim
 use base.*
@@ -190,7 +190,7 @@ impl Stepper for Mote {
 "#.into(),
     };
     let pause_mod = faux::SourceFile {
-        path: "pause_mod.fx".into(),
+        path: "pause_mod.fox".into(),
         is_mod: true,
         text: r#"module pause_mod : sim
 use base.*

@@ -89,11 +89,11 @@ def main():
                 record = run([args.binary, scratch, str(seed), str(seed+1)]); record.check_returncode()
                 yield str(seed), json.loads(record.stdout.splitlines()[0])['sources']
             if args.conformance:
-                for host in sorted(args.conformance.glob('numbers/*/host.fx')):
+                for host in sorted(args.conformance.glob('numbers/*/host.fox')):
                     text = host.read_text()
                     for value in (0, 1, 7):
                         edited, changed = re.subn(r'(?<![\w.])\d+(?![\w.])', str(value), text, count=1)
-                        if changed and edited != text: yield str(host.parent.name) + ':' + str(value), [('host.fx', edited)]
+                        if changed and edited != text: yield str(host.parent.name) + ':' + str(value), [('host.fox', edited)]
         for seed, sources in cases():
             key, outputs = evaluate(args.binary,args.lean,scratch,sources)
             if counts[key] == 0 and key not in ('一致','未执行'):

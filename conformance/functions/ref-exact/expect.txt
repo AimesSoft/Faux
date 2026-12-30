@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 6, "exact-type"]}
+{"reject": ["host.fox", 6, "exact-type"]}

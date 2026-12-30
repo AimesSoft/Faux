@@ -866,7 +866,7 @@ mod tests {
         std::fs::create_dir_all(&file).unwrap();
         std::fs::write(file.join("prompt.txt"), "Test").unwrap();
         std::fs::write(file.join("test.key"), "").unwrap();
-        let mut cli = crate::parse_args_from(vec!["demo.fx".into()]).unwrap();
+        let mut cli = crate::parse_args_from(vec!["demo.fox".into()]).unwrap();
         cli.assistant_prompt = Some("prompt.txt".to_string());
         cli.asset_root = file.clone();
         cli.assistant_key = Some(file.join("test.key"));
@@ -879,7 +879,7 @@ mod tests {
         cli.headless_png = None;
         cli.send_inputs.push((0, "example".into()));
         assert!(Assistant::open(&cli).is_none());
-        cli.sources.push(("external.fx".into(), true));
+        cli.sources.push(("external.fox".into(), true));
         cli.await_reply = true;
         assert!(Assistant::open(&cli).is_none());
         std::fs::remove_dir_all(file).unwrap();

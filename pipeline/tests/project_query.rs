@@ -17,9 +17,9 @@ patch tip on growth.wrap at call scale { around(x) { next(x)+3 } }";
 
 fn project() -> Release {
     let files = [
-        ("counter.fx", BASE),
-        ("growth.fx", RULE),
-        ("bonus.fx", CORRECTION),
+        ("counter.fox", BASE),
+        ("growth.fox", RULE),
+        ("bonus.fox", CORRECTION),
     ]
     .into_iter()
     .enumerate()
@@ -35,7 +35,7 @@ fn project() -> Release {
 fn relocated(base: &Release) -> Release {
     let mut files = base.project_files().unwrap();
     files[1].text = format!("// 复核\r\n{}", RULE.replace('\n', "\r\n"));
-    files[1].path = "lib/费率.fx".into();
+    files[1].path = "lib/费率.fox".into();
     let changed = base
         .with_project_files(&files, &Default::default(), &json!([]))
         .unwrap();
@@ -60,7 +60,7 @@ fn snippet(release: &Release, location: &Value) -> String {
 fn same_program_distinct_locations_for_definitions_calls_members_and_frames() {
     let base = project();
     let moved = relocated(&base);
-    for (r, path) in [(&base, "growth.fx"), (&moved, "lib/费率.fx")] {
+    for (r, path) in [(&base, "growth.fox"), (&moved, "lib/费率.fox")] {
         let revision = r.project_revision().unwrap();
         for name in [
             "",
@@ -111,7 +111,7 @@ fn same_program_distinct_locations_for_definitions_calls_members_and_frames() {
             result["writers"]["observed"]["writes"][0]["projectSource"],
             *writer
         );
-        if path == "growth.fx" {
+        if path == "growth.fox" {
             assert!(
                 moved
                     .inspect_observed("counter::Result.value", &observed)
@@ -194,7 +194,7 @@ fn call(a:Amount)->i32 {
     f(a)
 }";
     let release = Release::compile_project(&[SourceFile {
-        path: "calc.fx".into(),
+        path: "calc.fox".into(),
         text: text.into(),
         is_mod: false,
     }])
@@ -213,7 +213,7 @@ fn call(a:Amount)->i32 {
         assert_eq!(snippet(&restored, &call["projectSource"]), "read(a)");
     }
     let refs = &restored.project_info().unwrap()["files"][0]["lexical"];
-    let location = |v: &Value| snippet(&restored, &json!({"path":"calc.fx","range":v}));
+    let location = |v: &Value| snippet(&restored, &json!({"path":"calc.fox","range":v}));
     let mut bindings = refs
         .as_array()
         .unwrap()
@@ -249,10 +249,10 @@ patch mid on t.f { order after first before optional extra.foo
     map(v) { v+2 }
 }
 patch last on t.f { map(v) { v*4 } }";
-    let files = [("t.fx", base), ("m.fx", extra)].map(|(path, text)| SourceFile {
+    let files = [("t.fox", base), ("m.fox", extra)].map(|(path, text)| SourceFile {
         text: text.replace('\n', "\r\n"),
         path: path.into(),
-        is_mod: path == "m.fx",
+        is_mod: path == "m.fox",
     });
     let release = Release::compile_project(&files).unwrap();
     let project = Release::decode_project(&release.encode_project().unwrap()).unwrap();

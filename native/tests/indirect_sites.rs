@@ -34,7 +34,7 @@ patch transform on callbacks.edit at #update { around(a,b){ next(&b,&a) } }";
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         text: text.into(),
-        path: format!("absent/{is_mod}.fx"),
+        path: format!("absent/{is_mod}.fox"),
         is_mod,
     }
 }

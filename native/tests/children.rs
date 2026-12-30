@@ -39,11 +39,11 @@ fn submit_unobserved() { revise(); discard() }
 fn submit_observed() { forget_result(update + 1); revise_only() }
 "#;
     Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "tasks.fx".into(),
+        path: "tasks.fox".into(),
         is_mod: false,
         text: format!(
             "{}\n{extra}",
-            include_str!("../../examples/evolving/tasks.fx")
+            include_str!("../../examples/evolving/tasks.fox")
         ),
     }]))
     .unwrap()
@@ -986,7 +986,7 @@ patch increased on batches.weight { around(n) { next(n)+5 } }"}]))
 fn serialized_messages_cannot_copy_unique_values_even_in_empty_containers() {
     let cache = std::env::temp_dir().join(format!("faux-task-unique-{}", std::process::id()));
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "unique.fx".into(),
+        path: "unique.fox".into(),
         is_mod: false,
         text: r#"module batches : sim
 use std.tasks.*

@@ -16,7 +16,7 @@ use std::{fs, rc::Rc};
 
 fn release(scheduled: bool) -> Release {
     let mut sources = vec![SourceFile {
-        path: "stock.fx".into(),
+        path: "stock.fox".into(),
         text: "module stock : sim
             var count: i32 = 4
             fn add(n: i32) -> i32 { count += n; count }"
@@ -32,7 +32,7 @@ fn release(scheduled: bool) -> Release {
         ""
     };
     sources.push(SourceFile {
-        path: "panel.fx".into(),
+        path: "panel.fox".into(),
         text: format!(
             "module output.panel : view
             use stock.*
@@ -48,7 +48,7 @@ fn release(scheduled: bool) -> Release {
         is_mod: false,
     });
     sources.push(SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: "module service : sim
             fn summary(n: i32) -> i32 { output.panel.amount(n) }"
             .into(),
@@ -166,7 +166,7 @@ fn independent_view_in_module_without_a_system() {
 fn world_free_gpu_declaration_keeps_its_domain_on_cpu() {
     let cache = std::env::temp_dir().join(format!("faux-domain-gpu-{}", std::process::id()));
     let base = Release::compile(&[SourceFile {
-        path: "shader.fx".into(),
+        path: "shader.fox".into(),
         text: "module shader : gpu
             fn shade(n: i32) -> i32 { n * 3 }"
             .into(),

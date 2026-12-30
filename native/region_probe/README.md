@@ -18,7 +18,7 @@
 ```sh
 python3 native/region_probe/script.py fields 300 /tmp/fields_300.json
 python3 native/region_probe/check.py \
-    --sources bench/faux/common.fx bench/faux/fields.fx \
+    --sources bench/faux/common.fox bench/faux/fields.fox \
     --script /tmp/fields_300.json \
     --modules bench kernel \
     --expected native/region_probe/expected/bench_fields_300.json

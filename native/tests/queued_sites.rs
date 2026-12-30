@@ -21,7 +21,7 @@ patch timer on desk.delayed at #spot { around(n,m){ mark(4); next(n+3,m); next(n
 #[test]
 fn queued_clauses_replay_the_fully_evaluated_call_across_both_delivery_modes() {
     let base = Release::compile(&[SourceFile {
-        path: "absent/desk.fx".into(),
+        path: "absent/desk.fox".into(),
         text: HOST.into(),
         is_mod: false,
     }])
@@ -122,7 +122,7 @@ fn queued_callback_lifetimes_survive_release_changes_and_reopening() {
         patch keep on jobs.submit at call record { around(ready) { next(ready) } }
         patch replace_input on jobs.submit_delayed at call note { around(ready) { next(host.cb) } }";
     let base = Release::compile(&[SourceFile {
-        path: "jobs.fx".into(),
+        path: "jobs.fox".into(),
         text: source.into(),
         is_mod: false,
     }])

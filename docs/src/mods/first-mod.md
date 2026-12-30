@@ -4,7 +4,7 @@
 
 ## 声明与登记
 
-将以下代码保存为 `formats.fx`。
+将以下代码保存为 `formats.fox`。
 
 ```fx
 module formats : sim
@@ -28,7 +28,7 @@ fn main() -> i32 {
 
 `Formats.txt` 的类型是 `Id<Formats>`。用 `Formats[Formats.txt]` 读取对应的 `FileType`。遍历时，每一行包含条目标识和值。
 
-扩展文件 `markup.fx` 增加一种文件格式。
+扩展文件 `markup.fox` 增加一种文件格式。
 
 ```fx
 module markup : sim
@@ -38,15 +38,15 @@ define Formats.md = FileType { suffix: ".md" }
 ```
 
 ```sh
-fauxc run formats.fx --call formats.main --frames 0
-fauxc run formats.fx --mod markup.fx --call formats.main --frames 0
+fauxc run formats.fox --call formats.main --frames 0
+fauxc run formats.fox --mod markup.fox --call formats.main --frames 0
 ```
 
 两次调用分别返回 `2` 和 `3`。重复登记同名条目会导致加载失败。
 
 ## 批量生成
 
-`stage` 声明数据阶段。`generate` 在指定阶段执行。以下扩展 `gzip.fx` 为每一种已登记的格式生成对应的压缩格式。
+`stage` 声明数据阶段。`generate` 在指定阶段执行。以下扩展 `gzip.fox` 为每一种已登记的格式生成对应的压缩格式。
 
 ```fx
 module gzip : sim
@@ -62,7 +62,7 @@ generate compressed in compress {
 ```
 
 ```sh
-fauxc run formats.fx --mod markup.fx --mod gzip.fx --call formats.main --frames 0
+fauxc run formats.fox --mod markup.fox --mod gzip.fox --call formats.main --frames 0
 ```
 
 顶层的 `define` 在具名数据阶段之前执行。`compressed` 因此能读到三个条目，生成另外三个，`main` 返回 `6`。

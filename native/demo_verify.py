@@ -13,8 +13,8 @@ from program_verify import TARGET, ROOT, OUTPUT, modules
 
 
 def stream_sources():
-    std = [ROOT / 'std' / f'{name}.fx' for name in ('core', 'game', 'bits', 'math', 'shell')]
-    return std + sorted((ROOT / 'bench/stream/base').glob('*.fx'))
+    std = [ROOT / 'std' / f'{name}.fox' for name in ('core', 'game', 'bits', 'math', 'shell')]
+    return std + sorted((ROOT / 'bench/stream/base').glob('*.fox'))
 
 
 def run(*command):
@@ -275,7 +275,7 @@ def main():
     script.write_text(json.dumps(dict(frames=args.frames, call='stream.session.setup')))
     sources = stream_sources()
     if args.without_tasks:
-        session = next(path for path in sources if path.name == 'session.fx')
+        session = next(path for path in sources if path.name == 'session.fox')
         replacement = out / session.name
         no_task, definitions = re.subn(r'^task flush\(\) \{\n[\s\S]*?^}\n', '', session.read_text(), flags=re.M)
         no_task, starts = re.subn(r'^    start flush\(\)\n', '', no_task, flags=re.M)
@@ -290,7 +290,7 @@ def main():
 
     alternate = out / 'alternate'
     alternate.mkdir(exist_ok=True)
-    transform = next(path for path in sources if path.name == 'transform.fx')
+    transform = next(path for path in sources if path.name == 'transform.fox')
     replacement = alternate / transform.name
     changed, count = re.subn(r'^const stride: i32 = 3$', 'const stride: i32 = 4', transform.read_text(), flags=re.M)
     if count != 1:

@@ -10,20 +10,20 @@ use faux_pipeline::{
 };
 use serde_json::json;
 
-const OLD: &str = include_str!("../../examples/evolving/sensor.fx");
-const NEXT: &str = include_str!("../../examples/evolving/sensor_update.fx");
+const OLD: &str = include_str!("../../examples/evolving/sensor.fox");
+const NEXT: &str = include_str!("../../examples/evolving/sensor_update.fox");
 
 fn versions() -> (Release, Change, Release) {
     let sources = faux::library::complete(vec![
         // 迁移实验显式提供组件协议，编译器无需内嵌它。
         support::runner(),
         SourceFile {
-            path: "base.fx".into(),
+            path: "base.fox".into(),
             text: "module base : sim\nuse std.game.*\nfn ready()->bool { true }".into(),
             is_mod: false,
         },
         SourceFile {
-            path: "sensor.fx".into(),
+            path: "sensor.fox".into(),
             text: OLD.into(),
             is_mod: true,
         },
@@ -482,7 +482,7 @@ fn edited_column_checks_evaluate_the_receiver_once_and_treat_stale_entities_as_m
         library::complete(vec![
             support::runner(),
             SourceFile {
-                path: "sales.fx".into(),
+                path: "sales.fox".into(),
                 is_mod: false,
                 text: format!(
                     r#"module sales : sim
@@ -565,12 +565,12 @@ fn read()->i32 { var cost=0; for (_,item) in query1::<&Item>() { cost+=Price[ite
     let base = Release::compile(&faux::library::complete(vec![
         support::runner(),
         SourceFile {
-            path: "base.fx".into(),
+            path: "base.fox".into(),
             text: catalogue.into(),
             is_mod: false,
         },
         SourceFile {
-            path: "second.fx".into(),
+            path: "second.fox".into(),
             text: registration.into(),
             is_mod: true,
         },

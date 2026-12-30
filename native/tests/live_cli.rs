@@ -17,11 +17,11 @@ impl App {
         let dir = std::env::temp_dir().join(format!("faux-live-cli-{test}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let app = App(dir);
-        fs::write(app.0.join("main.fx"), source).unwrap();
-        let report = app.cmd(&["build", "base", "main.fx"]);
+        fs::write(app.0.join("main.fox"), source).unwrap();
+        let report = app.cmd(&["build", "base", "main.fox"]);
         assert_eq!(report["bytecode"], json!({}));
         assert_eq!(report["compiled"], json!([]));
-        fs::remove_file(app.0.join("main.fx")).unwrap();
+        fs::remove_file(app.0.join("main.fox")).unwrap();
         fs::remove_dir_all(app.0.join("cache")).unwrap();
         app
     }
@@ -81,7 +81,7 @@ impl App {
 
 #[test]
 fn self_edit_restart_continue_editing_and_republish_without_the_project() {
-    let app = App::from_source("edit", include_str!("../../examples/evolving/self_edit.fx"));
+    let app = App::from_source("edit", include_str!("../../examples/evolving/self_edit.fox"));
     let score = json!({"op":"call","entry":"notebook::score","args":[1]});
     let before = app.cmd(&["inspect", "base", "notebook::score"]);
     let base = fs::read(app.0.join("base/release.json")).unwrap();
@@ -199,7 +199,7 @@ task wait() { yield; tick() }";
 fn checkpoint_requires_drain_and_restarts_only_the_bound_version() {
     let app = App::from_source(
         "checkpoint",
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
     );
     let save = json!({"op":"checkpoint","path":"saved.json"});
     let rows = app.run(
@@ -304,7 +304,7 @@ fn advance()->i32 { total += step(); total }",
 
 #[test]
 fn panel_observes_committed_inputs_and_the_same_inline_map_as_the_cli() {
-    let app = App::from_source("observe", include_str!("../../examples/evolving/panel.fx"));
+    let app = App::from_source("observe", include_str!("../../examples/evolving/panel.fox"));
     let field = "panel::State.input";
     let inspect = json!({"op":"inspect","id":field});
     let rows = app.run(
@@ -757,7 +757,7 @@ fn make(n:i32)->escaping fn(i32)->i32 { fn(x:i32) { x+n } }",
 
 #[test]
 fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
-    let app = App::from_source("replay", include_str!("../../examples/evolving/meter.fx"));
+    let app = App::from_source("replay", include_str!("../../examples/evolving/meter.fox"));
     let record = |n| json!({"op":"call","entry":"readings::record","args":[n]});
     let start = |name| {
         json!({"op":"trial","name":name,"replay":[
@@ -840,7 +840,7 @@ fn trial_replay_is_local_and_promotion_keeps_the_latest_real_measurements() {
 fn sample_the_accepted_version_even_when_a_call_adopts_or_faults() {
     let app = App::from_source(
         "sample",
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
     );
     for profile in ["interpreter", "jit"] {
         let rows = app.run(
@@ -1171,7 +1171,7 @@ fn tick()->i32 { measurements[0].amount+=3; measurements[0].amount+total }"#;
 fn trial_sampling_and_inspection_follow_the_branch_across_its_own_update() {
     let app = App::from_source(
         "branch-sample",
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
     );
     for profile in ["interpreter", "jit"] {
         let rows=app.run(profile,"base",&[
@@ -1261,7 +1261,7 @@ fn trial_sampling_and_inspection_follow_the_branch_across_its_own_update() {
 fn program_and_tool_inspect_the_same_candidate_before_either_prepares_code() {
     let app = App::from_source(
         "review",
-        include_str!("../../examples/evolving/self_edit.fx"),
+        include_str!("../../examples/evolving/self_edit.fox"),
     );
     let base = app.cmd(&["report", "base"]);
     let edits =

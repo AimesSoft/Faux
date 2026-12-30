@@ -1,5 +1,5 @@
 /*
- * Faux (.fx) syntax highlighter.
+ * Faux (.fox) syntax highlighter.
  *
  * A small hand-written tokenizer that follows the lexer in compiler/src/lexer.rs
  * and the keyword set used by compiler/src/parser.rs. It is context-aware in the

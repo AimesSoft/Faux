@@ -49,7 +49,7 @@ fn the_same_image_serves_independent_text_revisions_and_a_detached_archive() {
     let cache = root.join("cache");
     let dir = root.join("published");
     let first = Release::compile_project(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: "module service : sim\n// 初次提交\nfn step(n:i32)->i32 { n*2 }\n".into(),
         is_mod: false,
     }])

@@ -32,7 +32,7 @@ fn revised_effect_contract_preserves_the_external_call_across_versions() {
     use serde_json::json;
 
     let file = faux::SourceFile {
-        path: "feed.fx".into(),
+        path: "feed.fox".into(),
         text: "module std.game : sim
             var last:i32=0
             interface Event {}
@@ -82,7 +82,7 @@ fn custom_shell_names_keep_their_record_layouts_and_host_signatures() {
     use std::sync::Arc;
 
     let files = [SourceFile {
-        path: "export.fx".into(),
+        path: "export.fox".into(),
         text: "module std.shell : sim
             struct SaveSlot { id:i32 }
             struct SaveTicket {}
@@ -164,7 +164,7 @@ fn a_revised_dispatch_table_keeps_both_registries_live_without_a_frame_loop() {
     use serde_json::json;
 
     let file = faux::SourceFile {
-        path: "menu.fx".into(),
+        path: "menu.fox".into(),
         text: "module std.game : sim
             struct Phase { before:[Id<Phases>], after:[Id<Phases>] }
             registry Phases: Phase

@@ -32,7 +32,7 @@ const OTHER: &str = "bucket::total<fixed.Entry>";
 
 fn source(text: &str) -> SourceFile {
     SourceFile {
-        path: format!("{}.fx", text.split_whitespace().nth(1).unwrap()),
+        path: format!("{}.fox", text.split_whitespace().nth(1).unwrap()),
         text: text.into(),
         is_mod: false,
     }

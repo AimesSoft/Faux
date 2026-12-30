@@ -8,9 +8,9 @@ const SECOND: &str = "fee::$Stock.other";
 
 fn base(project: bool) -> Release {
     let files = [
-        ("base.fx", "module base : sim\nfn idle()->i32 { 0 }", false),
+        ("base.fox", "module base : sim\nfn idle()->i32 { 0 }", false),
         (
-            "fee.fx",
+            "fee.fox",
             "module fee : sim
 registry Stock:i32
 define Stock.item=2

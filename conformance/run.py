@@ -93,15 +93,15 @@ def expected_rejection(expect, returncode, stderr):
 def standard_files(runner=None):
     # 显式运行器沿用补库时的宿主顺序。无可选库的源码树仍能跑普通程序。
     files = [runner] if runner else []
-    files.append(ROOT / 'std/core.fx')
-    shell = ROOT / 'std/shell.fx'
+    files.append(ROOT / 'std/core.fox')
+    shell = ROOT / 'std/shell.fox'
     if shell.is_file():
         files.append(shell)
     return files
 
 
 def host_files(case, runner=None):
-    return [*standard_files(runner), case / 'host.fx']
+    return [*standard_files(runner), case / 'host.fox']
 
 
 def session_library(compiler):
@@ -116,7 +116,7 @@ def session_command(library, case, runner=None):
 
 
 def run(case, expect, options):
-    mods = sorted(case.glob('mod_*.fx'))
+    mods = sorted(case.glob('mod_*.fox'))
     files = host_files(case, options.runner)
     args = shlex.split((case / 'run.txt').read_text())
     command = [str(options.fauxc), 'run', *files, *(arg for mod in mods for arg in ('--mod', mod)), *args]

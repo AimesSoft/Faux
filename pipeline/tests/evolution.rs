@@ -22,7 +22,7 @@ patch change_stride on extra.stride { replace() { 5 } }
 
 fn sources<const N: usize>(texts: [&str; N]) -> [SourceFile; N] {
     std::array::from_fn(|i| SourceFile {
-        path: format!("source{i}.fx"),
+        path: format!("source{i}.fox"),
         text: texts[i].into(),
         is_mod: i != 0,
     })

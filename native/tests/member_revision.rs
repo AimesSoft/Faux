@@ -35,7 +35,7 @@ fn call(instance: &mut Instance, name: &str, args: &[Value]) -> Value {
 #[test]
 fn self_revision_changes_construction_and_fallback_without_reinitializing_existing_objects() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/inventory.fx".into(),
+        path: "absent/inventory.fox".into(),
         text: HOST.into(),
         is_mod: false,
     }]);
@@ -109,7 +109,7 @@ fn add_at_use(id:Text,delta:i32) {{
 }}"#
     );
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "absent/record.fx".into(),
+        path: "absent/record.fox".into(),
         text: host,
         is_mod: false,
     }]))
@@ -192,7 +192,7 @@ fn add_at_fallback()->i32 {{
         "{if x==5 {return Grade.Plus(level(x))}; Grade.Base}",
     );
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "absent/fallback.fx".into(),
+        path: "absent/fallback.fox".into(),
         text: host,
         is_mod: false,
     }]))
@@ -291,7 +291,7 @@ fn apply()->i32 {
 }
 fn status()->Text {read_property(adoption_result(ticket),"/status")}"#;
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "absent/projection.fx".into(),
+        path: "absent/projection.fox".into(),
         text: host.into(),
         is_mod: false,
     }]))
@@ -349,7 +349,7 @@ fn undo(id:Text)->i32 {
 }"#
     );
     let base = Release::compile(&[SourceFile {
-        path: "absent/inventory.fx".into(),
+        path: "absent/inventory.fox".into(),
         text,
         is_mod: false,
     }])

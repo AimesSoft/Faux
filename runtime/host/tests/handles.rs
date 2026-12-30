@@ -30,7 +30,7 @@ fn profiles(base: &Release, mut run: impl FnMut(&mut Host)) {
 #[test]
 fn tracked_handles_follow_an_adoption_but_borrows_pin_it_and_stale_references_stay_dead() {
     let sources = faux::library::complete(vec![SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: r#"
 module ledger : sim
 struct Account { payments:[i32] }
@@ -128,12 +128,12 @@ fn run(listener:Listener)->i32 { 0 }
     let base = Release::compile(&[
         SourceFile {
             text: "module svc : sim\nfn ready()->bool { true }".into(),
-            path: "svc.fx".into(),
+            path: "svc.fox".into(),
             is_mod: false,
         },
         SourceFile {
             text: handlers.into(),
-            path: "events.fx".into(),
+            path: "events.fox".into(),
             is_mod: true,
         },
     ])
@@ -203,7 +203,7 @@ fn run(listener:Listener)->i32 { 0 }
 #[test]
 fn a_reintroduced_variant_cannot_receive_messages_bound_to_the_old_extension() {
     let base = Release::compile(&[SourceFile {
-        path: "inventory.fx".into(),
+        path: "inventory.fox".into(),
         text: r#"
 module inventory : sim
 enum Grade { Base, Plus(i32) }
@@ -255,7 +255,7 @@ fn echo(items:[Grade])->[Grade] { items.clone() }
 #[test]
 fn old_closures_cannot_be_reinterpreted_as_the_current_revision() {
     let base = Release::compile(&[SourceFile {
-        path: "closures.fx".into(),
+        path: "closures.fox".into(),
         text: r#"
 module closures : sim
 fn calc(x:i32,n:i32)->i32 { x+n }
@@ -429,7 +429,7 @@ fn run(r:Reply)->i32 {
 #[test]
 fn a_closure_copied_out_of_a_live_position_pins_the_body_even_after_unbinding_it() {
     let base = Release::compile(&[SourceFile {
-        path: "pool.fx".into(),
+        path: "pool.fox".into(),
         text: r#"
 module pool : sim
 struct Box { items:[escaping fn(i32)->i32] = [] }
@@ -512,7 +512,7 @@ fn apply(f:escaping fn(i32)->i32)->i32 { f(5) }
 #[test]
 fn restoring_the_same_version_does_not_revalidate_old_trials_or_migrations() {
     let base = Release::compile(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim\nvar n:i32=0\nfn step()->i32 { n+=1; n }".into(),
         is_mod: false,
     }])
@@ -559,7 +559,7 @@ fn restoring_the_same_version_does_not_revalidate_old_trials_or_migrations() {
 #[test]
 fn compact_enum_tags_must_name_a_variant_before_work_is_accepted() {
     let base = Release::compile(&[SourceFile {
-        path: "inventory.fx".into(),
+        path: "inventory.fox".into(),
         text: r#"
 module inventory : sim
 enum Grade { Base, Plus }
@@ -626,7 +626,7 @@ fn fetch()->Grade { calls+=1; receive() }
 #[test]
 fn migration_checks_the_whole_key_and_the_converter_entry_before_replacing_data() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "inventory.fx".into(),
+        path: "inventory.fox".into(),
         is_mod: false,
         text: r#"
 module inventory : sim
@@ -687,7 +687,7 @@ fn convert(n:i32)->i32 { let f=fn(x:i32){x*10}; f(n)+2 }
 #[test]
 fn dropping_a_field_unbinds_only_that_field_not_other_copies_of_the_closure() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "rules.fx".into(),
+        path: "rules.fox".into(),
         text: r#"
 module rules : sim
 struct Rule { value:i32, retained:[escaping fn(i32)->i32]=[] }
@@ -761,7 +761,7 @@ fn attach(n:i32) {
 #[test]
 fn moving_a_root_and_initializing_its_old_name_preserves_only_the_moved_identity() {
     let base = Release::compile(&[SourceFile {
-        path: "totals.fx".into(),
+        path: "totals.fox".into(),
         text: "module totals : sim\nvar current:i32=4\nfn add(n:i32) { current+=n }".into(),
         is_mod: false,
     }])
@@ -820,7 +820,7 @@ fn moving_a_root_and_initializing_its_old_name_preserves_only_the_moved_identity
 #[test]
 fn migration_converters_read_ordered_keys_in_the_old_field_and_variant_order() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "pricing.fx".into(),
+        path: "pricing.fox".into(),
         is_mod: false,
         text: r#"
 module pricing : sim
@@ -886,7 +886,7 @@ fn collect(rows:OrderedMap<Original,i32>)->i32 { sum(rows) }
 #[test]
 fn a_dropped_extension_does_not_transfer_the_identity_of_its_former_payload() {
     let initial = Release::compile(&[SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: r#"
 module ledger : sim
 struct Balance { n:i32 }
@@ -959,7 +959,7 @@ extend Balance { past:Entry=Entry{n:7} }
 #[test]
 fn prepared_changes_follow_live_progress_and_drain_in_separate_host_calls() {
     let base = Release::compile(&[SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         text: "module ledger : sim
 var total:i32=1
 fn add(n:i32)->i32 { total+=n; total }
@@ -1070,7 +1070,7 @@ task late(n:i32) { total+=n; yield; total+=n }
 #[test]
 fn competing_publications_check_their_base_before_drain_blockers() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         text: "module counter : sim
 use std.program.*
 fn step()->i32 { 2 }
@@ -1146,7 +1146,7 @@ fn revise(change:Text)->i64 { request_adoption(change) }"
 fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbacks() {
     use std::time::Duration;
     let base = Release::compile(&[SourceFile {
-        path: "calc.fx".into(),
+        path: "calc.fox".into(),
         text: "module calc : sim\nfn step(n:i32)->i32 { n+1 }".into(),
         is_mod: false,
     }])
@@ -1198,7 +1198,7 @@ fn releasing_or_timing_out_a_drain_reopens_admission_and_does_not_cancel_callbac
 fn faults_in_old_work_reopen_admission_without_losing_the_plan_or_replaying_callbacks() {
     use std::time::{Duration, Instant};
     let base = Release::compile(&[SourceFile {
-        path: "service.fx".into(),
+        path: "service.fox".into(),
         text: r#"module service : sim
 var divisor:i32=0
 var total:i32=0
@@ -1267,7 +1267,7 @@ fn repair(n:i32)->i32 { divisor=n; total }
 #[test]
 fn trial_records_cannot_duplicate_unique_resources_including_values_and_map_keys() {
     let base = Release::compile(&[SourceFile {
-        path: "claims.fx".into(),
+        path: "claims.fox".into(),
         text: r#"module claims : sim
 extern unique struct Pass
 unique struct Claim { n:i32 }
@@ -1368,7 +1368,7 @@ fn plain(items:own [i32])->i32 { ordinary(move items) }
 #[test]
 fn checking_rebindings_reads_the_version_without_changing_live_plans_or_data() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "missing.fx".into(),
+        path: "missing.fox".into(),
         text: "module calc : sim
 use std.program.*
 var total:i32=0
@@ -1434,7 +1434,7 @@ fn review(edits:Text)->Text { preview_edits(edits, \"calc::step\") }".into(),
 #[test]
 fn draining_an_accepted_callback_settles_its_subtree_before_competing_with_the_host() {
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "callbacks.fx".into(),
+        path: "callbacks.fox".into(),
         text: r#"module callbacks : sim
 use std.program.*
 use std.tasks.*
@@ -1530,7 +1530,7 @@ fn result(id:i64)->ChildResult { poll_child(id) }"#
 #[test]
 fn debug_references_resolve_only_the_captured_plan_across_rollback_and_republication() {
     let base = Release::compile(&[SourceFile {
-        path: "inspect.fx".into(),
+        path: "inspect.fox".into(),
         text: "module ledger : sim\nfn total()->i32 { 2 }".into(),
         is_mod: false,
     }])
@@ -1583,7 +1583,7 @@ fn debug_references_resolve_only_the_captured_plan_across_rollback_and_republica
 #[test]
 fn independent_host_resources_hold_the_publishing_boundary_until_each_is_released() {
     let base = Release::compile(&[SourceFile {
-        path: "writer.fx".into(),
+        path: "writer.fox".into(),
         text: "module writer : sim\nvar bytes:i32=0\nfn record()->i32 { bytes+=1; bytes }".into(),
         is_mod: false,
     }])
@@ -1627,8 +1627,8 @@ fn independent_host_resources_hold_the_publishing_boundary_until_each_is_release
 #[test]
 fn committed_saves_are_bound_to_the_original_version_and_claimed_once() {
     let base = Release::compile(&[SourceFile {
-        path: "storage.fx".into(),
-        text: include_str!("storage.fx").to_owned(),
+        path: "storage.fox".into(),
+        text: include_str!("storage.fox").to_owned(),
         is_mod: false,
     }])
     .unwrap();
@@ -1751,7 +1751,7 @@ fn committed_saves_are_bound_to_the_original_version_and_claimed_once() {
 #[test]
 fn project_commands_keep_the_source_of_requests_plans_pins_and_trials() {
     let first = Release::compile_project(&[SourceFile {
-        path: "ledger.fx".into(),
+        path: "ledger.fox".into(),
         is_mod: false,
         text: "module ledger : sim
 extern fn post(n:i32)
@@ -1876,7 +1876,7 @@ fn step(n:i32)->i32 { n*2 }
 #[test]
 fn choosing_a_release_pins_both_publications_and_rechecks_online_data() {
     let first = Release::compile_project(&[SourceFile {
-        path: "counter.fx".into(),
+        path: "counter.fox".into(),
         is_mod: false,
         text: "module counter : sim
 var total:i32=0

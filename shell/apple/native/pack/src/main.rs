@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut paths = fs::read_dir(root.join("bench/stream").join(folder))?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
-        paths.retain(|path| path.extension().is_some_and(|ext| ext == "fx"));
+        paths.retain(|path| path.extension().is_some_and(|ext| ext == "fox"));
         paths.sort();
         Ok(paths)
     };
@@ -75,7 +75,7 @@ fn pack(
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     for path in extras {
-        if path.extension().is_none_or(|ext| ext != "fx") {
+        if path.extension().is_none_or(|ext| ext != "fox") {
             continue;
         }
         files.push(SourceFile {

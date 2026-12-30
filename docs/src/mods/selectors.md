@@ -4,7 +4,7 @@
 
 ## 选择一次调用
 
-`sizes.fx` 在 `total` 中调用两次 `block`。第一次计算头部大小，第二次计算数据部分的大小。
+`sizes.fox` 在 `total` 中调用两次 `block`。第一次计算头部大小，第二次计算数据部分的大小。
 
 ```fx
 module sizes : sim
@@ -20,7 +20,7 @@ fn total(n: i32) -> i32 {
 fn main() -> i32 { total(3) }
 ```
 
-扩展 `mirror.fx` 只修改第二次调用，并读取当前函数中的局部变量 `header`。
+扩展 `mirror.fox` 只修改第二次调用，并读取当前函数中的局部变量 `header`。
 
 ```fx
 module mirror : sim
@@ -32,7 +32,7 @@ patch repeat_header on total at call block[2] {
 ```
 
 ```sh
-fauxc run sizes.fx --mod mirror.fx --call sizes.main --frames 0
+fauxc run sizes.fox --mod mirror.fox --call sizes.main --frames 0
 ```
 
 第一次调用返回 `8`。第二次调用的原结果是 `12`，补丁再加上 `host.header` 的值 `8`。`main` 返回 `28`。
@@ -55,7 +55,7 @@ fauxc run sizes.fx --mod mirror.fx --call sizes.main --frames 0
 
 ## 具名锚点
 
-在表达式前写 `#名称` 标记锚点。用括号指定标记范围。扩展 `padding.fx` 修改前例中 `#sum` 标记的整个加法表达式。
+在表达式前写 `#名称` 标记锚点。用括号指定标记范围。扩展 `padding.fox` 修改前例中 `#sum` 标记的整个加法表达式。
 
 ```fx
 module padding : sim
@@ -66,7 +66,7 @@ patch extra on total at expr #sum {
 }
 ```
 
-同时加载 `mirror.fx` 和 `padding.fx` 后，`sizes.main` 返回 `29`。
+同时加载 `mirror.fox` 和 `padding.fox` 后，`sizes.main` 返回 `29`。
 
 语句锚点写作 `#名称: 语句`。例如，`#read: let data = block(n)` 标记整条声明，`at #read` 选中这条语句。`next()` 在这里执行语句，不返回值。包装 `let` 时，每条正常路径都必须恰好执行一次 `next()`，以保证后续代码能访问该变量。只改初值时可写 `at init data`。
 

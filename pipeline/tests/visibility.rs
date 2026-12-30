@@ -12,7 +12,7 @@ fn restored(release: Release) -> Release {
 fn base() -> Release {
     restored(
         Release::compile(&[SourceFile {
-            path: "missing/service.fx".into(),
+            path: "missing/service.fox".into(),
             text: "module service : sim
             private const unit:i32 = 1
             private fn inner(n:i32)->i32 { n+unit }

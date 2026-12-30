@@ -1,6 +1,6 @@
 // 掷很多次骰子，看看每种点数有多常见。
 //
-//     fauxc run examples/dice.fx --call dice.main --frames 0
+//     fauxc run examples/dice.fox --call dice.main --frames 0
 module dice : any
 use std.canvas.*
 use std.list.*

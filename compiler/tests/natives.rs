@@ -26,7 +26,7 @@ const PEN: &[(&str, Native)] = &[("t.view.Pen.of", |args| match args {
 
 fn frame(body: &str, natives: &[(&str, Native)]) -> Session {
     let text = format!("{HOST}\nsystem paint in draw {{\n    {body}\n}}\n");
-    let built = build(&[support::runner(), SourceFile { path: "t.fx".into(), text, is_mod: false }]).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let built = build(&[support::runner(), SourceFile { path: "t.fox".into(), text, is_mod: false }]).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     let mut session = Session::new(built.code, natives).unwrap();
     assert!(session.step(vec![]), "{:?}", session.fault());
     session

@@ -32,8 +32,8 @@ fn wait(instance: &mut Instance, id: &Value) -> Value {
 }
 fn service() -> Release {
     Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "io.fx".into(),
-        text: include_str!("../../examples/evolving/io.fx").into(),
+        path: "io.fox".into(),
+        text: include_str!("../../examples/evolving/io.fox").into(),
         is_mod: false,
     }]))
     .unwrap()
@@ -159,13 +159,13 @@ fn tcp_cancellation_removes_only_the_local_ticket_and_the_peer_can_still_finish(
 fn a_program_can_install_its_first_io_dependency_without_the_project() {
     let cache = std::env::temp_dir().join(format!("faux-install-io-{}", std::process::id()));
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }]))
     .unwrap();
     assert!(base.modules().iter().all(|m| m.pkg != "std.io"));
-    let edit = json!([{"add":include_str!("../../examples/evolving/io.fx")}]);
+    let edit = json!([{"add":include_str!("../../examples/evolving/io.fox")}]);
     let expected = base.edit(&edit).unwrap();
     let app = cache.join("app");
     Executable::build_program(base, Default::default(), &cache.join("build"), Profile::Jit)
@@ -287,8 +287,8 @@ fn replay_an_actual_clock_exchange_and_release_the_last_tested_image_with_the_br
 fn a_self_revising_branch_releases_its_original_candidate_after_both_instances_revert() {
     let cache = std::env::temp_dir().join(format!("faux-reclaimed-trial-{}", std::process::id()));
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "notebook.fx".into(),
-        text: include_str!("../../examples/evolving/self_edit.fx").into(),
+        path: "notebook.fox".into(),
+        text: include_str!("../../examples/evolving/self_edit.fox").into(),
         is_mod: false,
     }]))
     .unwrap();
@@ -337,7 +337,7 @@ fn ambiguous_replay_layout_blocks_promotion_without_consuming_the_record() {
     use faux_pipeline::evolution::{Replay, Revision};
     let cache = std::env::temp_dir().join(format!("faux-layout-replay-{}", std::process::id()));
     let base = Release::compile(&faux::library::complete(vec![SourceFile {
-        path: "calc.fx".into(),
+        path: "calc.fox".into(),
         text: "module calc : sim
 extern fn external<T>(x:T)->T
 extern fn stable(x:i32)->i32

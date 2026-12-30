@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[test]
 fn a_standard_spelling_keeps_its_declared_callback_and_layer_across_adoption() {
     let files = [SourceFile {
-        path: "core.fx".into(),
+        path: "core.fox".into(),
         text: r#"module std.core : sim
             var n:i32=0
             extern fn text_len(line:Text)->i32 touches n

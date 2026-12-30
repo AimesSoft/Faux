@@ -32,7 +32,7 @@ fn table_entry() -> EntryKey {
 
 fn host() -> faux::SourceFile {
     faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim\nconst step: fix = 0.5\nstruct OutState { total: fix = 0.0 }; var out: OutState = default\nfn tick() {\n    out.total = out.total + step\n}".into(),
     }
@@ -43,7 +43,7 @@ fn a_fix_constant_change_keeps_the_read_table_version_and_attributes_to_that_con
     let directory = std::env::temp_dir().join(format!("faux-e1-const-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let addon = faux::SourceFile {
-        path: "addon.fx".into(),
+        path: "addon.fox".into(),
         is_mod: true,
         text: "module addon : sim\nuse base.*\npatch slower on step { at_most 0.25 }".into(),
     };
@@ -115,7 +115,7 @@ fn lowered_programs_carry_no_literal_pseudo_resources() {
     let directory = std::env::temp_dir().join(format!("faux-e1-noliteral-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let host = faux::SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         is_mod: false,
         text: "module base : sim\nstruct Pair { a: i32, b: i32 = 7 }\nstruct OutState { n: i32 = 0, ok: bool = false, txt: Text = \"\", pair: Pair }; var out: OutState = default\nfn tick() {\n    out.n = 3\n    out.ok = true\n    out.txt = \"hello\"\n    out.pair = Pair { a: 1 }\n}".into(),
     };

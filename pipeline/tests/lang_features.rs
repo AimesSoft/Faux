@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 fn base_sources(extra: Vec<SourceFile>) -> Vec<SourceFile> {
     let mut sources = vec![support::runner(), SourceFile {
-        path: "std/core.fx".into(),
-        text: include_str!("../../std/core.fx").into(),
+        path: "std/core.fox".into(),
+        text: include_str!("../../std/core.fox").into(),
         is_mod: false,
     }];
     sources.extend(extra);
@@ -65,7 +65,7 @@ fn run_single_frame(sources: Vec<SourceFile>) -> (faux_pipeline::Loaded, BTreeMa
 #[test]
 fn while_and_while_let_loops_run_in_pipeline() {
     let sources = base_sources(vec![SourceFile {
-        path: "game.fx".into(),
+        path: "game.fox".into(),
         is_mod: false,
         text: r#"
 module game : sim; use std.game.*
@@ -114,7 +114,7 @@ system run in tick {
 fn record_update_preserves_mod_extension_fields() {
     let sources = base_sources(vec![
         SourceFile {
-            path: "game.fx".into(),
+            path: "game.fox".into(),
             is_mod: false,
             text: r#"
 module game : sim; use std.game.*
@@ -140,7 +140,7 @@ system run in tick {
             .into(),
         },
         SourceFile {
-            path: "addon.fx".into(),
+            path: "addon.fox".into(),
             is_mod: true,
             text: r#"
 module addon : sim
@@ -161,7 +161,7 @@ extend Point {
 #[test]
 fn set_and_map_and_ordered_map_methods_work_end_to_end() {
     let sources = base_sources(vec![SourceFile {
-        path: "game.fx".into(),
+        path: "game.fox".into(),
         is_mod: false,
         text: r#"
 module game : sim; use std.game.*
@@ -262,7 +262,7 @@ system run in tick {
 #[test]
 fn scalar_match_and_early_return_in_match_arms() {
     let sources = base_sources(vec![SourceFile {
-        path: "game.fx".into(),
+        path: "game.fox".into(),
         is_mod: false,
         text: r#"
 module game : sim; use std.game.*
@@ -337,7 +337,7 @@ system run in tick {
 fn fault_map_and_unit_enums_metadata_round_trip() {
     let sources = base_sources(vec![
         SourceFile {
-            path: "game.fx".into(),
+            path: "game.fox".into(),
             is_mod: false,
             text: r#"
 module game : sim; use std.game.*
@@ -366,7 +366,7 @@ system run in tick {
             .into(),
         },
         SourceFile {
-            path: "mod_a.fx".into(),
+            path: "mod_a.fox".into(),
             is_mod: true,
             text: r#"
 module mod_a : sim
@@ -419,6 +419,6 @@ extend Season {
     let expected = loaded.resolve_fault_info(&fault);
     let resolved = decoded.resolve_fault_info(&fault);
     assert_eq!(resolved, expected);
-    assert_eq!(resolved.file.as_deref(), Some("game.fx"));
+    assert_eq!(resolved.file.as_deref(), Some("game.fox"));
     assert!(resolved.line.is_some() && resolved.col.is_some());
 }

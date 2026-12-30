@@ -1059,13 +1059,13 @@ system post_fx in hud {
 }
 "#;
         let sources = vec![
-            file("std/core.fx", include_str!("../../../std/core.fx"), false),
-            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
-            file("api/input.fx", include_str!("../api/input.fx"), false),
-            file("api/gfx.fx", include_str!("../api/gfx.fx"), false),
-            file("game/world.fx", host_sim, false),
-            file("game/view.fx", host_view, false),
-            file("mods/sunset.fx", view_mod, true),
+            file("std/core.fox", include_str!("../../../std/core.fox"), false),
+            file("std/shell.fox", include_str!("../../../std/shell.fox"), false),
+            file("api/input.fox", include_str!("../api/input.fox"), false),
+            file("api/gfx.fox", include_str!("../api/gfx.fox"), false),
+            file("game/world.fox", host_sim, false),
+            file("game/view.fox", host_view, false),
+            file("mods/sunset.fox", view_mod, true),
         ];
         let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         let mut session = Session::new(built.code, NATIVES).expect("session init");
@@ -1324,11 +1324,11 @@ system handle in input {
 }
 "#;
         let sources = vec![
-            file("std/core.fx", include_str!("../../../std/core.fx"), false),
-            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
-            file("api/input.fx", include_str!("../api/input.fx"), false),
-            file("game/input_test.fx", host_sim, false),
-            file("plugin.fx", "module plugin : sim\nenum InputEvent { Skip }\nenum ServiceEvent { Stop }", true),
+            file("std/core.fox", include_str!("../../../std/core.fox"), false),
+            file("std/shell.fox", include_str!("../../../std/shell.fox"), false),
+            file("api/input.fox", include_str!("../api/input.fox"), false),
+            file("game/input_test.fox", host_sim, false),
+            file("plugin.fox", "module plugin : sim\nenum InputEvent { Skip }\nenum ServiceEvent { Stop }", true),
         ];
         let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         let mut session = Session::new(built.code, NATIVES).expect("session init");
@@ -1421,12 +1421,12 @@ system draw_hud in hud {
 }
 "#;
         let sources = vec![
-            file("std/core.fx", include_str!("../../../std/core.fx"), false),
-            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
-            file("api/input.fx", include_str!("../api/input.fx"), false),
-            file("api/gfx.fx", include_str!("../api/gfx.fx"), false),
-            file("game/prim_sim.fx", host_sim, false),
-            file("game/prim_view.fx", host_view, false),
+            file("std/core.fox", include_str!("../../../std/core.fox"), false),
+            file("std/shell.fox", include_str!("../../../std/shell.fox"), false),
+            file("api/input.fox", include_str!("../api/input.fox"), false),
+            file("api/gfx.fox", include_str!("../api/gfx.fox"), false),
+            file("game/prim_sim.fox", host_sim, false),
+            file("game/prim_view.fox", host_view, false),
         ];
         let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         let mut session = Session::new(built.code, NATIVES).expect("session init");

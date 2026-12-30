@@ -12,11 +12,11 @@ import pathlib
 import sys
 
 SAMPLES = {
-    # `bench/faux/fields.fx`：纯局部记录计算循环 + 资源读写。
+    # `bench/faux/fields.fox`：纯局部记录计算循环 + 资源读写。
     "fields": {"call": None, "event": None},
-    # `bench/faux/array.fx`：帧内定长数组读写与越界检查循环。
+    # `bench/faux/array.fox`：帧内定长数组读写与越界检查循环。
     "array": {"call": None, "event": None},
-    # `bench/faux/query.fx`：实体生成、组件安装、查询遍历与销毁（覆盖宿主回调与位置有效性检查）。
+    # `bench/faux/query.fox`：实体生成、组件安装、查询遍历与销毁（覆盖宿主回调与位置有效性检查）。
     "query": {"call": None, "event": None},
 }
 

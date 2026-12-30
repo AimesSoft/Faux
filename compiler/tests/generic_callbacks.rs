@@ -4,9 +4,9 @@ use faux::{SourceFile, build, code::Value, emit_artifacts, run::Session};
 fn source(text: &str, is_mod: bool) -> SourceFile {
     SourceFile {
         path: if is_mod {
-            "observer.fx"
+            "observer.fox"
         } else {
-            "callbacks.fx"
+            "callbacks.fox"
         }
         .into(),
         text: text.into(),
@@ -38,8 +38,8 @@ fn run(files: &[SourceFile], expected: i128) {
 #[test]
 fn a_borrow_cannot_become_a_generic_value_by_inference_or_specialization() {
     let core = SourceFile {
-        path: "core.fx".into(),
-        text: include_str!("../../std/core.fx").into(),
+        path: "core.fox".into(),
+        text: include_str!("../../std/core.fox").into(),
         is_mod: false,
     };
     let base = "module callbacks : sim

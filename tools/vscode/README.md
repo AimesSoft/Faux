@@ -1,6 +1,6 @@
 # Faux 语言支持（VS Code 扩展）
 
-本目录是 Faux（`.fx`）的零外部 npm 依赖 VS Code 扩展，内置轻量实时语言服务，提供：
+本目录是 Faux（`.fox`）的零外部 npm 依赖 VS Code 扩展，内置轻量实时语言服务，提供：
 
 - **语法高亮与代码片段**：完整覆盖 `interface`、`impl`、`type`、`was`、`as`、`linear around`、`escaping`、`self`/`Self`、结构选择器与 `@line:col` 位置选择器、`::`/`@` 运算符、模块级 `var`、`form` 声明形式、`query2::<A, &B>()` 的类型实参、`id[Health]` 类型下标、内建值与词法别名，并提供常用代码片段。`system`、`phase` 这样的形式名由库定义，高亮按“行首两个相邻的名字”识别，别的库定义的形式同样着色。
 - **未保存实时诊断 + 保存即时检查**：基于 `fauxc` 的全项目诊断；输入时按防抖延迟将未保存的脏缓冲区写入临时隔离目录校验，并将诊断精准映射回真实源文件与 UTF-16 列号（兼容 Unix 与 Windows 路径），自动取消过期进程且不改动磁盘文件；保存时立即触发检查。
@@ -17,7 +17,7 @@
 
 ## 安装与打包
 
-在 VS Code 的「扩展」视图中选择「从 VSIX 安装」，指向本目录生成的 `faux-language-0.2.0.vsix`，打开 `.fx` 文件即可生效。
+在 VS Code 的「扩展」视图中选择「从 VSIX 安装」，指向本目录生成的 `faux-language-0.2.1.vsix`，打开 `.fox` 文件即可生效。
 
 重新打包 VSIX 不需要 npm，在本目录运行：
 
@@ -38,16 +38,16 @@ python3 package.py
 
 ```json
 {
-  "base": ["examples/evolving/service.fx"],
-  "mods": ["examples/evolving/rule.fx", "examples/evolving/correction.fx"]
+  "base": ["examples/evolving/service.fox"],
+  "mods": ["examples/evolving/rule.fox", "examples/evolving/correction.fox"]
 }
 ```
 
 清单规则：
 
 - `base` 和 `mods` 两个数组都必须填写，没有模组时写 `[]`。
-- 需逐个列出项目自身的 `.fx` 文件以及外壳接口文件。`fauxc` 按 `use` 自动补齐内嵌的标准库模块，显式列出的文件优先。使用关闭默认特性的编译器时，请将用到的运行器和展示库文件放在 `base` 中。不展开通配符，路径相对清单所在目录解析，不能重复。
-- 编辑 `.fx` 或 `faux.json` 时，如开启 `faux.checkOnType`，扩展会在防抖延迟后将未保存的脏文件写入系统临时目录副本（未修改文件仍直接引用原路径）调用 `fauxc` 检查，并将报错位置映射回真实文件；保存时立即运行检查。
+- 需逐个列出项目自身的 `.fox` 文件以及外壳接口文件。`fauxc` 按 `use` 自动补齐内嵌的标准库模块，显式列出的文件优先。使用关闭默认特性的编译器时，请将用到的运行器和展示库文件放在 `base` 中。不展开通配符，路径相对清单所在目录解析，不能重复。
+- 编辑 `.fox` 或 `faux.json` 时，如开启 `faux.checkOnType`，扩展会在防抖延迟后将未保存的脏文件写入系统临时目录副本（未修改文件仍直接引用原路径）调用 `fauxc` 检查，并将报错位置映射回真实文件；保存时立即运行检查。
 - 工作区没有 `faux.json` 时，扩展静默跳过外部编译器检查（不产生报错诊断），文档大纲、跳转定义、悬停文档、补全、语法高亮与片段仍完整可用。
 
 ## 配置项

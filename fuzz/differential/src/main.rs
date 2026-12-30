@@ -12,7 +12,7 @@ use std::{
 
 fn file(name: &str, text: String, is_mod: bool) -> SourceFile {
     SourceFile {
-        path: format!("{name}.fx"),
+        path: format!("{name}.fox"),
         text,
         is_mod,
     }

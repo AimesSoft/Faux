@@ -203,7 +203,7 @@ impl Packages {
             files.push(
                 package
                     .source
-                    .unwrap_or_else(|| (format!("{pkg}.fx"), syntax::empty(&pkg))),
+                    .unwrap_or_else(|| (format!("{pkg}.fox"), syntax::empty(&pkg))),
             );
             patches.extend(package.patches);
         }

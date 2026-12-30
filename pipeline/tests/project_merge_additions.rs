@@ -7,7 +7,7 @@ fn file(path: &str, text: &str) -> SourceFile {
     SourceFile {
         path: path.into(),
         text: text.into(),
-        is_mod: path != "base.fx",
+        is_mod: path != "base.fox",
     }
 }
 
@@ -31,9 +31,9 @@ fn amount(program: &Release) -> Value {
 
 fn original() -> Release {
     Release::compile_project(&[
-        file("base.fx", "module base : sim\nfn amount()->i32 { 2 }\n"),
+        file("base.fox", "module base : sim\nfn amount()->i32 { 2 }\n"),
         file(
-            "extras/fee.fx",
+            "extras/fee.fox",
             concat!(
                 "module fee : sim\r\nfn factor()->i32 { 3 }\r\n",
                 "patch existing on base.amount { map(v) { v + factor() } }\r\n"
@@ -95,7 +95,7 @@ fn a_body_edit_cannot_move_to_an_identically_named_addition() {
         );
         let error = current.merge_project(base, &draft).unwrap_err();
         assert!(
-            error.contains("extras/fee.fx")
+            error.contains("extras/fee.fox")
                 && error.contains("fee::raise")
                 && error.contains("来源"),
             "{error}"
@@ -108,7 +108,7 @@ fn a_new_patch_must_confirm_which_appended_target_it_uses() {
     let (base, current) = forks();
     let mut draft = base.project_files().unwrap();
     draft.push(file(
-        "tax.fx",
+        "tax.fox",
         "module tax : sim\npatch outer on fee.raise { map(v) { v*2 } }\n",
     ));
     let intended = apply(&base, &draft);
@@ -119,7 +119,7 @@ fn a_new_patch_must_confirm_which_appended_target_it_uses() {
     );
     let error = current.merge_project(&base, &draft).unwrap_err();
     assert!(
-        error.contains("tax.fx") && error.contains("fee::raise") && error.contains("绑定"),
+        error.contains("tax.fox") && error.contains("fee::raise") && error.contains("绑定"),
         "{error}"
     );
 }
@@ -129,14 +129,14 @@ fn an_ordering_edge_cannot_silently_choose_a_different_addition() {
     let (base, current) = forks();
     let mut draft = base.project_files().unwrap();
     draft.push(file(
-        "tax.fx",
+        "tax.fox",
         "module tax : sim\npatch outer on base.amount { order after fee.raise\nmap(v){v*2} }\n",
     ));
     apply(&base, &draft);
     apply(&current, &draft);
     let error = current.merge_project(&base, &draft).unwrap_err();
     assert!(
-        error.contains("tax.fx") && error.contains("fee::raise"),
+        error.contains("tax.fox") && error.contains("fee::raise"),
         "{error}"
     );
 }
@@ -176,7 +176,7 @@ fn reordering_modules_must_account_for_their_appended_clauses() {
     let root = original();
     let mut files = root.project_files().unwrap();
     files.push(file(
-        "tax.fx",
+        "tax.fox",
         "module tax : sim\npatch twice on base.amount { map(v){ v*2 } }\n",
     ));
     let (base, current) = append_on_two_branches(&apply(&root, &files));
@@ -193,7 +193,7 @@ fn an_independent_new_patch_can_still_use_the_original_function() {
     let (base, current) = forks();
     let mut draft = base.project_files().unwrap();
     draft.push(file(
-        "tax.fx",
+        "tax.fox",
         "module tax : sim\npatch outer on fee.factor { map(v) { v*2 } }\n",
     ));
     let merged = current.merge_project(&base, &draft).unwrap();

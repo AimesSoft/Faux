@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn syntax_is_shared_by_exact_bytes_only_and_does_not_pin_the_parent() {
         let source = |name: &str, text: &str| SourceFile {
-            path: format!("{name}.fx"),
+            path: format!("{name}.fox"),
             text: format!("module {name} : sim\n{text}\n"),
             is_mod: false,
         };
@@ -118,7 +118,7 @@ mod tests {
         .unwrap();
         let old = Arc::downgrade(parsed(&base, 0));
         let mut files = base.project_files().unwrap();
-        files[1].path = "nested/quote.fx".into();
+        files[1].path = "nested/quote.fox".into();
         files[0].text = files[0].text.replace("{ 2 }", "{ 4 }");
         let changed = base
             .with_project_files(&files, &BTreeMap::new(), &json!([]))

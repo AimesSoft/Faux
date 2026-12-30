@@ -1,1 +1,1 @@
-{"reject": ["host.fx", 5, "argument-only"]}
+{"reject": ["host.fox", 5, "argument-only"]}

@@ -21,7 +21,7 @@ fn file(path: &Path, is_mod: bool) -> SourceFile {
 }
 
 fn inline(name: &str, text: &str, is_mod: bool) -> SourceFile {
-    SourceFile { path: format!("{name}.fx"), text: text.into(), is_mod }
+    SourceFile { path: format!("{name}.fox"), text: text.into(), is_mod }
 }
 
 fn module(source: &SourceFile) -> String {
@@ -33,7 +33,7 @@ fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
     let extra: Vec<_> = ["voxel", "worldgen", "motion", "canvas", "rig", "cloth", "toys"]
         .into_iter()
         .filter(|name| !library::MODULES.iter().any(|(module, _)| module == name))
-        .map(|name| (name, fs::read_to_string(root().join(format!("std/{name}.fx"))).unwrap()))
+        .map(|name| (name, fs::read_to_string(root().join(format!("std/{name}.fox"))).unwrap()))
         .collect();
     let mut modules = library::MODULES.to_vec();
     modules.extend(extra.iter().map(|(name, source)| (*name, source.as_str())));
@@ -121,7 +121,7 @@ fn agree(sources: Vec<SourceFile>, budgets: &[u64], modes: &[&str]) -> (Vec<Stri
 
 /// 一个自查程序：所有执行方式都一致，而且全部通过。
 fn passes(name: &str) {
-    let path = root().join("native/tests/fixtures/library").join(format!("{name}.fx"));
+    let path = root().join("native/tests/fixtures/library").join(format!("{name}.fox"));
     let (output, fault) = agree(vec![file(&path, false)], &[], ALL);
     assert_eq!((output, fault), (vec!["全部通过".to_owned()], None));
 }
@@ -158,7 +158,7 @@ fn text() {
 
 #[test]
 fn arrays_are_values() {
-    let path = root().join("native/tests/fixtures/library/arrays.fx");
+    let path = root().join("native/tests/fixtures/library/arrays.fox");
     assert_eq!(agree(vec![file(&path, false)], &[37, 400, 5_000], ALL), (vec!["220800".to_owned()], None));
 }
 
@@ -209,10 +209,10 @@ fn motion_color_canvas_and_toys() {
 /// 示范程序，有的带一个模组。输出要和旁边的 `.txt` 相同，只是不计行尾空格。
 fn shows(name: &str, addon: Option<&str>, budgets: &[u64]) -> String {
     let directory = root().join("examples");
-    let mut sources = vec![file(&directory.join(format!("{name}.fx")), false)];
+    let mut sources = vec![file(&directory.join(format!("{name}.fox")), false)];
     let mut expected = directory.join(format!("{name}.txt"));
     if let Some(addon) = addon {
-        sources.push(file(&directory.join(format!("mods/{addon}.fx")), true));
+        sources.push(file(&directory.join(format!("mods/{addon}.fox")), true));
         expected = directory.join(format!("mods/{addon}.txt"));
     }
     let (output, fault) = agree(sources, budgets, SHARED);

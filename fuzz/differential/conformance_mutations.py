@@ -33,12 +33,12 @@ def main():
         for script in sorted((args.root/'conformance').rglob('run.txt')):
             case = script.parent
             name = case.relative_to(args.root/'conformance')
-            for kind, text in edits((case/'host.fx').read_text()):
+            for kind, text in edits((case/'host.fox').read_text()):
                 dest = args.work/kind/name
                 shutil.copytree(case, dest)
-                (dest/'host.fx').write_text(text)
-                files = [args.root/'std/core.fx', args.root/'std/shell.fx', dest/'host.fx']
-                for mod in sorted(dest.glob('mod_*.fx')):
+                (dest/'host.fox').write_text(text)
+                files = [args.root/'std/core.fox', args.root/'std/shell.fox', dest/'host.fox']
+                for mod in sorted(dest.glob('mod_*.fox')):
                     files.extend(['--mod', mod])
                 results = []
                 for command in ([args.fauxc], [args.fauxfront, 'check']):

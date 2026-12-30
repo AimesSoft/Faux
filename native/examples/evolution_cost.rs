@@ -15,9 +15,9 @@ const WARMUP: usize = 8;
 const ROUNDS: usize = 11;
 const REPEAT: usize = 16;
 const SEED: i32 = 41;
-const BASE: &str = include_str!("../../bench/evolution/base.fx");
-const EDIT: &str = include_str!("../../bench/evolution/edit.fx");
-const LEAF: &str = include_str!("../../bench/evolution/leaf.fx");
+const BASE: &str = include_str!("../../bench/evolution/base.fox");
+const EDIT: &str = include_str!("../../bench/evolution/edit.fox");
+const LEAF: &str = include_str!("../../bench/evolution/leaf.fox");
 
 // 另取当前线程实际获得的 CPU 时间，用来区分工作量和等候调度的时间。
 // 只在有明确 timespec 布局的实验平台使用，其他平台保留原有的墙钟数据。
@@ -288,7 +288,7 @@ fn controls(dir: &Path, fixed: &AotModule, editable: &Executable) -> Result<Valu
 fn experiment(dir: &Path) -> Result<(), String> {
     let cache = dir.join("cache");
     let release = Release::compile(&[SourceFile {
-        path: "base.fx".into(),
+        path: "base.fox".into(),
         text: BASE.into(),
         is_mod: false,
     }])?;

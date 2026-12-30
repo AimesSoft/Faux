@@ -19,8 +19,8 @@ def check(full, pipeline, receiver, root):
         assert (result.returncode == 0) != reject, (args, result.stdout, result.stderr)
         return result.stdout
 
-    run(full, "--cache", "cache", "build", "base", examples / "quote.fx",
-        "--mods", examples / "reprice.fx")
+    run(full, "--cache", "cache", "build", "base", examples / "quote.fox",
+        "--mods", examples / "reprice.fox")
     run(full, "run", "base", commands=[{"op": "archive", "path": "base.json"}])
     edits = [
         {"revise": "quote::adjust", "body": "{ n+4*unit }"},
@@ -39,7 +39,7 @@ def check(full, pipeline, receiver, root):
         return {"op": "call", "entry": name, "args": args}
 
     # 编制首个扩展后，只把定义图和结构化编辑交给没有文本前端的接收端。
-    run(full, "--cache", "cache", "build", "notes", examples / "self_edit.fx")
+    run(full, "--cache", "cache", "build", "notes", examples / "self_edit.fox")
     run(full, "run", "notes", commands=[{"op": "archive", "path": "notes.json"}])
     growth = [{"add": "module growth : sim\nfn scale(x:i32)->i32 { 2*x }\n"
                       "patch wrap on notebook.score { around(n) { scale(next(n)) } }"}]
@@ -58,12 +58,12 @@ def check(full, pipeline, receiver, root):
 
     seed = root / "seed"
     seed.mkdir()
-    for name in ("service.fx", "source_project.fx", "rule.fx", "correction.fx"):
+    for name in ("service.fox", "source_project.fox", "rule.fox", "correction.fox"):
         shutil.copyfile(examples / name, seed / name)
-    project("build", seed, "service.fx", "source_project.fx", "--mods", "rule.fx", "correction.fx")
+    project("build", seed, "service.fox", "source_project.fox", "--mods", "rule.fox", "correction.fox")
     initial = project("export", "original.json")
     project("checkout", "workspace")
-    rule = root / "workspace" / "rule.fx"
+    rule = root / "workspace" / "rule.fox"
     revised = rule.read_bytes().replace(b"value * 2", b"value * 4").replace(b"\n", b"\r\n")
     revised = "// 设备上收到的修订\r\n".encode() + revised
     rule.write_bytes(revised)
@@ -74,7 +74,7 @@ def check(full, pipeline, receiver, root):
     assert initial["projectRevision"] != next_pair["projectRevision"]
     assert detached == dict(next_pair, projectRevision=None)
     mismatched = json.loads((root / "revised.json").read_bytes())
-    document = next(f for f in mismatched["project"]["files"] if f["path"] == "rule.fx")
+    document = next(f for f in mismatched["project"]["files"] if f["path"] == "rule.fox")
     document["text"] += "// 归档外的修改\r\n"
     (root / "mismatched.json").write_text(json.dumps(mismatched))
     run(full, "--cache", "project-cache", "import", "original", "original.json")
@@ -116,7 +116,7 @@ def check(full, pipeline, receiver, root):
 
         # 接收端不解析源码，仍能重开、导出原文、检查和执行。不能静默丢弃工程。
         run(receiver, "project", published, draft, deployed=True)
-        assert (root / draft / "rule.fx").read_bytes() == revised
+        assert (root / draft / "rule.fox").read_bytes() == revised
         assert (root / draft / ".faux-base.json").read_bytes() == (root / "revised.json").read_bytes()
         patch = {"patch": "later::extra", "target": "rule::weight", "key": "$entry",
                  "op": "add", "value": 2}

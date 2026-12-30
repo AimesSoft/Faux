@@ -144,10 +144,10 @@ def check_delivery(row, modes, source, expect):
 
 def compare_case(case, compiler, program, budget, delivery=False, runner=None):
     name = case.relative_to(ROOT / 'conformance')
-    mods = sorted(case.glob('mod_*.fx'))
+    mods = sorted(case.glob('mod_*.fox'))
     if mods and not delivery:
         return str(name), ['有模组']
-    source = case / 'host.fx'
+    source = case / 'host.fox'
     full = host_files(case, runner)
     result = invoke(compiler, *full, *(arg for mod in mods for arg in ('--mod', mod)))
     expect = json.loads((case / 'expect.txt').read_text())

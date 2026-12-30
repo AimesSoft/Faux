@@ -28,7 +28,7 @@ fn base() -> Release {
         .into_iter()
         .enumerate()
         .map(|(n, text)| SourceFile {
-            path: format!("gone/{n}.fx"),
+            path: format!("gone/{n}.fox"),
             text: text.into(),
             is_mod: n == 3,
         })

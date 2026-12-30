@@ -31,7 +31,7 @@ def replay(libname, case, runner=None):
 
     hosts = host_files(case, runner)
     files = [dict(path=p.name, text=p.read_text(), mod=False) for p in hosts]
-    files.extend(dict(path=p.name, text=p.read_text(), mod=True) for p in sorted(case.glob('mod_*.fx')))
+    files.extend(dict(path=p.name, text=p.read_text(), mod=True) for p in sorted(case.glob('mod_*.fox')))
     args = shlex.split((case/'run.txt').read_text())
     snapshot = request(op='load', files=files,
                        setup=args[args.index('--call')+1] if '--call' in args else '')
@@ -45,7 +45,7 @@ def replay(libname, case, runner=None):
     yield snapshot
     for op in json.loads((case/'control.json').read_text()):
         if op == 'bad-load':
-            if not request(op='load', files=[dict(path='invalid.fx', text='not a module')]).get('errors'):
+            if not request(op='load', files=[dict(path='invalid.fox', text='not a module')]).get('errors'):
                 raise ValueError('无效的新程序未遭拒绝')
         elif op in ('retry', 'snapshot'):
             yield request(op=op)

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn base() -> Release {
     Release::compile_project(&[SourceFile {
-        path: "源/base.fx".into(),
+        path: "源/base.fox".into(),
         text: "// 价格\r\nmodule base : sim\r\nfn amount()->i32 {\r\n\t2 // 元\r\n}\r\n".into(),
         is_mod: false,
     }])
@@ -65,7 +65,7 @@ fn changes_and_batches_are_bound_to_source_revision_and_preserve_original_bytes(
 #[test]
 fn explicit_syntax_and_added_source_keep_separate_physical_and_introduction_paths() {
     let module = SourceFile {
-        path: "mods/tax.fx".into(),
+        path: "mods/tax.fox".into(),
         text: "// 服务费\r\nmodule tax : sim\r\npatch plus on base.amount { map(v){ v+3 } }\r\n"
             .into(),
         is_mod: true,
@@ -137,7 +137,7 @@ fn explicit_syntax_and_added_source_keep_separate_physical_and_introduction_path
 fn structured_batch_writes_the_original_extension_and_the_new_clause() {
     let base = base();
     let add = "// 售价\r\nmodule fee : sim\r\nfn factor()->i32 { 3 }\r\n";
-    let a = base.change(&json!([{"add":add,"path":"fee.fx"}])).unwrap();
+    let a = base.change(&json!([{"add":add,"path":"fee.fox"}])).unwrap();
     let b = base
         .change(&json!([{"patch":"fee::raise","target":"base::amount","op":"add","value":4}]))
         .unwrap();
@@ -161,31 +161,31 @@ fn structured_batch_writes_the_original_extension_and_the_new_clause() {
 fn project_paths_are_relative_and_checkout_can_represent_them() {
     for path in [
         "",
-        "/foo.fx",
-        "../foo.fx",
-        "a/./foo.fx",
-        "a//foo.fx",
-        "C:/foo.fx",
-        "a\\foo.fx",
-        "a/.fx",
-        "a.fx/",
-        "a.fx\0.fx",
-        ".faux-project.json/b.fx",
-        ".faux-base.json/b.fx",
+        "/foo.fox",
+        "../foo.fox",
+        "a/./foo.fox",
+        "a//foo.fox",
+        "C:/foo.fox",
+        "a\\foo.fox",
+        "a/.fox",
+        "a.fox/",
+        "a.fox\0.fox",
+        ".faux-project.json/b.fox",
+        ".faux-base.json/b.fox",
     ] {
         assert!(validate_path(path).is_err(), "{path}");
     }
     let base = base();
     assert!(
-        base.edit(&json!([{"add":"module extra : sim","path":"源/base.fx/other.fx"}]))
+        base.edit(&json!([{"add":"module extra : sim","path":"源/base.fox/other.fox"}]))
             .is_err()
     );
     assert!(
-        base.edit(&json!([{"add":"module extra : sim","path":"源/base.fx"}]))
+        base.edit(&json!([{"add":"module extra : sim","path":"源/base.fox"}]))
             .is_err()
     );
     assert!(
-        base.edit(&json!([{"add":"module extra : sim","path":"../x.fx"}]))
+        base.edit(&json!([{"add":"module extra : sim","path":"../x.fox"}]))
             .is_err()
     );
 }
@@ -195,7 +195,7 @@ fn a_valid_definition_with_no_writable_location_keeps_its_detached_candidate() {
     let base = base();
     let saved = base.encode().unwrap();
     let extra = SourceFile {
-        path: "extras.fx".into(),
+        path: "extras.fox".into(),
         text: "module fee : sim\nfn vat()->i32 { 19 }".into(),
         is_mod: true,
     };
@@ -205,13 +205,13 @@ fn a_valid_definition_with_no_writable_location_keeps_its_detached_candidate() {
     };
     r.name[0] = "sales vat".into();
     for edit in [
-        json!([{"add":"module fee : sim\nfn vat()->i32 { 19 }","path":"源/base.fx"}]),
-        json!([{"module":syntax,"path":"extras.fx"}]),
+        json!([{"add":"module fee : sim\nfn vat()->i32 { 19 }","path":"源/base.fox"}]),
+        json!([{"module":syntax,"path":"extras.fox"}]),
     ] {
         assert!(base.edit(&edit).is_err());
         let conflict = base.preview_report(&edit, "").unwrap_err();
         assert!(
-            conflict["error"].as_str().unwrap().contains(".fx"),
+            conflict["error"].as_str().unwrap().contains(".fox"),
             "{conflict}"
         );
         assert_eq!(

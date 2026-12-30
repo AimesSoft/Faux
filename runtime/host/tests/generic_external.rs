@@ -35,7 +35,7 @@ fn exercise(base: &Release, test: impl Fn(&mut Host)) {
 
 fn service(closure: bool) -> (Release, Value) {
     let base = Release::compile(&[SourceFile {
-        path: "host.fx".into(),
+        path: "host.fox".into(),
         text: "module calc : sim
 extern fn echo<T>(x:T)->T
 extern fn post<T>(x:T)

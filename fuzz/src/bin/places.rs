@@ -75,12 +75,12 @@ fn main() {
     let count: u32 = args.next().expect("需要数量").parse().unwrap();
     let mut files = [
         SourceFile {
-            path: "core.fx".into(),
-            text: include_str!("../../../std/core.fx").into(),
+            path: "core.fox".into(),
+            text: include_str!("../../../std/core.fox").into(),
             is_mod: false,
         },
         SourceFile {
-            path: "sample.fx".into(),
+            path: "sample.fox".into(),
             text: String::new(),
             is_mod: false,
         },
@@ -106,7 +106,7 @@ fn main() {
                 !ok && session.frame() == 0
                     && session.fault().is_some_and(|fault| {
                         fault.message == "读写的位置不存在"
-                            && fault.file == "sample.fx"
+                            && fault.file == "sample.fox"
                             && fault.line as usize == line
                     })
             },

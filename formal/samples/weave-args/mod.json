@@ -12,10 +12,10 @@
     "api": {"params": [], "result": {"args": {"slots": [{"key": "y", "ty": {"prim": {"name": "i32"}}, "mode": "val"}]}}, "captures": []}, "advice": "replace", "after": [],
     "body": {"root": "args", "nodes": [
       {"key": "value", "op": {"lit": {"v": 7}}, "ty": {"prim": {"name": "i32"}}, "access": "value", "edges": [],
-        "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null},
+        "site": {"pkg": "mod", "file": "mod.fox", "line": 1, "column": 1}, "tick": null},
       {"key": "args", "op": {"arguments": {"plan": {"target": {"pkg": "mod", "name": "other"}, "types": [], "receiver": false,
         "slots": [["y", {"arg": {"index": 0}}]]}}}, "ty": {"args": {"slots": [{"key": "y", "ty": {"prim": {"name": "i32"}}, "mode": "val"}]}}, "access": "value",
-        "edges": [{"child": "value", "use": "read"}], "site": {"pkg": "mod", "file": "mod.fx", "line": 2, "column": 1}, "tick": null}
+        "edges": [{"child": "value", "use": "read"}], "site": {"pkg": "mod", "file": "mod.fox", "line": 2, "column": 1}, "tick": null}
     ]}
   }]
 }

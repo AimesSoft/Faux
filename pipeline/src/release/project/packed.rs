@@ -68,7 +68,7 @@ mod tests {
 
     fn compile() -> Release {
         Release::compile_project(&[SourceFile {
-            path: "源/费用.fx".into(),
+            path: "源/费用.fox".into(),
             text: "// 数量\r\nmodule price : sim\r\nfn cost(x:i32)->i32 { x*2 }\r\n".into(),
             is_mod: false,
         }])

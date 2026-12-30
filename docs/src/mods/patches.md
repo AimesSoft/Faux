@@ -4,7 +4,7 @@
 
 ## 包装函数
 
-`buffer.fx` 定义了一个按字节计算缓冲区大小的函数。
+`buffer.fox` 定义了一个按字节计算缓冲区大小的函数。
 
 ```fx
 module buffer : sim
@@ -13,7 +13,7 @@ fn size(rows: i32) -> i32 { rows * 8 }
 fn main() -> i32 { size(3) }
 ```
 
-扩展 `header.fx` 为非空缓冲区预留 16 字节的头部。
+扩展 `header.fox` 为非空缓冲区预留 16 字节的头部。
 
 ```fx
 module header : sim
@@ -28,7 +28,7 @@ patch reserve on size {
 ```
 
 ```sh
-fauxc run buffer.fx --mod header.fx --call buffer.main --frames 0
+fauxc run buffer.fox --mod header.fox --call buffer.main --frames 0
 ```
 
 `main` 返回 `40`。`next(3)` 得到 `24`，补丁再加上 `16`。
@@ -52,7 +52,7 @@ fauxc run buffer.fx --mod header.fx --call buffer.main --frames 0
 
 在 `on` 前加 `when 条件`，可以只在条件为真时应用补丁。条件必须是 `bool` 表达式，不能修改状态。条件为假时直接进入下一层。
 
-例如在 `align.fx` 中把非空缓冲区的长度向上取整到 16 字节的倍数。
+例如在 `align.fox` 中把非空缓冲区的长度向上取整到 16 字节的倍数。
 
 ```fx
 module align : sim
@@ -64,7 +64,7 @@ patch align_size when true on size {
 ```
 
 ```sh
-fauxc run buffer.fx --mod align.fx --mod header.fx --call buffer.main --frames 0
+fauxc run buffer.fox --mod align.fox --mod header.fox --call buffer.main --frames 0
 ```
 
 `align_size` 接收 `reserve` 的结果 `40`，返回 `48`。多个补丁的次序见[顺序与冲突](ordering-and-conflicts.md)。

@@ -11,7 +11,7 @@ base,tools,other,work=map(Path,sys.argv[1:5]);work=work.resolve();assert work.is
 forms={'arithmetic':'value + 2','conditional':'if value > 0 { value } else { 1 }','call':'adjust(value)','resource':'world.storm.level += 1\n value','destroy':'erase()\n value'}
 hosts=[];mods=[];sites=[]
 for directory in ('std','demo/src/game','demo/src/mods'):
-    for src in sorted((base/directory).glob('*.fx')):
+    for src in sorted((base/directory).glob('*.fox')):
         text=src.read_text();module=re.search(r'^module (\S+)',text,re.M)[1];lines=[]
         for line in text.splitlines():
             decl=re.match(r'(?:fn|system|task|action) (\w+)',line)
@@ -19,7 +19,7 @@ for directory in ('std','demo/src/game','demo/src/mods'):
             if re.match(r'\s*for .*\bquery\(',line):
                 key='probe'+str(len(sites));sites.append((module,fn,key));before,after=line.split('{',1);line=before+'{\n        let trial = #'+key+' 0\n'+after
             lines.append(line)
-        target=work/(module+'.fx');target.write_text('\n'.join(lines)+'\n');(mods if directory.endswith('mods') else hosts).append(target)
+        target=work/(module+'.fox');target.write_text('\n'.join(lines)+'\n');(mods if directory.endswith('mods') else hosts).append(target)
 
 def seed(config,name):
     prefix='tidegarden.model::';cell=dict(x=3,y=3);pos=dict(x=3<<32,y=3<<32)
@@ -41,7 +41,7 @@ def trace(executable,program):return subprocess.check_output([executable,program
 
 for module,fn,key in sites:
     for variant,expression in forms.items():
-        name=module+'::'+fn;patch='change_'+key;folder=work/(key+'-'+variant);folder.mkdir(exist_ok=True);art=folder/'art';trial=folder/'trial.fx';script=folder/'zero.json';script.write_text('{"frames":0}')
+        name=module+'::'+fn;patch='change_'+key;folder=work/(key+'-'+variant);folder.mkdir(exist_ok=True);art=folder/'art';trial=folder/'trial.fox';script=folder/'zero.json';script.write_text('{"frames":0}')
         trial.write_text(f'module trial : sim\nuse tidegarden.model.*\nuse {module}.{fn}\nfn adjust(value:i32)->i32 {{ value + 1 }}\nfn erase() {{ for (id, _) in query(Reef) {{ destroy(id); return }} }}\npatch {patch} on {fn} at expr #{key} {{ map(value) {{ {expression} }} }}\n');sources=mods+[trial];dump=folder/'game.exec'
         if not dump.exists():
             subprocess.run([tools/'fauxc','emit',*hosts,*[val for source in sources for val in ('--mod',source)],'-o',art],stdout=subprocess.DEVNULL,check=True)

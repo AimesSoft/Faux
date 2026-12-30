@@ -86,18 +86,24 @@ impl Snapshot {
     }
 }
 
+// 已发布工程的路径参与修订标识。读入旧工程时保留原文件名。
+fn source_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("fox" | "fx")
+    )
+}
+
 pub fn validate_path(path: &str) -> Check<()> {
     let invalid = path.contains(['\\', ':', '\0'])
-        || std::path::Path::new(path)
-            .extension()
-            .is_none_or(|ext| ext != "fx")
+        || !source_path(std::path::Path::new(path))
         || path.split('/').any(|part| matches!(part, "" | "." | ".."))
         || matches!(
             path.split('/').next(),
             Some(".faux-project.json" | ".faux-base.json")
         );
     if invalid {
-        return Err(format!("需要工程内的相对 .fx 路径：{path}"));
+        return Err(format!("需要工程内的相对 .fox 路径：{path}"));
     }
     Ok(())
 }
@@ -318,7 +324,7 @@ impl Release {
                 let path = raw["path"]
                     .as_str()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("change/{}.fx", digest(text.as_bytes())));
+                    .unwrap_or_else(|| format!("change/{}.fox", digest(text.as_bytes())));
                 let file = SourceFile {
                     path,
                     text: text.to_owned(),
@@ -341,7 +347,7 @@ impl Release {
             let mut file = if let Some(file) = inputs.remove(pkg) {
                 file
             } else if let Some(text) = dependencies::embedded(pkg)
-                && path == format!("std/{}.fx", &pkg[4..])
+                && path == format!("std/{}.fox", &pkg[4..])
                 && !self.modules().iter().any(|m| &m.pkg == pkg)
             {
                 Input::new(SourceFile {

@@ -118,7 +118,7 @@
             "edges": [],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },
@@ -148,7 +148,7 @@
             ],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 2,
               "column": 1
             },
@@ -179,7 +179,7 @@
             ],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 3,
               "column": 1
             },
@@ -241,7 +241,7 @@
             "edges": [],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },
@@ -272,7 +272,7 @@
             ],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 2,
               "column": 1
             },
@@ -329,7 +329,7 @@
             "edges": [],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 1,
               "column": 1
             },
@@ -359,7 +359,7 @@
             ],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 2,
               "column": 1
             },
@@ -384,7 +384,7 @@
             "edges": [],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 3,
               "column": 1
             },
@@ -411,7 +411,7 @@
             ],
             "site": {
               "pkg": "base",
-              "file": "sample.fx",
+              "file": "sample.fox",
               "line": 4,
               "column": 1
             },

@@ -1,6 +1,6 @@
 // 用噪声造一座岛，再在陆地上匀称地种树。
 //
-//     fauxc run examples/island.fx --call island.main --frames 0
+//     fauxc run examples/island.fox --call island.main --frames 0
 module island : any
 use std.canvas.*
 use std.grid.*

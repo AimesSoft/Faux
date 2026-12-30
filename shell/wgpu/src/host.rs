@@ -1290,18 +1290,18 @@ mod tests {
     fn std_entries() -> Vec<SourceEntry> {
         vec![
             SourceEntry {
-                path: "std/core.fx".into(),
-                text: include_str!("../../../std/core.fx").into(),
+                path: "std/core.fox".into(),
+                text: include_str!("../../../std/core.fox").into(),
                 is_mod: false,
             },
             SourceEntry {
-                path: "std/shell.fx".into(),
-                text: include_str!("../../../std/shell.fx").into(),
+                path: "std/shell.fox".into(),
+                text: include_str!("../../../std/shell.fox").into(),
                 is_mod: false,
             },
             SourceEntry {
-                path: "api/input.fx".into(),
-                text: include_str!("../api/input.fx").into(),
+                path: "api/input.fox".into(),
+                text: include_str!("../api/input.fox").into(),
                 is_mod: false,
             },
         ]
@@ -1331,8 +1331,8 @@ system boom in update {
 }
 "#;
         let mut sources = std_entries();
-        sources.push(SourceEntry { path: "game/base.fx".into(), text: base_sim.into(), is_mod: false });
-        sources.push(SourceEntry { path: "mods/bad_mod.fx".into(), text: bad_mod.into(), is_mod: true });
+        sources.push(SourceEntry { path: "game/base.fox".into(), text: base_sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "mods/bad_mod.fox".into(), text: bad_mod.into(), is_mod: true });
 
         let mut host = SessionHost::start(sources, None).expect("start host");
 
@@ -1350,7 +1350,7 @@ system boom in update {
         assert_eq!(banner.kind, "DivideZero");
         assert!(banner.is_mod);
         assert_eq!(banner.module, "demo.bad_mod");
-        assert_eq!(banner.disableable_mod_path.as_deref(), Some("mods/bad_mod.fx"));
+        assert_eq!(banner.disableable_mod_path.as_deref(), Some("mods/bad_mod.fox"));
         assert_eq!(banner.retry_count, 0);
         assert_eq!(host.session().frame(), 1);
         assert!(host.is_faulted());
@@ -1374,8 +1374,8 @@ system boom in update {
 
         // 停用故障模组并重开，能够顺利推进超过原故障帧（第 1 帧 -> 第 3 帧）
         let disabled = host.disable_faulting_mod_and_restart().expect("disable mod and restart");
-        assert_eq!(disabled, "mods/bad_mod.fx");
-        assert_eq!(host.disabled_mods(), &["mods/bad_mod.fx".to_string()]);
+        assert_eq!(disabled, "mods/bad_mod.fox");
+        assert_eq!(host.disabled_mods(), &["mods/bad_mod.fox".to_string()]);
         assert!(!host.is_faulted());
         assert_eq!(host.session().frame(), 0);
 
@@ -1402,7 +1402,7 @@ system crash in update {
 }
 "#;
         let mut sources = std_entries();
-        sources.push(SourceEntry { path: "game/crash.fx".into(), text: base_sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "game/crash.fox".into(), text: base_sim.into(), is_mod: false });
 
         let mut host = SessionHost::start(sources, None).expect("start host");
         assert_eq!(host.retry(), RetryOutcome::NotFaulted);
@@ -1443,7 +1443,7 @@ system emit in update {
 }
 "#;
         let mut sources = std_entries();
-        sources.push(SourceEntry { path: "game/logs.fx".into(), text: sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "game/logs.fox".into(), text: sim.into(), is_mod: false });
 
         let mut host = SessionHost::start(sources, None).expect("start host");
 
@@ -1475,12 +1475,12 @@ system emit in update {
             kind: "DivideZero",
             message: "整数除以零".into(),
             module: "mod.bad_physics".into(),
-            file: "/very/long/path/to/mods/bad_physics.fx".into(),
+            file: "/very/long/path/to/mods/bad_physics.fox".into(),
             line: 18,
             col: 13,
             function: "mod.bad_physics.step_gravity".into(),
             is_mod: true,
-            disableable_mod_path: Some("mods/bad_physics.fx".into()),
+            disableable_mod_path: Some("mods/bad_physics.fox".into()),
             retry_count: 2,
             last_notice: Some("原样重试第 2 次仍停在同一处".into()),
         };
@@ -1551,16 +1551,16 @@ system emit in update {
         let base_sim = "module demo.empty : sim; use std.game.*\nphase p\n";
         let mod_sim = "module demo.fallback_mod : sim\n";
         let mut sources = std_entries();
-        sources.push(SourceEntry { path: "game/empty.fx".into(), text: base_sim.into(), is_mod: false });
-        sources.push(SourceEntry { path: "mods/actual_path.fx".into(), text: mod_sim.into(), is_mod: true });
+        sources.push(SourceEntry { path: "game/empty.fox".into(), text: base_sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "mods/actual_path.fox".into(), text: mod_sim.into(), is_mod: true });
         let host = SessionHost::start(sources, None).expect("start host");
         assert_eq!(
-            host.find_disableable_mod_path_for(true, "different/recorded/path.fx", "demo.fallback_mod")
+            host.find_disableable_mod_path_for(true, "different/recorded/path.fox", "demo.fallback_mod")
                 .as_deref(),
-            Some("mods/actual_path.fx")
+            Some("mods/actual_path.fox")
         );
         assert_eq!(
-            host.find_disableable_mod_path_for(false, "mods/actual_path.fx", "demo.fallback_mod"),
+            host.find_disableable_mod_path_for(false, "mods/actual_path.fox", "demo.fallback_mod"),
             None
         );
     }
@@ -1572,7 +1572,7 @@ system emit in update {
         let src = |fields: &str, setup: &str| {
             let mut entries = std_entries();
             entries.push(SourceEntry {
-                path: "demo/add.fx".into(), is_mod: false,
+                path: "demo/add.fox".into(), is_mod: false,
                 text: format!("module demo.add : sim; use std.game.*\nstruct WalletState {{ gold:i32 }}; var wallet: WalletState = default\n{fields}\nphase update\nfn setup() {{wallet.gold=36\n{setup}}}\n"),
             });
             entries
@@ -1661,7 +1661,7 @@ system step_world in update {
 }
 "#;
         let mut sources = std_entries();
-        sources.push(SourceEntry { path: "game/disk_save.fx".into(), text: sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "game/disk_save.fox".into(), text: sim.into(), is_mod: false });
 
         let save_dir = std::env::temp_dir().join(format!(
             "faux-wgpu-host-save-{}-{}",
@@ -1751,7 +1751,7 @@ system step_it in update {
 "#;
         let mut fault_sources = std_entries();
         fault_sources.push(SourceEntry {
-            path: "game/fault.fx".into(),
+            path: "game/fault.fox".into(),
             text: crash_sim.into(),
             is_mod: false,
         });

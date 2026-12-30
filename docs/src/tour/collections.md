@@ -63,7 +63,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
+运行 `fauxc run array_ops.fox --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
 
 ## `Map<K, V>` 与 `OrderedMap<K, V>`
 
@@ -111,7 +111,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
+运行 `fauxc run maps_ex.fox --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
 
 ## 集合：`Set<T>`
 
@@ -144,7 +144,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `csv`、再打印 `json`，返回 `1`。
+运行 `fauxc run set_ex.fox --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `csv`、再打印 `json`，返回 `1`。
 
 ## 什么可以作键
 
@@ -186,7 +186,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0` 会按坐标次序依次打印 `0,-1:B*`、`0,2:C`、`1,0:A*`，返回 `2`。
+运行 `fauxc run grid_keys.fox --call demo.grid_keys.demo --frames 0` 会按坐标次序依次打印 `0,-1:B*`、`0,2:C`、`1,0:A*`，返回 `2`。
 
 ## 值语义与传递方式
 

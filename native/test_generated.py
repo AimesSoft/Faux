@@ -101,7 +101,7 @@ system step in p {{ out.order = 0; out.n += invoke() }}
 use sample.*
 patch forward on {target} {{ around({slots}) {{ next({args}) }} }}
 """
-    names = write_sources(work, [('sample.fx', host), ('ext.fx', extension)])
+    names = write_sources(work, [('sample.fox', host), ('ext.fox', extension)])
     outputs = json.loads(subprocess.check_output(
         [generator, 'oracle', 'replay', *names], cwd=work,
         env=dict(os.environ, FAUX_CHECK_TYPED_VM='1'), text=True))

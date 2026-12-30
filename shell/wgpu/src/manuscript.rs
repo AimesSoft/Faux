@@ -654,7 +654,7 @@ fn valid(path: &Path) -> bool {
         && fs::symlink_metadata(path).is_ok_and(|m| {
             m.is_file()
                 && !m.is_symlink()
-                && (path.extension().is_some_and(|s| s == "fx") && m.len() <= MAX_BYTES as u64
+                && (path.extension().is_some_and(|s| s == "fox") && m.len() <= MAX_BYTES as u64
                     || is_card(path)
                         && m.len() <= postcard::MAX_FILE as u64
                         && postcard::recognized(path))
@@ -704,7 +704,7 @@ fn export(root: &Path, src: &str) -> io::Result<String> {
     if src.trim().is_empty() || !fits(src) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    write_unique(root, "island", "fx", src.as_bytes())
+    write_unique(root, "island", "fox", src.as_bytes())
 }
 fn write_unique(root: &Path, prefix: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
     let dir = folder(root)?;
@@ -858,12 +858,12 @@ mod tests {
         let second = export(&root, source).unwrap();
         assert_ne!(name, second);
         let dir = folder(&root).unwrap();
-        fs::write(dir.join("escape.fx.bak"), source).unwrap();
-        fs::write(dir.join("huge.fx"), "a".repeat(MAX_BYTES + 1)).unwrap();
-        fs::write(root.join("elsewhere.fx"), source).unwrap();
+        fs::write(dir.join("escape.fox.bak"), source).unwrap();
+        fs::write(dir.join("huge.fox"), "a".repeat(MAX_BYTES + 1)).unwrap();
+        fs::write(root.join("elsewhere.fox"), source).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join("elsewhere.fx"), dir.join("link.fx")).unwrap();
-        assert!(import(&root, &root.join("elsewhere.fx")).is_err());
+        std::os::unix::fs::symlink(root.join("elsewhere.fox"), dir.join("link.fox")).unwrap();
+        assert!(import(&root, &root.join("elsewhere.fox")).is_err());
         assert_eq!(shelf(&root).unwrap().len(), 2);
         assert_eq!(import(&root, &dir.join(name)).unwrap(), source);
         fs::remove_dir_all(root).unwrap();

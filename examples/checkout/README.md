@@ -1,6 +1,6 @@
 # Checkout · 结算与免运费
 
-[`checkout.fx`](checkout.fx) computes a total. [`free_shipping.fx`](free_shipping.fx) waives shipping on orders of 100 or more by patching one call inside `total`. The patch reads `host.subtotal` from the enclosing function. Below the threshold, it calls `next(items)`.
+[`checkout.fox`](checkout.fox) computes a total. [`free_shipping.fox`](free_shipping.fox) waives shipping on orders of 100 or more by patching one call inside `total`. The patch reads `host.subtotal` from the enclosing function. Below the threshold, it calls `next(items)`.
 
 [中文入门](../../README.md) · [English guide](../../README.en.md) · [版本兼容性](../../docs/src/evolution.md)
 
@@ -10,10 +10,10 @@
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-compiler/target}"
 cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 
-"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fx \
+"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fox \
   --call checkout.main --frames 0
-"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fx \
-  --mod examples/checkout/free_shipping.fx --call checkout.main --frames 0
+"$CARGO_TARGET_DIR/release/fauxc" run examples/checkout/checkout.fox \
+  --mod examples/checkout/free_shipping.fox --call checkout.main --frames 0
 ```
 
 The example calls `total(100, 2)`. Try changing the expression in `main`.

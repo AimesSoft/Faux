@@ -50,7 +50,7 @@ fn outer() {
     let callback = fn(shadow: i32) { fn(item: i32) { bonus + shadow + item + bonus } }
 }"#;
     let parsed = parser::parse(lexer::lex(source).unwrap()).unwrap();
-    let program = Program { files: vec![("test.fx".into(), parsed)] };
+    let program = Program { files: vec![("test.fox".into(), parsed)] };
     let resolution = resolve(&program);
     assert!(resolution.diagnostics.is_empty(), "{:?}", resolution.diagnostics);
     let DeclKind::Routine(routine) = &program.files[0].1.decls[0].kind else { panic!("应当是函数") };
@@ -68,7 +68,7 @@ fn outer() {
 #[test]
 fn lambda_cannot_yield_even_in_a_task() {
     let source = faux::SourceFile {
-        path: "test.fx".into(), is_mod: false,
+        path: "test.fox".into(), is_mod: false,
         text: "module t : sim\ntask outer() {\n    let callback = fn() { yield }\n    yield\n}".into(),
     };
     let Err(diagnostics) = faux::build(&[source]) else { panic!("应当拒绝匿名函数让出") };
@@ -83,7 +83,7 @@ fn lambda_cannot_capture_a_reference_or_alias() {
         "fn outer(x: i32) {\n    alias p = x\n    let callback = fn() { p }\n}",
     ] {
         let file = faux::SourceFile {
-            path: "test.fx".into(), is_mod: false, text: format!("module t : sim\n{source}"),
+            path: "test.fox".into(), is_mod: false, text: format!("module t : sim\n{source}"),
         };
         let Err(diagnostics) = faux::build(&[file]) else { panic!("应当拒绝捕获位置") };
         assert!(diagnostics.iter().any(|diagnostic| diagnostic.contains("匿名函数不能捕获位置")), "{diagnostics:?}");
@@ -97,7 +97,7 @@ fn lambda_cannot_capture_a_unique_or_nonescaping_value() {
         ("fn outer(p: fn() -> i32) { let callback = fn() { p() } }", "匿名函数不能捕获不逃逸的函数值"),
     ] {
         let file = faux::SourceFile {
-            path: "test.fx".into(), is_mod: false, text: format!("module t : sim\n{source}"),
+            path: "test.fox".into(), is_mod: false, text: format!("module t : sim\n{source}"),
         };
         let Err(diagnostics) = faux::build(&[file]) else { panic!("应当拒绝捕获") };
         assert!(diagnostics.iter().any(|diagnostic| diagnostic.contains(message)), "{diagnostics:?}");
@@ -106,7 +106,7 @@ fn lambda_cannot_capture_a_unique_or_nonescaping_value() {
 
 fn checked(source: &str) -> faux::check::Checked {
     let parsed = parser::parse(lexer::lex(source).unwrap()).unwrap();
-    let program = faux::resolve::Program { files: vec![("test.fx".into(), parsed)] };
+    let program = faux::resolve::Program { files: vec![("test.fox".into(), parsed)] };
     let resolution = faux::resolve::resolve(&program);
     assert!(resolution.diagnostics.is_empty(), "{:?}", resolution.diagnostics);
     let (signatures, diagnostics) = faux::types::signatures(&program, &resolution);
@@ -161,7 +161,7 @@ fn nonescaping_function_can_forward_but_cannot_be_saved() {
 
 #[test]
 fn reference_calls_with_capture_snapshot_and_reference_parameter() {
-    let file = faux::SourceFile { path: "test.fx".into(), is_mod: false, text: r#"module t : sim
+    let file = faux::SourceFile { path: "test.fox".into(), is_mod: false, text: r#"module t : sim
 fn run(cb: fn(ref i32) -> i32, arg: ref i32) -> i32 { cb(&arg) }
 fn outer() -> i32 {
     let n = 10
@@ -204,7 +204,7 @@ fn host_callbacks_keep_their_declared_lifetime_inside_advice() {
     let files = |qualifier: &str, body: &str| {
         [
             SourceFile {
-                path: "service.fx".into(),
+                path: "service.fox".into(),
                 is_mod: false,
                 text: format!(
                     "module service : sim
@@ -213,7 +213,7 @@ fn host_callbacks_keep_their_declared_lifetime_inside_advice() {
                 ),
             },
             SourceFile {
-                path: "observer.fx".into(),
+                path: "observer.fox".into(),
                 is_mod: true,
                 text: format!(
                     "module observer : sim
@@ -269,7 +269,7 @@ fn next_at_a_queued_call_can_forward_its_ready_arguments_but_not_a_borrowed_capt
         ("action", "schedule(later(named),frames:1)"),
     ] {
         let host = SourceFile {
-            path: "runner.fx".into(),
+            path: "runner.fox".into(),
             is_mod: false,
             text: format!(
                 "module runner : sim
@@ -287,7 +287,7 @@ fn next_at_a_queued_call_can_forward_its_ready_arguments_but_not_a_borrowed_capt
             ("entry", "later", "host.cb"),
         ] {
             let patch = SourceFile {
-                path: "observer.fx".into(),
+                path: "observer.fox".into(),
                 is_mod: true,
                 text: format!(
                     "module observer : sim

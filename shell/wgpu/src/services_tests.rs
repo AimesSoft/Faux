@@ -6,7 +6,7 @@ const BACKENDS: [EngineBackend; 3] = [Interp, Vm, Native];
 
 fn source(text: &str) -> SourceEntry {
     SourceEntry {
-        path: "program.fx".into(),
+        path: "program.fox".into(),
         text: text.into(),
         is_mod: false,
     }

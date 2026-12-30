@@ -8,7 +8,7 @@ use std::fs;
 fn editing_only_next_labels_updates_the_argument_window_and_survives_republication() {
     let files = [
         SourceFile {
-            path: "quote.fx".into(),
+            path: "quote.fox".into(),
             is_mod: false,
             text: "module quote : sim
 var seen:i32=0
@@ -18,7 +18,7 @@ fn read(n:i32)->i32 { seen=0; let v=#item pair(n); 100*v+seen }"
                 .into(),
         },
         SourceFile {
-            path: "tax.fx".into(),
+            path: "tax.fox".into(),
             is_mod: true,
             text: "module tax : sim
 patch forward on quote.read at #item {
@@ -84,7 +84,7 @@ patch forward on quote.read at #item {
 #[test]
 fn a_live_program_changes_a_clause_entry_after_reopening_and_republishing() {
     let files = faux::library::complete(vec![SourceFile {
-        path: "absent/quote.fx".into(),
+        path: "absent/quote.fox".into(),
         is_mod: false,
         text: r#"module quote : sim
 use std.program.*
