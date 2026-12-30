@@ -78,7 +78,6 @@ pub struct Instance {
     bound: Bound,
     activity: Arc<Activity>,
     closures: Closures,
-    draining: bool,
     handles: data::Handles,
     handler: Option<TypedHandler<faux_runtime::Value>>,
     mail: program::Inbox,
@@ -132,7 +131,6 @@ impl Instance {
             closures: Closures::new(executable.loaded(), activity.clone()),
             bound: Bound::new(executable, None)?,
             activity,
-            draining: false,
             handles: data::Handles::default(),
             handler: None,
         };

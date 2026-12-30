@@ -184,3 +184,24 @@ fn a_thread_registration_after_preview_is_rechecked_before_publication() {
     assert_eq!(instance.generation(), 1);
     assert_eq!(instance.invoke("service::commit", &[json!(2)]).unwrap(), 4);
 }
+
+#[test]
+fn a_panicking_progress_callback_does_not_leave_admission_closed() {
+    let (p, q) = versions();
+    let mut i = Instance::new(&p).unwrap();
+    let plan = i.prepare(&q).unwrap();
+    let held = i.begin("held").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut entered = false;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        i.drain_and_adopt(&plan, deadline, |instance| {
+            assert!(matches!(instance.begin("blocked"), Err(Error::Blocked(_))));
+            entered = true;
+            panic!("host aborted");
+        })
+    }));
+    assert!(entered && result.is_err());
+    drop(held);
+    drop(i.begin("after").unwrap());
+    i.adopt(&plan).unwrap();
+}

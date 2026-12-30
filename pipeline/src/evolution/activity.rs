@@ -1,5 +1,9 @@
 //! 宿主持有的活引用与排空。最后一份租约释放后，引用记录即可删除。
-use std::sync::{Arc, Mutex, Weak};
+use super::Error;
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
@@ -30,28 +34,54 @@ impl Lease {
 }
 
 #[derive(Debug, Default)]
-pub struct Activity(Mutex<Vec<Weak<Reference>>>);
+pub struct Activity {
+    references: Mutex<Vec<Weak<Reference>>>,
+    draining: AtomicBool,
+}
+
+struct Pause(Arc<Activity>);
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        self.0.draining.store(false, Ordering::Release);
+    }
+}
 
 impl Activity {
+    pub fn accepting(&self) -> Result<(), Error> {
+        if self.draining.load(Ordering::Acquire) {
+            return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
+        }
+        Ok(())
+    }
+
+    // 不持锁等待外调。宿主提前返回或展开栈时都要重新接纳工作。
+    pub(super) fn pause(self: Arc<Self>) -> Result<impl Drop, Error> {
+        if self.draining.swap(true, Ordering::AcqRel) {
+            return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
+        }
+        Ok(Pause(self))
+    }
+
     pub fn hold(&self, kind: Hold, origin: impl Into<String>) -> Lease {
         let lease = Lease(Arc::new(Reference {
             kind,
             origin: origin.into(),
         }));
-        let mut active = self.0.lock().unwrap();
+        let mut active = self.references.lock().unwrap();
         active.retain(|item| item.strong_count() != 0);
         active.push(Arc::downgrade(&lease.0));
         lease
     }
 
     pub fn blockers(&self) -> Vec<String> {
-        Self::collect(&mut self.0.lock().unwrap())
+        Self::collect(&mut self.references.lock().unwrap())
     }
 
     /// 隔离迁移期间其他线程仍可能登记资源。发布前在同一把锁下复核引用，
     /// 持有到状态和代次都已切换，避免在最后一次检查与发布之间取得旧布局借用。
     pub fn publication(&self) -> Result<impl Drop + '_, super::Error> {
-        let mut active = self.0.lock().unwrap();
+        let mut active = self.references.lock().unwrap();
         let blockers = Self::collect(&mut active);
         if blockers.is_empty() {
             Ok(active)
@@ -124,7 +154,7 @@ mod tests {
         let other = activity.clone();
         let (send, recv) = std::sync::mpsc::channel();
         let registering = std::thread::spawn(move || {
-            assert!(other.0.try_lock().is_err());
+            assert!(other.references.try_lock().is_err());
             send.send(()).unwrap();
             other.hold(Hold::Resource, "reader")
         });

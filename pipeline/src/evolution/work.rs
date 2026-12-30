@@ -1,5 +1,5 @@
 //! 接单时选取版本，子工作和外部操作持有同一引用链。托管写入按每次同步进入分别提交。
-use super::{Activity, Error, Hold, Instance, Lease, Plan, Revision};
+use super::{Activity, Error, Hold, Instance, Lease, Plan, Revision, drain};
 use crate::Loaded;
 use faux::core::Kind;
 use faux_exec::operation::Operation;
@@ -45,7 +45,11 @@ impl Loaded {
             return None;
         }
         let region = self.program.regions.get(entry)?;
-        if region.header.signature.has_local_handles(&self.local_handles) {
+        if region
+            .header
+            .signature
+            .has_local_handles(&self.local_handles)
+        {
             return None;
         }
         region
@@ -235,65 +239,18 @@ impl Instance<'_> {
         ))
     }
 
-    // 最后一份宿主工作可能在另一线程释放。接纳下一项工作前先结算它的请求。
     pub(super) fn admit(&mut self) -> Result<(), Error> {
-        self.accepting()?;
-        crate::program::finish_deferred(self);
-        Ok(())
-    }
-
-    pub(super) fn accepting(&self) -> Result<(), Error> {
-        if self.draining {
-            return Err(Error::Blocked(vec!["实例正在排空旧工作".into()]));
-        }
-        Ok(())
+        drain::Host::admit(self)
     }
 
     pub fn resume(&mut self, work: &Work, entry: &str, args: &[Value]) -> Result<Value, Error> {
         self.resume_work(work.clone(), entry, args)
     }
 
-    fn drain_blockers(&self, plan: &Plan<'_>) -> (Vec<String>, bool) {
-        let mut blockers = self.blockers();
-        let events = plan.migration.event_blockers(
-            self.revision.loaded(),
-            plan.next.loaded(),
-            self.current_release().zip(plan.next.release.as_deref()),
-            self.events(),
-        );
-        let expire = !events.is_empty();
-        blockers.extend(events);
-        (blockers, expire)
-    }
-
     /// 供串行宿主轮询。返回 false 时尚未采用，由宿主在轮询之间暂停接纳新工作，
     /// 仍可交付旧回调、解除借用或取消。所有轮询应传入同一个截止时间。
     pub fn poll_drain(&mut self, plan: &Plan<'_>, deadline: Instant) -> Result<bool, Error> {
-        self.check_plan(plan)?;
-        let timeout = |mut blockers: Vec<String>| {
-            blockers.insert(0, "排空超时".into());
-            Err(Error::Blocked(blockers))
-        };
-        let (blockers, expire) = self.drain_blockers(plan);
-        if Instant::now() >= deadline {
-            return timeout(blockers);
-        }
-        if blockers.is_empty() {
-            return match self.adopt_cancellable(plan, || Instant::now() >= deadline) {
-                Err(Error::Cancelled) => Err(Error::Blocked(vec!["排空超时".into()])),
-                result => result.map(|()| true),
-            };
-        }
-        if expire || self.tasks.busy() || !self.session.migration_blockers().is_empty() {
-            self.drain_once()?;
-            // 最后一段可能采用了工作自己的变更，也可能在外调中用完期限。
-            // 返回等待前复查，不能再让宿主为过期计划交付下一项完成事件。
-            self.check_plan(plan)?;
-            if Instant::now() >= deadline {
-                return timeout(self.drain_blockers(plan).0);
-            }
-        }
-        Ok(false)
+        drain::poll(self, plan, deadline)
     }
 
     /// 宿主驱动排空。progress 负责投递到来的完成事件，不能在期限后无限等待。
@@ -301,18 +258,41 @@ impl Instance<'_> {
         &mut self,
         plan: &Plan<'_>,
         deadline: Instant,
-        mut progress: impl FnMut(&mut Self) -> Result<(), Error>,
+        progress: impl FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.check_plan(plan)?;
-        self.accepting()?;
-        self.draining = true;
-        let result = (|| {
-            while !self.poll_drain(plan, deadline)? {
-                progress(self)?;
-            }
-            Ok(())
-        })();
-        self.draining = false;
-        result
+        drain::run(self, plan, deadline, progress)
+    }
+}
+
+impl drain::Host<Plan<'_>> for Instance<'_> {
+    fn activity(&self) -> &Arc<Activity> {
+        &self.activity
+    }
+
+    fn validate(&self, plan: &Plan<'_>) -> Result<(), Error> {
+        self.check_plan(plan)
+    }
+
+    fn pending(&self, plan: &Plan<'_>) -> (Vec<String>, bool) {
+        let mut blockers = self.blockers();
+        let events = plan.migration.event_blockers(
+            self.revision.loaded(),
+            plan.next.loaded(),
+            self.current_release().zip(plan.next.release.as_deref()),
+            self.events(),
+        );
+        let runnable = !events.is_empty()
+            || (!blockers.is_empty()
+                && (self.tasks.busy() || !self.session.migration_blockers().is_empty()));
+        blockers.extend(events);
+        (blockers, runnable)
+    }
+
+    fn step(&mut self) -> Result<(), Error> {
+        self.drain_once()
+    }
+
+    fn install(&mut self, plan: &Plan<'_>, cancelled: impl Fn() -> bool) -> Result<(), Error> {
+        self.adopt_cancellable(plan, cancelled)
     }
 }

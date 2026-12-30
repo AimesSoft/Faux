@@ -1,6 +1,7 @@
 //! 参考执行的工作边界和串行发布。实例采用已检查的程序版本，不迁移活动执行栈。
 mod activity;
 mod closures;
+pub mod drain;
 mod migration;
 mod origins;
 mod program;
@@ -360,7 +361,6 @@ pub struct Instance<'p> {
     tasks: Tasks<Revision>,
     activity: Arc<Activity>,
     closures: Closures,
-    draining: bool,
     saves: Vec<SaveRequest>,
     state_revision: u64,
     pins: Vec<std::sync::Weak<Pin>>,
@@ -382,7 +382,6 @@ impl<'p> Instance<'p> {
                 .with_root_timer_snapshots(),
             closures: Closures::new(revision.loaded(), activity.clone()),
             activity,
-            draining: false,
             saves: Vec::new(),
             state_revision: 0,
             pins: Vec::new(),
