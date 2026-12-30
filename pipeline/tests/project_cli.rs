@@ -513,3 +513,25 @@ fn publication_rechecks_the_entire_input_batch_after_waiting_for_the_lock() {
         pair(&ws.project(&["inspect", "new"]))
     );
 }
+
+#[test]
+fn a_published_fork_cannot_replace_the_shared_checkout() {
+    let ws = Workspace::build("sibling");
+    ws.project(&["export", "store", "first"]);
+    ws.project(&["import", "mine", "first"]);
+    ws.project(&["checkout", "mine", "draft"]);
+    ws.write("draft/rule.fox", rule(6));
+    ws.project(&["publish", "mine", "draft"]);
+    ws.project(&["checkout", "mine", "sibling"]);
+    ws.project(&["checkout", "store", "upstream"]);
+    ws.write("upstream/correction.fox", CORRECTION.replace("+ 3", "+ 5"));
+    ws.project(&["publish", "store", "upstream"]);
+    let failure = ws.diagnostic(&["merge", "store", "sibling", "wrong"]);
+    assert!(failure["error"].to_string().contains("共同来源"));
+    assert!(!ws.0.join("wrong").exists());
+    assert_eq!(ws.read("sibling/rule.fox"), rule(6));
+    ws.project(&["merge", "store", "draft", "combined"]);
+    ws.project(&["publish", "store", "combined"]);
+    ws.project(&["export", "store", "result"]);
+    assert_eq!(ws.receive("result"), 11);
+}

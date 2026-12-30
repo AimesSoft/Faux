@@ -22,6 +22,8 @@ use positions::{correspondence, equivalent, relocate};
 pub use store::ProjectStore;
 
 const FORMAT: &str = "faux.project.1";
+// 只携带最近的修订号，避免每次发布都把整条历史带进应用。
+const MERGE_BASES: usize = 64;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -32,6 +34,9 @@ pub(super) struct Snapshot {
     // 已撤销的定义在同一物理路径重新出现时也不能复用原身份。
     lineage: String,
     parent: Option<(String, String)>,
+    // 直接父版已经在 parent 中。旧归档不含更早的修订。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ancestors: Vec<String>,
     files: Files,
 }
 
@@ -61,6 +66,16 @@ impl Snapshot {
         }
     }
 
+    fn prior_revisions(&self) -> Vec<String> {
+        self.parent
+            .iter()
+            .map(|(_, revision)| revision)
+            .chain(&self.ancestors)
+            .take(MERGE_BASES - 1)
+            .cloned()
+            .collect()
+    }
+
     fn identity(&self) -> Check<String> {
         let bytes = serde_json::to_vec(&(
             FORMAT,
@@ -71,7 +86,14 @@ impl Snapshot {
             &self.files,
         ))
         .map_err(|e| e.to_string())?;
-        Ok(digest(&bytes))
+        // 保留旧归档的逐字节身份。有历史时将其绑定到同一份工程修订。
+        if self.ancestors.is_empty() {
+            return Ok(digest(&bytes));
+        }
+        let record = (FORMAT, "ancestors", digest(&bytes), &self.ancestors);
+        Ok(digest(
+            &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
+        ))
     }
     fn sources(&self) -> Check<Vec<SourceFile>> {
         Ok(self
@@ -154,6 +176,7 @@ impl Release {
         release.attach(
             files.into_iter().map(Input::new).collect::<Check<_>>()?,
             None,
+            Vec::new(),
             lineage,
             &BTreeSet::new(),
         )
@@ -176,7 +199,9 @@ impl Release {
         let pair = (base.version(), base.snapshot()?.revision.as_str());
         if pair != (self.version(), self.snapshot()?.revision.as_str())
             && (self.project_parent() != Some(pair)
-                || self.snapshot()?.lineage != base.snapshot()?.successor(self.version()))
+                || self.snapshot()?.lineage != base.snapshot()?.successor(self.version())
+                || !self.snapshot()?.ancestors.is_empty()
+                    && self.snapshot()?.ancestors != base.snapshot()?.prior_revisions())
         {
             return Err("基础程序版本或工程修订已过期".into());
         }
@@ -392,6 +417,7 @@ impl Release {
         next.attach(
             result,
             Some((self.version.clone(), previous.revision.clone())),
+            previous.prior_revisions(),
             lineage,
             &reconstructed,
         )
@@ -427,6 +453,7 @@ impl Release {
         mut self,
         sources: Vec<Input>,
         parent: Option<(String, String)>,
+        ancestors: Vec<String>,
         lineage: String,
         reconstructed: &BTreeSet<String>,
     ) -> Check<Self> {
@@ -488,6 +515,7 @@ impl Release {
         let mut snapshot = Snapshot {
             version: self.version.clone(),
             parent,
+            ancestors,
             lineage,
             files: Files::Open(files),
             revision: String::new(),
@@ -502,7 +530,13 @@ impl Release {
             || snapshot.revision != snapshot.identity()?
             || snapshot.lineage.len() != 64
             || !snapshot.lineage.bytes().all(|b| b.is_ascii_hexdigit())
-            || snapshot.parent.is_none() && snapshot.lineage != self.version()
+            || snapshot.parent.is_none()
+                && (snapshot.lineage != self.version() || !snapshot.ancestors.is_empty())
+            || snapshot.ancestors.len() >= MERGE_BASES
+            || snapshot
+                .ancestors
+                .iter()
+                .any(|r| r.len() != 64 || !r.bytes().all(|b| b.is_ascii_hexdigit()))
             || snapshot.documents()?.len() != self.syntax().len()
         {
             return Err("工程修订与程序版本、内容或对应记录不符".into());
@@ -529,6 +563,7 @@ impl Release {
                     .map(Document::input)
                     .collect::<Check<_>>()?,
                 snapshot.parent.clone(),
+                snapshot.ancestors.clone(),
                 snapshot.lineage.clone(),
                 &reconstructed,
             )?;

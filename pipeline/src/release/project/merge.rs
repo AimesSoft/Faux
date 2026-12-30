@@ -44,13 +44,22 @@ pub(super) fn merge_project(
     let before = Side::new(base, &original)?;
     let now = Side::new(current, &latest)?;
     let revision = base.snapshot()?.revision.as_str();
-    if current.project_parent() != Some((base.version(), revision))
-        && !before
+    // 两个分支经常共享未改模块。只有文件逐字相同时，才可跳过文本祖先
+    // 检查，继续用下面的声明来源和选择器检查确认编辑可移植。
+    let identical_source = original == latest
+        && before
             .origins
             .iter()
-            .any(|(name, id)| now.origins.get(name) == Some(id))
+            .any(|(name, id)| now.origins.get(name) == Some(id));
+    if !identical_source
+        && current.project_parent() != Some((base.version(), revision))
+        && !current
+            .snapshot()?
+            .ancestors
+            .iter()
+            .any(|id| id == revision)
     {
-        return Err("工程合并冲突：没有可核对的共同来源，请确认签出基础".into());
+        return Err("工程合并冲突：没有可核对的共同来源，请从双方的共同基础修订签出草稿".into());
     }
     if draft == original || draft == latest {
         return Ok(candidate);
