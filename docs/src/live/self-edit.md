@@ -1,8 +1,8 @@
 # 程序自我修改与再次发布
 
-> 本节描述开发分支（`evolution/full`）的能力，尚未进入公开 `main` 分支。
-
 在完整发布物上运行的实例（包括 `faux-live` 与参考发布实例）会自动绑定 `std.program` 模块。程序可以查询当前版本与定义、预检或构造变更、分析影响并向实例申请采用。
+
+要直接编辑 `.fx` 文件，可用 `faux-pipeline release project build` 将源码工程随应用发布。接收方用 `checkout` 签出草稿，修改后用 `preview` 检查，再用 `publish` 发布。如果其他人已发布新版本，`merge` 可以把旧草稿与当前版本做三方合并。合并生成新草稿，仍需显式发布。参见[源码工程示例](https://github.com/AimesSoft/Faux/blob/main/examples/evolving/project_cli.md)。
 
 ## `std.program` 接口与边界
 

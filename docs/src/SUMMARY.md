@@ -36,7 +36,7 @@
 - [可交换的数值修改](mods/adjustments.md)
 - [顺序与冲突](mods/ordering-and-conflicts.md)
 
-# 持续演化（开发版）
+# 持续演化
 
 - [实例与程序版本](live/versions-and-instances.md)
 - [运行中采用新版本](live/adoption.md)
@@ -46,7 +46,7 @@
 
 - [标准库](reference/std.md)
 - [编译器 `fauxc`](reference/compiler.md)
-- [运行与发布工具 `faux-live`（开发版）](reference/faux-live.md)
+- [运行与发布工具 `faux-live`](reference/faux-live.md)
 
 # 附录
 

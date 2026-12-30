@@ -33,4 +33,4 @@ fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
 
 ## 与运行中换版的区别
 
-`fauxc compat` 仅针对 `fauxc emit` 导出的静态核心形制品做离线检查，不执行程序，也不维护实例状态。若需要在运行中预检变更、迁移活实例状态、采用新版本或导出再发布，使用开发版的 [`faux-live`](reference/faux-live.md)。参见[实例与程序版本](live/versions-and-instances.md)和[运行中采用新版本](live/adoption.md)。
+`fauxc compat` 仅针对 `fauxc emit` 导出的静态核心形制品做离线检查，不执行程序，也不维护实例状态。若需要在运行中预检变更、迁移活实例状态、采用新版本或导出再发布，使用 [`faux-live`](reference/faux-live.md)。参见[实例与程序版本](live/versions-and-instances.md)和[运行中采用新版本](live/adoption.md)。
