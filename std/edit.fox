@@ -1,0 +1,99 @@
+// 一次编辑在当前工作中检查。申请换版后，当前工作仍使用原来的定义。
+module std.edit : sim
+use std.program.*
+
+struct Definition { name: Text, version: Text }
+struct Position { owner: Definition, key: Text }
+enum Site { Selected(Position), Conflict(Text), Stale }
+enum Change { Ready(Text), Conflict(Text), Stale }
+enum Request { Idle, Queued(i64), Rejected(Status) }
+enum Status { Unknown, Pending, Adopted, Stale, Blocked(Text), Conflict(Text), Failed(Text) }
+enum IntegerEdit { Add(i32), Scale(i32), Replace(i32), AtLeast(i32), AtMost(i32) }
+
+private fn checked(document: Text) -> Change {
+    if read_property(document, "/base") == current_program() {
+        Change.Ready(document)
+    } else {
+        Change.Conflict(read_property(document, "/error"))
+    }
+}
+
+/// 记录当前工作所见的版本。实际使用时解析限定名。
+fn definition(name: Text) -> Definition {
+    Definition { name: name, version: current_program() }
+}
+
+/// 用目标函数的参数和模块作用域检查带花括号的 Faux 函数体。需要文本前端。
+fn Definition.revise(self: Definition, body: Text) -> Change {
+    if self.version != current_program() { return Change.Stale }
+    let item = "{\"revise\":" + quote_text(self.name) + ",\"body\":" + quote_text(body) + "}"
+    checked(build_change("[" + item + "]"))
+}
+
+fn Definition.entry(self: Definition) -> Site {
+    Site.Selected(Position { owner: self, key: "$entry" })
+}
+
+/// 选择唯一的直接调用。找不到或有多个匹配时保留冲突，不自动选第一个。
+fn Definition.call_to(self: Definition, target: Text) -> Site {
+    if self.version != current_program() { return Site.Stale }
+    let keys = direct_calls(self.name, target)
+    if keys.len() == 0 { return Site.Conflict("没有直接调用 " + target) }
+    if keys.len() > 1 { return Site.Conflict("多处直接调用 " + target) }
+    Site.Selected(Position { owner: self, key: keys[0] })
+}
+
+fn Site.adjust(self: Site, id: Text, edit: IntegerEdit) -> Change {
+    let position = match self {
+        Site.Selected(p) => p
+        Site.Conflict(reason) => { return Change.Conflict(reason) }
+        Site.Stale => { return Change.Stale }
+    }
+    if position.owner.version != current_program() { return Change.Stale }
+    let (op, value) = match edit {
+        IntegerEdit.Add(n) => ("add", n)
+        IntegerEdit.Scale(n) => ("scale", n)
+        IntegerEdit.Replace(n) => ("replace", n)
+        IntegerEdit.AtLeast(n) => ("atLeast", n)
+        IntegerEdit.AtMost(n) => ("atMost", n)
+    }
+    checked(patch_integer(id, position.owner.name, position.key, op, value))
+}
+
+/// 检查失败时不排队，也不占用票据。
+fn Change.submit(self: Change) -> Request {
+    match self {
+        Change.Ready(document) => Request.Queued(request_adoption(document))
+        Change.Conflict(reason) => Request.Rejected(Status.Conflict(reason))
+        Change.Stale => Request.Rejected(Status.Stale)
+    }
+}
+
+private fn result_of(id: i64) -> Status {
+    let result = adoption_result(id)
+    match read_property(result, "/status") {
+        "Pending" => Status.Pending
+        "Adopted" => Status.Adopted
+        "Stale" => Status.Stale
+        "Blocked" => Status.Blocked(read_property(result, "/error"))
+        "Conflict" => Status.Conflict(read_property(result, "/error"))
+        "Unknown" => Status.Unknown
+        _ => Status.Failed(read_property(result, "/error"))
+    }
+}
+
+fn Request.status(self: Request) -> Status {
+    match self {
+        Request.Idle => Status.Unknown
+        Request.Queued(id) => result_of(id)
+        Request.Rejected(reason) => reason
+    }
+}
+
+/// 释放结果。正在等待的请求仍会结算。
+fn Request.forget(self: Request) {
+    match self {
+        Request.Queued(id) => forget_result(id)
+        _ => {}
+    }
+}

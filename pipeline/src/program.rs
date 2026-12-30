@@ -198,6 +198,7 @@ pub fn bind_with_queries(
         }
         let value = match (op, args) {
             ("current_program", []) => Text(program.version().into()),
+            ("direct_calls", [Text(owner), Text(target)]) => json!(program.direct_calls(owner, target)),
             ("inspect_definition", [Text(id)]) => report(
                 program
                     .inspect(id)

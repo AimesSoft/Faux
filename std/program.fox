@@ -2,6 +2,8 @@
 // 检查失败返回含 error 的对象。请求提交到当前工作，工作结束后才能采用。
 module std.program : sim
 extern fn current_program() -> Text
+/// 返回 owner 中直接调用 target 的位置键。两个参数都用限定名。
+extern fn direct_calls(owner: Text, target: Text) -> [Text]
 extern fn inspect_definition(id: Text) -> Text
 // 对指定字段采样接下来 1 到 256 次成功提交的变化，0 清除。在本次工作提交后开始。
 extern fn observe_field(id: Text, limit: i32) -> Text

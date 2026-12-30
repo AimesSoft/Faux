@@ -1,0 +1,22 @@
+module counter : sim
+use std.edit.*
+
+var total: i32 = 0
+var pending: Request = Request.Idle
+
+fn step() -> i32 { 1 }
+fn advance() -> i32 { total += step(); total }
+
+fn set_step(n: i32) -> i32 {
+    pending.forget()
+    pending = definition("counter::step").revise("{ " + format(n) + " }").submit()
+    step()
+}
+
+fn add_step(n: i32) {
+    pending.forget()
+    let site = definition("counter::advance").call_to("counter::step")
+    pending = site.adjust("extra::bonus", IntegerEdit.Add(n)).submit()
+}
+
+fn status() -> Status { pending.status() }

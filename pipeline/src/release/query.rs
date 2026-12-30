@@ -507,6 +507,22 @@ impl Release {
         Ok(info)
     }
 
+    /// 按解析后的被调声明查找直接调用。函数值引用、间接调用和同名声明不算。
+    pub(crate) fn direct_calls(&self, owner: &str, target: &str) -> Vec<&str> {
+        let (Ok(owner), Ok(target)) = (qualified(owner), qualified(target)) else {
+            return Vec::new();
+        };
+        self.nodes(&owner)
+            .into_iter()
+            .filter_map(|node| match &node.op {
+                Op::Apply { plan } if matches!(&plan.target, PlanTarget::Decl(id) if id == &target) => {
+                    Some(node.key.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn inspect_definition(&self, name: &str) -> Check<Value> {
         if let Some(pkg) = name.strip_suffix("::*") {
             return self.inspect_package(pkg);

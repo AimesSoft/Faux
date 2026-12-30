@@ -18,7 +18,7 @@ macro_rules! modules {
 }
 #[cfg(not(faux_structured_only))]
 modules! {
-    "core" "program" "io" "tasks"
+    "core" "program" "edit" "io" "tasks"
     #[cfg(feature = "embedded-game")] "game"
     "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
     #[cfg(feature = "embedded-game")] "voxel"

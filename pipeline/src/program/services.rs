@@ -18,6 +18,7 @@ fn contract(decl: &Decl) -> Option<(&'static [&'static str], &'static str)> {
         ("std.tasks", "cancel_child" | "forget_child") => (&["i64"], "bool"),
         ("std.tasks", "poll_child") => (&["i64"], "std.tasks::ChildResult"),
         ("std.program", "current_program") => (&[], "text"),
+        ("std.program", "direct_calls") => (&["text", "text"], "array<text>"),
         (
             "std.program",
             "inspect_definition" | "inspect_frames" | "build_change" | "analyze_change" | "quote_text",
