@@ -508,10 +508,10 @@ fn incompatible_changes_are_not_hidden_by_an_added_function() {
             SERVICE.replace("fn decode", "var extra: i32 = 0\nfn decode"),
         ),
         (
-            "方法",
+            "外部方法",
             SERVICE.replace(
                 "fn decode",
-                "fn Connection.size(self: Connection) -> i32 { self.total }\nfn decode",
+                "extern fn Connection.size(self: Connection) -> i32\nfn decode",
             ),
         ),
     ] {
@@ -532,6 +532,27 @@ fn incompatible_changes_are_not_hidden_by_an_added_function() {
         false,
     )];
     assert!(derive(&base, &twice, json!([])).is_err());
+}
+
+#[test]
+fn default_arguments_of_an_added_function_can_be_read_and_revised() {
+    let base = Release::compile_project(&service()).unwrap();
+    let text = format!(
+        "{SERVICE}fn add(n: i32, by: i32 = 2) -> i32 {{ n + by }}\nfn read() -> i32 {{ add(1) }}\n"
+    );
+    let next = apply(&base, &[file("service", &text, false)]);
+    let argument =
+        |r: &Release| r.inspect("service::add").unwrap()["defaultArguments"]["by"].clone();
+    let first = argument(&next);
+    assert_eq!(first["introducedBody"], first["editableBody"]);
+    let later = apply(
+        &next,
+        &[file("service", &text.replace("= 2", "= 7"), false)],
+    );
+    retained(&next, &later);
+    assert_eq!(call(&later, "service::read", &[]), 8);
+    assert_eq!(argument(&later)["introducedBody"], first["introducedBody"]);
+    assert_ne!(argument(&later)["editableBody"], first["editableBody"]);
 }
 
 #[test]
@@ -997,4 +1018,46 @@ fn the_reported_difference_only_lists_the_edited_file() {
     assert_eq!(diff[0]["path"], "rule.fox");
     let revisions = base.changed_revisions(&next).unwrap();
     assert_eq!(revisions.keys().collect::<Vec<_>>(), ["rule::extra_helper"]);
+}
+
+#[test]
+fn projects_saved_before_methods_could_be_added_keep_their_revisions() {
+    // 修订号由只支持追加普通函数时的代码算出。匿名函数的来源写在工程索引里，算法一变，
+    // 那时保存的工程就打不开了。
+    let text = "module m : sim\nstruct Row { n:i32=1 }\nfn read()->i32 { 0 }\nfn late(n:i32=3)->i32 { n }\n";
+    let file = |name: &str, text: &str, is_mod| SourceFile {
+        path: format!("{name}.fox"),
+        text: text.into(),
+        is_mod,
+    };
+    let mut files = vec![file("m", text, false)];
+    let mut release = Release::compile_project(&files).unwrap();
+    let mut save = |files: &[SourceFile]| {
+        release = release
+            .with_project_files(files, &Default::default(), &json!([]))
+            .unwrap();
+        let opened = Release::decode_project(&release.encode_project().unwrap()).unwrap();
+        assert_eq!(opened.encode().unwrap(), release.encode().unwrap());
+        release.project_revision().unwrap().to_owned()
+    };
+    files[0].text += "fn helper(x:i32)->i32 { x+1 }\n";
+    save(&files);
+    files[0].text = files[0]
+        .text
+        .replace("{ 0 }", "{ let f=fn(x:i32){ helper(x) }; f(1) }");
+    assert_eq!(
+        save(&files),
+        "a4fcf5bba176fbd1cc6967696c9e2dc3f0029f947a9912d2f543fa713526b1b4"
+    );
+    files[0].text += "fn more()->i32 { let g=fn(){ helper(2)+helper(3) }; g() }\n";
+    assert_eq!(
+        save(&files),
+        "58713881037b576fa94bf93c5c848103522c4d13b4f14dfba45760c3eb04030f"
+    );
+    let user = "module user : sim\nuse m.*\nfn go()->i32 { let f=fn(){ helper(5) }; f() }\npatch up on m.helper { map(v) { v+1 } }\n";
+    files.push(file("user", user, true));
+    assert_eq!(
+        save(&files),
+        "ac5766f85b4338b725556c95f7cc402c8f6dc6bfe2d9b61971695b354bba5d49"
+    );
 }

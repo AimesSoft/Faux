@@ -185,6 +185,58 @@ fn closures_introduced_by_revision_include_the_explicit_member_provider() {
 }
 
 #[test]
+fn a_closure_records_the_provider_of_a_field_that_shares_its_name_with_a_method() {
+    let store = |text: &str| SourceFile {
+        path: "store.fox".into(),
+        text: text.into(),
+        is_mod: false,
+    };
+    let derive = |base: &Release, files: &[SourceFile]| {
+        let next = base
+            .with_project_files(files, &Default::default(), &json!([]))
+            .unwrap();
+        restore(next)
+    };
+    let feature = |fee: &str| SourceFile {
+        path: "feature.fox".into(),
+        text: FEATURE.replace("=9", fee),
+        is_mod: false,
+    };
+    let client = SourceFile {
+        path: "client.fox".into(),
+        text: "module client : sim\nuse store.*\nfn cost(n:i32)->i32 { n }\n".into(),
+        is_mod: false,
+    };
+    let body = "{ let f=fn(r:Row) { r.fee+r.fee() }; f(fresh())+n }";
+    let versions = ["=9", "=99"].map(|fee| {
+        let files = [store(STORE), feature(fee), client.clone()];
+        let first = Release::compile_project(&files).unwrap();
+        let added = [
+            store(&format!("{STORE}\nfn Row.fee(self:Row)->i32 {{ 0 }}\n")),
+            files[1].clone(),
+            files[2].clone(),
+        ];
+        let second = derive(&first, &added);
+        restore(
+            second
+                .edit(&json!([{"revise":"client::cost","body":body}]))
+                .unwrap(),
+        )
+    });
+    let origin = |release: &Release| {
+        let detail = release.inspect("client::cost").unwrap();
+        let id = detail["anonymous"][0].as_str().unwrap();
+        release.inspect(id).unwrap()["origin"].clone()
+    };
+    for (version, expected) in versions.iter().zip([10, 100]) {
+        let mut live = version.instantiate().unwrap();
+        assert_eq!(live.invoke("client::cost", &[json!(1)]).unwrap(), expected);
+    }
+    // 方法来源相同，字段由不同的模块内容提供，匿名函数不能当成同一份。
+    assert_ne!(origin(&versions[0]), origin(&versions[1]));
+}
+
+#[test]
 fn nested_pattern_uses_are_bidirectional() {
     let source = "module client : sim
 use store.*

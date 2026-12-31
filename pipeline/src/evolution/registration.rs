@@ -143,9 +143,11 @@ impl LayoutGraph {
             self.order.insert(ty.to_owned(), order.clone());
         }
         if let Some(release) = release {
+            // 契约和重放摘要用成员引入时的地址，后来追加同名方法不改变它们。
             let mut record = |id: &str| {
                 if let Some(origin) = release.definition_origin(id) {
-                    self.members.insert(id.to_owned(), origin.clone());
+                    let name = release.introduced_address(id.to_owned());
+                    self.members.insert(name, origin.clone());
                 }
             };
             record(ty);

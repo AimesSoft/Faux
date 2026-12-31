@@ -2429,6 +2429,10 @@ pub struct ReleaseBindings {
     pub folded_initializers: BTreeMap<Id, Body>,
     /// 使用方模块 → 扩展成员 → 声明该成员的模块。与拥有类型的模块分开。
     pub extension_uses: BTreeMap<String, BTreeMap<Id, String>>,
+    /// `x.f(…)` 中的 `x.f` → 按 x 的类型选中的方法、接口方法或函数字段。
+    /// 名称解析给不出这些绑定。后两种写作 `接口.#interface.方法` 和 `类型.#member.字段`。
+    /// 声明名允许 `模块::Score.value` 同时指接口方法和导入类型上的方法，不能省去标记。
+    pub member_calls: BTreeMap<(usize, ast::NodeId), Id>,
     pub conditions: PatchConditions,
     /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
@@ -2513,6 +2517,20 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
         };
         for (file, owner, name) in &checked.extension_fields {
             field(*file, *owner, name);
+        }
+        for (&call, target) in &checked.member_calls {
+            use crate::check::MemberCall;
+            let member = |owner: SymId, name: &str, marker: &str| {
+                let mut id = ctx.id(owner);
+                id.name = format!("{}.{marker}{name}", id.name);
+                id
+            };
+            let target = match target {
+                MemberCall::Method(method) => ctx.id(*method),
+                MemberCall::Interface(iface, name) => member(*iface, name, "#interface."),
+                MemberCall::Field(owner, name) => member(*owner, name, "#member."),
+            };
+            bindings.member_calls.insert(call, target);
         }
         // 关联位置在类型检查时定下，展开到使用方之前绑定在实现所在模块。
         for (id, implementation) in &sigs.implementations {

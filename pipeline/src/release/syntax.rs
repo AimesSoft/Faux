@@ -261,6 +261,16 @@ pub(super) fn root(file: &File, id: &Id) -> Id {
     owner.clone()
 }
 
+/// 标签、空的 with、取位置和取位置时的 move 不产生节点，结果就是里面的表达式。
+pub(super) fn transparent(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::Labeled { inner, .. } => Some(inner),
+        ExprKind::Update { base, fields } if fields.is_empty() => Some(base),
+        ExprKind::Unary { op: ast::UnOp::Place | ast::UnOp::Move, operand } => Some(operand),
+        _ => None,
+    }
+}
+
 fn lambda<'a>(block: &'a Block, id: &Id) -> Option<&'a Block> {
     let derived = id.derivation()?;
     let block = if derived.owner.derivation().is_some() {

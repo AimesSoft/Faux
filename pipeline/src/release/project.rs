@@ -19,6 +19,7 @@ mod positions;
 mod rebuild;
 mod render;
 mod store;
+mod uses;
 mod writeback;
 use positions::{correspondence, equivalent, relocate};
 pub use store::ProjectStore;

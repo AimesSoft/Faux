@@ -48,6 +48,7 @@ pub struct Release {
     dispatch: Vec<faux::core::Dispatch>,
     /// 装配时已有的实际状态根及其实参。重新打开归档时从类型图恢复。
     pub(crate) root_templates: Arc<BTreeMap<String, crate::link::RootTemplate>>,
+    reach: Arc<crate::link::Reaches>,
     conditions: Arc<faux::emit::PatchConditions>,
     unpruned: Arc<BTreeMap<String, Artifact>>,
     entries: Arc<BTreeMap<Id, faux::emit::Registration>>,
@@ -56,6 +57,7 @@ pub struct Release {
     // 同名方法保留执行身份。只在编辑索引内区分字段和变体。
     member_aliases: Arc<BTreeMap<String, Id>>,
     extension_uses: Arc<BTreeMap<String, BTreeMap<Id, String>>>,
+    member_calls: Arc<BTreeMap<(usize, ast::NodeId), Id>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     position_sites: Arc<BTreeMap<Id, (usize, ast::NodeId)>>,
     version: String,
@@ -262,6 +264,7 @@ impl Release {
             order,
             dispatch: linked.dispatch,
             root_templates: Arc::new(linked.root_templates),
+            reach: Arc::new(linked.reach),
             conditions: Arc::new(bindings.conditions),
             unpruned: Arc::new(bindings.unpruned),
             entry_values: Arc::new(bindings.registrations.values()
@@ -272,6 +275,7 @@ impl Release {
             folded_initializers: Arc::new(folded_initializers),
             member_aliases: Arc::new(aliases),
             extension_uses: Arc::new(bindings.extension_uses),
+            member_calls: Arc::new(bindings.member_calls),
             version: String::new(),
             origins: Arc::default(),
         };
@@ -611,7 +615,9 @@ impl Release {
             }
         }
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
-        self.check_lexical_bindings(&result, &removed, None)?;
+        self.check_lexical_bindings(&result, &removed, revision::Pairing::Derived, &|module, node| {
+            layout?.written_node(&result, module, node)
+        })?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
         self.check_generated_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets, &generated)?;

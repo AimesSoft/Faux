@@ -107,6 +107,15 @@ impl Release {
         Some((first, json!(current.site) == json!(first.site)))
     }
 
+    /// 补丁目标现在的写法是否带 #member。这种写法不会改指同名方法。
+    pub(super) fn names_member(&self, id: &Id) -> bool {
+        self.syntax()
+            .iter()
+            .find(|(_, f)| f.module.join(".") == id.pkg)
+            .and_then(|(_, file)| selector(file, clause(&id.name).0))
+            .is_some_and(|patch| patch.target.iter().any(|part| part == "#member"))
+    }
+
     fn original_selector(&self, id: &Id) -> Option<&Original> {
         self.archive
             .introductions
@@ -132,7 +141,15 @@ impl Release {
         info["introducedTarget"] = Value::Null;
         if let Some(source) = self.original_selector(id) {
             if let Some(key) = &source.key {
-                info["introducedTarget"] = json!({"owner":source.owner,"key":key});
+                // 它的地址可能已让给后来追加的同名方法。重交的同名字段来源不同，
+                // 不是原来的目标，仍按记录列出。
+                let current = self.member_address(source.owner.clone());
+                let owner = if self.origins.get(&current) == Some(&source.origin) {
+                    current
+                } else {
+                    source.owner.clone()
+                };
+                info["introducedTarget"] = json!({"owner":owner,"key":key});
             }
             info["introducedTargetOrigin"] = source.origin.clone();
         } else {
@@ -163,15 +180,34 @@ impl Release {
         if moves.is_empty() {
             return Ok(());
         }
-        let names = fields::member_names(&self.fields());
+        let fields = self.fields();
+        let names = fields::member_names(&fields);
+        // 同批新增了同名方法时，补丁原来的写法会改指方法。此时重选同一个字段，
+        // 是把目标写成明确的地址，不算重复。
+        let methods = std::cell::OnceCell::new();
+        let shadowed = |target: &Id, from: &str| {
+            let member = self.target_member(target);
+            member
+                .and_then(|name| fields.get(&name))
+                .is_some_and(|field| {
+                    let methods = methods.get_or_init(|| self.added_methods(next.syntax()));
+                    field.shadowed_by(methods, from).is_some()
+                })
+        };
         for edit in moves {
             let id = qualified(&edit.retarget)?;
             let (_, old) = self
                 .selectors()
                 .find(|(peer, _)| **peer == id)
                 .ok_or_else(|| format!("没有可改目标的子句：{}", key(&id)))?;
-            if fields::editable_target(old, &names) == json!({"owner":edit.target,"key":edit.key})
-                && self.origins.get(&edit.target) == next.origins.get(&edit.target)
+            // 编辑中的地址按候选版书写，原目标要换算后才能比较。
+            let raw = key(&old.decl);
+            let owner = names.get(&raw).unwrap_or(&raw);
+            let current = self.address_in(next, owner);
+            if current.as_deref() == Some(edit.target.as_str())
+                && old.key == edit.key
+                && self.origins.get(owner) == next.origins.get(&edit.target)
+                && (self.names_member(&id) || !shadowed(&old.decl, &id.pkg))
             {
                 return Err(format!("目标未改变：{}", key(&id)));
             }
@@ -268,6 +304,8 @@ impl Release {
                 .origins
                 .get(&owner)
                 .ok_or_else(|| format!("原目标没有来源：{owner}"))?;
+            // 原目标所在的模块以后可以撤下，记录不能依赖那时的同名方法。
+            let owner = self.introduced_address(owner);
             let derived_target =
                 if let Some((id, target)) = self.selectors().find(|(id, _)| **id == old.decl) {
                     self.original_extra_origin(id, &target.decl, &self.origins)?
@@ -309,10 +347,13 @@ impl Release {
                 return Err(format!("目标为空：{}", key(&id)));
             }
             let target = batch::target(&edit.target)?;
-            let member = batch::lexical_member(self, &target);
+            let member = batch::lexical_member(self, &target).map(batch::explicit_member);
             let lexical = member.as_ref().unwrap_or(&target);
             let site = batch::site(self, files, lexical, &edit.key);
-            let path = batch::path(files, lexical);
+            let path = match &member {
+                Some(member) => batch::member_path(member),
+                None => batch::path(files, lexical),
+            };
             let patch = files
                 .iter_mut()
                 .find(|(_, f)| f.module.join(".") == id.pkg)

@@ -63,6 +63,14 @@ impl<'a> Scope<'a> {
     pub fn nodes(self) -> impl Iterator<Item = &'a Node> {
         self.default_nodes.iter().chain(self.body.into_iter().flat_map(|body| &body.nodes))
     }
+
+    /// 自己的默认值，依次为形参名和根。通知沿用目标的签名，其中的根是目标的节点。
+    pub fn defaults(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.api.params.iter().filter_map(move |slot| {
+            let root = slot.default_root.as_deref()?;
+            self.default_nodes.iter().any(|node| node.key == root).then_some((slot.key.as_str(), root))
+        })
+    }
 }
 
 impl<'a> From<&'a Decl> for Scope<'a> {
@@ -90,6 +98,18 @@ pub fn fallbacks(artifact: &Artifact) -> impl Iterator<Item = &VariantFallback> 
 fn all_nodes(artifact: &Artifact) -> impl Iterator<Item = (&Id, &Node)> {
     scopes(artifact).flat_map(|scope| scope.nodes().map(move |node| (scope.id, node)))
         .chain(fallbacks(artifact).flat_map(|tree| tree.body.nodes.iter().map(|node| (&tree.decl, node))))
+}
+
+/// 写出匿名函数的作用域。同组的各条通知共用一个派生身份，身份里的名字总是首条，因此按
+/// `MakeFn` 所在的位置找。条件在各条里都有一份，取首条。
+pub fn enclosing<'a>(artifact: &'a Artifact, closure: &Id) -> Option<&'a Id> {
+    all_nodes(artifact)
+        .find(|(_, node)| matches!(&node.op, Op::MakeFn { target } if target == closure))
+        .map(|(id, _)| id)
+}
+
+pub fn scope_nodes<'a>(artifact: &'a Artifact, owner: &Id) -> Vec<&'a Node> {
+    all_nodes(artifact).filter(|(id, _)| *id == owner).map(|(_, node)| node).collect()
 }
 
 fn body_of<'a>(artifact: &'a Artifact, owner: &Id) -> Option<&'a Body> {
@@ -264,7 +284,7 @@ fn renumber(artifact: &mut Artifact, prior: &Artifact, history: &[Revision], ste
 mod diff;
 #[path = "lineage_callee.rs"]
 mod callee;
-pub use callee::{Calls as CallBindings, PatternInput, callee_source, same_callee};
+pub use callee::{Calls as CallBindings, Context, Effect, Installed, Outside, PatternInput, Reach, Source as CallSource, callee_source, repeats, same_callee};
 
 /// case 的负载在进入通知前由模式绑定。编号会随文件里的其他声明移动，
 /// 自动对应要求标签、嵌套位置、字面模式和作者写的名字均相同。

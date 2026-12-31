@@ -96,7 +96,7 @@ impl Release {
                     .map(|(id, _)| id.clone())
                     .collect();
                 part.check_dependencies(&next, &removed_elsewhere, &moved_elsewhere)?;
-                part.check_lexical_bindings(&next, &removed_elsewhere, Some(self))?;
+                part.check_lexical_bindings(&next, &removed_elsewhere, revision::Pairing::Independent(self), &|_, _| None)?;
             }
         }
         Ok((Change {
@@ -225,7 +225,14 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
     let mut check = |expr: &ast::Expr| {
         found |= matches!(&expr.kind,ast::ExprKind::Labeled { label: name, .. } if name == label);
     };
-    if let Some(field) = release.fields().get(&key(target))
+    // 目标是候选中的地址。同批新增了同名方法时，字段写作 #member，而基础版的字段还
+    // 用原来的地址。不带标记的地址这时指方法。
+    let name = key(target);
+    let fields = release.fields();
+    let method = files.iter().filter(|(_, file)| file.module.join(".") == target.pkg)
+        .flat_map(|(_, file)| &file.decls)
+        .any(|decl| matches!(&decl.kind, DeclKind::Routine(r) if r.name.join(".") == target.name));
+    if !method && let Some(field) = fields.get(&name).or_else(|| fields.get(&name.replacen(".#member.", ".", 1)))
         && let Some((_, file)) = files.iter().find(|(_, f)| f.module.join(".") == release.modules()[field.package].pkg)
         && let Some(expr) = field.expression(file)
     {
@@ -313,10 +320,13 @@ pub(super) fn apply(
     } in patches
     {
         // 匿名函数体的节点仍以匿名函数为目标，选择器在它的词法声明内求解。
-        let member = lexical_member(release, &target);
+        let member = lexical_member(release, &target).map(explicit_member);
         let lexical = member.as_ref().unwrap_or(&target);
         let site = site(release, files, lexical, &anchor);
-        let path = path(files, lexical);
+        let path = match &member {
+            Some(member) => member_path(member),
+            None => path(files, lexical),
+        };
         let file = &mut files
             .iter_mut()
             .rev()
@@ -377,6 +387,24 @@ pub(super) fn lexical_member(release: &Release, target: &Id) -> Option<Id> {
     let (_, file) = release.syntax().iter().find(|(_, f)| f.module.join(".") == target.pkg)?;
     let owner = release.closure_owner(file, target);
     release.fields().contains_key(&key(&owner)).then_some(owner)
+}
+
+/// 匿名函数所在的成员改写成带 #member 的地址，查找标签时不会落到同批新增的同名方法。
+pub(super) fn explicit_member(mut member: Id) -> Id {
+    if !member.name.contains(".#member.") {
+        member.name = member.name.replacen('.', ".#member.", 1);
+    }
+    member
+}
+
+/// 成员的明确地址。同批可能新增了同名方法，不能再按名字在 files 中选择。
+pub(super) fn member_path(member: &Id) -> ast::Path {
+    let mut path = member.pkg.split('.').map(str::to_owned).collect::<Vec<_>>();
+    let mut parts = member.name.split('.').filter(|part| *part != "#member");
+    path.extend(parts.next().map(str::to_owned));
+    path.push("#member".into());
+    path.extend(parts.map(str::to_owned));
+    path
 }
 
 pub(super) fn path(files: &[Syntax], target: &Id) -> ast::Path {

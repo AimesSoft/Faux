@@ -1,4 +1,4 @@
-use faux::core::*;
+use faux::{core::*, lineage::Effect};
 use faux_exec::abi::{Change, Fact, Names};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +33,16 @@ pub(crate) struct RootProjection {
     pub requires_no_exact: bool,
 }
 
+/// 织入后各个函数、补丁和默认实参的效果，以及其中各个节点的调用和省略的实参的效果。没有
+/// 列出的都没有效果。
+#[derive(Default)]
+pub(crate) struct Reaches {
+    pub parts: Names<Effect>,
+    pub nodes: Names<Names<Effect>>,
+    /// 同组通知共用条件时，条件上的补丁装在哪条通知上。
+    pub guards: BTreeMap<Id, Id>,
+}
+
 pub struct Linked {
     pub decls: Names<Decl>,
     /// 有定义层的折叠初值只有在最后一个依赖已求出后才对其他初值可见。
@@ -48,6 +58,7 @@ pub struct Linked {
     /// 分组内每次执行条件使用同一组节点通知，条件在首条通知上寻址。
     guard_owners: BTreeMap<Id, Id>,
     pub changes: Vec<Change>,
+    pub(crate) reach: Reaches,
     pub dispatch: Vec<Dispatch>,
     pub mods: Vec<String>,
     pub domains: Names<Domain>,
@@ -531,6 +542,7 @@ pub fn link_modules(
         mods,
         domains,
         changes,
+        reach: Reaches::default(),
     };
     for (declaration, argument) in instances.roots {
         let mut root = linked.decls[&key(&declaration)].clone();
@@ -570,11 +582,11 @@ enum PlaceRoot {
 }
 // 参数的默认表达式在调用者中求值。每个根有独立的调用图节点，
 // 显式实参不连到这里，排队调用仍要计入当场求值的默认实参。
-fn default_key(owner: &str, root: &str) -> String {
+pub(crate) fn default_key(owner: &str, root: &str) -> String {
     format!("$default({owner}@{root})")
 }
 
-fn guard_key(id: &Id) -> String {
+pub(crate) fn guard_key(id: &Id) -> String {
     format!("$when({})", key(id))
 }
 
@@ -738,6 +750,7 @@ impl Linked {
         let mut callback_limits = Names::<Vec<Effects>>::new();
         let parts = self.effect_parts()?;
         let scopes: BTreeMap<_, _> = parts.iter().map(|part| (part.id.as_str(), PlaceScope::new(part))).collect();
+        let mut sites = Vec::<(&str, &str, std::ops::Range<usize>, Effect)>::new();
         let hosts = parts.iter().flat_map(|part| part.layers.iter().map(|id| (id.as_str(), part.id.as_str()))).collect();
         for part in &parts {
             let id = part.id.clone();
@@ -769,6 +782,7 @@ impl Linked {
                     if node.tick != tick {
                         return Err(format!("{id}/{} 计量事件不符", node.key));
                     }
+                    let (start, mut own) = (edges.len(), Effect::default());
                     // 交出去的可写位置在这里记账，被调函数里对形参的写就不必再算一遍。
                     let mut lend = |edge: Option<&Edge>| {
                         touches_world |= edge.is_some_and(|edge| place_root(&scopes, &hosts, &id, Some(edge.child.as_str())) == PlaceRoot::Elsewhere);
@@ -829,6 +843,11 @@ impl Linked {
                             touches_world |= function.effects.write;
                             fx.suspend |= function.effects.suspend;
                             if function.permits_external() { fx.external = Some(true); }
+                            own = Effect {
+                                read: function.effects.read,
+                                write: function.effects.write || function.effects.suspend,
+                                external: function.permits_external(),
+                            };
                         }
                         Op::MatchOn { .. } => {
                             if let Some(subject) = node.edges.first().and_then(|edge| positions.get(edge.child.as_str()))
@@ -844,6 +863,7 @@ impl Linked {
                             for (name, edge) in replace.iter().zip(&node.edges) {
                                 if part.params.iter().any(|p| &p.key == name && p.mode == Mode::Inout) { lend(Some(edge)); }
                             }
+                            own = Effect::UNKNOWN;
                         }
                         Op::Yield => {
                             fx.suspend = true;
@@ -875,6 +895,9 @@ impl Linked {
                         | Op::Query { .. }
                         | Op::Advance => fx.read = true,
                         _ => (),
+                    }
+                    if edges.len() > start || own != Effect::default() {
+                        sites.push((part.id.as_str(), node.key.as_str(), start..edges.len(), own));
                     }
                 }
             }
@@ -911,6 +934,15 @@ impl Linked {
             if prev == effects && !spread {
                 break;
             }
+        }
+        let mut reach = Reaches { guards: self.guard_owners.clone(), ..Default::default() };
+        for (id, fx) in &effects {
+            let effect = Effect { read: fx.read, write: world_writes[id] || fx.suspend, external: fx.external == Some(true) };
+            if effect != Effect::default() { reach.parts.insert(id.clone(), effect); }
+        }
+        for (id, node, range, mut effect) in sites {
+            for edge in &graph[id][range] { effect.join(reach.parts.get(edge).copied().unwrap_or_default()); }
+            if effect != Effect::default() { reach.nodes.entry(id.into()).or_default().insert(node.into(), effect); }
         }
         for patch in self.patches.iter().filter(|p| p.when.is_some()) {
             let id = guard_key(&patch.id);
@@ -1031,6 +1063,7 @@ impl Linked {
                 }
             }
         }
+        self.reach = reach;
         Ok(())
     }
 }

@@ -1,4 +1,4 @@
-//! 给已有扩展追加子句、给已有模块追加函数时，不改变引入原模块的语法或互引组。
+//! 给已有扩展追加子句、给已有模块追加函数或方法时，不改变引入原模块的语法或互引组。
 //! 每次追加另存首次声明与当时的绑定，之后只需要当前体和这份记录。
 use super::*;
 use ast::{Decl, NodeId, RoutineKind, Type};
@@ -36,18 +36,16 @@ impl Addition {
         }
     }
 
-    fn name(&self) -> Option<&str> {
+    fn name(&self) -> Option<String> {
         appended_name(&self.decl)
     }
 }
 
-/// 可以独立追加的函数。登记、系统、方法和外部声明还会影响调度、类型上的
-/// 方法查找或宿主接口，仍随模块一起重新引入。
-pub(in crate::release) fn plain_function(decl: &Decl) -> Option<&str> {
+/// 可以独立追加的函数和类型上的方法，返回声明上的完整名字。方法会参与按类型的
+/// 查找，旧调用是否改选了它由词法绑定检查核对。登记、系统、接口实现和外部
+/// 声明还会影响调度、实现选择或宿主接口，仍随模块一起重新引入。
+pub(in crate::release) fn plain_function(decl: &Decl) -> Option<String> {
     let DeclKind::Routine(routine) = &decl.kind else {
-        return None;
-    };
-    let [name] = routine.name.as_slice() else {
         return None;
     };
     (!decl.external
@@ -57,12 +55,12 @@ pub(in crate::release) fn plain_function(decl: &Decl) -> Option<&str> {
         && routine.order.is_empty()
         && routine.body.is_some()
         && matches!(routine.flavor, RoutineKind::Fn | RoutineKind::Task))
-    .then_some(name)
+    .then(|| routine.name.join("."))
 }
 
-fn appended_name(decl: &Decl) -> Option<&str> {
+fn appended_name(decl: &Decl) -> Option<String> {
     match &decl.kind {
-        DeclKind::Patch(patch) => Some(&patch.name),
+        DeclKind::Patch(patch) => Some(patch.name.clone()),
         _ => plain_function(decl),
     }
 }
@@ -157,7 +155,7 @@ impl Introduction {
     pub(super) fn addition(&self, name: &str) -> Option<&Addition> {
         self.additions
             .iter()
-            .find(|entry| entry.name() == Some(name))
+            .find(|entry| entry.name().as_deref() == Some(name))
     }
 
     /// 追加的函数在定义图中的下标。原有声明在前，各次追加按先后排列。
@@ -167,7 +165,7 @@ impl Introduction {
             .enumerate()
             .filter_map(|(offset, entry)| {
                 let name = plain_function(&entry.decl)?;
-                Some((self.file.decls.len() + offset, name.to_owned()))
+                Some((self.file.decls.len() + offset, name))
             })
             .collect()
     }
@@ -188,7 +186,7 @@ impl Introduction {
             return Err(format!("追加子句缺少原扩展：{pkg}"));
         }
         for entry in &self.additions {
-            let name = entry.name().ok_or("追加的声明不是子句或普通函数")?;
+            let name = entry.name().ok_or("追加的声明不是子句、普通函数或方法")?;
             let shape = match entry.patch() {
                 Some(patch) => {
                     patch.advice.len() == 1
@@ -199,7 +197,10 @@ impl Introduction {
                 }
                 None => entry.owner.is_empty() && entry.binding.is_empty(),
             };
-            if !shape || !valid(&entry.batch) || !seen.insert(name) || entry.nodes < template.nodes
+            if !shape
+                || !valid(&entry.batch)
+                || !seen.insert(name.clone())
+                || entry.nodes < template.nodes
             {
                 return Err(format!("追加声明的引入记录无效：{pkg}::{name}"));
             }
@@ -217,6 +218,38 @@ impl Introduction {
 }
 
 impl Release {
+    /// 来源记录里的成员地址。后来追加的同名方法只改变查询时的写法，不改变成员
+    /// 引入时的身份。与方法同时引入的成员一直带 #member。
+    pub(crate) fn introduced_address(&self, name: String) -> String {
+        self.address_before(name, |id| {
+            let intro = self.archive.introductions.get(&id.pkg);
+            intro.is_some_and(|intro| intro.addition(&id.name).is_some())
+        })
+    }
+
+    fn address_before(&self, name: String, appended: impl Fn(&Id) -> bool) -> String {
+        let Some((owner, member)) = name.split_once(".#member.") else {
+            return name;
+        };
+        let raw = format!("{owner}.{member}");
+        if qualified(&raw).is_ok_and(|id| appended(&id)) {
+            raw
+        } else {
+            name
+        }
+    }
+
+    /// 首次写下这条声明时的语法。追加的声明不在模块最初的语法里。
+    pub(super) fn introduced_file<'a>(&'a self, file: &'a File, id: &Id) -> Cow<'a, File> {
+        let Some(intro) = self.archive.introductions.get(&id.pkg) else {
+            return Cow::Borrowed(file);
+        };
+        match intro.addition(&id.name) {
+            Some(entry) => Cow::Owned(entry.file(&id.pkg)),
+            None => Cow::Borrowed(&intro.file),
+        }
+    }
+
     fn function_additions(&self, pkg: &str) -> Vec<(usize, String)> {
         self.archive
             .introductions
@@ -289,8 +322,8 @@ impl Release {
                     .ok_or("追加声明缺少模块")?;
                 let start = initial.file.decls.len() + initial.additions.len();
                 for decl in file.decls.get(start..).ok_or("追加声明缺少原始语法")? {
-                    let name = appended_name(decl).ok_or("追加的声明不是子句或普通函数")?;
-                    pending.insert(Id::named(pkg.clone(), name.to_owned()), batch.clone());
+                    let name = appended_name(decl).ok_or("追加的声明不是子句、普通函数或方法")?;
+                    pending.insert(Id::named(pkg.clone(), name), batch.clone());
                     appended.push((pkg, file, decl, batch.clone()));
                 }
             }
@@ -339,7 +372,7 @@ impl Release {
                             .position_sites
                             .get(&Id::named(pkg.clone(), patch.name.clone()))
                             .is_some_and(|&(host, id)| id.0 > self.syntax()[host].1.nodes);
-                    if owner != entry.owner
+                    if !self.same_address(&entry.owner, &owner)
                         || source != entry.binding
                         || !relocated && json!(patch.site) != json!(now.site)
                     {
@@ -355,6 +388,9 @@ impl Release {
         for (pkg, file, decl, batch) in appended {
             let (owner, binding, state_args) = if let DeclKind::Patch(patch) = &decl.kind {
                 let (owner, source, _) = binding(pkg, patch)?;
+                // 同批的方法还没有写入引入记录，也算后来追加的。
+                let owner = self.introduced_address(owner);
+                let owner = self.address_before(owner, |id| pending.contains_key(id));
                 (owner, source, vec![])
             } else {
                 (String::new(), String::new(), state_arguments(file, decl)?)

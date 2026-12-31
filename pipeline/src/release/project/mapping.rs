@@ -74,7 +74,7 @@ pub(super) fn lexical(
         .collect()
 }
 
-fn numbered(key: &str) -> Option<NodeId> {
+pub(super) fn numbered(key: &str) -> Option<NodeId> {
     let (base, suffix) = key.split_once('$').unwrap_or((key, ""));
     let (kind, number) = base.split_at_checked(1)?;
     match (kind, suffix) {
@@ -115,14 +115,26 @@ impl Locations<'_> {
                 statements.insert(label.clone(), stmt.id);
             }
         };
+        self.scan(owner, &mut statement, &mut visit);
+        expressions.extend(statements);
+        expressions
+    }
+
+    // 逐个访问声明里写出的语句和表达式。
+    fn scan(
+        &self,
+        owner: &Id,
+        statement: &mut dyn FnMut(&faux::ast::Stmt),
+        visit: &mut dyn FnMut(&faux::ast::Expr),
+    ) {
         if let Some(block) = self.release.body(self.file, owner) {
-            faux::walk::scope(block, &mut statement, &mut visit);
+            faux::walk::scope(block, &mut *statement, &mut *visit);
         }
         let mut expr = |e| {
             if self.legacy {
-                faux::walk::expression_scope(e, &mut visit);
+                faux::walk::expression_scope(e, &mut *visit);
             } else {
-                faux::walk::expression_scope_with_statements(e, &mut statement, &mut visit);
+                faux::walk::expression_scope_with_statements(e, &mut *statement, &mut *visit);
             }
         };
         if owner.derivation().is_none() {
@@ -151,8 +163,6 @@ impl Locations<'_> {
                 expr(condition);
             }
         }
-        expressions.extend(statements);
-        expressions
     }
 
     fn sites(&mut self, owner: &Id, nodes: &[&Node]) -> Vec<Value> {
@@ -205,6 +215,60 @@ impl Locations<'_> {
         // 查询完整定义时逐一回填每个使用点，按键二分查找，避免重复扫描函数体。
         result.sort_unstable_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
         result
+    }
+}
+
+/// 第 at 个模块写下的 owner 中带有这个标签的语法节点。
+pub(super) fn label_node(release: &Release, at: usize, owner: &Id, label: &str) -> Option<NodeId> {
+    let (ids, ranges) = (BTreeMap::new(), SourceRanges::default());
+    locations(release, at, &ids, &ranges)
+        .labels(owner)
+        .remove(label)
+}
+
+/// 第 at 个模块写下的 owner 中，outer 和 call 是不是同一个调用表达式。标签可以叠用，外面的给
+/// outer 命名，最里面的给 call 命名，没有标签时以编号为键。
+pub(super) fn same_call(
+    release: &Release,
+    at: usize,
+    owner: &Id,
+    [outer, call]: [&Node; 2],
+) -> bool {
+    let mut found = false;
+    let mut visit = |expr: &faux::ast::Expr| {
+        let (mut expr, mut names, mut ids) = (expr, vec![], vec![expr.id]);
+        while let Some(inner) = syntax::transparent(expr) {
+            if let ExprKind::Labeled { label, .. } = &expr.kind {
+                names.push(label.as_str());
+            }
+            expr = inner;
+            ids.push(expr.id);
+        }
+        let is = |node: &Node| match node.named {
+            true => names.contains(&node.key.as_str()),
+            false => numbered(&node.key).is_some_and(|id| ids.contains(&id)),
+        };
+        found |= matches!(expr.kind, ExprKind::Call { .. }) && is(outer) && is(call);
+    };
+    let (ids, ranges) = (BTreeMap::new(), SourceRanges::default());
+    locations(release, at, &ids, &ranges).scan(owner, &mut |_| {}, &mut visit);
+    found
+}
+
+fn locations<'a>(
+    release: &'a Release,
+    at: usize,
+    ids: &'a BTreeMap<NodeId, NodeId>,
+    ranges: &'a SourceRanges,
+) -> Locations<'a> {
+    Locations {
+        release,
+        file: &release.syntax()[at].1,
+        fields: release.fields(),
+        ids,
+        ranges,
+        unmapped: vec![],
+        legacy: false,
     }
 }
 

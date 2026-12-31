@@ -2,6 +2,7 @@
 //! 观察只覆盖一次参考根工作的持久位置赋值，不把静态候选当成动态事件。
 use super::*;
 use crate::premises::Flavor;
+use std::borrow::Cow;
 use faux::core::{Member, Ty};
 use faux_exec::{
     abi::{Fact, Layout},
@@ -53,6 +54,23 @@ impl<'a> Field<'a> {
     }
     pub(super) fn id(&self) -> Id {
         self.id.clone()
+    }
+
+    /// 模块 from 中不带 #member 的写法是否改指 methods 中的同名方法。看不见的私有方法
+    /// 和变体在名字查找中都不会让位给它。
+    pub(super) fn shadowed_by<'m>(
+        &self,
+        methods: &'m BTreeMap<Id, faux::MethodOwner>,
+        from: &str,
+    ) -> Option<&'m Id> {
+        if self.member.fallback_tree.is_some() {
+            return None;
+        }
+        methods.iter().find_map(|(method, found)| {
+            let (_, name) = method.name.rsplit_once('.')?;
+            let visible = !found.private || method.pkg == from;
+            (visible && &found.owner == self.owner && name == self.member.name).then_some(method)
+        })
     }
 }
 
@@ -183,6 +201,82 @@ impl Release {
 
     pub(super) fn member_address(&self, name: String) -> String {
         self.member_aliases.get(&name).map(key).unwrap_or(name)
+    }
+
+    /// 补丁目标的编辑地址。选中字段默认值时图中的目标是内部常量，改用它所属的成员。
+    pub(super) fn target_address(&self, id: &Id) -> String {
+        let names = member_names(&self.fields());
+        names.get(&key(id)).cloned().unwrap_or_else(|| key(id))
+    }
+
+    /// 写下补丁目标的声明。匿名函数的编号只在一份语法内有意义，取它所在的声明。
+    pub(super) fn written_target(&self, id: &Id) -> String {
+        let file = self.syntax().iter().find(|(_, f)| f.module.join(".") == id.pkg);
+        match file.filter(|_| id.derivation().is_some()) {
+            Some((_, file)) => key(&self.closure_owner(file, id)),
+            None => self.target_address(id),
+        }
+    }
+
+    /// 补丁目标所在的字段或变体，包括默认值和回退里的匿名函数。
+    pub(super) fn target_member(&self, id: &Id) -> Option<String> {
+        if id.derivation().is_some() {
+            return batch::lexical_member(self, id).map(|owner| key(&owner));
+        }
+        member_names(&self.fields()).remove(&key(id))
+    }
+
+    /// next 新增的方法及其所属类型。
+    pub(super) fn added_methods(&self, next: &[Syntax]) -> BTreeMap<Id, faux::MethodOwner> {
+        let mut methods = faux::method_owners(next.to_vec());
+        let old = faux::method_owners(self.syntax().to_vec());
+        methods.retain(|id, _| !old.contains_key(id));
+        methods
+    }
+
+    /// 本版的 name 所指声明在 other 中的地址。新增同名方法会使成员改用 #member
+    /// 地址，原来的写法转指方法，跨版本查找时不能直接沿用同一个字符串。
+    /// 那个地址在 other 中属于另一种声明时返回 None，其他声明是否存在由调用方查询。
+    pub(crate) fn address_in<'a>(&self, other: &Release, name: &'a str) -> Option<Cow<'a, str>> {
+        let address: Cow<'a, str> = if let Some((owner, member)) = name.split_once(".#member.") {
+            other.member_address(format!("{owner}.{member}")).into()
+        } else {
+            match other.member_aliases.get(name) {
+                Some(_) if self.member_aliases.contains_key(name) => name.into(),
+                Some(member) => key(member).into(),
+                None => name.into(),
+            }
+        };
+        // 一版只有字段、另一版只有同名方法时，两者的地址相同。
+        match (self.names_field(name), other.names_field(&address)) {
+            (Some(a), Some(b)) if a != b => None,
+            _ => Some(address),
+        }
+    }
+
+    // 地址指字段或变体，还是指其他声明。没有这条声明时返回 None。
+    fn names_field(&self, name: &str) -> Option<bool> {
+        self.origins.get(name).map(|origin| origin.get("extension").is_some())
+    }
+
+    /// 两版放在同一份报告里时，仍在新版中的声明一律用新版的地址，已撤下的保留旧写法。
+    /// 撤下的声明若把地址让给了另一种同名声明，写成 #method 或 #member，不合成一项。
+    pub fn reported_address(&self, next: &Release, name: String) -> String {
+        match self.address_in(next, &name) {
+            Some(new) if next.origins.contains_key(&*new) => new.into_owned(),
+            _ if !next.origins.contains_key(&name) => name,
+            _ if self.names_field(&name) == Some(true) => {
+                qualified(&name).map_or(name, |id| key(&batch::explicit_member(id)))
+            }
+            _ => name.replacen("::", "::#method.", 1),
+        }
+    }
+
+    /// 归档记录的地址是否指 current。记录写下时可能还没有同名方法，归档不改写，
+    /// 只有现在确实属于该成员时才接受不带 #member 的旧写法。
+    pub(super) fn same_address(&self, recorded: &str, current: &str) -> bool {
+        recorded == current
+            || self.member_aliases.get(recorded).is_some_and(|id| key(id) == current)
     }
 
     // 遍历节点只保留游标。循槽绑定回到这次打开的序列或注册表，得到行类型。

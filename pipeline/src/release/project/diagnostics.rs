@@ -1,6 +1,7 @@
 //! 装载只保留本版工程的共享引用。首次诊断或导出故障表时才为用到的文件建立行索引。
-use super::{Arc, Release, Snapshot, Value, json};
+use super::{Arc, Release, Snapshot, Value, json, positions::Ids, uses::position};
 use crate::SourceLoc;
+use faux::ast::NodeId;
 use std::sync::OnceLock;
 
 pub(crate) struct DiagnosticSources {
@@ -14,6 +15,14 @@ impl Release {
             snapshot: self.archive.project.clone()?,
             lines: OnceLock::new(),
         })
+    }
+
+    /// 归档语法中的节点在本次快照里的行列，供错误信息使用。
+    pub(in crate::release) fn node_location(&self, at: usize, node: NodeId) -> Option<String> {
+        let doc = self.archive.project.as_ref()?.documents().ok()?.get(at)?;
+        let ids = serde_json::from_value::<Ids>(doc.index.get("nodes")?.clone()).ok()?;
+        let start = doc.parse().ok()?.1.nodes.get(ids.get(&node)?)?.start;
+        Some(format!("{}:{}", doc.path, position(&doc.text, start)))
     }
 }
 

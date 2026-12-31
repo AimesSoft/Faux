@@ -252,9 +252,107 @@ pub fn patch_arities(files: Vec<(String, ast::File)>) -> Result<std::collections
 }
 
 /// 取得显式文件集在声明展开后的词法绑定，不再自动添加本机的库。
-/// 不返回类型推断才决定的成员调用或关联位置。交付工程需另查这些使用点的类型图。
+/// 不返回类型推断才决定的成员调用或关联位置。成员调用见
+/// `ReleaseBindings::member_calls`，关联位置需另查这些使用点的类型图。
 pub fn resolve_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resolve::Program, resolve::Resolution), Vec<String>> {
     resolve_files(files, None)
+}
+
+/// 检查后的引用。名称解析给不出其中的类型，也不知道 `host.x` 指哪个变量。
+pub struct CheckedUses {
+    pub resolution: resolve::Resolution,
+    /// 补丁中的 `host.x` → 引入该宿主变量的文件和节点。
+    pub hosts: BTreeMap<(usize, ast::NodeId), (usize, ast::NodeId)>,
+    /// 名字和成员表达式的类型。被调者取这次调用的结果和类型实参，成员还包括接收者的
+    /// 类型。接口派发、内建操作和字段都由它们决定。
+    pub types: BTreeMap<(usize, ast::NodeId), String>,
+    /// 按接收者的类型选中成员的表达式：`x.n`、`x[i]` 和 `x.f(…)` 中的 `x.f`。
+    pub members: std::collections::BTreeSet<(usize, ast::NodeId)>,
+}
+
+/// 与 `resolve_explicit_syntax` 相同，另逐处给出检查后才确定的含义。只供比较两份
+/// 原文，不发射制品。
+pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<String>> {
+    let (_, resolution, _, checked) = infer_syntax(files, None)?;
+    let binders: BTreeMap<_, _> = resolution.binders.iter().map(|(&at, local)| (local.0, at)).collect();
+    let hosts = checked.host_reads.iter().filter_map(|(&at, local)| Some((at, *binders.get(&local.0)?))).collect();
+    let written = |at: &(usize, ast::NodeId)| Some(written_type(&resolution, checked.types.get(at)?));
+    let members: std::collections::BTreeSet<_> = checked.receivers.iter()
+        .filter(|((file, _), base)| checked.types.contains_key(&(*file, **base))).map(|(at, _)| *at).collect();
+    let names = resolution.refs.keys().chain(checked.host_reads.keys());
+    let types = names.chain(checked.callees.keys()).chain(&members).filter_map(|at| {
+        let call = checked.callees.get(at).map(|call| (at.0, *call));
+        let mut text = written(at).or_else(|| written(&call?))?;
+        if let Some(plan) = call.and_then(|call| checked.calls.get(&call)) && !plan.types.is_empty() {
+            let args = plan.types.iter().map(|ty| written_type(&resolution, ty)).collect::<Vec<_>>();
+            text += &format!("（类型实参 {}）", args.join("、"));
+        }
+        if let Some(ty) = checked.receivers.get(at).and_then(|base| written(&(at.0, *base))) {
+            text += &format!("（接收者 {ty}）");
+        }
+        Some((*at, text))
+    }).collect();
+    Ok(CheckedUses { resolution, hosts, types, members })
+}
+
+// 声明写出模块名，两份程序各自的内部编号不进入结果。
+fn written_type(res: &resolve::Resolution, ty: &types::Ty) -> String {
+    use types::Ty;
+    let show = |ty: &Ty| written_type(res, ty);
+    let name = |sym: &resolve::SymId| format!("{}::{}", res.symbols[sym.0].module, res.symbols[sym.0].name);
+    let list = |items: &[Ty]| items.iter().map(show).collect::<Vec<_>>().join(", ");
+    match ty {
+        Ty::Record(sym) | Ty::Enum(sym) => name(sym),
+        Ty::Id(sym) => format!("Id<{}>", name(sym)),
+        Ty::Wrap(inner) => format!("Wrap<{}>", show(inner)),
+        Ty::Sat(inner) => format!("Sat<{}>", show(inner)),
+        Ty::Array(inner) => format!("[{}]", show(inner)),
+        Ty::FixedArray(inner, size) => format!("[{}; {}]", show(inner), show(size)),
+        Ty::Tuple(items) => format!("({})", list(items)),
+        Ty::Optional(inner) => format!("{}?", show(inner)),
+        Ty::Map(key, item) => format!("Map<{}, {}>", show(key), show(item)),
+        Ty::OrderedMap(key, item) => format!("OrderedMap<{}, {}>", show(key), show(item)),
+        Ty::Set(inner) => format!("Set<{}>", show(inner)),
+        Ty::Range(inner) => format!("{0}..{0}", show(inner)),
+        Ty::Associated(owner, iface, item) => format!("{}.{}.{item}", show(owner), name(iface)),
+        Ty::Function { params, result, sim, escaping } => {
+            let params = params.iter().map(|(mode, ty)| format!("{mode:?} {}", show(ty))).collect::<Vec<_>>();
+            format!("fn({}) -> {}{}{}", params.join(", "), show(result),
+                if *sim { " sim" } else { "" }, if *escaping { " escaping" } else { "" })
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 方法所属的类型，以及它是否只在声明模块内可见。
+pub struct MethodOwner {
+    pub owner: core::Id,
+    pub private: bool,
+}
+
+/// 各个方法声明所属的记录或枚举，内建类型不列。只查找声明名，函数体和选择器
+/// 可以还有未解决的引用，供检查失败后解释原因。
+pub fn method_owners(files: Vec<(String, ast::File)>) -> BTreeMap<core::Id, MethodOwner> {
+    let program = resolve::Program { files };
+    let names = resolve::TopLevel::new(&program);
+    let mut owners = BTreeMap::new();
+    for (at, (_, file)) in program.files.iter().enumerate() {
+        for decl in &file.decls {
+            let ast::DeclKind::Routine(routine) = &decl.kind else { continue };
+            let Some((_, owner)) = routine.name.split_last().filter(|(_, owner)| !owner.is_empty()) else { continue };
+            let Some((host, index)) = names.declaration(at, &owner.to_vec()) else { continue };
+            let (ast::DeclKind::Record { name, .. } | ast::DeclKind::Enum { name, .. }) =
+                &program.files[host].1.decls[index].kind else { continue };
+            owners.insert(
+                core::Id::named(file.module.join("."), routine.name.join(".")),
+                MethodOwner {
+                    owner: core::Id::named(program.files[host].1.module.join("."), name.clone()),
+                    private: decl.private,
+                },
+            );
+        }
+    }
+    owners
 }
 
 /// 仅展开显式工程声明，供草稿位置对应使用。函数体可能仍需同一批的

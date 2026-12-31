@@ -13,7 +13,7 @@ pub(super) struct Aligned {
     pub(super) added: Added,
 }
 
-/// 从草稿中分出新写的普通函数。基础版的函数按名字找回原来的位置，名字不在
+/// 从草稿中分出新写的普通函数和方法。基础版的函数按完整名字找回原来的位置，名字不在
 /// 基础版中才算新增。其余声明的数目不变才继续，是否逐条对应由调用方核对。
 pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<Aligned>, String> {
     let old = &base.syntax()[index].1;
@@ -31,9 +31,9 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
         .decls
         .iter()
         .filter_map(plain_function)
-        .filter(|name| !known.contains(*name))
+        .filter(|name| !known.contains(name))
         .enumerate()
-        .map(|(offset, name)| (count + offset, name.to_owned()));
+        .map(|(offset, name)| (count + offset, name));
     added.extend(functions);
     let total = new.decls.len();
     let fresh = added.iter().filter(|(at, _)| *at >= count).count();

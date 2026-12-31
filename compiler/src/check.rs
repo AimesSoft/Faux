@@ -83,8 +83,26 @@ pub struct Binding {
     pub result: Ty,
 }
 
+/// `x.f(…)` 按 x 的类型选中的目标，记在 `x.f` 上。名称解析时还不知道 x 的类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MemberCall {
+    /// 类型上的函数。
+    Method(SymId),
+    /// 接口声明的方法，来自实现或泛型约束。
+    Interface(SymId, Name),
+    /// 保存函数值的字段。
+    Field(SymId, Name),
+}
+
 pub struct Checked {
     pub(crate) has_transfers: bool,
+    pub(crate) member_calls: HashMap<(usize, NodeId), MemberCall>,
+    /// 被调表达式所在的调用。被调者自身没有类型时，由调用的结果说明它的含义。
+    pub(crate) callees: HashMap<(usize, NodeId), NodeId>,
+    /// `x.n`、`x.f(…)` 中的 `x.f` 和 `x[i]` → x。
+    pub(crate) receivers: HashMap<(usize, NodeId), NodeId>,
+    /// 补丁中的 `host.x` 实际指向的宿主变量。
+    pub(crate) host_reads: HashMap<(usize, NodeId), LocalId>,
     /// 显式读写或构造的扩展字段。初始化表达式可能会在发射时折叠成值。
     pub(crate) extension_fields: HashSet<(usize, SymId, Name)>,
     pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
@@ -130,6 +148,10 @@ fn new_checker<'a>(
 ) -> Checker<'a> {
     Checker {
         extension_fields: HashSet::new(),
+        member_calls: HashMap::new(),
+        callees: HashMap::new(),
+        receivers: HashMap::new(),
+        host_reads: HashMap::new(),
         program,
         res: resolution,
         sigs,
@@ -292,7 +314,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], action_instances: vec![], closure_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
-        next_slots: c.next_slots, extension_fields: c.extension_fields, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+        next_slots: c.next_slots, extension_fields: c.extension_fields, member_calls: c.member_calls, callees: c.callees, receivers: c.receivers, host_reads: c.host_reads, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -359,6 +381,10 @@ struct Interface {
 
 struct Checker<'a> {
     extension_fields: HashSet<(usize, SymId, Name)>,
+    member_calls: HashMap<(usize, NodeId), MemberCall>,
+    callees: HashMap<(usize, NodeId), NodeId>,
+    receivers: HashMap<(usize, NodeId), NodeId>,
+    host_reads: HashMap<(usize, NodeId), LocalId>,
     stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
     store_roots: HashMap<(usize, NodeId), Target>,
@@ -1435,6 +1461,7 @@ impl<'a> Checker<'a> {
     }
 
     fn infer(&mut self, expr: &Expr) -> (Ty, Access) {
+        self.receiver(expr);
         let (ty, access) = self.infer_kind(expr);
         if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Enum(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
             | Ty::Tuple(_) | Ty::Set(_) | Ty::Map(..) | Ty::OrderedMap(..))
@@ -1731,7 +1758,10 @@ impl<'a> Checker<'a> {
             }
             Some(Target::Host(name)) => {
                 return match self.local_slot(expr) {
-                    Some(id) => self.read_local(expr, name, id),
+                    Some(id) => {
+                        self.host_reads.insert((self.file, expr.id), id);
+                        self.read_local(expr, name, id)
+                    }
                     None => self.bad(pos, format!("被包的位置上没有变量 `{name}`")),
                 };
             }
@@ -1989,6 +2019,8 @@ impl<'a> Checker<'a> {
 
     fn call(&mut self, call: &Expr, callee: &Expr, args: &[Arg]) -> Ty {
         let pos = call.pos;
+        self.callees.insert((self.file, callee.id), call.id);
+        self.receiver(callee);
         let target = self.target(callee).cloned();
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
             && !(target == Some(Target::Intrinsic) && crate::framework::column_args(callee))
@@ -2069,6 +2101,12 @@ impl<'a> Checker<'a> {
         value
     }
 
+    fn receiver(&mut self, expr: &Expr) {
+        if let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &expr.kind {
+            self.receivers.insert((self.file, expr.id), base.id);
+        }
+    }
+
     /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
     fn method(&mut self, call: &Expr, callee: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
         let pos = call.pos;
@@ -2107,6 +2145,7 @@ impl<'a> Checker<'a> {
         if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone())))
             && self.res.symbols[id.0].visible_from(self.file)
         {
+            self.member_calls.insert((self.file, callee.id), MemberCall::Method(*id));
             return self.apply(call, *id, Some((base_ty, access, base)), args);
         }
         if let Ty::Param(parameter) = &concrete && let Some(caller) = self.routine_owner {
@@ -2114,6 +2153,7 @@ impl<'a> Checker<'a> {
                 .filter_map(|(_, iface)| self.sigs.interfaces[iface].iter().find(|(method, _)| method == name).map(|(_, sig)| (*iface, sig)));
             if let Some((iface, signature)) = methods.next() {
                 if methods.next().is_some() { return self.bad(pos, format!("接口方法 `{name}` 不唯一")).0; }
+                self.member_calls.insert((self.file, callee.id), MemberCall::Interface(iface, name.clone()));
                 let result = self.apply_signature(call, iface, signature, Some((base_ty, access, base)), args, Some(&concrete));
                 if let Some(plan) = self.calls.get_mut(&(self.file, call.id)) { plan.method = Some((iface, name.clone(), concrete)); }
                 return result;
@@ -2128,6 +2168,7 @@ impl<'a> Checker<'a> {
             .filter(|(iface, _)| seen.insert(*iface));
         match (methods.next(), methods.next()) {
             (Some((iface, target)), None) => {
+                self.member_calls.insert((self.file, callee.id), MemberCall::Interface(iface, name.clone()));
                 let signature = &self.sigs.interfaces[&iface].iter().find(|(method, _)| method == name).unwrap().1;
                 let result = self.apply_signature(call, target, signature, Some((base_ty, access, base)), args, Some(&concrete));
                 if let Some(plan) = self.calls.get_mut(&(self.file, call.id)) {
@@ -2141,6 +2182,7 @@ impl<'a> Checker<'a> {
                     && matches!(self.shallow(&field.ty), Ty::Function { .. })
                 {
                     if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    self.member_calls.insert((self.file, callee.id), MemberCall::Field(id, name.clone()));
                     let ty = field.ty.clone();
                     self.types.insert((self.file, callee.id), ty.clone());
                     self.access.insert((self.file, callee.id), access);

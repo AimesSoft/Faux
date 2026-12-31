@@ -1,4 +1,4 @@
-//! 后来加入的函数在定义图中排在本模块原有声明之后，原文里可以写在任意顶层
+//! 后来加入的函数和方法在定义图中排在本模块原有声明之后，原文里可以写在任意顶层
 //! 位置。编译器用声明下标给扩展字段的默认值、变体回退和未命名的实现取名，
 //! 因此不能按原文位置插入。比较、定位和写回之前，先把重读的语法与区间一起
 //! 排成定义图的次序。只移动已记录的函数，其余声明换序仍视为结构变化。
@@ -18,11 +18,12 @@ pub(super) fn order(file: &File, added: &[(usize, String)]) -> Check<Vec<usize>>
     let mut functions = BTreeMap::new();
     let mut order = Vec::with_capacity(file.decls.len());
     for (at, decl) in file.decls.iter().enumerate() {
-        match revision::plain_function(decl).filter(|name| names.contains(name)) {
-            Some(name) if functions.insert(name, at).is_some() => {
-                return Err(format!("函数声明重复：{name}"));
+        match revision::plain_function(decl).filter(|name| names.contains(name.as_str())) {
+            Some(name) => {
+                if functions.insert(name.clone(), at).is_some() {
+                    return Err(format!("函数声明重复：{name}"));
+                }
             }
-            Some(_) => {}
             None => order.push(at),
         }
     }
@@ -145,10 +146,10 @@ mod tests {
             "patch pair when true on m.old { order after m.other\n map(v) { v }, map(v) { v } }",
             "var total:i32=4",
         ];
-        let helpers = ["fn one()->i32 { 1 }", "fn two()->i32 { 2 }"];
+        let helpers = ["fn one()->i32 { 1 }", "fn Row.two(self:Row)->i32 { 2 }"];
         let base = parse(&format!("module m : sim\n{}", pieces.join("\n")));
         let count = base.0.decls.len();
-        let added = vec![(count, "one".to_owned()), (count + 1, "two".to_owned())];
+        let added = vec![(count, "one".to_owned()), (count + 1, "Row.two".to_owned())];
         for first in 0..=pieces.len() {
             for second in 0..=pieces.len() {
                 let mut lines = pieces.to_vec();
@@ -189,6 +190,7 @@ mod tests {
             "module m : sim\nfn old()->i32 { 1 }",
             "module m : sim\nfn old()->i32 { 1 }\nfn one()->i32 { 1 }\nfn one()->i32 { 2 }",
             "module m : sim\nfn old()->i32 { 1 }\nextern fn one()->i32",
+            "module m : sim\nfn old()->i32 { 1 }\nfn Row.one()->i32 { 1 }",
         ] {
             assert!(arranged(&parse(text), &added).is_err(), "{text}");
         }

@@ -35,7 +35,7 @@ pub(super) fn replace(file: &mut File, id: &Id, parameter: &str, edit: &BodyEdit
 }
 
 impl Release {
-    fn declaration(&self, id: &Id) -> Option<&faux::core::Decl> {
+    pub(super) fn declaration(&self, id: &Id) -> Option<&faux::core::Decl> {
         self.modules()
             .iter()
             .find(|m| m.pkg == id.pkg)?
@@ -59,17 +59,13 @@ impl Release {
                     site["defaultParameter"] = json!(param);
                 }
             }
-            let initial = self
-                .archive
-                .introductions
-                .get(&id.pkg)
-                .map_or(file, |source| &source.file);
+            let initial = self.introduced_file(file, id);
             for slot in &decl.api.params {
                 if let Some(root) = &slot.default_root {
                     args.insert(
                         &slot.key,
                         json!({"root":root,"uses":uses.remove(&slot.key).unwrap_or_default(),"editableBody":body(file,id,&slot.key)?,
-                        "introducedBody":body(initial,id,&slot.key)?}),
+                        "introducedBody":body(&initial,id,&slot.key)?}),
                     );
                 }
             }

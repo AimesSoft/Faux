@@ -13,12 +13,13 @@ struct Bindings {
 impl Bindings {
     // 泛型实例名和层区域名不一定是声明名。每一侧都从自己的执行形取来源，
     // 不能裁掉字符串后缀猜声明，或把新版的展开位置充作旧版的位置。
-    fn index_regions(&mut self, program: &Release) -> Check<()> {
+    fn index_regions(&mut self, program: &Release, next: &Release) -> Check<()> {
         let loaded = program.analysis_program()?;
         for region in loaded.program.regions.keys() {
             if !program.origins.contains_key(region) {
                 let decl = crate::premises::definition(&loaded.program, region);
                 if program.origins.contains_key(&decl) {
+                    let decl = program.reported_address(next, decl);
                     self.owners.insert(region.clone(), decl);
                 }
             }
@@ -26,9 +27,9 @@ impl Bindings {
         Ok(())
     }
 
-    fn dispatch_sites(&mut self, program: &Release) {
+    fn dispatch_sites(&mut self, program: &Release, next: &Release) {
         for choice in &program.dispatch {
-            let owner = key(&choice.site.decl);
+            let owner = program.reported_address(next, key(&choice.site.decl));
             let Some(deps) = self.sites.get_mut(&owner) else {
                 continue;
             };
@@ -38,7 +39,8 @@ impl Bindings {
                 .find(|node| node.key == choice.site.key)
                 .map(|node| &node.site);
             for target in [&choice.implementation, &choice.method] {
-                if let Some(site) = deps.get_mut(&key(target)).and_then(|sites| {
+                let target = program.reported_address(next, key(target));
+                if let Some(site) = deps.get_mut(&target).and_then(|sites| {
                     sites.iter_mut().find(|s| {
                         s["kind"] == "dispatch"
                             && s["key"] == choice.site.key
@@ -269,31 +271,34 @@ impl Release {
         if self.version() == next.version() {
             return Ok(revisions);
         }
-        let items = |p: &Release| {
+        fn items(p: &Release) -> impl Iterator<Item = (String, (Value, Option<&Value>))> {
+            let fields = p.fields();
+            let members = fields
+                .into_iter()
+                .map(|(id, field)| (id, p.member_content(&field)));
             let mut body = p.revision_definitions();
-            body.extend(
-                p.fields()
-                    .into_iter()
-                    .map(|(id, field)| (id, p.member_content(&field))),
-            );
-            body
-        };
-        let before = items(self);
-        let after = items(next);
-        let record = |p: &Release, name: &str, body: Option<&Value>| -> Check<Value> {
-            match body {
-                Some(item) => Ok(json!({"origin":p.origins.get(name),"revision":revision(item)?})),
+            body.extend(members);
+            body.into_iter().map(|(name, item)| {
+                let origin = p.origins.get(&name);
+                (name, (item, origin))
+            })
+        }
+        let before = items(self)
+            .map(|(name, item)| (self.reported_address(next, name), item))
+            .collect::<BTreeMap<_, _>>();
+        let after = items(next).collect::<BTreeMap<_, _>>();
+        let record = |item: Option<&(Value, Option<&Value>)>| -> Check<Value> {
+            match item {
+                Some((item, origin)) => Ok(json!({"origin":origin,"revision":revision(item)?})),
                 None => Ok(Value::Null),
             }
         };
         for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-            if before.get(name) == after.get(name)
-                && self.origins.get(name) == next.origins.get(name)
-            {
+            if before.get(name) == after.get(name) {
                 continue;
             }
-            let old = record(self, name, before.get(name))?;
-            let new = record(next, name, after.get(name))?;
+            let old = record(before.get(name))?;
+            let new = record(after.get(name))?;
             if old != new {
                 revisions.insert(name.clone(), json!({"before":old,"after":new}));
             }
@@ -329,18 +334,20 @@ impl Release {
                 }
                 bindings
                     .sites
-                    .entry(owner.into())
+                    .entry(program.reported_address(next, owner.into()))
                     .or_default()
-                    .entry(dep.into())
+                    .entry(program.reported_address(next, dep.into()))
                     .or_default()
                     .push(location);
             });
             if locations {
-                bindings.index_regions(program)?;
-                bindings.dispatch_sites(program);
+                bindings.index_regions(program, next)?;
+                bindings.dispatch_sites(program, next);
             }
             for (dep, users) in users {
+                let dep = program.reported_address(next, dep);
                 for user in users {
+                    let user = program.reported_address(next, user);
                     bindings.edges.entry(user).or_default().insert(dep.clone());
                 }
             }

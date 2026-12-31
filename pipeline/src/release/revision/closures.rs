@@ -23,7 +23,9 @@ impl Source {
         let bytes = match &self.parameter {
             Some(parameter) => serde_json::to_vec(&(input, parameter)),
             None if self.condition => serde_json::to_vec(&("when", input)),
-            None if self.form_argument.is_some() => serde_json::to_vec(&("form", self.form_argument, input)),
+            None if self.form_argument.is_some() => {
+                serde_json::to_vec(&("form", self.form_argument, input))
+            }
             None => serde_json::to_vec(&input),
         }
         .map_err(|e| e.to_string())?;
@@ -49,8 +51,7 @@ pub(super) fn validate(release: &Release, file: &File, sources: &[Source]) -> Ch
             let owner = release.closure_owner(file, id);
             // 较早的发布物只存了未区分同名方法的字段名。仍需按匿名函数所在
             // 表达式核对它确实属于该成员，保留原始记录与整个发布物的版本。
-            let same_owner = owner == source.owner
-                || release.member_aliases.get(&key(&source.owner)) == Some(&owner);
+            let same_owner = release.same_address(&key(&source.owner), &key(&owner));
             if id.pkg != file.module.join(".")
                 || !seen.insert(id)
                 || !same_owner
@@ -115,7 +116,9 @@ fn current(
                 body: match parameter.as_deref() {
                     Some(name) => Some(parameters::body(file, &owner, name)?),
                     None if condition => Some(condition::body(file, &owner)?),
-                    None if let Some(index) = form_argument => Some(release.form_body(file, &owner, index)?),
+                    None if let Some(index) = form_argument => {
+                        Some(release.form_body(file, &owner, index)?)
+                    }
                     None => match fields
                         .get_or_insert_with(|| release.fields())
                         .get(&key(&owner))
@@ -124,7 +127,7 @@ fn current(
                         None => release.editable_body(file, &owner)?,
                     },
                 },
-                owner,
+                owner: qualified(&release.introduced_address(key(&owner)))?,
                 parameter,
                 condition,
                 form_argument,
@@ -143,35 +146,52 @@ fn current(
     if release.extension_uses.contains_key(&module.pkg) {
         fields.get_or_insert_with(|| release.fields());
     }
-    let mut record = |owner: &Owner, node: &Node, nodes: &[&Node]| {
+    let mut record = |owner: &Owner, node: &Node, nodes: &[&Node]| -> Check<()> {
         let Some(source) = owners.get_mut(owner) else {
-            return;
+            return Ok(());
         };
         if let Some(fields) = &fields {
             for name in release.mentioned(node, nodes, fields) {
                 if let Some(field) = fields.get(&name).filter(|field| field.extension) {
                     let provider = &release.modules()[field.package].pkg;
                     if provider != &module.pkg {
-                        source.bindings.insert(name, packages[provider.as_str()].clone());
+                        source
+                            .bindings
+                            .insert(name, packages[provider.as_str()].clone());
                     }
                 }
             }
         }
         for name in query::references(node).0 {
-            if let Some((pkg, _)) = name.split_once("::")
-                && pkg != module.pkg
-                && let Some(change) = packages.get(pkg)
-            {
-                source.bindings.insert(name, (*change).clone());
-            }
+            let Some((pkg, _)) = name.split_once("::") else {
+                continue;
+            };
+            let Some(change) = packages.get(pkg) else {
+                continue;
+            };
+            // 后来追加的方法各有来源，所在模块的来源区分不了不同分支的同名方法。普通函数在
+            // 方法之前就能追加，已有工程的索引里存着按原来规则算出的来源，不能改变。
+            let added = match qualified(&name) {
+                Ok(id) if id.name.contains('.') => release.addition_identity(&id)?,
+                _ => None,
+            };
+            let change = match added {
+                Some(added) => {
+                    digest(&serde_json::to_vec(&(change, added)).map_err(|e| e.to_string())?)
+                }
+                None if pkg == module.pkg => continue,
+                None => (*change).clone(),
+            };
+            source.bindings.insert(name, change);
         }
+        Ok(())
     };
     for scope in faux::lineage::scopes(module) {
         let owner = enclosing(release, file, scope.id);
         if let Some(body) = scope.body {
             let nodes = body.nodes.iter().collect::<Vec<_>>();
             for node in &nodes {
-                record(&owner, node, &nodes);
+                record(&owner, node, &nodes)?;
             }
         }
     }
@@ -189,7 +209,7 @@ fn current(
                     },
                     node,
                     &nodes,
-                );
+                )?;
             }
         }
     }
@@ -205,7 +225,20 @@ fn current(
         };
         let nodes = release.member_nodes(field);
         for node in &nodes {
-            record(&owner, node, &nodes);
+            record(&owner, node, &nodes)?;
+        }
+    }
+    // 字段沿用引入时的地址，后来追加同名方法不改变摘要。体内若也用到那个方法，两者的
+    // 来源都要留下，字段仍写作 #member。
+    for source in owners.values_mut() {
+        let bindings = std::mem::take(&mut source.bindings);
+        for (name, change) in &bindings {
+            let earlier = release.introduced_address(name.clone());
+            let name = match earlier != *name && bindings.contains_key(&earlier) {
+                true => name.clone(),
+                false => earlier,
+            };
+            source.bindings.insert(name, change.clone());
         }
     }
     Ok(owners)
@@ -227,8 +260,15 @@ impl Release {
         let mut result = BTreeMap::new();
         for source in saved.iter().chain(next.values()) {
             let change = source.digest(packages[module.pkg.as_str()])?;
+            // 成员的旧地址可能就是后来追加的同名方法，须按匿名函数实际所在处区分。
+            let owner = match source.retained.first() {
+                Some(id) if self.member_aliases.contains_key(&key(&source.owner)) => {
+                    self.closure_owner(file, id)
+                }
+                _ => source.owner.clone(),
+            };
             // 不同分支追加的同名子句，即使后来修订成同一个体，捕获的词法来源仍不同。
-            let change = if let Some(origin) = self.addition_identity(&source.owner)? {
+            let change = if let Some(origin) = self.addition_identity(&owner)? {
                 digest(&serde_json::to_vec(&(&change, origin)).map_err(|e| e.to_string())?)
             } else {
                 change
@@ -243,10 +283,7 @@ impl Release {
     pub(in crate::release) fn introduced_body(&self, file: &File, id: &Id) -> Check<Value> {
         if let Some(initial) = self.archive.introductions.get(&id.pkg) {
             if id.derivation().is_none() {
-                if let Some(entry) = initial.addition(&id.name) {
-                    return self.published_body(&entry.file(&id.pkg), id);
-                }
-                return self.published_body(&initial.file, id);
+                return self.published_body(&self.introduced_file(file, id), id);
             }
             if let Some(source) = initial.closures.iter().find(|s| s.retained.contains(id)) {
                 return Ok(json!(source.introduced_body(id)));

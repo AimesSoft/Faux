@@ -86,6 +86,15 @@ pub(super) fn declaration_nodes(
     state_arguments(pair, old, new)
 }
 
+/// 与 declaration_nodes 相同，对应的是第 at 项用声明形式写下的登记。
+pub(super) fn application_nodes(old: &ast::File, new: &ast::File, at: usize) -> Check<Ids> {
+    let (_, before) = old.applications.get(at).ok_or("缺少登记")?;
+    let (_, after) = new.applications.get(at).ok_or("缺少登记")?;
+    let mut pair = Pair::default();
+    pair.visit(&json!(before), &json!(after))?;
+    state_arguments(pair, old, new)
+}
+
 fn state_arguments(mut pair: Pair, old: &ast::File, new: &ast::File) -> Check<Ids> {
     let mut pending = old.state_args.iter().collect::<BTreeMap<_, _>>();
     while !pending.is_empty() {

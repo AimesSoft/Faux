@@ -316,7 +316,7 @@ pub(super) fn compare<'a>(before: Tree<'a>, after: Tree<'a>, manual: &[Move<Anch
     alignment.descend(false);
     for (index, (artifact,owner,_,_)) in [(&mut alignment.before,before), (&mut alignment.after,after)] {
         if index.nodes.values().any(|shape| shape.node.op == Op::CallFn) {
-            index.calls = Calls::new(index.nodes.values().map(|shape| shape.node)).with_captures(artifact,owner);
+            index.calls = Calls::new(index.nodes.values().map(|shape| shape.node)).with_captures(artifact, owner, |holder| super::scope_nodes(artifact, holder));
         }
     }
     alignment.pairs.retain(|a, b| alignment.blocked.contains(a)

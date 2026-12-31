@@ -3,6 +3,7 @@
 use super::{Fact, Loaded, Names, Release, Report};
 use faux_pipeline::premises::definition;
 
+// 前提涉及的定义，写作它在基础版中的地址。
 fn source(base: &Release, loaded: &Loaded, fact: &Fact) -> String {
     match fact {
         Fact::Region(id) | Fact::Shape(id) | Fact::Recursive(id) => definition(&loaded.program, id),
@@ -40,7 +41,8 @@ impl Report {
         let diff = base.revision_diff(next)?;
         let mut paths = Names::new();
         for rejection in &mut self.rejected {
-            let id = source(base, loaded, &rejection.fact);
+            // 修订和依赖按当前版的地址列出，同名的方法和字段可能换过地址。
+            let id = base.reported_address(next, source(base, loaded, &rejection.fact));
             let related = paths.entry(id.clone()).or_insert_with(|| diff.paths(&id));
             if !related.is_empty() {
                 rejection.revision_source = Some(id);

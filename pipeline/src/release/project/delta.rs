@@ -1,7 +1,7 @@
 //! 将完整草稿对应到当前模块。先得到一批日常修订、撤销、重交和重绑，
 //! 再统一解析依赖、类型和组合，不在文件之间产生可采用的中间版。
 use super::{Added, Input, arranged, equivalent};
-use crate::release::{Release, syntax};
+use crate::release::{Release, dependencies, syntax};
 use faux::{
     SourceFile,
     ast::{self, File},
@@ -146,6 +146,45 @@ fn choice(batch: &Value, generated: usize) -> Value {
     Value::Array(proposed)
 }
 
+// 沿用旧语法的声明仍带引入时的行列，前面插入别的声明后与草稿对不上。失败时把
+// 草稿本身整份编译一次。没有附加编辑时草稿自身的诊断就是失败的原因，有附加编辑时
+// 只在内容逐条相同时改用草稿中的位置。失败与编译无关时保留原来的说明。沿用的行列选择器
+// 要先换到草稿中的同一处，换不了时草稿自身的诊断可能只是选择器错位，也按内容核对。
+fn located(
+    base: &Release,
+    files: &[Input],
+    hosts: usize,
+    fresh: &BTreeSet<faux::core::Id>,
+    complete: bool,
+    error: String,
+) -> String {
+    let raw = files
+        .iter()
+        .map(|file| (file.path.clone(), file.raw.0.clone()))
+        .collect();
+    let Ok((mut raw, _)) = dependencies::initial(raw, hosts) else {
+        return error;
+    };
+    let complete = sites::settle(base, &mut raw, fresh).is_ok() && complete;
+    let Err(found) = faux::emit_release_bindings(raw) else {
+        return error;
+    };
+    let found = found.join("\n");
+    fn messages(text: &str) -> Vec<&str> {
+        let mut lines = text
+            .lines()
+            .map(|line| line.split_once(": ").map_or(line, |(_, message)| message))
+            .collect::<Vec<_>>();
+        lines.sort_unstable();
+        lines
+    }
+    if complete || messages(&found) == messages(&error) {
+        found
+    } else {
+        error
+    }
+}
+
 pub(super) fn derive(
     base: &Release,
     old_files: &[SourceFile],
@@ -265,6 +304,7 @@ pub(super) fn derive_inputs(
         return Ok(base.clone());
     }
     let edits = Value::Array(edits);
+    let written = fresh.clone();
     let layout = layout.then_some(Draft {
         order: &order,
         hosts,
@@ -277,6 +317,7 @@ pub(super) fn derive_inputs(
         base.apply_edits_with_layout(&pinned, layout.as_ref())
     };
     apply(&edits).map_err(|error| {
+        let error = located(base, files, hosts, &written, extra.is_empty(), error);
         // 候选位置也必须落在本次草稿上。沿用旧工程写回会丢失移动、
         // 注释和缩进，还可能把旧的字节区间作为作者的选择交回。
         let verify = |batch: &Value| {
@@ -288,7 +329,9 @@ pub(super) fn derive_inputs(
                 Ok(next)
             }
         };
-        base.conflict_report(&edits, error, Some(&verify))
+        let none = BTreeMap::new();
+        let appended = layout.as_ref().map_or(&none, |draft| &draft.functions);
+        base.conflict_report(&edits, error, Some(&verify), appended)
             .to_string()
     })
 }

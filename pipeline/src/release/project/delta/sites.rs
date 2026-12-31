@@ -2,10 +2,11 @@
 //! 的结构化修改，真正的选择和类型检查只在整批候选上执行。
 use super::super::{
     Input,
-    positions::{Ids, declaration_nodes},
+    positions::{Ids, application_nodes, declaration_nodes},
+    uses::position,
 };
 use crate::link::{Check, key};
-use crate::release::{Syntax, revision::Function};
+use crate::release::{Release, Syntax, revision::Function};
 use faux::{
     ast::{DeclKind::Patch, NodeId, Site},
     core::Id,
@@ -19,7 +20,7 @@ pub(in crate::release) struct Draft<'a> {
     pub(in crate::release) hosts: usize,
     pub(super) files: Vec<Input>,
     pub(super) fresh: BTreeSet<Id>,
-    // 各模块草稿中新写的普通函数，按原文先后排列。
+    // 各模块草稿中新写的普通函数和方法，按原文先后排列。
     pub(in crate::release) functions: BTreeMap<String, Vec<Function>>,
 }
 
@@ -70,6 +71,33 @@ fn targets(resolution: &Resolution) -> BTreeMap<Id, &Symbol> {
 }
 
 impl Draft<'_> {
+    /// 候选 next 中的节点在草稿原文里的行列。
+    pub(in crate::release) fn written_node(
+        &self,
+        next: &Release,
+        module: &str,
+        node: NodeId,
+    ) -> Option<String> {
+        let at = next.modules().iter().position(|m| m.pkg == module)?;
+        let input = self.files.get(at)?;
+        // 同批的结构化编辑可能改了别的声明，只对应节点所在的这一条声明或登记。
+        let (syntax, parsed) = (&next.syntax()[at].1, &input.parsed);
+        let decls = 0..syntax.decls.len().min(parsed.0.decls.len());
+        let decls = decls.filter_map(|i| declaration_nodes(syntax, i, &parsed.0, i).ok());
+        let applications = 0..syntax.applications.len();
+        let applications =
+            applications.filter_map(|i| application_nodes(syntax, &parsed.0, i).ok());
+        let ids = decls
+            .chain(applications)
+            .find(|ids| ids.contains_key(&node))?;
+        let range = parsed.1.nodes.get(ids.get(&node)?)?;
+        Some(format!(
+            "{}:{}",
+            input.path,
+            position(&input.text, range.start)
+        ))
+    }
+
     pub(in crate::release) fn bind(&self, files: &mut [Syntax]) -> Check<Targets> {
         if self.fresh.is_empty() {
             return Ok(Targets::new());
@@ -87,54 +115,95 @@ impl Draft<'_> {
         let raw_bindings = faux::resolve::resolve(&physical);
         let (logical, new_bindings) =
             faux::resolve_explicit_syntax(files.to_vec()).map_err(|errors| errors.join("\n"))?;
-        let right = targets(&new_bindings);
-        let mut owners = BTreeMap::new();
-        let mut positions = BTreeMap::new();
-        for (patch, a) in targets(&raw_bindings) {
-            if self.fresh.contains(&patch)
-                && let Some(b) = right.get(&patch)
-                && a.file == b.file
-                && a.module == b.module
-                && a.name == b.name
-                && a.kind == b.kind
-            {
-                positions.entry(a.file).or_insert_with(|| {
-                    (
-                        faux::selector_positions(&physical.files[a.file].1),
-                        faux::selector_positions(&logical.files[b.file].1),
-                    )
-                });
-                owners.insert(patch, (a.file, a.decl, b.decl));
-            }
-        }
-        let mut maps = BTreeMap::new();
-        let mut expected = Targets::new();
-        for (_, file) in files {
-            for decl in &mut file.decls {
-                let Patch(p) = &mut decl.kind else { continue };
-                let id = Id::named(file.module.join("."), p.name.clone());
-                if !self.fresh.contains(&id) {
-                    continue;
-                }
-                let missing = || format!("补丁 {} 的草稿位置与候选语法不对应", key(&id));
-                let &(host, before, after) = owners.get(&id).ok_or_else(missing)?;
-                let nodes = maps
-                    .entry((host, before, after))
-                    .or_insert_with(|| {
-                        declaration_nodes(
-                            &physical.files[host].1,
-                            before,
-                            &logical.files[host].1,
-                            after,
-                        )
-                    })
-                    .as_ref()
-                    .map_err(|why| format!("{}：{why}", missing()))?;
-                let selected =
-                    project(&mut p.site, nodes, &positions[&host]).ok_or_else(missing)?;
-                expected.insert(id, (host, selected));
-            }
-        }
-        Ok(expected)
+        let from = (physical.files.as_slice(), &raw_bindings);
+        let to = (logical.files.as_slice(), &new_bindings);
+        carry(files, from, to, |id| self.fresh.contains(id))
     }
+}
+
+/// files 中 wanted 选中的行列和节点号按 from 写成，换算到 to 中的同一条声明。
+fn carry(
+    files: &mut [Syntax],
+    from: (&[Syntax], &Resolution),
+    to: (&[Syntax], &Resolution),
+    wanted: impl Fn(&Id) -> bool,
+) -> Check<Targets> {
+    let right = targets(to.1);
+    let mut owners = BTreeMap::new();
+    let mut positions = BTreeMap::new();
+    for (patch, a) in targets(from.1) {
+        if wanted(&patch)
+            && let Some(b) = right.get(&patch)
+            && a.module == b.module
+            && a.name == b.name
+            && a.kind == b.kind
+        {
+            positions.entry(a.file).or_insert_with(|| {
+                (
+                    faux::selector_positions(&from.0[a.file].1),
+                    faux::selector_positions(&to.0[b.file].1),
+                )
+            });
+            owners.insert(patch, ((a.file, a.decl), (b.file, b.decl)));
+        }
+    }
+    let mut maps = BTreeMap::new();
+    let mut expected = Targets::new();
+    for (_, file) in files {
+        for decl in &mut file.decls {
+            let Patch(p) = &mut decl.kind else { continue };
+            let id = Id::named(file.module.join("."), p.name.clone());
+            if !wanted(&id) {
+                continue;
+            }
+            let missing = || format!("补丁 {} 的草稿位置与候选语法不对应", key(&id));
+            let &(before, after) = owners.get(&id).ok_or_else(missing)?;
+            let nodes = maps
+                .entry((before, after))
+                .or_insert_with(|| {
+                    let (old, new) = (&from.0[before.0].1, &to.0[after.0].1);
+                    declaration_nodes(old, before.1, new, after.1)
+                })
+                .as_ref()
+                .map_err(|why| format!("{}：{why}", missing()))?;
+            let selected =
+                project(&mut p.site, nodes, &positions[&before.0]).ok_or_else(missing)?;
+            expected.insert(id, (after.0, selected));
+        }
+    }
+    Ok(expected)
+}
+
+/// 草稿没有改写的行列和节点号沿用归档选中的位置，不按草稿中的数字解释。单独编译草稿
+/// 之前先换成那一处现在的行列或节点号。
+pub(super) fn settle(base: &Release, raw: &mut [Syntax], fresh: &BTreeSet<Id>) -> Check<()> {
+    let mut kept = BTreeMap::new();
+    for (_, file) in base.syntax() {
+        for decl in &file.decls {
+            if let Patch(p) = &decl.kind {
+                kept.insert(Id::named(file.module.join("."), p.name.clone()), &p.site);
+            }
+        }
+    }
+    let mut pending = BTreeSet::new();
+    for (_, file) in raw.iter_mut() {
+        for decl in &mut file.decls {
+            let Patch(p) = &mut decl.kind else { continue };
+            let id = Id::named(file.module.join("."), p.name.clone());
+            if matches!(p.site, Site::Position(_) | Site::Node { .. }) && !fresh.contains(&id) {
+                p.site = (*kept.get(&id).ok_or("沿用的选择器不在基础版中")?).clone();
+                pending.insert(id);
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (old, before) = faux::resolve_explicit_syntax(base.syntax().to_vec())
+        .map_err(|errors| errors.join("\n"))?;
+    let new = faux::expand_explicit_syntax(raw.to_vec()).map_err(|errors| errors.join("\n"))?;
+    let after = faux::resolve::resolve(&new);
+    let from = (old.files.as_slice(), &before);
+    let to = (new.files.as_slice(), &after);
+    carry(raw, from, to, |id| pending.contains(id)).map(|_| ())
 }

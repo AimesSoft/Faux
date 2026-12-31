@@ -237,7 +237,7 @@ impl Release {
                     } else {
                         key(&self.closure_owner(file, &id))
                     };
-                    origin["owner"] = json!(owner);
+                    origin["owner"] = json!(self.introduced_address(owner));
                     if let Some((parameter, _)) = syntax::argument_lambda(file, &id) {
                         origin["parameter"] = json!(parameter);
                     } else if let Some((index, _)) = self.form_lambda(file, &id) {
@@ -703,10 +703,8 @@ impl Release {
 
     pub(crate) fn reintroduced<'a>(&'a self, next: &'a Release) -> impl Iterator<Item = &'a String> {
         next.origins.iter().filter_map(|(id, origin)| {
-            self.origins
-                .get(id)
-                .is_some_and(|old| old != origin)
-                .then_some(id)
+            let old = self.origins.get(&*next.address_in(self, id)?)?;
+            (old != origin).then_some(id)
         })
     }
 
@@ -727,37 +725,45 @@ impl Release {
             .collect::<Vec<_>>();
         let old_fields = self.fields();
         let fields = next.fields();
+        let previous = |id: &str| old_fields.get(&*next.address_in(self, id)?);
         let new_members = fields
             .keys()
-            .filter(|id| !old_fields.contains_key(*id))
+            .filter(|id| previous(id).is_none())
             .collect::<Vec<_>>();
         let removed_members = old_fields
             .keys()
-            .filter(|id| !fields.contains_key(*id))
+            .filter(|id| {
+                let current = self.address_in(next, id);
+                current.is_none_or(|name| !fields.contains_key(&*name))
+            })
             .collect::<Vec<_>>();
         let changed_members = fields
             .keys()
             .filter(|id| {
-                old_fields.get(*id).is_some_and(|old| {
+                previous(id).is_some_and(|old| {
                     self.member_content(old) != next.member_content(&fields[*id])
                 })
             })
             .collect::<Vec<_>>();
         let reintroduced = self.reintroduced(next).collect::<Vec<_>>();
-        let (users, _) = self.dependencies();
+        let mut users = BTreeMap::<String, BTreeSet<String>>::new();
+        for (name, items) in self.dependencies().0 {
+            let items = items.into_iter().map(|user| self.reported_address(next, user));
+            users.entry(self.reported_address(next, name)).or_default().extend(items);
+        }
         let (new_users, unknown) = next.dependencies();
         let mut affected = BTreeSet::new();
-        let mut pending = added
+        let withdrawn = removed.iter().chain(&removed_members);
+        let mut pending = withdrawn
+            .map(|name| self.reported_address(next, (*name).clone()))
+            .collect::<Vec<_>>();
+        let current = added
             .iter()
-            .chain(&removed)
             .chain(&changed)
             .chain(&reintroduced)
             .chain(&new_members)
-            .chain(&removed_members)
-            .chain(&changed_members)
-            .copied()
-            .cloned()
-            .collect::<Vec<_>>();
+            .chain(&changed_members);
+        pending.extend(current.copied().cloned());
         for module in self.modules().iter().chain(next.modules()) {
             if self.modules().iter().find(|m| m.pkg == module.pkg)
                 != next.modules().iter().find(|m| m.pkg == module.pkg)
