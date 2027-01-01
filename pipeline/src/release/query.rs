@@ -6,7 +6,7 @@ mod locations;
 mod registry;
 pub use diff::RevisionDiff;
 
-fn named(ty: &Ty, output: &mut BTreeSet<String>) {
+pub(super) fn named(ty: &Ty, output: &mut BTreeSet<String>) {
     match ty {
         Ty::Named { id } => {
             output.insert(key(id));
@@ -35,6 +35,17 @@ fn named(ty: &Ty, output: &mut BTreeSet<String>) {
     }
 }
 
+// 后来追加的声明，来源在所在模块之外还要计入那次追加。
+fn stamp_addition(origin: &mut Value, addition: Option<String>) -> Check<()> {
+    if let Some(addition) = addition {
+        origin["change"] = json!(digest(
+            &serde_json::to_vec(&(&origin["change"], &addition)).map_err(|e| e.to_string())?
+        ));
+        origin["addition"] = json!(addition);
+    }
+    Ok(())
+}
+
 impl crate::link::RootTemplate {
     fn references(&self) -> BTreeSet<String> {
         let mut result = BTreeSet::new();
@@ -50,9 +61,14 @@ impl crate::link::RootTemplate {
 }
 
 pub(super) fn references(node: &Node) -> (Vec<String>, Option<&'static str>) {
+    partial_references(node, &node.ty)
+}
+
+// 只取用结果的一部分时，类型以那一部分的 ty 为准。
+pub(super) fn partial_references(node: &Node, ty: &Ty) -> (Vec<String>, Option<&'static str>) {
     let mut output = BTreeSet::new();
     let mut unknown = None;
-    named(&node.ty, &mut output);
+    named(ty, &mut output);
     match &node.op {
         Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } => {
             for ty in &plan.types {
@@ -222,12 +238,7 @@ impl Release {
             let bodies = self.derived_bodies(module, file, &packages)?;
             for (ordinal, id) in self.definition_ordinals(module, file) {
                 let mut origin = json!({"change":change,"application":"default","ordinal":ordinal,"module":module.pkg,"path":path});
-                if let Some(addition) = self.addition_identity(&id)? {
-                    origin["change"] = json!(digest(
-                        &serde_json::to_vec(&(change, &addition)).map_err(|e| e.to_string())?
-                    ));
-                    origin["addition"] = json!(addition);
-                }
+                stamp_addition(&mut origin, self.addition_identity(&id)?)?;
                 if let Some(derived) = id.derivation() {
                     origin["change"] = json!(bodies[&id]);
                     origin["ordinal"] = json!(derived.node);
@@ -249,9 +260,9 @@ impl Release {
                 origins.insert(key(&id), origin);
             }
         }
-        self.bind_clause_origins(&mut origins)?;
         for (name, field) in self.fields() {
             let at = field.package;
+            let ordinal = self.member_ordinal(&field);
             if let Some(default) = field
                 .member
                 .initial
@@ -259,11 +270,15 @@ impl Release {
                 .and_then(|initial| initial.from.as_ref())
                 && let Some(origin) = origins.get_mut(&key(default))
             {
-                origin["ordinal"] = json!(["default", field.extension, field.ordinal]);
+                origin["ordinal"] = json!(["default", field.extension, ordinal]);
             }
-            origins.insert(name,json!({"change":changes[at],"application":"default","ordinal":field.ordinal,
-                "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0}));
+            let mut origin = json!({"change":changes[at],"application":"default","ordinal":ordinal,
+                "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0});
+            stamp_addition(&mut origin, self.member_identity(&field)?)?;
+            origins.insert(name, origin);
         }
+        // 子句可以选中字段默认值和变体回退，要等成员的来源齐备。
+        self.bind_clause_origins(&mut origins)?;
         Ok(origins)
     }
 

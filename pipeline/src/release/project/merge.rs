@@ -2,7 +2,7 @@
 mod texts;
 use super::uses::{Parts, Pieces};
 use crate::link::key;
-use crate::release::{Release, batch, revision};
+use crate::release::{Release, batch, fields, revision};
 use faux::SourceFile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -291,6 +291,8 @@ fn check_patches(
         .map(|group| (&group.id, &group.order))
         .collect();
     let targets: BTreeMap<_, _> = other.release.selectors().collect();
+    let members = fields::member_names(&edits.release.fields());
+    let mut mentions = None;
     for module in edits.release.definitions_by_module() {
         let mut touched = BTreeSet::new();
         let reordered = reordered.contains(module.pkg.as_str());
@@ -314,7 +316,11 @@ fn check_patches(
                 ));
             }
             // 选中的操作引用的方法可以由两侧各自追加，名字和原文相同也不是同一个。
-            let selected = edits.release.selected_references(&patch.target);
+            if mentions.is_none() {
+                mentions = Some(revision::Mentions::new(edits.release)?);
+            }
+            let mentions = mentions.as_ref().unwrap();
+            let selected = edits.release.selected_references(&patch.target, mentions);
             // 不知道引用了什么时，任何一条声明在两侧来源不同都可能影响它。
             let unknown = || edits.release.origins.keys().any(|name| changed(name));
             if selected.is_none() && unknown() {
@@ -331,7 +337,9 @@ fn check_patches(
                     file.path
                 ));
             }
+            // 默认值只在被选中时单独发射，回退没有声明来源，都以所属成员的来源为准。
             let target = key(&patch.target.decl);
+            let target = members.get(&target).cloned().unwrap_or(target);
             let other_target = targets.get(&patch.id).copied();
             if changed(&target)
                 || old.is_some_and(|p| {
@@ -379,8 +387,8 @@ fn check_patches(
     Ok(())
 }
 
-// 追加的函数和方法也有各自的引入身份，不能由所在模块的来源代替。两侧分别追加同名
-// 函数时，文本可以恰好相同。对它的修改和新引用只能属于草稿原来看到的那一个。
+// 追加的函数、方法和类型也有各自的引入身份，不能由所在模块的来源代替。两侧分别追加
+// 同名声明时，文本可以恰好相同。对它的修改和新引用只能属于草稿原来看到的那一个。
 fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(), String> {
     let replaced: BTreeSet<_> = [base, edits]
         .iter()
@@ -394,38 +402,82 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
         .filter(|(from, name)| replaced(from, name, base, other, edits))
         .map(|(_, name)| name)
         .collect();
-    if replaced.is_empty() {
+    // 扩展的字段和变体随贡献它的模块换来源，所属类型的来源不变。
+    let members = edits.release.fields().into_iter().filter(|(name, field)| {
+        field.extension && self::replaced(edits.release, name, base, other, edits)
+    });
+    let members = members.map(|(name, _)| name).collect::<BTreeSet<_>>();
+    if replaced.is_empty() && members.is_empty() {
         return Ok(());
     }
-    // 匿名函数单独成为定义，仍归写下它的函数。
+    // 匿名函数单独成为定义，仍归写下它的函数。类型的默认值和回退归这个类型。
     let root = |name: &str| match batch::target(name) {
         Ok(mut id) => {
             while let Some(parent) = id.derivation() {
                 id = (*parent.owner).clone();
             }
-            key(&id)
+            key(&revision::written_owner(&id))
         }
         Err(_) => name.to_owned(),
     };
     let path = |name: &str| {
-        let pkg = name.split_once("::").map_or(name, |(pkg, _)| pkg);
+        // 扩展成员写在贡献它的模块里，与类型所在的模块不同。
+        let fields = edits.release.fields();
+        let pkg = match fields.get(name) {
+            Some(field) => edits.release.modules()[field.package].pkg.as_str(),
+            None => name.split_once("::").map_or(name, |(pkg, _)| pkg),
+        };
         let file = edits.files.get(pkg).or_else(|| base.files.get(pkg));
         file.map_or(pkg, |file| file.path.as_str()).to_owned()
     };
     let changed = base.release.changed_revisions(edits.release)?;
     if let Some(name) = changed.keys().find(|name| replaced.contains(&root(name))) {
         return Err(format!(
-            "{} 合并冲突：函数 {} 在两侧来源不同，请确认修改",
+            "{} 合并冲突：声明 {} 在两侧来源不同，请确认修改",
             path(name),
             root(name)
         ));
     }
+    // 运行图和签名看不到的引用，例如关联位置的类型实参，以草稿新写和改写的原文为准。
+    let mentions = revision::Mentions::new(edits.release)?;
+    for (at, user, names) in mentions.rewritten(base.release) {
+        let mut names = names.iter();
+        if let Some(target) = names.find(|name| replaced.contains(*name) || members.contains(*name))
+        {
+            return Err(format!(
+                "{} 合并冲突：{user} 引用的 {target} 在两侧来源不同，请确认绑定",
+                path(&format!("{}::*", edits.release.modules()[at].pkg))
+            ));
+        }
+    }
+    // 没有成员的扩展不产生修订，按扩展的数目找出草稿新写的。
+    let extends = |release: &Release, pkg: &str, target: &str| {
+        let mut modules = release.definitions_by_module();
+        let module = modules.find(|module| module.pkg == pkg);
+        let extensions = module.into_iter().flat_map(|module| &module.extensions);
+        extensions.filter(|item| key(&item.target) == target).count()
+    };
+    for module in edits.release.definitions_by_module() {
+        for target in module.extensions.iter().map(|item| key(&item.target)) {
+            let count = |release| extends(release, &module.pkg, &target);
+            if replaced.contains(&target) && count(edits.release) > count(base.release) {
+                return Err(format!(
+                    "{} 合并冲突：扩展的 {target} 在两侧来源不同，请确认绑定",
+                    path(&format!("{}::*", module.pkg))
+                ));
+            }
+        }
+    }
     let (users, _) = edits.release.dependencies();
+    let written = edits.release.signature_users();
     for target in &replaced {
-        let mut users = users.get(target).into_iter().flatten();
+        let mut users = [&users, &written]
+            .into_iter()
+            .filter_map(|users| users.get(target))
+            .flatten();
         if let Some(user) = users.find(|user| changed.contains_key(*user)) {
             return Err(format!(
-                "{} 合并冲突：{} 引用的函数 {target} 在两侧来源不同，请确认绑定",
+                "{} 合并冲突：{} 引用的 {target} 在两侧来源不同，请确认绑定",
                 path(user),
                 root(user)
             ));

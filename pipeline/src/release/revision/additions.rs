@@ -1,4 +1,4 @@
-//! 给已有扩展追加子句、给已有模块追加函数或方法时，不改变引入原模块的语法或互引组。
+//! 给已有扩展追加子句、给已有模块追加函数、方法或类型时，不改变引入原模块的语法或互引组。
 //! 每次追加另存首次声明与当时的绑定，之后只需要当前体和这份记录。
 use super::*;
 use ast::{Decl, NodeId, RoutineKind, Type};
@@ -10,7 +10,7 @@ pub(super) struct Addition {
     decl: Decl,
     nodes: u32,
     pub(super) batch: String,
-    // 子句的原目标及其来源。函数没有选择器，不写这两项。
+    // 子句的原目标及其来源。函数和类型没有选择器，不写这两项。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) owner: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -34,6 +34,15 @@ impl Addition {
             DeclKind::Patch(patch) => Some(patch),
             _ => None,
         }
+    }
+
+    pub(super) fn is_type(&self) -> bool {
+        types::plain_type(&self.decl).is_some()
+    }
+
+    pub(super) fn identity(&self) -> Check<String> {
+        let value = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        Ok(digest(&value))
     }
 
     fn name(&self) -> Option<String> {
@@ -61,7 +70,7 @@ pub(in crate::release) fn plain_function(decl: &Decl) -> Option<String> {
 fn appended_name(decl: &Decl) -> Option<String> {
     match &decl.kind {
         DeclKind::Patch(patch) => Some(patch.name.clone()),
-        _ => plain_function(decl),
+        _ => plain_declaration(decl),
     }
 }
 
@@ -85,7 +94,7 @@ fn state_arguments(file: &File, decl: &Decl) -> Check<Vec<(NodeId, Type)>> {
     Ok(result.into_iter().collect())
 }
 
-/// 草稿中新写的函数，沿用草稿文件的节点号。加入定义图时重新分配。
+/// 草稿中新写的函数或类型，沿用草稿文件的节点号。加入定义图时重新分配。
 pub(in crate::release) struct Function {
     decl: Decl,
     state_args: Vec<(NodeId, Type)>,
@@ -158,13 +167,13 @@ impl Introduction {
             .find(|entry| entry.name().as_deref() == Some(name))
     }
 
-    /// 追加的函数在定义图中的下标。原有声明在前，各次追加按先后排列。
+    /// 追加的函数和类型在定义图中的下标。原有声明在前，各次追加按先后排列。
     pub(in crate::release) fn functions(&self) -> Vec<(usize, String)> {
         self.additions
             .iter()
             .enumerate()
             .filter_map(|(offset, entry)| {
-                let name = plain_function(&entry.decl)?;
+                let name = plain_declaration(&entry.decl)?;
                 Some((self.file.decls.len() + offset, name))
             })
             .collect()
@@ -186,7 +195,7 @@ impl Introduction {
             return Err(format!("追加子句缺少原扩展：{pkg}"));
         }
         for entry in &self.additions {
-            let name = entry.name().ok_or("追加的声明不是子句、普通函数或方法")?;
+            let name = entry.name().ok_or("追加的声明不是子句、普通函数、方法或类型")?;
             let shape = match entry.patch() {
                 Some(patch) => {
                     patch.advice.len() == 1
@@ -219,11 +228,15 @@ impl Introduction {
 
 impl Release {
     /// 来源记录里的成员地址。后来追加的同名方法只改变查询时的写法，不改变成员
-    /// 引入时的身份。与方法同时引入的成员一直带 #member。
+    /// 引入时的身份。与方法同时引入的成员一直带 #member，包括同一批追加的类型和方法。
     pub(crate) fn introduced_address(&self, name: String) -> String {
-        self.address_before(name, |id| {
-            let intro = self.archive.introductions.get(&id.pkg);
-            intro.is_some_and(|intro| intro.addition(&id.name).is_some())
+        self.address_before(name, |method| {
+            let batch = |id: &Id| {
+                let intro = self.archive.introductions.get(&id.pkg)?;
+                Some(&intro.addition(&id.name)?.batch)
+            };
+            let added = batch(method);
+            added.is_some() && types::method_owner(method).and_then(|ty| batch(&ty)) != added
         })
     }
 
@@ -262,7 +275,7 @@ impl Release {
         self.function_additions(&self.modules()[at].pkg)
     }
 
-    /// 追加的函数不占用原有声明和子句的序号，它们仍与引入时相同。
+    /// 追加的函数和类型不占用原有声明和子句的序号，它们仍与引入时相同。
     pub(in crate::release) fn definition_ordinals(
         &self,
         module: &Artifact,
@@ -322,7 +335,7 @@ impl Release {
                     .ok_or("追加声明缺少模块")?;
                 let start = initial.file.decls.len() + initial.additions.len();
                 for decl in file.decls.get(start..).ok_or("追加声明缺少原始语法")? {
-                    let name = appended_name(decl).ok_or("追加的声明不是子句、普通函数或方法")?;
+                    let name = appended_name(decl).ok_or("追加的声明不是子句、普通函数、方法或类型")?;
                     pending.insert(Id::named(pkg.clone(), name), batch.clone());
                     appended.push((pkg, file, decl, batch.clone()));
                 }
@@ -348,7 +361,7 @@ impl Release {
         // 明确移过的目标另由 retarget 核对最初绑定。其余在重开时必须仍命中原来源。
         for (pkg, intro) in &self.archive.introductions {
             for (offset, entry) in intro.additions.iter().enumerate() {
-                // 函数没有选择器。它的声明由引入记录的签名核对。
+                // 函数和类型没有选择器。它们的声明由引入记录的签名核对。
                 let Some(patch) = entry.patch() else {
                     continue;
                 };
@@ -390,7 +403,10 @@ impl Release {
                 let (owner, source, _) = binding(pkg, patch)?;
                 // 同批的方法还没有写入引入记录，也算后来追加的。
                 let owner = self.introduced_address(owner);
-                let owner = self.address_before(owner, |id| pending.contains_key(id));
+                let owner = self.address_before(owner, |id| {
+                    let owner = types::method_owner(id);
+                    pending.contains_key(id) && !owner.is_some_and(|ty| pending.contains_key(&ty))
+                });
                 (owner, source, vec![])
             } else {
                 (String::new(), String::new(), state_arguments(file, decl)?)
@@ -424,15 +440,6 @@ impl Release {
         if id.derivation().is_some() {
             return Ok(None);
         }
-        self.archive
-            .introductions
-            .get(&id.pkg)
-            .and_then(|intro| intro.addition(&id.name))
-            .map(|entry| {
-                serde_json::to_vec(entry)
-                    .map(|value| digest(&value))
-                    .map_err(|e| e.to_string())
-            })
-            .transpose()
+        self.addition_of(id).map(Addition::identity).transpose()
     }
 }

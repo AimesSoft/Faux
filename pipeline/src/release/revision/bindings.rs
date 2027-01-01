@@ -1,7 +1,7 @@
 //! 通配引入的提供者可以变化，即使新旧依赖集合没有交集。
 //! 只比较保留下来的语法。修订体使用新节点，重交模块重新解析全部名字。
 use super::*;
-use faux::resolve::{Owner, Resolution, SymId, Target};
+use faux::resolve::{Owner, Resolution, Selector, SymId, Target};
 
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
 enum Site {
@@ -14,14 +14,16 @@ enum Site {
     Touches(String, usize),
     Bound(String, usize),
     Receiver(String),
+    Selector(String, String),
 }
 
-// 两侧各自追加的声明排在同一个下标上，不能按下标配对。函数和子句按名字，
+// 两侧各自追加的声明排在同一个下标上，不能按下标配对。函数、类型和子句按名字，
 // 其余声明不会移动，仍按下标。
 fn owner(at: usize, decl: &ast::Decl) -> String {
     match &decl.kind {
         DeclKind::Routine(routine) => format!("fn {}", routine.name.join(".")),
         DeclKind::Patch(patch) => format!("patch {}", patch.name),
+        DeclKind::Record { name, .. } | DeclKind::Enum { name, .. } => format!("type {name}"),
         _ => at.to_string(),
     }
 }
@@ -91,6 +93,22 @@ impl<'a> Pairing<'a> {
     }
 }
 
+// 补丁的选择器写出的名字，例如 `at match E` 的 E。依次为补丁的名字、写出它的那一步和声明。
+fn selectors<'a>(
+    resolved: &'a Resolution,
+    at: usize,
+    decl: usize,
+) -> impl Iterator<Item = (String, SymId)> + 'a {
+    let single = resolved.selectors.get(&(at, decl));
+    let single = single.into_iter().map(|selector| (String::new(), selector));
+    let steps = resolved.structural_selectors.get(&(at, decl));
+    let steps = steps.into_iter().flatten();
+    let steps = steps.map(|(step, selector)| (step.clone(), selector));
+    single.chain(steps).map(|(step, selector)| match selector {
+        Selector::Decl(id) | Selector::InterfaceMethod(id, _) => (step, *id),
+    })
+}
+
 // 每个文件中名字和成员调用的节点及其目标。
 fn node_targets(release: &Release, resolved: &Resolution) -> Vec<BTreeMap<ast::NodeId, String>> {
     let target = |id: SymId| {
@@ -158,7 +176,7 @@ fn bindings(
     shared: &BTreeMap<&str, u32>,
     pairing: Pairing<'_>,
 ) -> Check<BTreeMap<(String, Site), String>> {
-    let (_, resolved) = faux::resolve_explicit_syntax(release.syntax().to_vec())
+    let (program, resolved) = faux::resolve_explicit_syntax(release.syntax().to_vec())
         .map_err(|errors| errors.join("\n"))?;
     let mut result = BTreeMap::new();
     let mut fresh_sites = BTreeMap::new();
@@ -230,6 +248,16 @@ fn bindings(
             record(sym.file, Site::Touches(sym.name.clone(), index), target(id));
         }
     }
+    // 选择器按宿主的作用域解析，宿主新增的同名声明会使它改指。改选过的补丁不再写着名字。
+    for (at, (_, file)) in program.files.iter().enumerate() {
+        for (index, decl) in file.decls.iter().enumerate() {
+            if let DeclKind::Patch(patch) = &decl.kind {
+                for (step, id) in selectors(&resolved, at, index) {
+                    record(at, Site::Selector(patch.name.clone(), step), target(id));
+                }
+            }
+        }
+    }
     // 坐标只在一份语法内有效。换回它所属的声明后才能与另一版比较。
     for (index, (_, file)) in release.syntax().iter().enumerate() {
         for (at, decl) in file.decls.iter().enumerate() {
@@ -248,10 +276,184 @@ fn bindings(
 }
 
 impl Release {
+    /// 第 at 个模块引入时写下、现在仍保留的引用。limit 是初始语法的最大节点号，修订和追加的
+    /// 部分编号都比它大。引入时没有上限，登记和核对用的是同一份结果，也不随别的模块安装补丁
+    /// 改变。可选的排序目标可以撤下，改选过的补丁目标不是当时的引用，都不算在内。表达式的类型
+    /// 是推断出来的，别处改选目标或修订匿名函数都会改变它，因此只算写出的名字。
+    ///
+    /// 以 `::` 结尾的一项只说明用到那个模块：声明形式与类型可以同名，扩展的字段和变体由
+    /// 贡献它的模块提供，都不能写成类型的名字。
+    pub(super) fn retained_names(
+        &self,
+        at: usize,
+        (names, checked): &(Vec<BTreeMap<ast::NodeId, String>>, faux::CheckedUses),
+        intro: Option<&Introduction>,
+    ) -> BTreeSet<String> {
+        let resolved = &checked.resolution;
+        let (_, file) = &self.syntax()[at];
+        let pkg = &self.modules()[at].pkg;
+        let limit = intro.map_or(u32::MAX, |intro| intro.file.nodes);
+        let target = |id: SymId| {
+            let sym = &resolved.symbols[id.0];
+            format!("{}::{}", sym.module, sym.name)
+        };
+        let module = |pkg: &str| format!("{pkg}::");
+        let initial = |name: &str| {
+            let id = Id::named(pkg.clone(), name.to_owned());
+            self.addition_of(&id).is_none()
+        };
+        // 完整写出的 `模块.类型.方法` 只绑定到方法，中间的类型没有单独的节点。
+        let receivers = resolved.methods.iter().filter_map(|((owner, _), method)| match owner {
+            Owner::Sym(id) => Some((method.0, *id)),
+            Owner::Intrinsic(_) => None,
+        });
+        let receivers = receivers.collect::<BTreeMap<_, _>>();
+        let mut result = BTreeSet::new();
+        written::outline(&written::tree(file), true, &mut |id| {
+            if id.0 <= limit {
+                result.extend(names[at].get(&id).cloned());
+                if let Some(Target::Method(method)) = resolved.refs.get(&(at, id)) {
+                    result.extend(receivers.get(&method.0).map(|owner| target(*owner)));
+                }
+                let providers = checked.providers.get(&(at, id));
+                result.extend(providers.into_iter().flatten().map(|pkg| module(pkg)));
+            }
+        });
+        // 以下引用不占用语法节点。声明按名字辨认，登记展开出来的都是最初就有的。
+        let own = |id: SymId| {
+            let sym = &resolved.symbols[id.0];
+            sym.file == at && initial(&sym.name)
+        };
+        let extends = resolved.extends.iter().filter(|((file, _), _)| *file == at);
+        result.extend(extends.map(|(_, &id)| target(id)));
+        let owners = resolved.methods.iter().filter_map(|((owner, _), &method)| match owner {
+            Owner::Sym(id) => Some((method, *id)),
+            Owner::Intrinsic(_) => None,
+        });
+        let interfaces = resolved.impls.iter().map(|(&owner, &(id, _))| (owner, id));
+        let phases = resolved.phases.iter().map(|(&owner, &id)| (owner, id));
+        let touches = resolved.declared_touches();
+        let touches = touches.flat_map(|(owner, roots)| roots.iter().map(move |&id| (owner, id)));
+        let heads = owners.chain(interfaces).chain(phases).chain(touches);
+        result.extend(heads.filter(|(owner, _)| own(*owner)).map(|(_, id)| target(id)));
+        for decl in &file.decls {
+            let (name, pos, orders) = match &decl.kind {
+                DeclKind::Routine(routine) => {
+                    (routine.name.join("."), routine.name_pos, &routine.order[..])
+                }
+                DeclKind::Patch(patch) => (patch.name.clone(), decl.pos, &patch.order[..]),
+                DeclKind::Stage { name, order }
+                | DeclKind::Phase { name, order }
+                | DeclKind::Generate { name, order, .. } => (name.clone(), decl.pos, &order[..]),
+                DeclKind::State { name, .. } | DeclKind::Impl { name, .. } => {
+                    (name.clone(), decl.pos, &[][..])
+                }
+                _ => continue,
+            };
+            if !initial(&name) {
+                continue;
+            }
+            let bounds = resolved.bounds.get(&(at, pos)).into_iter().flatten();
+            result.extend(bounds.map(|&(_, id)| target(id)));
+            for &(owner, index, id) in &resolved.order_targets {
+                let sym = &resolved.symbols[owner.0];
+                let order = orders.get(index).filter(|order| !order.optional);
+                let Some(order) = order.filter(|_| sym.file == at && sym.name == name) else {
+                    continue;
+                };
+                result.insert(target(id));
+                // 数据生成器写作 `模块.阶段`，指那个模块的贡献，阶段可以声明在别处。
+                if let (DeclKind::Generate { .. }, Some((_, path))) =
+                    (&decl.kind, order.target.split_last())
+                {
+                    result.insert(module(&path.join(".")));
+                }
+            }
+        }
+        for (name, used) in self.patch_names(at, checked) {
+            let moved = intro.is_some_and(|intro| intro.selectors.contains_key(&name));
+            if !moved && initial(&name) {
+                result.extend(used);
+            }
+        }
+        // 没有用到的声明形式也绑定注册表、记录和字段的提供者。
+        for (form, binding) in &self.forms.declarations {
+            if form.pkg == *pkg {
+                let registries = binding.field_registries.values();
+                let used = [&binding.registry, &binding.record].into_iter().chain(registries);
+                result.extend(used.map(key));
+                result.extend(binding.field_providers.values().map(|pkg| module(pkg)));
+            }
+        }
+        // 登记的内容是所属注册表的记录。
+        for application in self.forms.applications.iter().filter(|app| app.file == at) {
+            result.insert(module(&application.form.pkg));
+            let binding = self.forms.declarations.get(&application.form);
+            result.extend(binding.map(|binding| key(&binding.record)));
+        }
+        result
+    }
+
+    /// 第 at 个模块的补丁在声明头里写出的名字：目标、目标所属的类型和选择器中的名字。目标是扩展的
+    /// 成员时，还有贡献它的模块。
+    pub(super) fn patch_names(
+        &self,
+        at: usize,
+        checked: &faux::CheckedUses,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let resolved = &checked.resolution;
+        let target = |id: SymId| {
+            let sym = &resolved.symbols[id.0];
+            format!("{}::{}", sym.module, sym.name)
+        };
+        let receivers = resolved.methods.iter().filter_map(|((owner, _), method)| match owner {
+            Owner::Sym(id) => Some((target(*method), target(*id))),
+            Owner::Intrinsic(_) => None,
+        });
+        let receivers = receivers.collect::<BTreeMap<_, _>>();
+        let mut result = BTreeMap::<String, BTreeSet<String>>::new();
+        for ((file, index), name) in &checked.patches {
+            if *file == at {
+                let used = selectors(resolved, at, *index).map(|(_, id)| target(id));
+                result.entry(name.clone()).or_default().extend(used);
+            }
+        }
+        let fields = self.fields();
+        for patch in &self.complete(&self.modules()[at]).patches {
+            let used = result.entry(clause(&patch.id.name).0.to_owned()).or_default();
+            // 字段默认值和变体回退在图中是内部声明，按它们所属的成员取得类型。
+            let member = self.target_member(&patch.target.decl);
+            if let Some(field) = member.and_then(|name| fields.get(&name)) {
+                used.insert(key(field.owner));
+                if field.extension {
+                    used.insert(format!("{}::", self.modules()[field.package].pkg));
+                }
+                continue;
+            }
+            let mut id = &patch.target.decl;
+            while let Some(parent) = id.derivation() {
+                id = &parent.owner;
+            }
+            used.insert(key(&types::written_owner(id)));
+        }
+        for used in result.values_mut() {
+            let owners = used.iter().filter_map(|name| receivers.get(name).cloned());
+            let owners = owners.collect::<Vec<_>>();
+            used.extend(owners);
+        }
+        result
+    }
+
+    // 检查全部语法，并给出名字和成员调用绑定的声明。
+    pub(super) fn checked_targets(&self) -> Check<(Vec<BTreeMap<ast::NodeId, String>>, faux::CheckedUses)> {
+        let checked =
+            faux::resolve_uses(self.syntax().to_vec()).map_err(|errors| errors.join("\n"))?;
+        Ok((node_targets(self, &checked.resolution), checked))
+    }
+
     /// 逐文件列出名字和成员调用的节点及其含义，包括局部变量和补丁中的 `host.x`。
     pub(in crate::release) fn node_meanings(&self) -> Check<Vec<BTreeMap<ast::NodeId, Meaning>>> {
-        let mut checked =
-            faux::resolve_uses(self.syntax().to_vec()).map_err(|errors| errors.join("\n"))?;
+        let (names, mut checked) = self.checked_targets()?;
         let resolved = &checked.resolution;
         let binders = resolved.binders.iter();
         let binders = binders
@@ -266,7 +468,7 @@ impl Release {
             });
         checked.hosts.extend(locals);
         let mut result = vec![BTreeMap::new(); self.syntax().len()];
-        for (file, targets) in node_targets(self, resolved).into_iter().enumerate() {
+        for (file, targets) in names.into_iter().enumerate() {
             let targets = targets.into_iter();
             result[file].extend(targets.map(|(node, name)| (node, Bound::Declared(name))));
         }
@@ -307,7 +509,10 @@ impl Release {
             let decls = &self.syntax()[at].1.decls;
             let found = decls.iter().position(contains);
             places.extend(found.map(|i| match &decls[i].kind {
-                DeclKind::Routine(_) | DeclKind::Patch(_) => owner(i, &decls[i]),
+                DeclKind::Routine(_)
+                | DeclKind::Patch(_)
+                | DeclKind::Record { .. }
+                | DeclKind::Enum { .. } => owner(i, &decls[i]),
                 _ => format!("声明 {}", i + 1),
             }));
             places.extend(written.or_else(|| self.node_location(at, node)));
@@ -381,6 +586,7 @@ impl Release {
                     Site::Touches(name, n) => format!("{name} 第 {} 个 touches 目标", n + 1),
                     Site::Bound(name, n) => format!("声明 {name} 第 {} 个类型约束", n + 1),
                     Site::Receiver(name) => format!("方法 {name} 所属类型"),
+                    Site::Selector(name, _) => format!("补丁 {name} 的选择器"),
                 };
                 if new == &old
                     && let Some(pkg) = withdrawn

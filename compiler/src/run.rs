@@ -850,7 +850,7 @@ impl Session {
     }
 
     pub fn entity_count(&self, component: &str) -> usize {
-        let id = crate::save::find_record(self.code(), &component.replacen("::", ".", 1)).ok().flatten();
+        let id = crate::save::names::find_component(self.code(), &component.replacen("::", ".", 1)).ok().flatten();
         self.machine.state.world.entities.values().filter(|e| id.is_some_and(|id| e.contains_key(&id))).count()
     }
 }

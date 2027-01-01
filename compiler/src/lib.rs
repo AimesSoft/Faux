@@ -268,12 +268,26 @@ pub struct CheckedUses {
     pub types: BTreeMap<(usize, ast::NodeId), String>,
     /// 按接收者的类型选中成员的表达式：`x.n`、`x[i]` 和 `x.f(…)` 中的 `x.f`。
     pub members: std::collections::BTreeSet<(usize, ast::NodeId)>,
+    /// 每个表达式的类型、推断出的类型实参和状态的类型实参中写到的声明，不限于名字。
+    pub mentions: BTreeMap<(usize, ast::NodeId), std::collections::BTreeSet<String>>,
+    /// 表达式自身的结构或枚举类型，字段由它决定。
+    pub records: BTreeMap<(usize, ast::NodeId), String>,
+    /// 写到的变体，依次为枚举和变体名。
+    pub variants: BTreeMap<(usize, ast::NodeId), (String, String)>,
+    /// 自己就绑定到声明的表达式，包括选中方法的 `x.f`。同名字段与它无关。
+    pub resolved: std::collections::BTreeSet<(usize, ast::NodeId)>,
+    /// 补丁声明的名字，按登记展开后的下标。选择器按同一下标存放。
+    pub patches: BTreeMap<(usize, usize), String>,
+    /// 写到扩展字段和变体的位置，以及贡献它们的模块。
+    pub providers: BTreeMap<(usize, ast::NodeId), std::collections::BTreeSet<String>>,
+    /// 调用 → 没有写出的实参所取的默认值表达式。
+    pub omitted: BTreeMap<(usize, ast::NodeId), Vec<(usize, ast::NodeId)>>,
 }
 
 /// 与 `resolve_explicit_syntax` 相同，另逐处给出检查后才确定的含义。只供比较两份
 /// 原文，不发射制品。
 pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<String>> {
-    let (_, resolution, _, checked) = infer_syntax(files, None)?;
+    let (program, resolution, signatures, checked) = infer_syntax(files, None)?;
     let binders: BTreeMap<_, _> = resolution.binders.iter().map(|(&at, local)| (local.0, at)).collect();
     let hosts = checked.host_reads.iter().filter_map(|(&at, local)| Some((at, *binders.get(&local.0)?))).collect();
     let written = |at: &(usize, ast::NodeId)| Some(written_type(&resolution, checked.types.get(at)?));
@@ -292,7 +306,103 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
         }
         Some((*at, text))
     }).collect();
-    Ok(CheckedUses { resolution, hosts, types, members })
+    let mut mentions = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    let inferred = checked.calls.iter().flat_map(|(at, plan)| plan.types.iter().map(move |ty| (at, ty)));
+    for (at, ty) in checked.types.iter().chain(&checked.state_args).chain(inferred) {
+        mention(&resolution, ty, mentions.entry(*at).or_default());
+    }
+    let mut omitted = BTreeMap::new();
+    for (at, plan) in &checked.calls {
+        if let Some((iface, _, receiver)) = &plan.method {
+            let names = mentions.entry(*at).or_default();
+            mention(&resolution, receiver, names);
+            names.insert(format!("{}::{}", resolution.symbols[iface.0].module, resolution.symbols[iface.0].name));
+        }
+        let target = &resolution.symbols[plan.target.0];
+        let ast::DeclKind::Routine(routine) = &program.files[target.file].1.decls[target.decl].kind else { continue };
+        let defaults = routine.params.iter().zip(&plan.slots)
+            .filter(|(_, slot)| slot.from == check::Source::Default)
+            .filter_map(|(param, _)| Some((target.file, param.default.as_ref()?.id))).collect::<Vec<_>>();
+        if !defaults.is_empty() { omitted.insert(*at, defaults); }
+    }
+    let variants = resolution.refs.iter().filter_map(|(&at, target)| match target {
+        resolve::Target::Variant(owner, name) => {
+            let owner = &resolution.symbols[owner.0];
+            Some((at, (format!("{}::{}", owner.module, owner.name), name.clone())))
+        }
+        _ => None,
+    }).collect();
+    let calls = checked.member_calls.iter().filter(|(_, call)| !matches!(call, check::MemberCall::Field(..)));
+    let named = resolution.refs.iter().filter(|(_, target)| !matches!(target, resolve::Target::Local(_)));
+    let resolved = calls.map(|(at, _)| *at).chain(named.map(|(at, _)| *at)).collect();
+    let mut providers = BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    let field = |owner: &resolve::SymId, name: &str| {
+        let mut fields = signatures.fields[owner].iter();
+        fields.find(|field| field.name == name)?.added_by.clone()
+    };
+    for (at, (owner, name)) in &checked.extension_sites {
+        providers.entry(*at).or_default().extend(field(owner, name));
+    }
+    for (at, target) in &resolution.refs {
+        if let resolve::Target::Variant(owner, name) = target {
+            let variant = signatures.variants[owner].iter().find(|variant| variant.name == *name);
+            if let Some(provider) = variant.and_then(|variant| variant.added_by.clone()) {
+                providers.entry(*at).or_default().insert(provider);
+            }
+        }
+    }
+    // 关联位置在取得签名时定下，不经过表达式检查。
+    for (id, implementation) in &signatures.implementations {
+        let symbol = &resolution.symbols[id.0];
+        let decl = &program.files[symbol.file].1.decls[symbol.decl].kind;
+        if let (ast::DeclKind::Impl { store: Some(written), .. }, Some(store)) = (decl, &implementation.store) {
+            for pair in store.steps.windows(2) {
+                if let types::Ty::Record(owner) = &pair[0].1 {
+                    providers.entry((symbol.file, written.id)).or_default().extend(field(owner, &pair[1].0));
+                }
+            }
+        }
+    }
+    let records = checked.types.iter().filter_map(|(at, ty)| match ty {
+        types::Ty::Record(id) | types::Ty::Enum(id) => {
+            let symbol = &resolution.symbols[id.0];
+            Some((*at, format!("{}::{}", symbol.module, symbol.name)))
+        }
+        _ => None,
+    }).collect();
+    let files = program.files.iter().enumerate();
+    let patches = files.flat_map(|(at, (_, file))| file.decls.iter().enumerate().filter_map(move |(index, decl)| match &decl.kind {
+        ast::DeclKind::Patch(patch) => Some(((at, index), patch.name.clone())),
+        _ => None,
+    })).collect();
+    Ok(CheckedUses { resolution, hosts, types, members, mentions, records, variants, resolved, patches, providers, omitted })
+}
+
+fn mention(res: &resolve::Resolution, ty: &types::Ty, output: &mut std::collections::BTreeSet<String>) {
+    use types::Ty;
+    let mut name = |sym: &resolve::SymId| {
+        let symbol = &res.symbols[sym.0];
+        output.insert(format!("{}::{}", symbol.module, symbol.name));
+    };
+    match ty {
+        Ty::Record(sym) | Ty::Enum(sym) | Ty::Id(sym) => name(sym),
+        Ty::Associated(owner, iface, _) => {
+            name(iface);
+            mention(res, owner, output);
+        }
+        Ty::Wrap(inner) | Ty::Sat(inner) | Ty::Array(inner) | Ty::Optional(inner) | Ty::Set(inner) | Ty::Range(inner) =>
+            mention(res, inner, output),
+        Ty::FixedArray(left, right) | Ty::Map(left, right) | Ty::OrderedMap(left, right) => {
+            mention(res, left, output);
+            mention(res, right, output);
+        }
+        Ty::Tuple(items) => items.iter().for_each(|ty| mention(res, ty, output)),
+        Ty::Function { params, result, .. } => {
+            params.iter().for_each(|(_, ty)| mention(res, ty, output));
+            mention(res, result, output);
+        }
+        _ => {}
+    }
 }
 
 // 声明写出模块名，两份程序各自的内部编号不进入结果。

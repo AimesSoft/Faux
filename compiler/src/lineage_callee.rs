@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
 };
 
 /// 一次声明体中的间接调用共用同一份局部来源。
@@ -33,6 +34,7 @@ pub struct Calls<'a> {
     // 有两个节点的键相同。
     repeated: bool,
     order: OnceCell<BTreeMap<&'a str, Step<'a>>>,
+    known: OnceCell<Rc<Vec<&'a Node>>>,
 }
 
 /// 链接之后会不会读写状态，会不会用到外部状态。让出也算写入。
@@ -327,6 +329,8 @@ pub struct Source<'a> {
     path: Vec<Part<'a>>,
     // 取到的函数会执行，不只是作为值传递。
     run: bool,
+    // node 所在声明的全部节点。
+    known: Rc<Vec<&'a Node>>,
 }
 
 // 模式逐项检查了被匹配值的哪些部分。
@@ -380,12 +384,34 @@ impl<'a> Source<'a> {
             outside,
             path,
             run,
+            known: Rc::default(),
         }
+    }
+
+    /// node 所在声明的全部节点，用来查找它的输入。
+    pub fn known(&self) -> &[&'a Node] {
+        &self.known
+    }
+
+    /// 结果是记录时，有没有取用这个字段。
+    pub fn takes(&self, name: &str) -> bool {
+        !matches!(self.path.first(), Some(Part::Field(field)) if *field != name)
     }
 
     /// 同一条声明的同一个分量只需进入一次。
     pub fn key(&self) -> impl Ord + use<'a> {
         (self.outside.clone(), self.path.clone(), self.run)
+    }
+
+    /// 取用的是节点结果中元组的哪一项，由外到内。走到字段、变体或容器为止。默认值的路径从
+    /// 那个字段的值算起，与节点的结果无关。
+    pub fn items(&self) -> impl Iterator<Item = usize> {
+        let whole = matches!(self.outside, Some(Outside::Default(..)));
+        let path = self.path.iter().filter(move |_| !whole);
+        path.map_while(|part| match part {
+            Part::Item(index, None) => Some(*index),
+            _ => None,
+        })
     }
 }
 
@@ -504,6 +530,7 @@ impl<'a> Calls<'a> {
             writable_uses: BTreeSet::new(),
             repeated: false,
             order: OnceCell::new(),
+            known: OnceCell::new(),
         };
         let mut names = BTreeSet::new();
         let mut register = |slot: &'a str| {
@@ -1063,10 +1090,13 @@ impl<'a> Calls<'a> {
                 continue;
             };
             let (next, outside) = calls.back(node, &path, moment, run);
+            let from = result.len();
             if outside.is_empty() {
                 result.push(Source::new(node, None, &path, run));
             }
             result.extend(outside);
+            let known = calls.known.get_or_init(|| Rc::new(calls.nodes.values().copied().collect()));
+            result[from..].iter_mut().for_each(|source| source.known = known.clone());
             for next in next {
                 if let Some(outer) = calls.level(next.outer) {
                     let (path, run) = (next.path, next.run);

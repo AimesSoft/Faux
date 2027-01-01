@@ -20,7 +20,7 @@ pub(in crate::release) struct Draft<'a> {
     pub(in crate::release) hosts: usize,
     pub(super) files: Vec<Input>,
     pub(super) fresh: BTreeSet<Id>,
-    // 各模块草稿中新写的普通函数和方法，按原文先后排列。
+    // 各模块草稿中新写的普通函数、方法和类型，按原文先后排列。
     pub(in crate::release) functions: BTreeMap<String, Vec<Function>>,
 }
 

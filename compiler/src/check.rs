@@ -105,6 +105,8 @@ pub struct Checked {
     pub(crate) host_reads: HashMap<(usize, NodeId), LocalId>,
     /// 显式读写或构造的扩展字段。初始化表达式可能会在发射时折叠成值。
     pub(crate) extension_fields: HashSet<(usize, SymId, Name)>,
+    /// 读写扩展字段的位置。成员表达式记在接收者上，构造记在写出的值上。
+    pub(crate) extension_sites: HashMap<(usize, NodeId), (SymId, Name)>,
     pub(crate) propagations: HashMap<(usize, NodeId), SymId>,
     pub(crate) stores: HashMap<(usize, NodeId), Expr>,
     columns: HashMap<(usize, NodeId), (SymId, bool)>,
@@ -148,6 +150,7 @@ fn new_checker<'a>(
 ) -> Checker<'a> {
     Checker {
         extension_fields: HashSet::new(),
+        extension_sites: HashMap::new(),
         member_calls: HashMap::new(),
         callees: HashMap::new(),
         receivers: HashMap::new(),
@@ -314,7 +317,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
     let mut checked = Checked { has_transfers: c.has_transfers, propagations: c.propagations, columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], action_instances: vec![], closure_instances: vec![], snapshot_functions: HashSet::new(), locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
-        next_slots: c.next_slots, extension_fields: c.extension_fields, member_calls: c.member_calls, callees: c.callees, receivers: c.receivers, host_reads: c.host_reads, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+        next_slots: c.next_slots, extension_fields: c.extension_fields, extension_sites: c.extension_sites, member_calls: c.member_calls, callees: c.callees, receivers: c.receivers, host_reads: c.host_reads, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -381,6 +384,7 @@ struct Interface {
 
 struct Checker<'a> {
     extension_fields: HashSet<(usize, SymId, Name)>,
+    extension_sites: HashMap<(usize, NodeId), (SymId, Name)>,
     member_calls: HashMap<(usize, NodeId), MemberCall>,
     callees: HashMap<(usize, NodeId), NodeId>,
     receivers: HashMap<(usize, NodeId), NodeId>,
@@ -1774,7 +1778,10 @@ impl<'a> Checker<'a> {
         match self.shallow(&base_ty) {
             Ty::Record(id) => match self.sigs.fields[&id].iter().find(|field| &field.name == name) {
                 Some(field) => {
-                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    if field.added_by.is_some() {
+                        self.extension_fields.insert((self.file, id, name.clone()));
+                        self.extension_sites.insert((self.file, base.id), (id, name.clone()));
+                    }
                     (field.ty.clone(), access)
                 }
                 None => self.bad(pos, format!("`{}` 没有字段 `{name}`", self.show(&base_ty))),
@@ -1973,7 +1980,10 @@ impl<'a> Checker<'a> {
             }
             match declared.iter().find(|field| &field.name == name) {
                 Some(field) => {
-                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    if field.added_by.is_some() {
+                        self.extension_fields.insert((self.file, id, name.clone()));
+                        self.extension_sites.insert((self.file, value.id), (id, name.clone()));
+                    }
                     self.check(value, &field.ty);
                     self.require_independent(value);
                 }
@@ -2181,7 +2191,10 @@ impl<'a> Checker<'a> {
                     && let Some(field) = self.sigs.fields[&id].iter().find(|field| &field.name == name)
                     && matches!(self.shallow(&field.ty), Ty::Function { .. })
                 {
-                    if field.added_by.is_some() { self.extension_fields.insert((self.file, id, name.clone())); }
+                    if field.added_by.is_some() {
+                        self.extension_fields.insert((self.file, id, name.clone()));
+                        self.extension_sites.insert((self.file, callee.id), (id, name.clone()));
+                    }
                     self.member_calls.insert((self.file, callee.id), MemberCall::Field(id, name.clone()));
                     let ty = field.ty.clone();
                     self.types.insert((self.file, callee.id), ty.clone());

@@ -1,12 +1,12 @@
-//! 后来加入的函数和方法在定义图中排在本模块原有声明之后，原文里可以写在任意顶层
+//! 后来加入的函数、方法和类型在定义图中排在本模块原有声明之后，原文里可以写在任意顶层
 //! 位置。编译器用声明下标给扩展字段的默认值、变体回退和未命名的实现取名，
 //! 因此不能按原文位置插入。比较、定位和写回之前，先把重读的语法与区间一起
-//! 排成定义图的次序。只移动已记录的函数，其余声明换序仍视为结构变化。
+//! 排成定义图的次序。只移动已记录的追加声明，其余声明换序仍视为结构变化。
 use super::*;
 use ast::{Decl, DeclKind, File};
 use faux::SourceRanges;
 
-/// 追加的函数在定义图中的下标和名字，按下标从小到大。
+/// 追加的函数和类型在定义图中的下标和名字，按下标从小到大。
 pub(in crate::release) type Added = Vec<(usize, String)>;
 
 /// 逐项给出定义图次序对应的原文声明下标。
@@ -15,31 +15,31 @@ pub(super) fn order(file: &File, added: &[(usize, String)]) -> Check<Vec<usize>>
         .iter()
         .map(|(_, name)| name.as_str())
         .collect::<BTreeSet<_>>();
-    let mut functions = BTreeMap::new();
+    let mut found = BTreeMap::new();
     let mut order = Vec::with_capacity(file.decls.len());
     for (at, decl) in file.decls.iter().enumerate() {
-        match revision::plain_function(decl).filter(|name| names.contains(name.as_str())) {
+        match revision::plain_declaration(decl).filter(|name| names.contains(name.as_str())) {
             Some(name) => {
-                if functions.insert(name.clone(), at).is_some() {
-                    return Err(format!("函数声明重复：{name}"));
+                if found.insert(name.clone(), at).is_some() {
+                    return Err(format!("声明重复：{name}"));
                 }
             }
             None => order.push(at),
         }
     }
     for (at, name) in added {
-        let source = functions
+        let source = found
             .remove(name.as_str())
-            .ok_or_else(|| format!("原文缺少函数 {name}"))?;
+            .ok_or_else(|| format!("原文缺少声明 {name}"))?;
         if *at > order.len() {
-            return Err(format!("函数 {name} 的位置超出原文声明"));
+            return Err(format!("{name} 的位置超出原文声明"));
         }
         order.insert(*at, source);
     }
     Ok(order)
 }
 
-/// 应用登记在它后面那条声明的下标上。追加的函数都排在原有应用之后，不计入。
+/// 应用登记在它后面那条声明的下标上。追加的声明都排在原有应用之后，不计入。
 pub(super) fn declarations(file: &File, order: &[usize], added: &[(usize, String)]) -> File {
     let mut result = file.clone();
     let mut slots = std::mem::take(&mut result.decls)

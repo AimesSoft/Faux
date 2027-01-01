@@ -3,7 +3,7 @@
 use super::*;
 use crate::link::key;
 use crate::release::project::arrange;
-use crate::release::revision::{Function, comparable_body, plain_function, without_bodies};
+use crate::release::revision::{Function, comparable_body, plain_declaration, without_bodies};
 use ast::{Advice, Block, DeclKind, Expr, Routine};
 
 /// 草稿文件排成定义图次序后的样子。file 只含基础版已有的声明。
@@ -13,8 +13,8 @@ pub(super) struct Aligned {
     pub(super) added: Added,
 }
 
-/// 从草稿中分出新写的普通函数和方法。基础版的函数按完整名字找回原来的位置，名字不在
-/// 基础版中才算新增。其余声明的数目不变才继续，是否逐条对应由调用方核对。
+/// 从草稿中分出新写的普通函数、方法和类型。基础版追加过的声明按完整名字找回原来的位置，
+/// 名字不在基础版中才算新增。其余声明的数目不变才继续，是否逐条对应由调用方核对。
 pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<Aligned>, String> {
     let old = &base.syntax()[index].1;
     let known = old
@@ -22,6 +22,7 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
         .iter()
         .filter_map(|decl| match &decl.kind {
             DeclKind::Routine(routine) => Some(routine.name.join(".")),
+            DeclKind::Record { name, .. } | DeclKind::Enum { name, .. } => Some(name.clone()),
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -30,7 +31,7 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
     let functions = new
         .decls
         .iter()
-        .filter_map(plain_function)
+        .filter_map(plain_declaration)
         .filter(|name| !known.contains(name))
         .enumerate()
         .map(|(offset, name)| (count + offset, name));
@@ -40,7 +41,7 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
     if total != count + fresh {
         return Ok(None);
     }
-    // 原有函数被删掉、改名或写成别种声明时，在这里找不到对应。
+    // 追加过的声明被删掉、改名或写成别种声明时，在这里找不到对应。
     let Ok(order) = arrange::order(new, &added) else {
         return Ok(None);
     };

@@ -15,9 +15,15 @@ mod members;
 mod parameters;
 mod retarget;
 mod sources;
-pub(super) use additions::{Function, plain_function};
+mod types;
+mod written;
+pub(super) use additions::Function;
+use additions::plain_function;
 pub(super) use bindings::{Bound, Pairing, described};
 pub(super) use retarget::Retarget;
+pub(super) use types::{plain_declaration, written_owner};
+pub(super) use written::Mentions;
+use written::Statement;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -417,32 +423,41 @@ fn operation<'a>(release: &'a Release, patch: &Anchor) -> Option<&'a Node> {
 fn selected<'a>(release: &'a Release, patch: &Anchor) -> Option<(&'a Node, bool)> {
     let nodes = release.nodes(&patch.decl);
     let node = nodes.iter().copied().find(|n| n.key == patch.key)?;
+    unwrapped(release, &patch.decl, &nodes, node)
+}
+
+fn unwrapped<'a>(release: &'a Release, owner: &Id, nodes: &[&'a Node], node: &'a Node) -> Option<(&'a Node, bool)> {
     // 整个调用的外层是一个合成块，真正的目标仍在其内部。
     if let (Op::Block, [edge]) = (&node.op, node.edges.as_slice()) {
         let child = nodes.iter().copied().find(|child| child.key == edge.child)?;
-        let whole = || choices::is_call(&child.op) && release.wraps_call(&patch.decl, node, child);
+        let whole = || choices::is_call(&child.op) && release.wraps_call(owner, node, child);
         if node.key.ends_with("$expr") || whole() {
             return Some((child, true));
         }
     }
-    Some((fields::read_place(node, &nodes).unwrap_or(node), false))
+    Some((fields::read_place(node, nodes).unwrap_or(node), false))
 }
 
 /// 操作去掉局部变量槽和匿名函数的内部编号后的内容，两份各自编号的语法才能比较。字面量
 /// 和其他名字原样保留。
 fn unnumbered(op: &Op) -> Value {
-    use faux::core::{Condition, Pattern};
-    fn slot(name: &mut String) {
+    with_slots(op, &mut |name| {
         if let Some((base, number)) = name.rsplit_once(['$', '@'])
             && !base.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
         {
             name.truncate(base.len());
         }
-    }
-    fn pattern(item: &mut Pattern) {
+    })
+}
+
+// slot 改写各个局部变量槽的名字。
+fn with_slots(op: &Op, slot: &mut dyn FnMut(&mut String)) -> Value {
+    use faux::core::{Condition, Pattern};
+    fn pattern(item: &mut Pattern, slot: &mut dyn FnMut(&mut String)) {
         match item {
             Pattern::Bind { slot: name } => slot(name),
-            Pattern::Tag { payload: items, .. } | Pattern::Tuple { items } => items.iter_mut().for_each(pattern),
+            Pattern::Tag { payload: items, .. } | Pattern::Tuple { items } =>
+                items.iter_mut().for_each(|item| pattern(item, slot)),
             Pattern::Any | Pattern::Literal { .. } => (),
         }
     }
@@ -450,17 +465,20 @@ fn unnumbered(op: &Op) -> Value {
     match &mut op {
         Op::Local { slot: name } | Op::LocalPos { slot: name } => slot(name),
         Op::Bind { slot: item } | Op::Alias { slot: item } => slot(&mut item.key),
-        Op::MatchOn { patterns } => patterns.iter_mut().for_each(pattern),
+        Op::MatchOn { patterns } => patterns.iter_mut().for_each(|item| pattern(item, slot)),
         Op::Conditions { checks } => checks.iter_mut().for_each(|check| match check {
             Condition::Test => (),
-            Condition::Present { pattern: item } => pattern(item),
+            Condition::Present { pattern: item } => pattern(item, slot),
             Condition::Probe { slot: item } => slot(&mut item.key),
         }),
         Op::AdvanceRow { pattern: item, slots } => {
-            pattern(item);
+            pattern(item, slot);
             slots.iter_mut().for_each(|item| slot(&mut item.key));
         }
-        Op::Next { replace } => replace.iter_mut().for_each(slot),
+        Op::Next { replace } => replace.iter_mut().for_each(|name| slot(name)),
+        // 没有标签的语句以自己的编号作记号。
+        Op::Mark { label } if label.strip_prefix('s').and_then(|label| label.strip_suffix("$stmt"))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())) => label.clear(),
         Op::MakeFn { target } if let Some(derived) = target.derivation() => {
             let mut owner = &*derived.owner;
             while let Some(outer) = owner.derivation() { owner = &outer.owner; }
@@ -710,8 +728,15 @@ impl Release {
     }
 
     /// 选中函数值的调用时，还要看这个值取自哪里。匿名函数和局部变量的编号各自分配，由
-    /// placed 按语法节点判断两边是否为同一处。
-    pub(super) fn same_call_source(&self, next: &Release, old: &Anchor, now: &Anchor, placed: impl Fn(ast::NodeId, ast::NodeId) -> bool) -> bool {
+    /// placed 按语法节点判断两边是否为同一处。选中整条语句时，核对其中的名字和它自己执行的每处
+    /// 间接调用。
+    pub(super) fn same_call_source(
+        &self,
+        next: &Release,
+        old: &Anchor,
+        now: &Anchor,
+        placed: impl Fn(ast::NodeId, ast::NodeId) -> bool,
+    ) -> bool {
         let binder = |slot: &str| Some(ast::NodeId(slot.rsplit_once('@')?.1.parse().ok()?));
         let slots = |x: &str, y: &str| match (binder(x), binder(y)) {
             (Some(x), Some(y)) => placed(x, y),
@@ -732,7 +757,19 @@ impl Release {
         };
         let form = |node: &Node| unnumbered(&node.op);
         if !self.clear(&old.decl) || !next.clear(&now.decl) { return false; }
-        if a.op != Op::CallFn { return true; }
+        let calls = match self.same_statement(next, old, now) {
+            Statement::Rewritten => return true,
+            Statement::Changed => return false,
+            Statement::Same => {
+                let calls = [self.statement_calls(old), next.statement_calls(now)];
+                let [left, right] = calls.map(Option::unwrap_or_default);
+                if left.len() != right.len() { return false; }
+                left.into_iter().zip(right).collect()
+            }
+            Statement::None if a.op == Op::CallFn => vec![(a, b)],
+            Statement::None => vec![],
+        };
+        if calls.is_empty() { return true; }
         // 没有链接的一侧没有效果，列不出哪些语句影响了被调值，不能与另一侧比较。
         let linked = self.linked(&old.decl);
         if linked != next.linked(&now.decl) { return false; }
@@ -740,8 +777,16 @@ impl Release {
             return false;
         };
         let aligned = |x: &Node, y: &Node| x.op == y.op || form(x) == form(y) && same(x, y);
-        let Some(mut pending) = before.same_source_with(&after, a, b, aligned, slots) else { return false };
-        // 值写在别的声明里时没有共同的原文，逐个比较操作。那里的匿名函数以函数体辨认。
+        calls.into_iter().all(|(a, b)| {
+            let pending = before.same_source_with(&after, a, b, aligned, slots);
+            pending.is_some_and(|pending| self.same_outside(next, pending, linked))
+        })
+    }
+
+    // 值写在别的声明里时没有共同的原文，进入两侧的声明逐个比较操作。
+    fn same_outside<'a>(&'a self, next: &'a Release, mut pending: Vec<[faux::lineage::CallSource<'a>; 2]>, linked: bool) -> bool {
+        let form = |node: &Node| unnumbered(&node.op);
+        // 那里的匿名函数以函数体辨认。
         let aligned = |x: &Node, y: &Node| match (&x.op, &y.op) {
             (Op::MakeFn { target: x }, Op::MakeFn { target: y }) if x.derivation().is_some() && y.derivation().is_some() =>
                 self.anonymous_content(x) == next.anonymous_content(y),
@@ -762,18 +807,34 @@ impl Release {
         true
     }
 
-    // 匿名函数的函数体，不含内部编号。
+    // 匿名函数的形参和函数体，不含内部编号。局部变量按出现的先后编号，形参在最前，因此交换形参
+    // 或改用另一个同名的变量都会不同。
     fn anonymous_content(&self, id: &Id) -> Value {
         let nodes = self.nodes(id);
+        let mut slots = Vec::<String>::new();
+        let mut slot = |name: &mut String| {
+            let at = slots.iter().position(|known| known == name).unwrap_or_else(|| {
+                slots.push(name.clone());
+                slots.len() - 1
+            });
+            *name = at.to_string();
+        };
+        let decl = self.definitions_by_module().flat_map(|module| &module.decls).find(|decl| decl.id == *id);
+        let params = decl.into_iter().flat_map(|decl| &decl.api.params).map(|param| {
+            let mut name = param.key.clone();
+            slot(&mut name);
+            json!([name, param.ty, param.mode])
+        }).collect::<Vec<_>>();
         let index = nodes.iter().enumerate().map(|(i, node)| (node.key.as_str(), i)).collect::<BTreeMap<_, _>>();
-        nodes.iter().map(|node| {
+        let nodes = nodes.iter().map(|node| {
             let op = match &node.op {
                 Op::MakeFn { target } if target.derivation().is_some() => self.anonymous_content(target),
-                op => unnumbered(op),
+                op => with_slots(op, &mut slot),
             };
             let edges = node.edges.iter().map(|edge| json!([index.get(edge.child.as_str()), edge.r#use])).collect::<Vec<_>>();
             json!([op, node.ty, node.access, edges])
-        }).collect()
+        }).collect::<Vec<_>>();
+        json!([params, nodes])
     }
 
     // 来源所在的其他声明。取默认值时按字段名分列。其中有无法追踪的代码时没有结果。
@@ -801,28 +862,61 @@ impl Release {
 
     /// 选中的操作引用的声明。间接调用还包括被调值的来源，匿名函数属于写下它的声明，
     /// 以它的函数体为准。途中有代码无法按键分辨时没有结果。
-    pub(super) fn selected_references(&self, target: &Anchor) -> Option<BTreeSet<String>> {
-        let mut result = BTreeSet::new();
-        let mut nodes = Vec::from_iter(operation(self, target));
-        if !nodes.is_empty() && !self.clear(&target.decl) { return None; }
-        if let [node] = nodes[..] && node.op == Op::CallFn {
+    pub(super) fn selected_references(&self, target: &Anchor, mentions: &Mentions<'_>) -> Option<BTreeSet<String>> {
+        use faux::lineage::Outside;
+        let Some(node) = operation(self, target) else { return Some(BTreeSet::new()) };
+        if !self.clear(&target.decl) { return None; }
+        let outer = self.nodes(&target.decl).into_iter().find(|n| n.key == target.key)?;
+        let mut result = mentions.written(&target.decl, outer)
+            .unwrap_or_else(|| self.reachable_references(&target.decl, outer));
+        // 选中整条语句时，它自己执行的间接调用都要追踪。
+        let selected = || (node.op == Op::CallFn).then_some(node).into_iter().collect();
+        let indirect = self.statement_calls(target).unwrap_or_else(selected);
+        if !indirect.is_empty() {
+            let mut nodes = indirect.iter().map(|node| (*node, &node.ty)).collect::<Vec<_>>();
             let calls = self.call_bindings(&target.decl)?;
             let linked = self.linked(&target.decl);
-            let mut pending = calls.sources(node);
+            let fields = self.fields();
+            let mut pending = indirect.iter().flat_map(|node| calls.sources(node)).collect::<Vec<_>>();
             let mut seen = BTreeSet::new();
             while let Some(source) = pending.pop() {
-                nodes.push(source.node);
+                // 没有取用的分量不算来源，它的类型也不算。
+                let mut ty = &source.node.ty;
+                for index in source.items() {
+                    let items = crate::lower::tuple_items(ty);
+                    let Some(item) = items.and_then(|items| items.get(index).copied()) else { break };
+                    ty = item;
+                }
+                nodes.push((source.node, ty));
+                // 扩展贡献的字段和变体有自己的来源。只构造出来的字段不算取用。
+                match (&source.outside, &source.node.op, &source.node.ty) {
+                    (Some(Outside::Default(id, name)), ..) => { result.insert(self.member_key(&key(id), name)); }
+                    (outside, Op::Construct { form, names }, faux::core::Ty::Named { id }) if form == "record" => {
+                        let names = names.iter().filter(|name| source.takes(name));
+                        result.extend(names.map(|name| self.member_key(&key(id), name)));
+                        if matches!(outside, Some(Outside::Defaults(..))) {
+                            result.extend(fields::field_defaults(source.node, &fields).into_iter().map(str::to_owned));
+                        }
+                    }
+                    _ => result.extend(self.mentioned(source.node, source.known(), &fields)),
+                }
                 // 值写在常量、状态初值或字段默认值里时，到那条声明中继续找。
                 if source.outside.is_some() && seen.insert(source.key()) {
                     let calls = self.outside_calls(&source, linked)?;
                     pending.extend(calls.values().flat_map(|calls| calls.enter(&source)));
                 }
             }
-        }
-        while let Some(node) = nodes.pop() {
-            match &node.op {
-                Op::MakeFn { target } if target.derivation().is_some() => nodes.extend(self.nodes(target)),
-                _ => result.extend(query::references(node).0),
+            while let Some((node, ty)) = nodes.pop() {
+                match &node.op {
+                    Op::MakeFn { target } if target.derivation().is_some() => {
+                        // 函数体里省略的实参和字段要从原文展开。
+                        result.extend(mentions.function(target).into_iter().flatten());
+                        let inner = self.nodes(target);
+                        inner.iter().for_each(|node| result.extend(self.mentioned(node, &inner, &fields)));
+                        nodes.extend(inner.into_iter().map(|node| (node, &node.ty)));
+                    }
+                    _ => result.extend(query::partial_references(node, ty).0),
+                }
             }
         }
         Some(result)
@@ -880,6 +974,12 @@ impl Release {
                     let [before, after] = [self.written(&old.decl), next.written(&now.decl)];
                     return before.is_some() && before == after;
                 }
+                // 引入名字的语句带有局部变量的编号，函数体修订后会改变。名字和类型仍须相同。
+                let same_op = |a: &Node, b: &Node| match (&a.op, &b.op) {
+                    (Op::Bind { .. }, Op::Bind { .. }) | (Op::Alias { .. }, Op::Alias { .. }) =>
+                        unnumbered(&a.op) == unnumbered(&b.op),
+                    _ => a.op == b.op,
+                };
                 let old_node = selected(self, old);
                 let new_node = selected(next, now);
                 old_node.zip(new_node).is_some_and(|((a, whole), (b, still))| {
@@ -891,7 +991,7 @@ impl Release {
                         (Some((left, lkey, _)), Some((right, rkey, _))) => {
                             left == right && lkey == rkey
                         }
-                        (None, None) => a.op == b.op
+                        (None, None) => same_op(a, b)
                             && (!matches!(a.op, Op::Field { .. }) ||
                                 fields::projected(a, &self.nodes(&old.decl)) == fields::projected(b, &next.nodes(&now.decl)))
                             && (a.op != Op::CallFn || self.call_bindings(&old.decl)

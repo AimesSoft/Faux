@@ -239,10 +239,25 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
         faux::walk::expr(expr, &mut check_stmt, &mut check);
         return found || statement;
     }
+    // 同批新增的类型不在基础版的成员表里，从候选语法中查找。
+    let member = target.name.split_once(".#member.")
+        .or_else(|| target.name.split_once('.').filter(|_| !method));
     for (_, file) in files
         .iter()
         .filter(|(_, file)| file.module.join(".") == target.pkg)
     {
+        if let Some((owner, member)) = member {
+            let value = file.decls.iter().find_map(|decl| match &decl.kind {
+                DeclKind::Record { name, fields, .. } if name == owner =>
+                    fields.iter().find(|f| f.name == member)?.default.as_ref(),
+                DeclKind::Enum { name, variants } if name == owner =>
+                    variants.iter().find(|v| v.name == member)?.fallback.as_ref(),
+                _ => None,
+            });
+            if let Some(value) = value {
+                faux::walk::expr(value, &mut check_stmt, &mut check);
+            }
+        }
         if let Some(index) = release.entry_index(file, target)
             && let DeclKind::Define(registration) = &file.decls[index].kind
         {

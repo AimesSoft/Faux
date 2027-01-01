@@ -170,9 +170,12 @@ fn current(
                 continue;
             };
             // 后来追加的方法各有来源，所在模块的来源区分不了不同分支的同名方法。普通函数在
-            // 方法之前就能追加，已有工程的索引里存着按原来规则算出的来源，不能改变。
+            // 方法之前就能追加，已有工程的索引里存着按原来规则算出的来源，不能改变。类型与方法
+            // 相同，追加类型的工程没有更早的规则。
             let added = match qualified(&name) {
-                Ok(id) if id.name.contains('.') => release.addition_identity(&id)?,
+                Ok(id) if id.name.contains('.') || release.is_added_type(&id) => {
+                    release.addition_identity(&id)?
+                }
                 _ => None,
             };
             let change = match added {

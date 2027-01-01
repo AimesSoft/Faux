@@ -270,7 +270,11 @@ impl Release {
             });
         }
         if target.derivation().is_none() {
-            return Ok(origins.get(&key(target)).and_then(addition));
+            // 变体回退没有独立的声明来源，以它所属的变体为准。
+            let origin = origins
+                .get(&key(target))
+                .or_else(|| origins.get(&self.target_address(target)));
+            return Ok(origin.and_then(addition));
         }
         origins
             .get(&key(target))

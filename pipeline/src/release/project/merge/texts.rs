@@ -322,7 +322,9 @@ impl<'a> Texts<'a> {
                         })
                     })
                     .transpose()?;
-                same &= expected == meaning(written, &files[1][to].text, chosen);
+                // 整条语句由 same_call_source 逐个核对其中的名字，作者也可以改写它。
+                same &= edits.release.selects_statement(target)
+                    || expected == meaning(written, &files[1][to].text, chosen);
                 let ranges = [
                     edits.release.node_ranges(at, &files[0][at])?,
                     merged.node_ranges(to, &files[1][to])?,
@@ -338,8 +340,11 @@ impl<'a> Texts<'a> {
             }
             if !same {
                 let sides = [(edits.release, target), (merged, found)];
-                let names = sides.map(|(release, target)| release.selected_references(target));
-                let [Some(before), Some(after)] = names else {
+                let [before, after] = sides.map(|(release, target)| {
+                    let mentions = revision::Mentions::new(release)?;
+                    Ok::<_, String>(release.selected_references(target, &mentions))
+                });
+                let (Some(before), Some(after)) = (before?, after?) else {
                     let reason = unclear(&target.key);
                     return Err(format!("{path} 合并冲突：{name} {reason}"));
                 };

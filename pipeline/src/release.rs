@@ -218,7 +218,9 @@ impl Release {
     }
 
     fn checked(files: Vec<Syntax>, hosts: usize, introductions: Introductions) -> Check<Self> {
-        Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new(), &BTreeSet::new())
+        let release = Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new(), &BTreeSet::new())?;
+        release.check_recorded_additions()?;
+        Ok(release)
     }
 
     fn checked_with_additions(
@@ -571,7 +573,7 @@ impl Release {
         let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves, &appending)?;
         for (pkg, items) in functions.into_iter().flatten() {
             let (_, file) = files.iter_mut().find(|(_, file)| file.module.join(".") == *pkg)
-                .ok_or_else(|| format!("找不到要追加函数的模块：{pkg}"))?;
+                .ok_or_else(|| format!("找不到要追加声明的模块：{pkg}"))?;
             for item in items { item.append(file)?; }
         }
         for (at, pkg) in hosts {

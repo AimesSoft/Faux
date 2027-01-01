@@ -6,6 +6,7 @@
 
 pub mod protocol;
 mod closure;
+pub(crate) mod names;
 pub use closure::{closure_origin, layout as closure_layout};
 pub(crate) use closure::source_origin;
 
@@ -974,7 +975,8 @@ pub(crate) fn restore_with_defaults(
         if restored_resources.contains_key(&sym) {
             return Err(format!("存档中存在重复的资源 `{}`", saved_res.name));
         }
-        let val = decode_value_inner(code, registries, &saved_res.value, &mut warnings, &mut max_tag)?;
+        let value = names::qualified(code, &saved_res.value, &code.state_types[&sym]);
+        let val = decode_value_inner(code, registries, &value, &mut warnings, &mut max_tag)?;
         validate_value_type(code, &val, &code.state_types[&sym], &saved_res.name)?;
         restored_resources.insert(sym, val);
     }
@@ -1011,7 +1013,7 @@ pub(crate) fn restore_with_defaults(
                     saved_ent.id, saved_comp.name, saved_comp.install, save.installs
                 ));
             }
-            let Some(comp_sym) = find_record(code, &saved_comp.name)? else {
+            let Some(comp_sym) = names::find_component(code, &saved_comp.name)? else {
                 warnings.push(format!(
                     "实体 {} 上的组件 `{}` 在当前程序中未定义，已跳过",
                     saved_ent.id, saved_comp.name
@@ -1027,8 +1029,8 @@ pub(crate) fn restore_with_defaults(
                     saved_ent.id, saved_comp.name
                 ));
             }
-            let val =
-                decode_value_inner(code, registries, &saved_comp.value, &mut warnings, &mut max_tag)?;
+            let value = names::qualified(code, &saved_comp.value, &Ty::Record(comp_sym));
+            let val = decode_value_inner(code, registries, &value, &mut warnings, &mut max_tag)?;
             match &val {
                 Value::Record(val_sym, _) if *val_sym == comp_sym => {}
                 _ => {
@@ -1059,38 +1061,26 @@ pub(crate) fn restore_with_defaults(
         };
         let signatures = code.timer_signatures.get(&func_idx)
             .ok_or_else(|| format!("定时器目标 `{}` 不是可恢复的动作", saved_timer.func))?;
-        let mut decoded_args = Vec::with_capacity(saved_timer.args.len());
-        for arg in &saved_timer.args {
-            decoded_args.push(decode_value_inner(code, registries, arg, &mut warnings, &mut max_tag)?);
-        }
+        let decode = |signature| names::timer_arguments(code, registries, saved_timer, signature);
         // 早期源码存档仅有声明名。实参必须能唯一确定目标，不能按遍历顺序选。
-        let signature = match signatures.as_slice() {
-            [only] if saved_timer.func == name => only,
+        let (signature, (decoded_args, notes, tag)) = match signatures.as_slice() {
+            [only] if saved_timer.func == name => (only, decode(only)?),
             _ if saved_timer.func == name => {
-                let mut matching = signatures.iter().filter(|s| {
-                    s.params.len() == decoded_args.len() && s.params.iter().zip(&decoded_args)
-                        .all(|(ty, value)| validate_value_type(code, value, ty, name).is_ok())
-                });
+                let mut matching = signatures.iter().filter_map(|s| Some((s, decode(s).ok()?)));
                 match (matching.next(), matching.next()) {
                     (Some(one), None) => one,
                     _ => return Err(format!("无法唯一确定定时器动作 `{name}` 的泛型实参")),
                 }
             }
-            _ => signatures.iter()
-                .find(|s| specialized_name(name, &s.types) == saved_timer.func)
-                .ok_or_else(|| format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func))?,
+            _ => {
+                let found = signatures.iter()
+                    .find(|s| specialized_name(name, &s.types) == saved_timer.func)
+                    .ok_or_else(|| format!("无法唯一确定定时器动作 `{}` 的泛型实参", saved_timer.func))?;
+                (found, decode(found)?)
+            }
         };
-        let params = &signature.params;
-        // 入队时已求出默认值。读档只检查实参，不调用当前版本的默认表达式。
-        if params.len() != saved_timer.args.len() {
-            return Err(format!(
-                "定时器动作 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
-                saved_timer.func, params.len(), saved_timer.args.len()
-            ));
-        }
-        for (index, (value, ty)) in decoded_args.iter().zip(params).enumerate() {
-            validate_value_type(code, value, ty, &format!("{}[{index}]", saved_timer.func))?;
-        }
+        warnings.extend(notes);
+        max_tag = max_tag.max(tag);
         restored_timers.push(Timer {
             due: saved_timer.due_frame,
             func: func_idx,

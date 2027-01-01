@@ -238,14 +238,31 @@ impl Release {
             let holder = module.and_then(|module| faux::lineage::enclosing(module, owner));
             owner = holder.unwrap_or(&outer.owner);
         }
-        let Some((at, owner)) = self.written_owner(owner)? else {
+        let Some((at, owner)) = self.written_in(owner)? else {
             return Ok(None);
         };
         Ok(mapping::label_node(self, at, &owner, &node.key))
     }
 
+    /// 写下匿名函数的模块和语法节点。
+    pub(in crate::release) fn written_function(&self, target: &Id) -> Check<Option<(usize, NodeId)>> {
+        let Some(parent) = target.derivation() else {
+            return Ok(None);
+        };
+        let mut root = &*parent.owner;
+        while let Some(outer) = root.derivation() {
+            root = &outer.owner;
+        }
+        let Some((at, owner)) = self.written_in(root)? else {
+            return Ok(None);
+        };
+        let node = mapping::numbered(&parent.node);
+        let node = node.or_else(|| mapping::label_node(self, at, &owner, &parent.node));
+        Ok(node.map(|node| (at, node)))
+    }
+
     // 写出这条声明的模块和成员。
-    fn written_owner(&self, owner: &Id) -> Check<Option<(usize, Id)>> {
+    pub(in crate::release) fn written_in(&self, owner: &Id) -> Check<Option<(usize, Id)>> {
         // 扩展字段的表达式写在贡献它的模块里，与类型所在的模块不同。
         let Some(at) = self.modules().iter().position(|m| m.pkg == owner.pkg) else {
             return Ok(None);
@@ -261,7 +278,7 @@ impl Release {
     /// outer 是不是发射器给 call 补出的外层。作者的块和内建操作里也可以只有一个调用，标签还会给
     /// 补出的块改名，因此要看原文。
     pub(in crate::release) fn wraps_call(&self, owner: &Id, outer: &Node, call: &Node) -> bool {
-        let owner = self.written_owner(owner).ok().flatten();
+        let owner = self.written_in(owner).ok().flatten();
         owner.is_some_and(|(at, owner)| mapping::same_call(self, at, &owner, [outer, call]))
     }
 
