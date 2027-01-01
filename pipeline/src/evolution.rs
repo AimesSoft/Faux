@@ -2,6 +2,7 @@
 mod activity;
 mod closures;
 pub mod drain;
+mod field_changes;
 mod migration;
 mod origins;
 mod program;

@@ -6,7 +6,10 @@ use super::super::{
     uses::position,
 };
 use crate::link::{Check, key};
-use crate::release::{Release, Syntax, revision::Function};
+use crate::release::{
+    Release, Syntax,
+    revision::{Function, Reshaped},
+};
 use faux::{
     ast::{DeclKind::Patch, NodeId, Site},
     core::Id,
@@ -22,6 +25,8 @@ pub(in crate::release) struct Draft<'a> {
     pub(super) fresh: BTreeSet<Id>,
     // 各模块草稿中新写的普通函数、方法和类型，按原文先后排列。
     pub(in crate::release) functions: BTreeMap<String, Vec<Function>>,
+    // 各模块草稿中增删过字段的声明。
+    pub(in crate::release) fields: BTreeMap<String, Vec<Reshaped>>,
 }
 
 type Targets = BTreeMap<Id, (usize, BTreeSet<NodeId>)>;

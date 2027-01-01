@@ -50,6 +50,14 @@ impl Field<'_> {
         None
     }
 
+    /// 字段所在声明的下标和它在声明中的位置。
+    pub(super) fn position(&self, file: &File) -> Option<(usize, usize)> {
+        match self.slot(file)? {
+            Slot::Field(decl, at) => Some((decl, at)),
+            Slot::Variant(..) => None,
+        }
+    }
+
     pub(in crate::release) fn expression<'a>(&self, file: &'a File) -> Option<&'a Expr> {
         match self.slot(file)? {
             Slot::Field(index, at) => match &file.decls[index].kind {

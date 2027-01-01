@@ -1,4 +1,5 @@
 //! 三方比较只生成候选文件。声明、使用位置和版本仍由工程派生流程核对。
+mod record_fields;
 mod texts;
 use super::uses::{Parts, Pieces};
 use crate::link::key;
@@ -95,7 +96,11 @@ pub(super) fn merge_project(
                 .syntax()
                 .iter()
                 .zip(side.release.syntax())
-                .any(|(a, b)| a.1.module != b.1.module || a.1.decls.len() != b.1.decls.len())
+                .any(|(a, b)| {
+                    a.1.module != b.1.module
+                        || a.1.decls.len() != b.1.decls.len()
+                        || !revision::same_fields(&a.1, &b.1)
+                })
     };
     // 双方都改过的文件即使没有增减声明，一侧新写的调用也可能因另一侧改了接收者的
     // 类型而选中别的方法。只有这种文件时，派生失败留给调用者连同附加编辑一起检查。
@@ -103,6 +108,8 @@ pub(super) fn merge_project(
     let mixed = candidate
         .iter()
         .any(|file| !latest.contains(file) && !draft.contains(file));
+    // 两侧在同一位置写下相同的文字时，合并结果可以恰好等于其中一侧，另一侧的改动却落了空。
+    record_fields::check_merged([&original, &latest, draft, &candidate])?;
     if changed || mixed {
         let merged = derive(current, &latest, &candidate, &current.snapshot()?.revision);
         let merged = match merged {
@@ -230,6 +237,7 @@ fn check_side(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(),
 
     check_patches(base, other, edits, &reordered)?;
     check_functions(base, other, edits)?;
+    record_fields::check(base, other, edits)?;
     if base.origins == other.origins {
         return Ok(());
     }
@@ -271,6 +279,15 @@ fn replaced(
         side.release.definition_origin(&name)
     });
     target != before && target != after
+}
+
+// name 是 from 中的地址，它在 other 中的来源与草稿看到的不同。
+fn difference(from: &Release, name: &str, other: &Side<'_>) -> &'static str {
+    let there = from.address_in(other.release, name);
+    match there.and_then(|name| other.release.definition_origin(&name).map(drop)) {
+        Some(()) => "在两侧来源不同",
+        None => "已在另一侧撤下",
+    }
 }
 
 // 给已有模块追加的子句有各自的引入身份。定义来源还记住了经由其他
@@ -402,11 +419,10 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
         .filter(|(from, name)| replaced(from, name, base, other, edits))
         .map(|(_, name)| name)
         .collect();
-    // 扩展的字段和变体随贡献它的模块换来源，所属类型的来源不变。
-    let members = edits.release.fields().into_iter().filter(|(name, field)| {
-        field.extension && self::replaced(edits.release, name, base, other, edits)
-    });
-    let members = members.map(|(name, _)| name).collect::<BTreeSet<_>>();
+    // 字段可以单独增删，扩展的变体随贡献它的模块换来源，所属类型的来源都不变。
+    let members = edits.release.fields().into_keys();
+    let members = members.filter(|name| self::replaced(edits.release, name, base, other, edits));
+    let members = members.collect::<BTreeSet<_>>();
     if replaced.is_empty() && members.is_empty() {
         return Ok(());
     }
@@ -445,8 +461,9 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
         if let Some(target) = names.find(|name| replaced.contains(*name) || members.contains(*name))
         {
             return Err(format!(
-                "{} 合并冲突：{user} 引用的 {target} 在两侧来源不同，请确认绑定",
-                path(&format!("{}::*", edits.release.modules()[at].pkg))
+                "{} 合并冲突：{user} 引用的 {target} {}，请确认绑定",
+                path(&format!("{}::*", edits.release.modules()[at].pkg)),
+                difference(edits.release, target, other)
             ));
         }
     }

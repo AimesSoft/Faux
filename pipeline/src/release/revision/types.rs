@@ -7,8 +7,8 @@ use faux::core::Ty;
 use fields::Field;
 use std::borrow::Cow;
 
-/// 可以独立追加的结构和枚举。写了 was 的声明或字段要承接旧身份，外部类型由宿主实现，
-/// 仍随模块一起重新引入。组件和事件靠接口实现声明，实现也不能独立追加。
+/// 由本模块定义的结构和枚举。外部类型由宿主实现，写了 was 的声明要承接旧身份。组件和事件
+/// 靠接口实现声明，实现也不能独立追加。
 pub(super) fn plain_type(decl: &Decl) -> Option<&str> {
     if decl.external || decl.was.is_some() {
         return None;
@@ -17,16 +17,27 @@ pub(super) fn plain_type(decl: &Decl) -> Option<&str> {
         DeclKind::Record {
             flavor: Record::Struct | Record::Unique,
             name,
-            fields,
-        } if fields.iter().all(|field| field.was.is_none()) => Some(name),
-        DeclKind::Enum { name, .. } => Some(name),
+            ..
+        }
+        | DeclKind::Enum { name, .. } => Some(name),
         _ => None,
     }
 }
 
-/// 可以独立追加的普通函数、方法、结构和枚举，返回声明上的完整名字。
+/// 普通函数、方法、结构和枚举的完整名字。追加过的声明按它找回原来的位置。类型追加以后，
+/// 字段可以用 was 写明改名。
 pub(in crate::release) fn plain_declaration(decl: &Decl) -> Option<String> {
     plain_function(decl).or_else(|| plain_type(decl).map(str::to_owned))
+}
+
+/// 能否独立追加。首次写下的类型没有可以改名的旧字段，写了 was 仍随模块一起重新引入。
+pub(in crate::release) fn appendable(decl: &Decl) -> bool {
+    match &decl.kind {
+        DeclKind::Record { fields, .. } => {
+            plain_type(decl).is_some() && fields.iter().all(|field| field.was.is_none())
+        }
+        _ => plain_declaration(decl).is_some(),
+    }
 }
 
 // 默认值和回退的内部声明以类型名开头。扩展成员的内部声明以声明下标开头，不会与类型同名。
@@ -83,7 +94,8 @@ impl Release {
             .filter(|_| !field.extension)
     }
 
-    pub(in crate::release) fn member_identity(&self, field: &Field<'_>) -> Check<Option<String>> {
+    /// 与类型同时引入的成员以那次追加为来源。
+    pub(super) fn type_identity(&self, field: &Field<'_>) -> Check<Option<String>> {
         self.member_addition(field)
             .map(Addition::identity)
             .transpose()
@@ -104,7 +116,7 @@ impl Release {
     }
 
     /// 成员在引入时的序号。追加类型的成员以类型的追加位置为准，不受其他声明发射次序的影响。
-    pub(in crate::release) fn member_ordinal(&self, field: &Field<'_>) -> (usize, usize) {
+    pub(super) fn member_ordinal(&self, field: &Field<'_>) -> (usize, usize) {
         if field.extension {
             return field.ordinal;
         }
@@ -121,6 +133,9 @@ impl Release {
         file: &'a File,
         field: &Field<'_>,
     ) -> Cow<'a, File> {
+        if let Some(added) = self.introduced_field(field) {
+            return Cow::Owned(added);
+        }
         let pkg = &self.modules()[field.package].pkg;
         if !field.extension {
             return self.introduced_file(file, field.owner);
@@ -129,7 +144,7 @@ impl Release {
         Cow::Borrowed(intro.map_or(file, |intro| &intro.file))
     }
 
-    /// 类型名 → 在签名、字段、变体、接口实现、扩展或方法名中写到它的声明。函数体之外的
+    /// 类型名 → 在签名、字段、变体、接口实现、扩展或方法名中写到它的声明或成员。函数体之外的
     /// 引用没有执行节点，静态依赖图里看不到。
     pub(in crate::release) fn signature_users(&self) -> BTreeMap<String, BTreeSet<String>> {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
@@ -149,8 +164,11 @@ impl Release {
                     let params = api.params.iter().map(|param| &param.ty);
                     params.chain([&api.result]).for_each(|ty| record(&user, ty));
                 }
+                // 字段和变体可以分别改动，接口的方法随接口一起。
                 for member in &decl.members {
-                    record(&user, &member.ty);
+                    let data = member.api.is_none();
+                    let member_key = data.then(|| self.member_key(&user, &member.name));
+                    record(member_key.as_ref().unwrap_or(&user), &member.ty);
                 }
                 if let Some(implementation) = &decl.implementation {
                     let assoc = implementation.assoc.values();

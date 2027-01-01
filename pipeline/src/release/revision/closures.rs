@@ -143,7 +143,8 @@ fn current(
     }
     // 原包的引入记录未必含有后来才引用的扩展。只记录本次匿名函数
     // 在其词法声明里实际使用的成员，不能让其他函数的依赖改变它的身份。
-    if release.extension_uses.contains_key(&module.pkg) {
+    let added_fields = release.added_fields()?;
+    if release.extension_uses.contains_key(&module.pkg) || !added_fields.is_empty() {
         fields.get_or_insert_with(|| release.fields());
     }
     let mut record = |owner: &Owner, node: &Node, nodes: &[&Node]| -> Check<()> {
@@ -152,14 +153,20 @@ fn current(
         };
         if let Some(fields) = &fields {
             for name in release.mentioned(node, nodes, fields) {
-                if let Some(field) = fields.get(&name).filter(|field| field.extension) {
-                    let provider = &release.modules()[field.package].pkg;
-                    if provider != &module.pkg {
-                        source
-                            .bindings
-                            .insert(name, packages[provider.as_str()].clone());
+                let Some(field) = fields.get(&name) else {
+                    continue;
+                };
+                let provider = &release.modules()[field.package].pkg;
+                let change = packages[provider.as_str()];
+                // 后来加入的字段各有来源，同一模块内也要记下。
+                let change = match added_fields.get(&name) {
+                    Some(added) => {
+                        digest(&serde_json::to_vec(&(change, added)).map_err(|e| e.to_string())?)
                     }
-                }
+                    None if field.extension && provider != &module.pkg => change.clone(),
+                    None => continue,
+                };
+                source.bindings.insert(name, change);
             }
         }
         for name in query::references(node).0 {
@@ -260,6 +267,7 @@ impl Release {
             .get(&module.pkg)
             .map_or(&[][..], |intro| intro.closures.as_slice());
         let next = current(self, module, file, packages, saved)?;
+        let fields = self.added_fields()?;
         let mut result = BTreeMap::new();
         for source in saved.iter().chain(next.values()) {
             let change = source.digest(packages[module.pkg.as_str()])?;
@@ -271,7 +279,11 @@ impl Release {
                 _ => source.owner.clone(),
             };
             // 不同分支追加的同名子句，即使后来修订成同一个体，捕获的词法来源仍不同。
-            let change = if let Some(origin) = self.addition_identity(&owner)? {
+            let origin = match fields.get(&key(&owner)) {
+                Some(origin) => Some(origin.clone()),
+                None => self.addition_identity(&owner)?,
+            };
+            let change = if let Some(origin) = origin {
                 digest(&serde_json::to_vec(&(&change, origin)).map_err(|e| e.to_string())?)
             } else {
                 change

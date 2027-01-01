@@ -212,6 +212,28 @@ impl Packages {
 }
 
 // e17、b17 也可能是作者写下的标签。仅没有同名标签时才解释成结构化节点号。
+// 同批写进扩展的成员的默认值或回退。扩展可以在别的模块，写法也不一定带模块名，以查到的声明为
+// 准。这时其他补丁可能还没有改选目标，不能要求整份语法已经解析得了。
+fn extended<'a>(files: &'a [Syntax], owner: &Id, member: &str) -> Option<&'a ast::Expr> {
+    let find = |decl: &'a ast::Decl| match &decl.kind {
+        DeclKind::Extend { fields, variants, .. } => {
+            let field = fields.iter().find(|field| field.name == member);
+            let variant = variants.iter().find(|variant| variant.name == member);
+            let value = field.and_then(|field| field.default.as_ref());
+            value.or_else(|| variant?.fallback.as_ref())
+        }
+        _ => None,
+    };
+    let found = files.iter().enumerate().flat_map(|(at, (_, file))| {
+        let decls = file.decls.iter().enumerate();
+        decls.filter_map(move |(index, decl)| Some(((at, index), find(decl)?)))
+    });
+    let mut found = found.peekable();
+    found.peek()?;
+    let targets = faux::extension_targets(files.to_vec());
+    found.find_map(|(at, value)| (targets.get(&at) == Some(owner)).then_some(value))
+}
+
 fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool {
     let label = anchor.strip_suffix("$expr").unwrap_or(anchor);
     if !label.starts_with(['e', 'b']) {
@@ -242,6 +264,12 @@ fn named(release: &Release, files: &[Syntax], target: &Id, anchor: &str) -> bool
     // 同批新增的类型不在基础版的成员表里，从候选语法中查找。
     let member = target.name.split_once(".#member.")
         .or_else(|| target.name.split_once('.').filter(|_| !method));
+    if let Some((owner, member)) = member
+        && let owner = Id::named(target.pkg.clone(), owner.to_owned())
+        && let Some(value) = extended(files, &owner, member)
+    {
+        faux::walk::expr(value, &mut check_stmt, &mut check);
+    }
     for (_, file) in files
         .iter()
         .filter(|(_, file)| file.module.join(".") == target.pkg)

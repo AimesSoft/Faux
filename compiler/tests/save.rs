@@ -700,6 +700,35 @@ system add in p { Score.points += 10 }
 }
 
 #[test]
+fn a_save_written_before_a_field_was_added_is_refused_as_a_whole() {
+    let load = |fields: &str| {
+        let source = SourceFile {
+            path: "store.fox".into(),
+            is_mod: false,
+            text: format!(
+                "module store : sim\nstruct Row {{ {fields} }}\nvar total:i32=0\nvar row:Row=default\n\
+                 var rows:[Row]=[Row{{}}]\nfn bump() {{ total+=1; row.qty+=5; rows[0].qty+=7 }}"
+            ),
+        };
+        Session::new(build(&[source]).unwrap().code, &[]).unwrap()
+    };
+    let mut old = load("qty:i32=2");
+    old.call("store.bump", vec![]).unwrap();
+    let save = old.export_save().unwrap();
+    // 存档没有字段来源，分不清是旧版写的还是内容损坏，不能替它补默认值。
+    for fields in ["qty:i32=2, tax:i32=3", "tax:i32=3, qty:i32=2"] {
+        let mut next = load(fields);
+        next.call("store.bump", vec![]).unwrap();
+        next.call("store.bump", vec![]).unwrap();
+        let before = next.export_save().unwrap();
+        let error = next.import_save(&save).unwrap_err();
+        assert!(error.contains("tax"), "{error}");
+        assert_eq!(next.export_save().unwrap(), before);
+    }
+    assert!(load("qty:i32=2").import_save(&save).unwrap().warnings.is_empty());
+}
+
+#[test]
 fn unloaded_mod_extension_fields_load_with_warnings() {
     let host = r#"
 module game : sim; use std.game.*

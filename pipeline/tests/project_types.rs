@@ -359,7 +359,7 @@ fn moving_a_patch_off_an_added_type_keeps_the_identity_of_the_patch() {
 }
 
 #[test]
-fn withdrawing_renaming_or_reshaping_a_type_still_creates_a_new_identity() {
+fn withdrawing_renaming_or_replacing_a_type_still_creates_a_new_identity() {
     let base = compile(&layered());
     let with = |types: &str| {
         let mut files = layered();
@@ -374,8 +374,8 @@ fn withdrawing_renaming_or_reshaping_a_type_still_creates_a_new_identity() {
     for types in [
         "",
         "struct Range { floor: i32 = 7 }",
-        "struct Band { floor: i32 = 7, top: i32 = 9 }",
-        "struct Band { base: i32 = 7 }",
+        // 增删字段保留类型，见 project_fields。字段换类型仍不行。
+        "struct Band { floor: i64 = 7 }",
         "unique struct Band { floor: i32 = 7 }",
         "enum Band { floor(i32) }",
         "private struct Band { floor: i32 = 7 }",

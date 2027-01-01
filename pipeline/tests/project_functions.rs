@@ -486,9 +486,10 @@ fn incompatible_changes_are_not_hidden_by_an_added_function() {
         .replace(receive, "")
         .replace("fn decode", &format!("{}\nfn decode", receive.trim_end()));
     for (what, text) in [
+        // 新增、撤下字段和调换字段次序不重新引入模块，见 project_fields。
         (
-            "字段",
-            SERVICE.replace("total: i32", "total: i32, last: i32 = 0"),
+            "字段类型",
+            SERVICE.replace("accepted: i32", "accepted: i64"),
         ),
         (
             "签名",

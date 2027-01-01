@@ -2,6 +2,7 @@
 //! 不需要沿着历次版本重放变更。
 use super::*;
 use ast::{Advice, Block, DeclKind, File, Site};
+use fields::Field;
 
 mod choices;
 mod additions;
@@ -13,6 +14,7 @@ mod forms;
 mod generated;
 mod members;
 mod parameters;
+mod record_fields;
 mod retarget;
 mod sources;
 mod types;
@@ -20,8 +22,9 @@ mod written;
 pub(super) use additions::Function;
 use additions::plain_function;
 pub(super) use bindings::{Bound, Pairing, described};
+pub(super) use record_fields::{Reshaped, same_fields, written_fields};
 pub(super) use retarget::Retarget;
-pub(super) use types::{plain_declaration, written_owner};
+pub(super) use types::{appendable, plain_declaration, written_owner};
 pub(super) use written::Mentions;
 use written::Statement;
 
@@ -66,6 +69,10 @@ pub(super) struct Introduction {
     selectors: BTreeMap<String, retarget::Original>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     additions: Vec<additions::Addition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<record_fields::FieldList>,
+    #[serde(skip)]
+    renames: record_fields::Renames,
 }
 
 pub(super) type Introductions = BTreeMap<String, Introduction>;
@@ -267,6 +274,10 @@ pub(super) fn validate(release: &Release) -> Check<()> {
             .ok_or_else(|| format!("引入记录失去目标：{pkg}"))?;
         closures::validate(release, file, &initial.closures)?;
         retarget::validate(release, pkg, initial)?;
+        let mut template = template;
+        if template.decls.iter().any(record_fields::renames) {
+            record_fields::settle_renames(template.to_mut(), file);
+        }
         if signature(&template, initial)? != signature(file, initial)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
@@ -564,6 +575,8 @@ impl Release {
                         closures: vec![],
                         selectors: BTreeMap::new(),
                         additions: vec![],
+                        fields: vec![],
+                        renames: Default::default(),
                     }
                 });
                 initial.group = Some(group.clone());

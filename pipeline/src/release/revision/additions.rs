@@ -70,17 +70,18 @@ pub(in crate::release) fn plain_function(decl: &Decl) -> Option<String> {
 fn appended_name(decl: &Decl) -> Option<String> {
     match &decl.kind {
         DeclKind::Patch(patch) => Some(patch.name.clone()),
-        _ => plain_declaration(decl),
+        _ if types::appendable(decl) => plain_declaration(decl),
+        _ => None,
     }
 }
 
 // 实参里的数组长度还可以引用带实参的状态根，沿节点继续取齐。
-fn state_arguments(file: &File, decl: &Decl) -> Check<Vec<(NodeId, Type)>> {
+pub(super) fn state_arguments(file: &File, item: &impl Serialize) -> Check<Vec<(NodeId, Type)>> {
     if file.state_args.is_empty() {
         return Ok(vec![]);
     }
     let mut result = BTreeMap::new();
-    let mut pending = vec![json!(decl)];
+    let mut pending = vec![json!(item)];
     while let Some(mut tree) = pending.pop() {
         syntax::nodes(&mut tree, &mut |id, _| {
             if let Some(ty) = file.state_args.get(&id)
@@ -180,7 +181,7 @@ impl Introduction {
     }
 
     pub(super) fn with_additions(&self, release: &Release, pkg: &str) -> Check<Cow<'_, File>> {
-        if self.additions.is_empty() {
+        if self.additions.is_empty() && self.fields.is_empty() {
             return Ok(Cow::Borrowed(&self.file));
         }
         let mut template = self.file.clone();
@@ -221,8 +222,25 @@ impl Introduction {
                 }
             }
         }
+        if !self.fields.is_empty() {
+            // 字段和函数可以交替加入，节点号上限以当前语法为准。
+            let current = release
+                .syntax()
+                .iter()
+                .find(|(_, file)| file.module.join(".") == pkg);
+            template.nodes = current.map_or(template.nodes, |(_, file)| file.nodes);
+            self.with_fields(&mut template, pkg)?;
+        }
         syntax::validate(&template)?;
         Ok(Cow::Owned(template))
+    }
+
+    /// 模块引入时的声明和后来追加的声明，不含单独增删的字段。
+    pub(super) fn declarations(&self) -> File {
+        let mut file = self.file.clone();
+        let added = self.additions.iter().map(|entry| entry.decl.clone());
+        file.decls.extend(added);
+        file
     }
 }
 
@@ -309,7 +327,7 @@ impl Release {
                 .archive
                 .introductions
                 .values()
-                .all(|i| i.additions.is_empty())
+                .all(|i| i.additions.is_empty() && i.fields.is_empty())
         {
             return Ok(());
         }
@@ -322,6 +340,7 @@ impl Release {
                 &serde_json::to_vec(&(self.syntax(), &self.archive.introductions))
                     .map_err(|e| e.to_string())?,
             );
+            self.record_fields(appending, &batch)?;
             for pkg in appending {
                 let initial = self
                     .archive

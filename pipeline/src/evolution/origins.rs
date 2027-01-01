@@ -36,6 +36,8 @@ fn dependencies(ty: &Ty, names: &mut Vec<String>) {
 
 struct Origins {
     roots: BTreeSet<String>,
+    // 字段地址 → 所属布局和字段名。
+    fields: BTreeMap<String, (String, String)>,
     edges: BTreeMap<String, Vec<String>>,
 }
 
@@ -43,6 +45,7 @@ impl Origins {
     fn new(release: &Release) -> Self {
         let mut roots = BTreeSet::new();
         let mut edges = BTreeMap::<String, Vec<String>>::new();
+        let mut members = BTreeMap::new();
         for module in release.modules() {
             for decl in &module.decls {
                 if !matches!(
@@ -62,10 +65,22 @@ impl Origins {
                 {
                     roots.insert(name.clone());
                 }
-                let children = edges.entry(name).or_default();
-                dependencies(&decl.api.result, children);
+                let fields = matches!(
+                    decl.kind,
+                    Kind::Record | Kind::UniqueRecord | Kind::Component
+                );
+                dependencies(&decl.api.result, edges.entry(name.clone()).or_default());
                 for member in &decl.members {
-                    dependencies(&member.ty, children);
+                    // 字段可以单独增删，各有来源。
+                    let owner = if fields {
+                        let field = release.member_key(&name, &member.name);
+                        edges.entry(name.clone()).or_default().push(field.clone());
+                        members.insert(field.clone(), (name.clone(), member.name.clone()));
+                        field
+                    } else {
+                        name.clone()
+                    };
+                    dependencies(&member.ty, edges.entry(owner).or_default());
                 }
             }
             for extension in &module.extensions {
@@ -73,6 +88,7 @@ impl Origins {
                 for member in &extension.members {
                     let field = release.member_key(&target, &member.name);
                     edges.entry(target.clone()).or_default().push(field.clone());
+                    members.insert(field.clone(), (target.clone(), member.name.clone()));
                     dependencies(&member.ty, edges.entry(field).or_default());
                 }
             }
@@ -87,11 +103,17 @@ impl Origins {
             // T.Out 的具体声明可能既不在模板内也不在 T 内。
             dependencies(&template.result, children);
         }
-        Self { roots, edges }
+        Self { roots, fields: members, edges }
     }
 
     /// 复用发布物已固定的引入身份。发射次序会受匿名函数和生成默认值影响。
-    fn conflict(&self, old: &Release, next: &Release, root: &str) -> Option<String> {
+    fn conflict(
+        &self,
+        migration: &Migration,
+        old: &Release,
+        next: &Release,
+        root: &str,
+    ) -> Option<String> {
         let mut pending = vec![root];
         let mut visited = BTreeSet::new();
         while let Some(name) = pending.pop() {
@@ -105,10 +127,10 @@ impl Origins {
                 let after = old
                     .address_in(next, name)
                     .and_then(|name| next.definition_origin(&name));
-                let Some(after) = after else {
+                if after.is_none() && !self.moved(migration, next, name) {
                     continue;
-                };
-                if before != after {
+                }
+                if after.is_some_and(|after| before != after) {
                     return Some(format!("{root} → {name} 同名异源"));
                 }
             }
@@ -119,11 +141,48 @@ impl Origins {
         None
     }
 
-    fn event_conflict(&self, old: &Release, next: &Release, ty: &str) -> Option<String> {
+    // 改名的字段和迁往别的类型的值仍沿用旧数据，要继续核对其中含有的类型。
+    fn moved(&self, migration: &Migration, next: &Release, name: &str) -> bool {
+        let relocated = |layout| {
+            let target = migration.retained_target(layout);
+            target.filter(|target| *target != layout)
+        };
+        let Some((layout, field)) = self.fields.get(name) else {
+            return relocated(name).is_some();
+        };
+        if migration.drops_field(layout, field) {
+            return false;
+        }
+        migration.field_target(layout, field).is_some()
+            || relocated(layout).is_some_and(|target| {
+                let field = next.member_key(target, field);
+                next.definition_origin(&field).is_some()
+            })
+    }
+
+    fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
+        let mut pending = vec![root];
+        let mut visited = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if visited.insert(name) {
+                let children = self.edges.get(name).into_iter().flatten();
+                pending.extend(children.map(String::as_str));
+            }
+        }
+        visited
+    }
+
+    fn event_conflict(
+        &self,
+        migration: &Migration,
+        old: &Release,
+        next: &Release,
+        ty: &str,
+    ) -> Option<String> {
         if old.definition_origin(ty).is_some() && next.definition_origin(ty).is_none() {
             return Some(format!("已提交事件 {ty} 的声明已移除"));
         }
-        self.conflict(old, next, ty)
+        self.conflict(migration, old, next, ty)
             .map(|why| format!("已提交事件 {why}"))
     }
 }
@@ -136,9 +195,13 @@ impl Migration {
         let replaced = self.replaced();
         for root in before.roots.intersection(&after.roots) {
             if !replaced.contains(root)
-                && let Some(why) = before.conflict(old, next, root)
+                && let Some(why) = before.conflict(self, old, next, root)
             {
-                return Err(Error::Blocked(vec![format!("{why}，需要显式迁移或重建")]));
+                let changes =
+                    super::field_changes::describe(old, next, &before.reachable(root));
+                return Err(Error::Blocked(vec![format!(
+                    "{why}，需要显式迁移或重建{changes}"
+                )]));
             }
         }
         Ok(())
@@ -164,7 +227,7 @@ impl Migration {
                 continue;
             }
             let conflict = match &origins {
-                Some((graph, before, after)) => graph.event_conflict(before, after, ty),
+                Some((graph, before, after)) => graph.event_conflict(self, before, after, ty),
                 None => self.event_conflicts.get(ty).cloned(),
             };
             if let Some(why) = conflict {
@@ -296,7 +359,8 @@ impl Instance<'_> {
             if !emitted.is_empty() {
                 let origins = Origins::new(base);
                 for ty in emitted {
-                    if let Some(why) = origins.event_conflict(base, &target, ty) {
+                    let why = origins.event_conflict(&migration, base, &target, ty);
+                    if let Some(why) = why {
                         migration.event_conflicts.insert(ty.clone(), why);
                     }
                 }

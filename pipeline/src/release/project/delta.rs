@@ -233,6 +233,7 @@ pub(super) fn derive_inputs(
     let mut layout = hosts != base.hosts();
     let mut fresh = BTreeSet::new();
     let mut functions = BTreeMap::new();
+    let mut fields = BTreeMap::new();
     let mut views = Vec::with_capacity(files.len());
     for (source, mut file) in files.iter().zip(incoming) {
         let name = file.module.join(".");
@@ -272,6 +273,10 @@ pub(super) fn derive_inputs(
                     if let Some(revisions) = revisions {
                         edits.extend(revisions);
                         views.push(source.clone().arrange(draft.added)?);
+                        if !draft.fields.is_empty() {
+                            layout = true;
+                            fields.insert(name.clone(), draft.fields);
+                        }
                         if !draft.functions.is_empty() {
                             layout = true;
                             functions.insert(name, draft.functions);
@@ -311,6 +316,7 @@ pub(super) fn derive_inputs(
         files: views,
         fresh,
         functions,
+        fields,
     });
     let apply = |batch: &Value| {
         let pinned = base.pinned_edits(batch)?;

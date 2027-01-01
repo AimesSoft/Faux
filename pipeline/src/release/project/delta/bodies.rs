@@ -3,13 +3,16 @@
 use super::*;
 use crate::link::key;
 use crate::release::project::arrange;
-use crate::release::revision::{Function, comparable_body, plain_declaration, without_bodies};
+use crate::release::revision::{
+    Function, Reshaped, appendable, comparable_body, plain_declaration, without_bodies,
+};
 use ast::{Advice, Block, DeclKind, Expr, Routine};
 
-/// 草稿文件排成定义图次序后的样子。file 只含基础版已有的声明。
+/// 草稿文件排成定义图次序后的样子。file 只含基础版已有的声明，字段表也换回原来的。
 pub(super) struct Aligned {
     pub(super) file: File,
     pub(super) functions: Vec<Function>,
+    pub(super) fields: Vec<Reshaped>,
     pub(super) added: Added,
 }
 
@@ -31,6 +34,7 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
     let functions = new
         .decls
         .iter()
+        .filter(|decl| appendable(decl))
         .filter_map(plain_declaration)
         .filter(|name| !known.contains(name))
         .enumerate()
@@ -52,9 +56,13 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
         .into_iter()
         .map(|decl| Function::detach(&mut file, decl))
         .collect::<Result<_, _>>()?;
+    let Some(fields) = Reshaped::extract(base, index, &mut file)? else {
+        return Ok(None);
+    };
     Ok(Some(Aligned {
         file,
         functions,
+        fields,
         added,
     }))
 }

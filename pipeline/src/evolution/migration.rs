@@ -87,10 +87,11 @@ fn unique_record(loaded: &Loaded, name: &str) -> bool {
 impl Migration {
     /// 根与声明的来源在准备时核验。登记则只核验边界时实际留存的键，
     /// 为此保留同名重建的定义集合，无需继续持有旧发布物。
-    pub fn bind_origins(mut self, old: &super::Release, next: &super::Release) -> Result<Self, Error> {
-        self.validate_origins(old, next)?;
-        self.reintroduced = std::sync::Arc::new(old.reintroduced(next).cloned().collect());
-        Ok(self)
+    pub fn bind_origins(self, old: &super::Release, next: &super::Release) -> Result<Self, Error> {
+        let mut this = self.follow_renames(old, next);
+        this.validate_origins(old, next)?;
+        this.reintroduced = std::sync::Arc::new(old.reintroduced(next).cloned().collect());
+        Ok(this)
     }
 
     /// 确认丢弃一个即将卸载的持久根。
@@ -113,7 +114,7 @@ impl Migration {
         self
     }
 
-    fn drops_field(&self, layout: &str, field: &str) -> bool {
+    pub(super) fn drops_field(&self, layout: &str, field: &str) -> bool {
         self.drop_fields
             .get(layout)
             .is_some_and(|fields| fields.contains(field))
@@ -125,7 +126,14 @@ impl Migration {
         self
     }
 
-    fn field_target(&self, layout: &str, name: &str) -> Option<&String> {
+    /// 调用者已说明旧字段的去处或新字段的来源。
+    pub(super) fn decides_field(&self, layout: &str, old: &str, next: &str) -> bool {
+        self.drops_field(layout, old)
+            || self.field_target(layout, old).is_some()
+            || self.field_source(layout, next) != next
+    }
+
+    pub(super) fn field_target(&self, layout: &str, name: &str) -> Option<&String> {
         self.field_moves.get(layout)?.iter()
             .find(|(from, _)| from == name)
             .map(|(_, to)| to)
@@ -898,7 +906,8 @@ impl Migration {
                         && !(mapped && (self.drops_field(from, name)
                             || self.field_target(from, name).is_some()))
                     {
-                        return Err(blocked(format!("删除 {path}.{name} 需要明确处置")));
+                        let choices = super::field_changes::choices(from, name, a, b);
+                        return Err(blocked(format!("删除 {path}.{name} 需要明确处置，{choices}")));
                     }
                 }
                 for (name, ty) in b.iter() {

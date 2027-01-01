@@ -280,6 +280,8 @@ pub struct CheckedUses {
     pub patches: BTreeMap<(usize, usize), String>,
     /// 写到扩展字段和变体的位置，以及贡献它们的模块。
     pub providers: BTreeMap<(usize, ast::NodeId), std::collections::BTreeSet<String>>,
+    /// 实现中写出的关联位置 → 依次经过的字段，各写作所属类型和字段名。
+    pub stores: BTreeMap<(usize, ast::NodeId), Vec<(String, String)>>,
     /// 调用 → 没有写出的实参所取的默认值表达式。
     pub omitted: BTreeMap<(usize, ast::NodeId), Vec<(usize, ast::NodeId)>>,
 }
@@ -351,6 +353,8 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
             }
         }
     }
+    let name = |id: &resolve::SymId| format!("{}::{}", resolution.symbols[id.0].module, resolution.symbols[id.0].name);
+    let mut stores = BTreeMap::<_, Vec<_>>::new();
     // 关联位置在取得签名时定下，不经过表达式检查。
     for (id, implementation) in &signatures.implementations {
         let symbol = &resolution.symbols[id.0];
@@ -358,6 +362,7 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
         if let (ast::DeclKind::Impl { store: Some(written), .. }, Some(store)) = (decl, &implementation.store) {
             for pair in store.steps.windows(2) {
                 if let types::Ty::Record(owner) = &pair[0].1 {
+                    stores.entry((symbol.file, written.id)).or_default().push((name(owner), pair[1].0.clone()));
                     providers.entry((symbol.file, written.id)).or_default().extend(field(owner, &pair[1].0));
                 }
             }
@@ -375,7 +380,7 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
         ast::DeclKind::Patch(patch) => Some(((at, index), patch.name.clone())),
         _ => None,
     })).collect();
-    Ok(CheckedUses { resolution, hosts, types, members, mentions, records, variants, resolved, patches, providers, omitted })
+    Ok(CheckedUses { resolution, hosts, types, members, mentions, records, variants, resolved, patches, providers, stores, omitted })
 }
 
 fn mention(res: &resolve::Resolution, ty: &types::Ty, output: &mut std::collections::BTreeSet<String>) {
@@ -463,6 +468,24 @@ pub fn method_owners(files: Vec<(String, ast::File)>) -> BTreeMap<core::Id, Meth
         }
     }
     owners
+}
+
+/// 逐条扩展声明所扩展的类型，按文件和声明的下标排列。与 `method_owners` 相同，只查找声明名，
+/// 语法没有展开，其他引用可以还未解决。
+pub fn extension_targets(files: Vec<(String, ast::File)>) -> BTreeMap<(usize, usize), core::Id> {
+    let program = resolve::Program { files };
+    let names = resolve::TopLevel::new(&program);
+    let mut targets = BTreeMap::new();
+    for (at, (_, file)) in program.files.iter().enumerate() {
+        for (index, decl) in file.decls.iter().enumerate() {
+            let ast::DeclKind::Extend { target, .. } = &decl.kind else { continue };
+            let Some((host, found)) = names.declaration(at, target) else { continue };
+            let (ast::DeclKind::Record { name, .. } | ast::DeclKind::Enum { name, .. }) =
+                &program.files[host].1.decls[found].kind else { continue };
+            targets.insert((at, index), core::Id::named(program.files[host].1.module.join("."), name.clone()));
+        }
+    }
+    targets
 }
 
 /// 仅展开显式工程声明，供草稿位置对应使用。函数体可能仍需同一批的

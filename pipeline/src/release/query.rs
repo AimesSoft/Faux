@@ -262,19 +262,24 @@ impl Release {
         }
         for (name, field) in self.fields() {
             let at = field.package;
-            let ordinal = self.member_ordinal(&field);
+            let (ordinal, addition) = self.member_identity(&field)?;
+            let mut origin = json!({"change":changes[at],"application":"default","ordinal":ordinal,
+                "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0});
+            stamp_addition(&mut origin, addition)?;
             if let Some(default) = field
                 .member
                 .initial
                 .as_ref()
                 .and_then(|initial| initial.from.as_ref())
-                && let Some(origin) = origins.get_mut(&key(default))
+                && let Some(internal) = origins.get_mut(&key(default))
             {
-                origin["ordinal"] = json!(["default", field.extension, ordinal]);
+                internal["ordinal"] = json!(["default", field.extension, ordinal]);
+                // 默认值的内部常量与字段同时引入。
+                if let Some(addition) = origin.get("addition") {
+                    internal["change"] = origin["change"].clone();
+                    internal["addition"] = addition.clone();
+                }
             }
-            let mut origin = json!({"change":changes[at],"application":"default","ordinal":ordinal,
-                "extension":field.extension,"module":self.modules()[at].pkg,"path":self.syntax()[at].0});
-            stamp_addition(&mut origin, self.member_identity(&field)?)?;
             origins.insert(name, origin);
         }
         // 子句可以选中字段默认值和变体回退，要等成员的来源齐备。

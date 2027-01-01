@@ -561,6 +561,8 @@ impl Release {
         let (mut added, patches, mut appending) = added.split(self, &removed)?;
         let functions = layout.map(|draft| &draft.functions);
         appending.extend(functions.into_iter().flat_map(|items| items.keys().cloned()));
+        let fields = layout.map(|draft| &draft.fields);
+        appending.extend(fields.into_iter().flat_map(|items| items.keys().cloned()));
         let introduced = added.iter().map(|(_, file)| file.module.join(".")).collect::<BTreeSet<_>>();
         if let Some(snapshot) = &self.archive.project {
             for (path, _) in &mut added {
@@ -575,6 +577,9 @@ impl Release {
             let (_, file) = files.iter_mut().find(|(_, file)| file.module.join(".") == *pkg)
                 .ok_or_else(|| format!("找不到要追加声明的模块：{pkg}"))?;
             for item in items { item.append(file)?; }
+        }
+        if let Some(fields) = fields {
+            self.reshape(&mut files, &mut introductions, fields)?;
         }
         for (at, pkg) in hosts {
             let replacement = added
@@ -617,6 +622,7 @@ impl Release {
             }
         }
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
+        self.check_field_providers(&result, &removed)?;
         self.check_lexical_bindings(&result, &removed, revision::Pairing::Derived, &|module, node| {
             layout?.written_node(&result, module, node)
         })?;

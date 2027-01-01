@@ -135,6 +135,8 @@ impl Release {
                     closures: vec![],
                     selectors: BTreeMap::new(),
                     additions: vec![],
+                    fields: vec![],
+                    renames: Default::default(),
                 });
             initial.group = Some(group.clone());
         }
@@ -172,6 +174,8 @@ impl Release {
                         closures: vec![],
                         selectors: BTreeMap::new(),
                         additions: vec![],
+                        fields: vec![],
+                        renames: Default::default(),
                     },
                 );
             }
@@ -215,12 +219,16 @@ impl Release {
             members.any(|member| !member.additions.is_empty())
         };
         let mut introductions = self.archive.introductions.values();
-        if !introductions.any(|intro| recorded(intro) || !intro.additions.is_empty()) {
+        let extended = |intro: &Introduction| {
+            !intro.additions.is_empty() || !intro.fields.is_empty()
+        };
+        if !introductions.any(|intro| recorded(intro) || extended(intro)) {
             return Ok(());
         }
         let checked = self.checked_targets()?;
         let groups = self.introduction_groups()?;
         let none = BTreeMap::new();
+        let provided = self.provided_fields();
         for (at, module) in self.modules().iter().enumerate() {
             let pkg = &module.pkg;
             let intro = self.archive.introductions.get(pkg);
@@ -262,6 +270,15 @@ impl Release {
                     required.insert(name);
                 }
             }
+            // 写明了所属类型的字段与类型相同。由接收者推断的只登记。
+            for (name, explicit) in self.retained_fields(at, &checked.1, intro) {
+                if let Some(Some(batch)) = provided.get(&name).filter(|_| explicit) {
+                    if additions.get(&name) != Some(batch) {
+                        return wrong(&name);
+                    }
+                    required.insert(name);
+                }
+            }
             for name in additions.keys().filter(|name| !required.contains(*name)) {
                 let id = qualified(name)?;
                 let binding = member.and_then(|member| member.imports.get(&id.pkg));
@@ -275,10 +292,12 @@ impl Release {
                 };
                 let target = self.complete(target);
                 let declared = target.decls.iter().any(|decl| decl.id == id)
-                    || target.patches.iter().any(|patch| patch.id == id);
-                // 目标包没有重新引入过时，它最初就有的声明不会是后来追加的。
+                    || target.patches.iter().any(|patch| patch.id == id)
+                    || provided.contains_key(name);
+                // 目标包没有重新引入过时，它最初就有的声明和字段不会是后来追加的。
+                let batch = provided.get(name).cloned().flatten();
                 if declared
-                    && self.added_batch(&id).is_none()
+                    && self.added_batch(&id).or(batch).is_none()
                     && groups[&id.pkg].identity(&id.pkg)? == *change
                 {
                     return wrong(name);
@@ -296,6 +315,10 @@ impl Release {
         let checked = match introduced.is_empty() {
             true => None,
             false => Some(self.checked_targets()?),
+        };
+        let provided = match introduced.is_empty() {
+            true => BTreeMap::new(),
+            false => self.provided_fields(),
         };
         let mut known = BTreeMap::<String, Group>::new();
         let mut imports = BTreeMap::new();
@@ -393,7 +416,12 @@ impl Release {
                         let batch = pending.get(&id).cloned().or_else(|| self.added_batch(&id))?;
                         Some((key(&id), batch))
                     });
-                    added.collect()
+                    let used = self.retained_fields(*j, &checked.1, None);
+                    let fields = used.into_keys().filter_map(|name| {
+                        let batch = provided.get(&name)?.clone()?;
+                        Some((name, batch))
+                    });
+                    added.chain(fields).collect()
                 } else {
                     BTreeMap::new()
                 };

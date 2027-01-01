@@ -30,7 +30,7 @@ fn find(value: &Value, wanted: NodeId) -> Option<&Value> {
 }
 
 // 去掉编号和行列，两份语法才能比较。
-fn plain(value: &Value) -> Value {
+pub(super) fn plain(value: &Value) -> Value {
     match value {
         Value::Object(fields) => {
             let fields = fields.iter().filter(|(key, _)| *key != "id" && *key != "pos");
@@ -85,11 +85,76 @@ pub(super) fn outline(value: &Value, inside: bool, visit: &mut impl FnMut(NodeId
     }
 }
 
+/// 依次访问第 at 个文件写到的字段：所在的节点、所属类型、字段名和是否写明了类型。
+pub(super) fn members(
+    file: &File,
+    at: usize,
+    checked: &faux::CheckedUses,
+    visit: &mut impl FnMut(NodeId, &str, &str, bool),
+) {
+    fn walk(
+        value: &Value,
+        at: usize,
+        checked: &faux::CheckedUses,
+        visit: &mut impl FnMut(NodeId, &str, &str, bool),
+    ) {
+        let items = match value {
+            Value::Object(items) => items,
+            Value::Array(items) => {
+                return items.iter().for_each(|item| walk(item, at, checked, visit));
+            }
+            _ => return,
+        };
+        if let Some(id) = id(value) {
+            let steps = checked.stores.get(&(at, id)).into_iter().flatten();
+            steps.for_each(|(owner, name)| visit(id, owner, name, true));
+            let record = |id| checked.records.get(&(at, id));
+            if let Some(uses) = Uses::of(value, record, |id| checked.resolved.contains(&(at, id))) {
+                let names = uses.names.iter();
+                names.for_each(|name| visit(id, uses.owner, name, uses.construct));
+            }
+        }
+        let items = items.iter().filter(own);
+        items.for_each(|(_, item)| walk(item, at, checked, visit));
+    }
+    walk(&tree(file), at, checked, visit);
+}
+
 /// 整个文件的声明和登记，连同状态的类型实参。
 pub(super) fn tree(file: &File) -> Value {
     let mut tree = json!([file.decls, file.applications]);
     embed(&mut tree, file);
     tree
+}
+
+// 一条声明可以分别改写的各部分和名字。结构、枚举和扩展的成员各自成项，其余部分另成一项。
+fn pieces(item: &Value) -> Vec<(String, Value)> {
+    let kind = item["kind"].as_object().and_then(|kind| kind.iter().next());
+    let path = |value: &Value| match value {
+        Value::String(name) => Some(name.clone()),
+        Value::Array(path) => {
+            let path = path.iter().filter_map(Value::as_str);
+            Some(path.collect::<Vec<_>>().join("."))
+        }
+        _ => None,
+    };
+    let name = kind.and_then(|(_, kind)| path(&kind["name"]).or_else(|| path(&kind["target"])));
+    let name = name.unwrap_or_else(|| "登记".into());
+    let mut whole = item.clone();
+    let mut result = vec![];
+    if let Some((form, _)) = kind.filter(|(form, _)| ["Record", "Enum", "Extend"].contains(&form.as_str())) {
+        for list in ["fields", "variants"] {
+            let Some(members) = whole["kind"][form].get_mut(list) else {
+                continue;
+            };
+            for member in members.as_array_mut().into_iter().flat_map(std::mem::take) {
+                let member_name = member["name"].as_str().unwrap_or_default();
+                result.push((format!("{name}.{member_name}"), member));
+            }
+        }
+    }
+    result.push((name, whole));
+    result
 }
 
 // 局部变量 → 引入它的模式经过的枚举和变体。负载取自哪个变体，由模式决定。
@@ -188,6 +253,11 @@ impl<'a> Mentions<'a> {
             let member = release.member_key(owner, name);
             names[file].entry(node).or_default().insert(member);
         }
+        // 关联位置没有逐段的表达式类型，由编译器直接给出经过的字段。
+        for (&(file, node), steps) in &checked.stores {
+            let steps = steps.iter().map(|(owner, name)| release.member_key(owner, name));
+            names[file].entry(node).or_default().extend(steps);
+        }
         let modules = 0..release.modules().len();
         let patches = modules.map(|at| release.patch_names(at, &checked)).collect();
         Ok(Self {
@@ -223,32 +293,23 @@ impl<'a> Mentions<'a> {
     }
 
     /// 草稿新写或改写过的声明和登记，以及其中写到的全部声明。依次为模块的下标、声明的名字和
-    /// 引用。
+    /// 引用。字段和变体各算一项，相邻的成员有改动不算改写它们。
     pub(in crate::release) fn rewritten(&self, base: &Release) -> Vec<(usize, String, BTreeSet<String>)> {
         let mut result = vec![];
         for (at, module) in self.release.modules().iter().enumerate() {
             let earlier = base.modules().iter().position(|other| other.pkg == module.pkg);
-            let earlier = earlier.map(|at| plain(&tree(&base.syntax()[at].1)));
-            let kept = |part: usize, item: &Value| {
-                let items = earlier.as_ref().and_then(|tree| tree[part].as_array());
-                items.is_some_and(|items| items.contains(item))
-            };
+            let earlier = earlier.map(|at| tree(&base.syntax()[at].1));
             for (part, items) in self.tree(at).as_array().into_iter().flatten().enumerate() {
-                for item in items.as_array().into_iter().flatten() {
-                    if kept(part, &plain(item)) {
+                let earlier = earlier.iter().flat_map(|tree| tree[part].as_array());
+                let earlier = earlier.flatten().flat_map(pieces);
+                let earlier = earlier.map(|(name, item)| (name, plain(&item))).collect::<Vec<_>>();
+                let items = items.as_array().into_iter().flatten();
+                for (name, item) in items.flat_map(pieces) {
+                    if earlier.contains(&(name.clone(), plain(&item))) {
                         continue;
                     }
                     let mut output = Collected::default();
-                    self.collect(at, item, true, &mut output);
-                    let kind = item["kind"].as_object().and_then(|kind| kind.values().next());
-                    let name = match kind.and_then(|kind| kind.get("name")) {
-                        Some(Value::String(name)) => name.clone(),
-                        Some(Value::Array(path)) => {
-                            let path = path.iter().filter_map(Value::as_str);
-                            path.collect::<Vec<_>>().join(".")
-                        }
-                        _ => "登记".into(),
-                    };
+                    self.collect(at, &item, true, &mut output);
                     if item["kind"].get("Patch").is_some() {
                         let used = self.patches[at].get(&name);
                         output.names.extend(used.into_iter().flatten().cloned());
@@ -306,52 +367,73 @@ impl<'a> Mentions<'a> {
         {
             defaults.extend(omitted);
         }
-        let mut inside = inside;
-        if let Some(kind) = items.get("kind") {
-            inside |= kind.get("Lambda").is_some();
-            self.members(at, value, kind, output);
-        }
+        self.members(at, value, output);
+        let lambda = |kind: &Value| kind.get("Lambda").is_some();
+        let inside = inside || items.get("kind").is_some_and(lambda);
         let items = items.iter().filter(own);
         items.for_each(|(_, item)| self.collect(at, item, inside, output));
     }
 
     // 读写和构造的字段。没有写出的字段取默认值。
-    fn members(&self, at: usize, value: &Value, kind: &Value, output: &mut Collected) {
-        let (owner, written, whole) = if let Some(field) = kind.get("Field") {
-            if id(value).is_some_and(|id| self.resolved.contains(&(at, id))) {
-                return;
-            }
-            (&field["base"], vec![&field["name"]], false)
-        } else if let Some(record) = kind.get("Record").or_else(|| kind.get("Update")) {
-            let fields = record["fields"].as_array().into_iter().flatten();
-            let written = fields.map(|field| &field[0]).collect();
-            (value, written, kind.get("Record").is_some())
-        } else {
+    fn members(&self, at: usize, value: &Value, output: &mut Collected) {
+        let Some(uses) = Uses::of(value, |id| self.records.get(&(at, id)), |id| {
+            self.resolved.contains(&(at, id))
+        }) else {
             return;
         };
-        let written = written.into_iter().filter_map(Value::as_str).collect::<BTreeSet<_>>();
-        if let Some(owner) = id(owner).and_then(|id| self.records.get(&(at, id))) {
-            for name in &written {
-                let member = self.release.member_key(owner, name);
-                if self.fields.contains_key(&member) {
-                    output.names.insert(member);
-                }
-            }
-            let Some(defaults) = output.defaults.as_mut().filter(|_| whole) else {
-                return;
-            };
-            let prefix = format!("{owner}.");
-            let members = self.fields.range(prefix.clone()..);
-            for (name, field) in members.take_while(|(name, _)| name.starts_with(&prefix)) {
-                let file = &self.release.syntax()[field.package].1;
-                if !written.contains(field.member.name.as_str())
-                    && let Some(default) = field.expression(file)
-                {
-                    output.names.insert(name.clone());
-                    defaults.insert((field.package, default.id));
-                }
+        for name in &uses.names {
+            let member = self.release.member_key(uses.owner, name);
+            if self.fields.contains_key(&member) {
+                output.names.insert(member);
             }
         }
+        let Some(defaults) = output.defaults.as_mut().filter(|_| uses.construct) else {
+            return;
+        };
+        let prefix = format!("{}.", uses.owner);
+        let members = self.fields.range(prefix.clone()..);
+        for (name, field) in members.take_while(|(name, _)| name.starts_with(&prefix)) {
+            let file = &self.release.syntax()[field.package].1;
+            if !uses.names.contains(field.member.name.as_str())
+                && let Some(default) = field.expression(file)
+            {
+                output.names.insert(name.clone());
+                defaults.insert((field.package, default.id));
+            }
+        }
+    }
+}
+
+/// 一个表达式写出的字段和它们所属的类型。
+struct Uses<'a> {
+    owner: &'a str,
+    names: BTreeSet<&'a str>,
+    /// 构造写明了类型，没有写出的字段取默认值。其余的类型由接收者推断。
+    construct: bool,
+}
+
+impl<'a> Uses<'a> {
+    fn of(
+        value: &'a Value,
+        record: impl Fn(NodeId) -> Option<&'a String>,
+        resolved: impl Fn(NodeId) -> bool,
+    ) -> Option<Self> {
+        let kind = value.get("kind")?;
+        let (owner, names) = if let Some(field) = kind.get("Field") {
+            if id(value).is_some_and(resolved) {
+                return None;
+            }
+            (&field["base"], vec![&field["name"]])
+        } else {
+            let fields = kind.get("Record").or_else(|| kind.get("Update"))?;
+            let fields = fields["fields"].as_array().into_iter().flatten();
+            (value, fields.map(|field| &field[0]).collect())
+        };
+        Some(Self {
+            owner: record(id(owner)?)?,
+            names: names.into_iter().filter_map(Value::as_str).collect(),
+            construct: kind.get("Record").is_some(),
+        })
     }
 }
 
