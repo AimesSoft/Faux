@@ -422,7 +422,7 @@ fn a_new_selector_and_a_new_function_are_resolved_in_the_same_draft() {
 }
 
 #[test]
-fn an_explicit_removal_or_a_deletion_still_creates_a_new_identity() {
+fn an_explicit_removal_or_a_rewritten_function_creates_a_new_identity() {
     let files = layered();
     let base = Release::compile_project(&files).unwrap();
     let mut draft = files.clone();
@@ -465,15 +465,19 @@ fn an_explicit_removal_or_a_deletion_still_creates_a_new_identity() {
         );
     };
     blocked(live.prepare_project(&added, &reissued, Default::default()));
-    // 删除函数仍按重新引入处理。再写回同名函数时得到另一份来源。
+    // 只删除函数时状态照常沿用。再写回同名函数时得到另一份来源。
     let deleted = apply(&added, &service());
-    blocked(live.prepare_project(&added, &deleted, Default::default()));
     let restored = apply(&deleted, &with_helper);
     assert_ne!(
         origin(&restored, "service::extra_helper"),
         origin(&added, "service::extra_helper")
     );
     assert_eq!(live.invoke(RECEIVE, &[json!("one")]).unwrap(), 2);
+    for (from, to, total) in [(&added, &deleted, 3), (&deleted, &restored, 4)] {
+        let plan = live.prepare_project(from, to, Default::default()).unwrap();
+        live.adopt(&plan).unwrap();
+        assert_eq!(live.invoke(RECEIVE, &[json!("one")]).unwrap(), total);
+    }
 }
 
 #[test]
@@ -492,10 +496,12 @@ fn incompatible_changes_are_not_hidden_by_an_added_function() {
             SERVICE.replace("accepted: i32", "accepted: i64"),
         ),
         (
-            "签名",
-            SERVICE.replace("decode(message: Text)", "decode(message: Text, n: i32 = 0)"),
+            "改种类",
+            SERVICE.replace(
+                "fn decode(message: Text) -> i32 {\n    match message { \"one\" => 1, _ => 0 }\n}",
+                "extern fn decode(message: Text) -> i32",
+            ),
         ),
-        ("改名", SERVICE.replace("decode(", "parse(")),
         ("换序", swapped),
         (
             "引入",
@@ -527,6 +533,18 @@ fn incompatible_changes_are_not_hidden_by_an_added_function() {
             .to_string();
         assert!(error.contains("同名异源"), "{what}: {error}");
     }
+    // 签名可以单独修订，与新函数写在同一份草稿里也一样，其余声明和状态都保留。
+    let text = SERVICE.replace("decode(message: Text)", "decode(message: Text, n: i32 = 0)");
+    let next = apply(
+        &base,
+        &[file("service", &format!("{text}\n{HELPER}\n"), false)],
+    );
+    retained(&base, &next);
+    let plan = live
+        .prepare_project(&base, &next, Default::default())
+        .unwrap();
+    live.adopt(&plan).unwrap();
+    assert_eq!(live.invoke(RECEIVE, &[json!("one")]).unwrap(), 2);
     let twice = [file(
         "service",
         &format!("{SERVICE}\n{HELPER}\n{HELPER}\n"),

@@ -1,12 +1,16 @@
 //! 三方比较只生成候选文件。声明、使用位置和版本仍由工程派生流程核对。
+mod labels;
 mod record_fields;
+mod structure;
 mod texts;
 use super::uses::{Parts, Pieces};
 use crate::link::key;
 use crate::release::{Release, batch, fields, revision};
 use faux::SourceFile;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+pub(super) use structure::aligned;
 use texts::Texts;
 
 // 文件移动不改变模块名，重新引入可以保留原文。路径、模块名和引入身份
@@ -29,6 +33,12 @@ impl<'a> Side<'a> {
             origins: names().zip(release.source_identities()?).collect(),
         })
     }
+}
+
+// 基础版按一侧已有的改名换好名字。与那一侧逐条比较时，只改名不算改写。
+fn renamed_as<'a>(base: &Side<'a>, side: &Side<'_>) -> Result<Cow<'a, Release>, String> {
+    let renamed = base.release.renamed_as(side.release);
+    renamed.map_err(|why| format!("工程合并冲突：不能对应两侧的改名，{why}"))
 }
 
 /// 先按文件比较，再按两边各自在基础上产生的定义检查。发布先后不能决定
@@ -88,6 +98,8 @@ pub(super) fn merge_project(
     check_side(&before, &now, &incoming)?;
     check_side(&before, &incoming, &now)?;
 
+    check_contents([&before, &now, &incoming], &candidate)?;
+
     // 草稿新增的引用不在当前版的绑定表里。即使旧提供者仍在，通配引入的
     // 另一个模块也可能在合并后优先命中。沿用结构化批量编辑的位置配对。
     let providers_changed = |side: &Side<'_>| {
@@ -97,8 +109,10 @@ pub(super) fn merge_project(
                 .iter()
                 .zip(side.release.syntax())
                 .any(|(a, b)| {
-                    a.1.module != b.1.module
-                        || a.1.decls.len() != b.1.decls.len()
+                    let mut decls = a.1.decls.iter().zip(&b.1.decls);
+                    // 公开或收回一个名字，也会改变通配引入的提供者。
+                    !revision::same_declarations(&a.1, &b.1)
+                        || decls.any(|(a, b)| a.private != b.private)
                         || !revision::same_fields(&a.1, &b.1)
                 })
     };
@@ -168,6 +182,115 @@ pub(super) fn merge_project(
         }
     }
     Ok(candidate)
+}
+
+// 双方都改过的文件按记号合并，文字重复时可以对错位置。先按语法树核对，结构上对应不上的部分再看改动
+// 是否仍写在原来的那一项里。
+fn check_contents(sides: [&Side<'_>; 3], candidate: &[SourceFile]) -> Result<(), String> {
+    let [base, now, edits] = sides;
+    let mut checked = None;
+    // 两侧改过名的函数：现在的地址 → 基础版的地址。
+    let renamed = [now, edits].map(|side| {
+        let renames = base.release.renames(side.release).into_iter();
+        renames.map(|(old, new)| (key(&new), key(&old))).collect::<BTreeMap<_, _>>()
+    });
+    for (name, original) in &base.files {
+        // 合并按路径配对，模块换过路径时已在前面核对。
+        let (Some(left), Some(right)) = (now.files.get(name), edits.files.get(name)) else {
+            continue;
+        };
+        let merged = candidate.iter().find(|file| file.path == right.path);
+        let Some(merged) = merged.filter(|_| left.text != right.text) else {
+            continue;
+        };
+        if [left, right].iter().any(|file| file.text == original.text) {
+            continue;
+        }
+        let conflict = |why: String| format!("{} 合并冲突：{why}", right.path);
+        // 双方的原文都能解析，合出的文字却不能，说明改动对错了位置。
+        faux::parse_with_ranges(&merged.text)
+            .map_err(|error| conflict(format!("按位置合并后不能解析：{error}")))?;
+        if checked.is_none() {
+            let [a, b, c] = sides.map(|side| side.release.checked_targets());
+            checked = Some([a?.1, b?.1, c?.1]);
+        }
+        let files = [*original, *left, *right];
+        let uses = checked.as_ref().unwrap();
+        let known = |side: usize| {
+            let release = sides[side].release;
+            let mut modules = release.modules().iter();
+            let at = modules.position(|module| module.pkg == *name).unwrap();
+            let mut known = labels::Known::new(release, at, files[side], &uses[side])?;
+            // 改名前后是同一个被调者。
+            if let Some(renamed) = side.checked_sub(1).map(|side| &renamed[side]) {
+                for call in known.calls.values_mut() {
+                    if let Some(old) = renamed.get(&call.callee) {
+                        call.callee.clone_from(old);
+                    }
+                }
+            }
+            Ok::<_, String>(known)
+        };
+        // 顶层声明也按基础版的名字对应。
+        let labels = renamed.each_ref().map(|renamed| {
+            let local = |name: &String| Some(format!("fn {}", name.split_once("::")?.1));
+            let own = renamed.iter().filter(|(new, _)| {
+                new.split_once("::").is_some_and(|(pkg, _)| pkg == *name)
+            });
+            let own = own.filter_map(|(new, old)| Some((local(new)?, local(old)?)));
+            own.collect::<BTreeMap<_, _>>()
+        });
+        let known_sides = [known(0)?, known(1)?, known(2)?];
+        let unclear = match structure::check(files, known_sides, merged, &labels)? {
+            Ok(unclear) => unclear,
+            Err(wrong) if wrong.withdrawn => {
+                return Err(conflict(format!(
+                    "{} 已被一侧删除，合并后的原文仍写着它，请确认去留",
+                    wrong.path
+                )));
+            }
+            Err(wrong) if wrong.repeated => {
+                return Err(conflict(format!(
+                    "{} 处的{}有几份相同的语句，看不出双方的改动各在哪一份上，请确认各项的次序和取值",
+                    super::uses::position(&original.text, wrong.at),
+                    wrong.path
+                )));
+            }
+            Err(wrong) => {
+                return Err(conflict(format!(
+                    "按位置合并后，{} 处的{}与双方写下的不同，请确认各项的次序和取值",
+                    super::uses::position(&original.text, wrong.at),
+                    wrong.path
+                )));
+            }
+        };
+        if unclear.is_empty() {
+            continue;
+        }
+        let [old, a, b] = files.map(|file| Text::new(&file.text));
+        let (old, a, b) = (old?, a?, b?);
+        let changes = [differences(&old, &a), differences(&old, &b)];
+        let items = [0, 1, 2].map(|side| labels::Items::new(files[side], known(side)?));
+        let [old, a, b] = items;
+        let items = [old?, a?, b?];
+        for (side, (own, other)) in [("当前", (0, 1)), ("草稿", (1, 0))] {
+            let texts = [&items[0], &items[own + 1], &items[other + 1]];
+            if let Some(moved) = labels::misplaced(texts, &changes[own], &changes[other], &unclear) {
+                return Err(conflict(format!(
+                    "{side}改动了 {} 处的{}，另一侧在同一位置写的是{}，请确认各项的次序和取值",
+                    super::uses::position(&original.text, moved.at),
+                    moved.before,
+                    moved.after
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+// 与合并时相同的逐段比较。
+fn differences<'a>(base: &Text<'_>, other: &Text<'a>) -> Vec<Edit<'a>> {
+    edits(base, other, false)
 }
 
 fn derive(
@@ -299,7 +422,8 @@ fn check_patches(
     reordered: &BTreeSet<&str>,
 ) -> Result<(), String> {
     let changed = |name: &str| replaced(edits.release, name, base, other, edits);
-    let mut original: BTreeMap<_, _> = base.release.patches().map(|p| (&p.id, p)).collect();
+    let before = renamed_as(base, edits)?;
+    let mut original: BTreeMap<_, _> = before.patches().map(|p| (&p.id, p)).collect();
     let orders: BTreeMap<_, _> = base
         .release
         .definitions_by_module()
@@ -310,6 +434,13 @@ fn check_patches(
     let targets: BTreeMap<_, _> = other.release.selectors().collect();
     let members = fields::member_names(&edits.release.fields());
     let mut mentions = None;
+    // 宿主在另一侧改名后仍是同一个声明。
+    let same = |from: &Release, target: &faux::core::Anchor, id: &faux::core::Id| {
+        let renamed = from.renamed_in(other.release, &target.decl);
+        targets.get(id).is_some_and(|now| {
+            now.key == target.key && now.decl == *renamed.as_ref().unwrap_or(&target.decl)
+        })
+    };
     for module in edits.release.definitions_by_module() {
         let mut touched = BTreeSet::new();
         let reordered = reordered.contains(module.pkg.as_str());
@@ -357,10 +488,10 @@ fn check_patches(
             // 默认值只在被选中时单独发射，回退没有声明来源，都以所属成员的来源为准。
             let target = key(&patch.target.decl);
             let target = members.get(&target).cloned().unwrap_or(target);
-            let other_target = targets.get(&patch.id).copied();
             if changed(&target)
                 || old.is_some_and(|p| {
-                    other_target != Some(&p.target) && other_target != Some(&patch.target)
+                    !same(&before, &p.target, &p.id)
+                        && !same(edits.release, &patch.target, &patch.id)
                 })
             {
                 return Err(format!(
@@ -404,18 +535,56 @@ fn check_patches(
     Ok(())
 }
 
-// 追加的函数、方法和类型也有各自的引入身份，不能由所在模块的来源代替。两侧分别追加
-// 同名声明时，文本可以恰好相同。对它的修改和新引用只能属于草稿原来看到的那一个。
+// 可以单独增删的声明。整个模块重新引入时由模块的来源核对，只列后来追加的。类型不能单独
+// 删除，原有的类型与模块同源。
+fn separate<'a>(
+    base: &Side<'_>,
+    other: &Side<'_>,
+    side: &Side<'a>,
+) -> impl Iterator<Item = (&'a Release, String)> {
+    let release = side.release;
+    let modules = release.modules().iter().enumerate();
+    let modules = modules.map(|(at, module)| {
+        let pkg = module.pkg.as_str();
+        let added = release.added_functions(at).functions.into_iter();
+        let mut names = added.map(|(_, name)| name).collect::<BTreeSet<_>>();
+        if base.origins.get(pkg) == other.origins.get(pkg) {
+            let decls = release.syntax()[at].1.decls.iter();
+            names.extend(decls.filter_map(revision::plain_function));
+        }
+        (pkg, names)
+    });
+    let modules = modules.collect::<Vec<_>>().into_iter();
+    modules.flat_map(move |(pkg, names)| {
+        let names = names.into_iter();
+        names.map(move |name| (release, format!("{pkg}::{name}")))
+    })
+}
+
+// 函数、方法和类型可以单独增删，各有引入身份，不能由所在模块的来源代替。两侧分别写下同名
+// 声明，或一侧删掉又重写时，文本可以恰好相同。对它的修改和新引用只能属于草稿原来看到
+// 的那一个。
 fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Result<(), String> {
-    let replaced: BTreeSet<_> = [base, edits]
-        .iter()
-        .flat_map(|side| {
-            (0..side.release.modules().len()).flat_map(move |at| {
-                let pkg = &side.release.modules()[at].pkg;
-                let functions = side.release.added_functions(at).into_iter();
-                functions.map(move |(_, name)| (side.release, format!("{pkg}::{name}")))
-            })
-        })
+    // 两侧各自的改名先换进基础版。下面的名字都取草稿中的。
+    let (before, now) = (renamed_as(base, other)?, renamed_as(base, edits)?);
+    if let Some(id) = base
+        .release
+        .signature_conflict([&before, &now], [other.release, edits.release])
+    {
+        let file = edits.files.get(id.pkg.as_str());
+        return Err(format!(
+            "{} 合并冲突：两侧都改了 {} 的签名，请确认合并后的签名",
+            file.map_or(id.pkg.as_str(), |file| file.path.as_str()),
+            key(&id)
+        ));
+    }
+    let added = [base, edits].into_iter().flat_map(|side| separate(base, other, side));
+    let signed = [base, other, edits].into_iter().flat_map(|side| {
+        let functions = side.release.resigned_functions();
+        functions.map(move |name| (side.release, name))
+    });
+    let replaced: BTreeSet<_> = added
+        .chain(signed)
         .filter(|(from, name)| replaced(from, name, base, other, edits))
         .map(|(_, name)| name)
         .collect();
@@ -446,8 +615,19 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
         let file = edits.files.get(pkg).or_else(|| base.files.get(pkg));
         file.map_or(pkg, |file| file.path.as_str()).to_owned()
     };
-    let changed = base.release.changed_revisions(edits.release)?;
-    if let Some(name) = changed.keys().find(|name| replaced.contains(&root(name))) {
+    for (old, new) in base.release.renames(edits.release) {
+        if replaced.contains(&key(&old)) || replaced.contains(&key(&new)) {
+            return Err(format!(
+                "{} 合并冲突：{} 改名为 {}，它{}，请确认改名",
+                path(&key(&new)),
+                key(&old),
+                key(&new),
+                difference(base.release, &key(&old), other)
+            ));
+        }
+    }
+    let changed = now.rewritten(edits.release)?;
+    if let Some(name) = changed.iter().find(|name| replaced.contains(&root(name))) {
         return Err(format!(
             "{} 合并冲突：声明 {} 在两侧来源不同，请确认修改",
             path(name),
@@ -456,7 +636,7 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
     }
     // 运行图和签名看不到的引用，例如关联位置的类型实参，以草稿新写和改写的原文为准。
     let mentions = revision::Mentions::new(edits.release)?;
-    for (at, user, names) in mentions.rewritten(base.release) {
+    for (at, user, names) in mentions.rewritten(&now) {
         let mut names = names.iter();
         if let Some(target) = names.find(|name| replaced.contains(*name) || members.contains(*name))
         {
@@ -487,12 +667,21 @@ fn check_functions(base: &Side<'_>, other: &Side<'_>, edits: &Side<'_>) -> Resul
     }
     let (users, _) = edits.release.dependencies();
     let written = edits.release.signature_users();
-    for target in &replaced {
+    let changed = now.rewritten_uses(edits.release)?;
+    let params = edits.release.rewritten_params(&now);
+    // 另一侧删掉的函数没有同名声明可以混淆。留下的引用在合并后不能编译，或在核对
+    // 引用时报告。
+    let present = |name: &&String| other.release.definition_origin(name).is_some();
+    for target in replaced.iter().filter(present) {
         let mut users = [&users, &written]
             .into_iter()
             .filter_map(|users| users.get(target))
             .flatten();
-        if let Some(user) = users.find(|user| changed.contains_key(*user)) {
+        if let Some(user) = users.find(|user| {
+            // 改登记的子句不涉及它自己的回调。
+            (changed.contains(*user) || params.contains(*user))
+                && !edits.release.registers(user, target)
+        }) {
             return Err(format!(
                 "{} 合并冲突：{} 引用的 {target} 在两侧来源不同，请确认绑定",
                 path(user),
@@ -660,37 +849,47 @@ struct Text<'a> {
     decls: Vec<(String, Range<usize>)>,
 }
 
-// 能按名字对应的顶层声明，包括声明形式和登记。接口实现中的方法属于实现，不单独列出。
-fn declarations(text: &str) -> Vec<(String, Range<usize>)> {
+// 顶层声明的名字。接口实现中的方法属于实现，没有自己的名字。
+fn declared(
+    decl: &faux::ast::Decl,
+    ranges: &faux::SourceRanges,
+    text: &str,
+    range: &Range<usize>,
+) -> Option<String> {
     use faux::ast::DeclKind::*;
+    Some(match &decl.kind {
+        Routine(routine) if routine.implementation.is_some() => return None,
+        Removed => return None,
+        Routine(routine) => format!("fn {}", routine.name.join(".")),
+        // 同一接口可以有多份实现，用 `{` 之前的整个声明头区分。
+        Impl { .. } => text[range.clone()].split('{').next()?.trim().to_owned(),
+        Extend { target, .. } => format!("extend {}", target.join(".")),
+        Define(define) => {
+            let target = ranges.nodes.get(&define.target.id)?;
+            format!("define {}", &text[target.clone()])
+        }
+        Patch(patch) => format!("patch {}", patch.name),
+        Record { name, .. }
+        | Enum { name, .. }
+        | Interface { name, .. }
+        | Registry { name, .. }
+        | Stage { name, .. }
+        | Phase { name, .. }
+        | Const { name, .. }
+        | State { name, .. }
+        | Generate { name, .. } => name.clone(),
+    })
+}
+
+// 能按名字对应的顶层声明，包括声明形式和登记。
+fn declarations(text: &str) -> Vec<(String, Range<usize>)> {
     let Ok((file, ranges)) = faux::parse_with_ranges(text) else {
         return vec![];
     };
     let decls = file.decls.iter().zip(&ranges.decls);
     let mut result = decls
         .filter_map(|(decl, range)| {
-            let name = match &decl.kind {
-                Routine(routine) if routine.implementation.is_some() => return None,
-                Routine(routine) => format!("fn {}", routine.name.join(".")),
-                // 同一接口可以有多份实现，用 `{` 之前的整个声明头区分。
-                Impl { .. } => text[range.clone()].split('{').next()?.trim().to_owned(),
-                Extend { target, .. } => format!("extend {}", target.join(".")),
-                Define(define) => {
-                    let target = ranges.nodes.get(&define.target.id)?;
-                    format!("define {}", &text[target.clone()])
-                }
-                Patch(patch) => format!("patch {}", patch.name),
-                Record { name, .. }
-                | Enum { name, .. }
-                | Interface { name, .. }
-                | Registry { name, .. }
-                | Stage { name, .. }
-                | Phase { name, .. }
-                | Const { name, .. }
-                | State { name, .. }
-                | Generate { name, .. } => name.clone(),
-            };
-            Some((name, range.clone()))
+            Some((declared(decl, &ranges, text, range)?, range.clone()))
         })
         .collect::<Vec<_>>();
     // 声明形式和用它写下的登记单独存放，原文中与其他声明交错。
@@ -703,6 +902,39 @@ fn declarations(text: &str) -> Vec<(String, Range<usize>)> {
     }));
     result.sort_by_key(|(_, range)| range.start);
     result
+}
+
+// 写明 `was 旧名` 的函数在另一份原文里若还叫旧名，两者是同一条声明。
+fn follow(text: &str, decls: &mut [(String, Range<usize>)], known: &[(String, Range<usize>)]) {
+    use faux::ast::DeclKind::Routine;
+    let Ok((file, _)) = faux::parse_with_ranges(text) else {
+        return;
+    };
+    let module = format!("{}.", file.module.join("."));
+    let spellings = |was: &str| {
+        let short = was.strip_prefix(&module).map(str::to_owned);
+        std::iter::once(was.to_owned()).chain(short).map(|name| format!("fn {name}"))
+    };
+    let named = |decls: &[(String, Range<usize>)], name: &str| {
+        decls.iter().filter(|(other, _)| other == name).count()
+    };
+    for decl in &file.decls {
+        if let (Routine(routine), Some(was)) = (&decl.kind, &decl.was) {
+            let new = format!("fn {}", routine.name.join("."));
+            let mut found = spellings(&was.join(".")).filter(|old| named(known, old) == 1);
+            let Some(old) = found.next() else {
+                continue;
+            };
+            if named(known, &new) == 0
+                && named(decls, &old) == 0
+                && named(decls, &new) == 1
+            {
+                for (name, _) in decls.iter_mut().filter(|(name, _)| *name == new) {
+                    name.clone_from(&old);
+                }
+            }
+        }
+    }
 }
 
 impl<'a> Text<'a> {
@@ -1019,10 +1251,12 @@ fn combine_with(
 // 对齐只看文字。写进声明内部的修改在合并后须仍在同名的声明里，前后声明的文字相同时
 // 不能把它写到邻居中。
 fn misplaced(own: &str, changes: &Parts, merged: &str) -> bool {
-    let (own, merged) = (declarations(own), declarations(merged));
+    let (own, text) = (declarations(own), merged);
+    let mut merged = declarations(merged);
     if merged.is_empty() {
         return false;
     }
+    follow(text, &mut merged, &own);
     let inside = |range: &Range<usize>, at: usize| range.start < at && at < range.end;
     changes.iter().any(|(range, to)| {
         own.iter()
@@ -1050,6 +1284,8 @@ fn misplaced(own: &str, changes: &Parts, merged: &str) -> bool {
 fn placements(base: &str, current: &str, draft: &str) -> Result<[Pieces; 2], String> {
     let [old, a, b] = [base, current, draft].map(Text::new);
     let (mut old, mut a, mut b) = (old?, a?, b?);
+    follow(current, &mut a.decls, &old.decls);
+    follow(draft, &mut b.decls, &old.decls);
     let (left, right) = (edits(&old, &a, false), edits(&old, &b, false));
     let combined = combine_with(base, &left, &right)?;
     // 相同的文字重复出现时，从后往前对齐会落到另一处。
@@ -1105,6 +1341,8 @@ fn merge_text(base: &str, current: &str, draft: &str) -> Result<String, String> 
     let mut old = Text::new(base).map_err(|e| format!("基础 {e}"))?;
     let mut a = Text::new(current).map_err(|e| format!("当前 {e}"))?;
     let mut b = Text::new(draft).map_err(|e| format!("草稿 {e}"))?;
+    follow(current, &mut a.decls, &old.decls);
+    follow(draft, &mut b.decls, &old.decls);
     let left = edits(&old, &a, false);
     let right = edits(&old, &b, false);
     let combined = combine_with(base, &left, &right)?;

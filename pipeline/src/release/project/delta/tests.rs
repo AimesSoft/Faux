@@ -226,9 +226,22 @@ fn a_new_name_cannot_carry_other_uses_of_a_reintroduced_module() {
     for file in &mut renamed {
         file.text = file.text.replace("rate", "amount");
     }
-    assert!(submit(&initial, &files, &renamed, json!([])).is_err());
+    let reissue = json!([{"remove":"meters"}]);
+    assert!(submit(&initial, &files, &renamed, reissue.clone()).is_err());
+    // 没有重新引入整个模块时，只有 rate 被换成了另一个声明，due 仍是原来那个。
+    let next = submit(&initial, &files, &renamed, json!([])).unwrap();
+    for name in ["meters::due", "reader::bill"] {
+        assert_eq!(next.definition_origin(name), initial.definition_origin(name));
+    }
+    assert!(next.definition_origin("meters::rate").is_none());
+    assert_ne!(
+        next.definition_origin("meters::amount"),
+        initial.definition_origin("meters::rate")
+    );
+    let mut live = next.instantiate().unwrap();
+    assert_eq!(live.invoke("reader::bill", &[]).unwrap(), 7);
     // 源文件未删除同名目标，只是修改读者函数体时，仍需明确重交引用方。
     renamed[0].text = files[0].text.replace("{ 4 }", "{ 6 }");
     renamed[1].text = files[1].text.replace(" + due()", " + 1");
-    assert!(submit(&initial, &files, &renamed, json!([{"remove":"meters"}])).is_err());
+    assert!(submit(&initial, &files, &renamed, reissue).is_err());
 }

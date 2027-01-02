@@ -158,6 +158,17 @@ fn shared_method_types(file: &File, tree: &mut Value) -> Check<()> {
     Ok(())
 }
 
+/// 已删除的声明留下的空位。它没有原文，位置一律为零。
+pub(super) fn removed() -> ast::Decl {
+    ast::Decl {
+        pos: Pos { line: 0, col: 0 },
+        was: None,
+        private: false,
+        external: false,
+        kind: DeclKind::Removed,
+    }
+}
+
 pub(super) fn validate(file: &File) -> Check<()> {
     if !matches!(file.domain.as_str(), "sim" | "view" | "gpu" | "any") {
         return Err(format!("未知声明域：{}", file.domain));
@@ -176,6 +187,9 @@ pub(super) fn validate(file: &File) -> Check<()> {
             }
             DeclKind::Patch(patch) if patch.advice.is_empty() => {
                 return Err("补丁至少需要一个操作子句".into());
+            }
+            DeclKind::Removed if json!(decl) != json!(removed()) => {
+                return Err("空位不能带有声明的内容".into());
             }
             _ => {}
         }

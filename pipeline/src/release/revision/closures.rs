@@ -32,6 +32,12 @@ impl Source {
         Ok(digest(&bytes))
     }
 
+    /// 所在的声明改名后，匿名函数的地址跟着换。首次的 owner 参与来源摘要，不改。
+    pub(super) fn follow(&mut self, find: impl Fn(&Id) -> Option<Id>) {
+        let retained = std::mem::take(&mut self.retained).into_iter();
+        self.retained = retained.map(|id| find(&id).unwrap_or(id)).collect();
+    }
+
     fn introduced_body(&self, id: &Id) -> Option<syntax::EditableBody> {
         self.body.as_ref()?.nested(id)
     }
@@ -181,7 +187,7 @@ fn current(
             // 相同，追加类型的工程没有更早的规则。
             let added = match qualified(&name) {
                 Ok(id) if id.name.contains('.') || release.is_added_type(&id) => {
-                    release.addition_identity(&id)?
+                    release.appended_identity(&id)?
                 }
                 _ => None,
             };
@@ -271,12 +277,10 @@ impl Release {
         let mut result = BTreeMap::new();
         for source in saved.iter().chain(next.values()) {
             let change = source.digest(packages[module.pkg.as_str()])?;
-            // 成员的旧地址可能就是后来追加的同名方法，须按匿名函数实际所在处区分。
+            // 记录里的地址可能已让给同名方法，函数也可能改过名，按匿名函数实际所在处查追加记录。
             let owner = match source.retained.first() {
-                Some(id) if self.member_aliases.contains_key(&key(&source.owner)) => {
-                    self.closure_owner(file, id)
-                }
-                _ => source.owner.clone(),
+                Some(id) => self.closure_owner(file, id),
+                None => source.owner.clone(),
             };
             // 不同分支追加的同名子句，即使后来修订成同一个体，捕获的词法来源仍不同。
             let origin = match fields.get(&key(&owner)) {
@@ -305,6 +309,39 @@ impl Release {
             }
         }
         self.published_body(file, id)
+    }
+
+    /// 体里的引用将要换名时，保存其中匿名函数的首次语法和绑定。换名不是重写。
+    pub(super) fn remember_renamed(
+        &self,
+        nodes: &BTreeMap<String, BTreeMap<ast::NodeId, Id>>,
+        introductions: &mut Introductions,
+    ) -> Check<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let sources = self.source_identities()?;
+        let names = self.modules().iter().map(|m| m.pkg.as_str());
+        let packages = names.zip(&sources).collect();
+        for (module, (_, file)) in self.definitions_by_module().zip(self.syntax()) {
+            let Some(nodes) = nodes.get(&module.pkg) else {
+                continue;
+            };
+            let intro = introductions
+                .get_mut(&module.pkg)
+                .ok_or_else(|| format!("缺少引入记录：{}", module.pkg))?;
+            for (_, source) in current(self, module, file, &packages, &intro.closures)? {
+                let mut touched = false;
+                syntax::nodes(&mut json!(source.body), &mut |id, _| {
+                    touched |= nodes.contains_key(&id);
+                    Ok(id)
+                })?;
+                if touched {
+                    intro.closures.push(source);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn remember_closures(

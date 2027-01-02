@@ -81,6 +81,7 @@ impl Release {
                 serde_json::from_value(raw.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
             match item {
                 Edit::Revise(edit) => body.push(edit.pinned(raw.clone())?),
+                Edit::Signature(edit) => body.push(self.pinned_signature(edit, raw.clone())?),
                 Edit::Add { add, path } => {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fox", digest(add.as_bytes())));

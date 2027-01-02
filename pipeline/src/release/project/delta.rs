@@ -1,7 +1,8 @@
 //! 将完整草稿对应到当前模块。先得到一批日常修订、撤销、重交和重绑，
 //! 再统一解析依赖、类型和组合，不在文件之间产生可采用的中间版。
 use super::{Added, Input, arranged, equivalent};
-use crate::release::{Release, dependencies, syntax};
+use crate::link::key;
+use crate::release::{Release, dependencies, revision::Renames, syntax};
 use faux::{
     SourceFile,
     ast::{self, File},
@@ -22,6 +23,7 @@ mod tests;
 /// 没有编辑过的选择器沿用归档内的目标，不能拿物理位置重绑。
 fn preserve_sites(
     base: &Release,
+    logical: &[(String, File)],
     previous: Option<usize>,
     sources: &[SourceFile],
     file: &mut File,
@@ -37,7 +39,7 @@ fn preserve_sites(
     let text;
     if let Some(at) = previous {
         text = arranged(&base.original(at, &sources[at])?, &base.added_functions(at))?;
-        for (a, b) in base.syntax()[at].1.decls.iter().zip(&text.0.decls) {
+        for (a, b) in logical[at].1.decls.iter().zip(&text.0.decls) {
             if let (Patch(logical), Patch(physical)) = (&a.kind, &b.kind) {
                 originals.insert(&physical.name, (logical, physical));
             }
@@ -48,7 +50,7 @@ fn preserve_sites(
             && matches!(patch.site, Site::Node { .. } | Site::Position(_))
         {
             if let Some((logical, physical)) = originals.get(&patch.name)
-                && patch.target == physical.target
+                && (patch.target == physical.target || patch.target == logical.target)
                 && json!(patch.site) == json!(physical.site)
             {
                 patch.site = logical.site.clone();
@@ -228,7 +230,26 @@ pub(super) fn derive_inputs(
         .iter()
         .filter_map(|op| op.get("remove")?.as_str())
         .collect::<BTreeSet<_>>();
-    let mut edits = vec![];
+    // 改名先于其他修订确定。引用按基础版的绑定换名，再与草稿逐条比较，其余变化仍是
+    // 普通修订，没有跟着改的引用会因此报告。
+    let mut renames = Renames::new();
+    for file in &incoming {
+        if let Some(&at) = old.get(file.module.join(".").as_str())
+            && !removed.contains(base.modules()[at].pkg.as_str())
+        {
+            renames.extend(base.written_renames(at, file)?);
+        }
+    }
+    let mut edits = renames
+        .iter()
+        .map(|(old, new)| json!({"rename":key(old),"to":key(new)}))
+        .collect::<Vec<_>>();
+    let plan = base.rename_plan(renames)?;
+    let mut renamed = Cow::Borrowed(base.syntax());
+    if let Some(plan) = &plan {
+        plan.apply(renamed.to_mut())?;
+    }
+    let touched = plan.as_ref().map(|plan| plan.packages()).unwrap_or_default();
     let mut order = vec![];
     let mut layout = hosts != base.hosts();
     let mut fresh = BTreeSet::new();
@@ -248,6 +269,7 @@ pub(super) fn derive_inputs(
         if let Cow::Owned(parsed) = &mut file {
             preserve_sites(
                 base,
+                &renamed,
                 previous.filter(|_| !reintroduced),
                 old_files,
                 parsed,
@@ -259,16 +281,21 @@ pub(super) fn derive_inputs(
         {
             // 作者改写的物理号可能正好等于归档的旧逻辑号。这种修改仍需检查。
             if fresh.len() == prior {
-                if matches!(file, Cow::Borrowed(_)) {
+                if matches!(file, Cow::Borrowed(_)) && !touched.contains(&name) {
                     views.push(source.clone().arrange(base.added_functions(i))?);
                     continue;
                 }
-                if let Some(draft) = bodies::align(base, i, &file)? {
-                    let same = equivalent(&base.syntax()[i].1, &draft.file);
+                let current = &renamed[i].1;
+                let added = match &plan {
+                    Some(plan) => plan.arrangement(base, i),
+                    None => base.added_functions(i),
+                };
+                if let Some(draft) = bodies::align(base, i, current, added, &file)? {
+                    let same = equivalent(current, &draft.file);
                     let revisions = if same {
                         Some(vec![])
                     } else {
-                        bodies::edits(base, i, &draft.file)?
+                        bodies::edits(base, i, current, &draft.file)?
                     };
                     if let Some(revisions) = revisions {
                         edits.extend(revisions);
@@ -285,9 +312,20 @@ pub(super) fn derive_inputs(
                     }
                 }
             }
+            // 模块重新引入后，写明的旧名无从对应，不能只丢下这层关系。
+            if let Some(edit) = edits.iter().find(|edit| {
+                let old = edit["rename"].as_str();
+                old.is_some_and(|old| old.strip_prefix(&name).is_some_and(|rest| rest.starts_with("::")))
+            }) {
+                return Err(format!(
+                    "{} 改名为 {} 的同时还改了 {name} 的声明结构，请分开修改",
+                    edit["rename"].as_str().unwrap_or_default(),
+                    edit["to"].as_str().unwrap_or_default()
+                ));
+            }
             edits.push(json!({"remove":name}));
         }
-        views.push(source.clone().arrange(Added::new())?);
+        views.push(source.clone().arrange(Added::default())?);
         // compose 在附带工程时把基础修订记入引入路径。只用定义和
         // 单独提供的源码清单进行核对时，也要按同一规则确定新来源。
         let path = if base.project_revision().is_some() {
@@ -303,24 +341,33 @@ pub(super) fn derive_inputs(
             edits.push(json!({"remove":name}));
         }
     }
+    // 声明的删除从原文得出。另行列出时只作确认，原文仍写着它就不能同时删除。
+    let (withdrawn, extra): (Vec<_>, Vec<_>) = extra
+        .iter()
+        .partition(|op| op["remove"].as_str().is_some_and(|name| name.contains("::")));
+    if let Some(op) = withdrawn.into_iter().find(|op| !edits.contains(op)) {
+        let name = op["remove"].as_str().unwrap_or_default();
+        return Err(format!("{name} 没有从草稿中单独删去"));
+    }
     let generated = edits.len();
-    edits.extend_from_slice(extra);
+    edits.extend(extra.iter().map(|op| (*op).clone()));
     if edits.is_empty() && !layout {
         return Ok(base.clone());
     }
     let edits = Value::Array(edits);
     let written = fresh.clone();
-    let layout = layout.then_some(Draft {
+    let draft = Draft {
         order: &order,
         hosts,
+        changed: layout,
         files: views,
         fresh,
         functions,
         fields,
-    });
+    };
     let apply = |batch: &Value| {
         let pinned = base.pinned_edits(batch)?;
-        base.apply_edits_with_layout(&pinned, layout.as_ref())
+        base.apply_edits_with_layout(&pinned, Some(&draft))
     };
     apply(&edits).map_err(|error| {
         let error = located(base, files, hosts, &written, extra.is_empty(), error);
@@ -335,9 +382,9 @@ pub(super) fn derive_inputs(
                 Ok(next)
             }
         };
-        let none = BTreeMap::new();
-        let appended = layout.as_ref().map_or(&none, |draft| &draft.functions);
-        base.conflict_report(&edits, error, Some(&verify), appended)
+        let uses = base.pinned_edits(&edits);
+        let uses = uses.map(|edits| base.pending_uses(&edits, Some(&draft))).unwrap_or_default();
+        base.conflict_report(&edits, error, Some(&verify), &draft.functions, &uses)
             .to_string()
     })
 }

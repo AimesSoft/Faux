@@ -1,8 +1,9 @@
 //! 仅把本次修订覆盖的语法写回原文件。区间一律从本次重读的原文取得。
 //! 修订过的块和重新解析的文件可以使用不同的节点号，按树结构配对。
-use super::{Parsed, arranged, equivalent, render};
+use super::{Added, Parsed, arranged, equivalent, merge, render};
 use faux::SourceRanges;
 use faux::ast::{Decl, DeclKind, Expr, ExprKind, File, NodeId, Path};
+use faux::lexer::Pos;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::ops::Range;
@@ -18,7 +19,7 @@ fn revise(path: &str, source: &str, old: &File, new: &File) -> Check<String> {
     if equivalent(old, new) {
         return Ok(source.to_owned());
     }
-    write(source, &parsed, new, &[])
+    write(source, &parsed, new, &Added::default())
         .map(|(text, ..)| text)
         .map_err(|why| format!("{path}:{why}"))
 }
@@ -27,7 +28,7 @@ pub(super) fn write(
     source: &str,
     (old, ranges): &(File, SourceRanges),
     new: &File,
-    added: &[(usize, String)],
+    added: &Added,
 ) -> Check<(String, Parsed, Parsed)> {
     let mut plan = Plan {
         source,
@@ -36,6 +37,7 @@ pub(super) fn write(
         ranges,
         edits: vec![],
         index: 0,
+        method: None,
     };
     plan.collect()?;
     let result = splice(source, &mut plan.edits)?;
@@ -124,6 +126,46 @@ fn splice(source: &str, edits: &mut [Edit]) -> Check<String> {
     Ok(result)
 }
 
+// 函数头中可以分别改写的三段。
+struct Head {
+    /// 名字之后、左括号之前。没有泛型时为空区间。
+    generics: Range<usize>,
+    /// 左括号之后的空区间，只在原来没有形参时使用。
+    params: Range<usize>,
+    /// 右括号之后、函数体之前。
+    tail: Range<usize>,
+}
+
+/// 删除一条声明时一起删去的原文：紧邻其上的 `///` 文档，独占整行时连同换行。前后
+/// 都是空行时只留一处。其他注释不能确定属于谁，留在原处。
+fn with_docs(source: &str, range: Range<usize>) -> Range<usize> {
+    let line = source[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let end = source[range.end..]
+        .find('\n')
+        .map_or(source.len(), |at| range.end + at + 1);
+    if !source[line..range.start].trim().is_empty() || !source[range.end..end].trim().is_empty() {
+        return range;
+    }
+    let mut start = line;
+    while let Some(text) = source[..start].strip_suffix('\n') {
+        let line = text.rfind('\n').map_or(0, |at| at + 1);
+        if !text[line..].trim_start().starts_with("///") {
+            break;
+        }
+        start = line;
+    }
+    let blank = |text: &str| text.trim().is_empty();
+    let above = source[..start].strip_suffix('\n').is_none_or(|text| {
+        let line = text.rfind('\n').map_or(0, |at| at + 1);
+        blank(&text[line..])
+    });
+    let below = source[end..].find('\n').map(|at| end + at + 1);
+    match below {
+        Some(next) if above && blank(&source[end..next]) => start..next,
+        _ => start..end,
+    }
+}
+
 struct Plan<'a> {
     source: &'a str,
     old: &'a File,
@@ -131,6 +173,8 @@ struct Plan<'a> {
     ranges: &'a SourceRanges,
     edits: Vec<Edit>,
     index: usize,
+    // 正在比较的接口方法，它没有自己的声明下标。
+    method: Option<Range<usize>>,
 }
 
 fn tree(item: impl Serialize) -> Check<Value> {
@@ -225,9 +269,30 @@ impl Plan<'_> {
                 additions(after).map(|s| format!("\n{s}{suffix}")),
             )?;
         }
+        if old.uses.len() != new.uses.len() {
+            return Err("引入清单的条数发生变化，无法确定原文对应".into());
+        }
+        for (i, (a, b)) in old.uses.iter().zip(&new.uses).enumerate() {
+            if a.path != b.path || tree(&a.names)? != tree(&b.names)? {
+                self.edit(self.ranges.uses.get(i), Ok(render::import(b)))?;
+            }
+        }
         for (i, (a, b)) in old.decls.iter().zip(existing).enumerate() {
             self.index = i;
-            if !self.visit(&tree(a)?, &tree(b)?, Context::Normal)? {
+            if matches!(b.kind, DeclKind::Removed) && !matches!(a.kind, DeclKind::Removed) {
+                let range = self.ranges.decls.get(i).ok_or("删除的声明缺少原文区间")?;
+                let range = with_docs(source, range.clone());
+                self.edit(Some(&range), Ok(String::new()))?;
+                continue;
+            }
+            let mark = self.edits.len();
+            let mut next = b.clone();
+            if a.private != b.private {
+                self.visibility(b.private)?;
+                next.private = a.private;
+            }
+            if !self.visit(&tree(a)?, &tree(next)?, Context::Normal)? {
+                self.edits.truncate(mark);
                 self.edit(self.ranges.decls.get(i), render::decl(new, b))?;
             }
         }
@@ -357,9 +422,17 @@ impl Plan<'_> {
         } else {
             context
         };
+        if a.get("flavor").is_some() && a.get("params").is_some() {
+            return self.routine(a, b);
+        }
         for (key, x) in a.as_object().unwrap() {
             let y = &b[key];
             match key.as_str() {
+                "methods" if a.get("iface").is_none() => {
+                    if !self.methods(x, y)? {
+                        return Ok(false);
+                    }
+                }
                 // Site::Position 和 Site::Node 中的位置与编号有语义。
                 "pos" | "name_pos" | "id" => (),
                 "linear" if x.is_null() == y.is_null() => (),
@@ -367,6 +440,11 @@ impl Plan<'_> {
                 "label" if x != y && x.is_string() && y.is_string() && a.get("value").is_some() => {
                     let id = read::<NodeId>(&a["value"]["id"])?;
                     self.edit(self.ranges.argument_labels.get(&id), read(y))?;
+                }
+                "name" if a.get("base").is_some() && x != y => {
+                    if !self.member_name(a, y)? {
+                        return Ok(false);
+                    }
                 }
                 "site" if x != y => self.selector(y)?,
                 "target" if a.get("advice").is_some() && x != y => {
@@ -403,6 +481,65 @@ impl Plan<'_> {
                 _ => (),
             }
         }
+        Ok(true)
+    }
+
+    // 改名只换声明上名字的最后一段，函数体和注释不动。
+    fn function_name(&mut self, routine: &Value, value: &Value) -> Check<()> {
+        let missing = "函数名缺少原文位置";
+        let pos: Pos = read(&routine["name_pos"])?;
+        let start = super::uses::offset(self.source, pos.line, pos.col).ok_or(missing)?;
+        let old: Path = read(&routine["name"])?;
+        let new: Path = read(value)?;
+        let (Some(from), Some(to)) = (old.last(), new.last()) else {
+            return Err(missing.into());
+        };
+        // 名字各段之间只有点。声明头里没有别的写法会先出现同样的段。
+        let mut at = start;
+        for part in &old[..old.len() - 1] {
+            at += self.source[at..].find(part.as_str()).ok_or(missing)? + part.len();
+        }
+        at += self.source[at..].find(from.as_str()).ok_or(missing)?;
+        self.edit(Some(&(at..at + from.len())), Ok(to.clone()))?;
+        // 改回原名后，原文里的 `was 旧名` 已与现名相同，一并去掉。
+        let begin = self.ranges.decls.get(self.index).ok_or(missing)?.start;
+        let header = &self.source[begin..start];
+        let tokens = faux::token_ranges(header)?;
+        let word = |range: &Range<usize>| &header[range.clone()];
+        if let Some(was) = tokens.iter().position(|range| word(range) == "was") {
+            let rest = &tokens[was + 1..];
+            let end = rest
+                .iter()
+                .position(|range| matches!(word(range), "extern" | "fn" | "task"))
+                .ok_or(missing)?;
+            let path = rest[..end].iter().map(word).collect::<String>();
+            let name = new.join(".");
+            if path == name || path == format!("{}.{name}", self.new.module.join(".")) {
+                let range = begin + tokens[was].start..begin + rest[end].start;
+                self.edit(Some(&range), Ok(String::new()))?;
+            }
+        }
+        Ok(())
+    }
+
+    // 只换 `x.f` 中的 f，保留 x 的写法。中间有注释时由外层改写整个表达式。
+    fn member_name(&mut self, field: &Value, value: &Value) -> Check<bool> {
+        let id: NodeId = read(&field["base"]["id"])?;
+        let (Some(base), Some(from), Some(to)) =
+            (self.ranges.nodes.get(&id), field["name"].as_str(), value.as_str())
+        else {
+            return Ok(false);
+        };
+        let rest = &self.source[base.end..];
+        let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ')');
+        let Some(rest) = rest.strip_prefix('.').map(str::trim_start) else {
+            return Ok(false);
+        };
+        if !rest.starts_with(from) {
+            return Ok(false);
+        }
+        let at = self.source.len() - rest.len();
+        self.edit(Some(&(at..at + from.len())), Ok(to.to_owned()))?;
         Ok(true)
     }
 
@@ -513,6 +650,277 @@ impl Plan<'_> {
             }
         }
         Ok(true)
+    }
+
+    // 公开或收回一条声明，只增删 private。
+    fn visibility(&mut self, private: bool) -> Check<()> {
+        let decl = self.ranges.decls.get(self.index).ok_or("声明缺少原文区间")?;
+        let start = decl.start;
+        if private {
+            return self.edit(Some(&(start..start)), Ok("private ".into()));
+        }
+        let tokens = faux::token_ranges(&self.source[decl.clone()])?;
+        let next = tokens.get(1).ok_or("声明缺少关键字")?;
+        self.edit(Some(&(start..start + next.start)), Ok(String::new()))
+    }
+
+    // 接口的各个方法分别改写，它们之间的注释不动。
+    fn methods(&mut self, a: &Value, b: &Value) -> Check<bool> {
+        let (Some(xs), Some(ys)) = (a.as_array(), b.as_array()) else {
+            return Ok(false);
+        };
+        let items = self.ranges.members.get(&self.index);
+        let items = items.filter(|items| items.len() == xs.len() && xs.len() == ys.len());
+        let Some(items) = items.cloned() else {
+            return Ok(false);
+        };
+        for (item, (x, y)) in items.into_iter().zip(xs.iter().zip(ys)) {
+            self.method = Some(item);
+            let same = self.visit(x, y, Context::Normal);
+            self.method = None;
+            if !same? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // 声明头分三段：名字后的泛型、形参表、右括号后的结果和承诺。哪一段变了只重写哪一段，形参
+    // 之间和函数体里的注释都不动。
+    fn routine(&mut self, a: &Value, b: &Value) -> Check<bool> {
+        for key in ["flavor", "implementation", "phase"] {
+            if a[key] != b[key] {
+                return Ok(false);
+            }
+        }
+        if a["name"] != b["name"] {
+            self.function_name(a, &b["name"])?;
+        }
+        if !self.visit(&a["body"], &b["body"], Context::Normal)?
+            || !self.parameters(a, b)?
+        {
+            return Ok(false);
+        }
+        for keys in [["generics", "const_generics", "bounds"], ["result", "order", "claims"]] {
+            let mark = self.edits.len();
+            let mut same = true;
+            for key in keys {
+                same = same && self.visit(&a[key], &b[key], Context::Normal)?;
+            }
+            if same {
+                continue;
+            }
+            self.edits.truncate(mark);
+            let Some(head) = self.head(a)? else {
+                return Ok(false);
+            };
+            let next = read(b)?;
+            if keys[0] == "result" {
+                self.edit(Some(&head.tail), render::promises(self.new, &next))?;
+            } else if a["implementation"].is_null() {
+                self.edit(Some(&head.generics), render::generics(self.new, &next))?;
+            } else {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // 用声明形式写下的登记在结果和承诺之间还有各个子句，整条改写。
+    fn head(&self, routine: &Value) -> Check<Option<Head>> {
+        let decl = self.old.decls.get(self.index).map(|decl| &decl.kind);
+        let own = match decl {
+            Some(DeclKind::Routine(decl)) => routine["name"] == tree(&decl.name)?,
+            _ => false,
+        };
+        let item = self.method.as_ref();
+        let Some(item) = item.or_else(|| self.ranges.decls.get(self.index).filter(|_| own)) else {
+            return Ok(None);
+        };
+        let text = &self.source[item.clone()];
+        let tokens = faux::token_ranges(text)?;
+        let at = |token: &Range<usize>| item.start + token.start..item.start + token.end;
+        let mut depth = 0;
+        let mut open = None;
+        let mut close = None;
+        for token in &tokens {
+            match &text[token.clone()] {
+                "(" => {
+                    open.get_or_insert_with(|| at(token));
+                    depth += 1;
+                }
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(at(token));
+                        break;
+                    }
+                }
+                _ => (),
+            }
+        }
+        let (Some(open), Some(close)) = (open, close) else {
+            return Ok(None);
+        };
+        let angle = tokens.iter().find(|token| &text[(*token).clone()] == "<");
+        let generics = angle.map(at).filter(|angle| angle.start < open.start);
+        let body = match &routine["body"] {
+            Value::Null => item.end,
+            body => match self.ranges.nodes.get(&read::<NodeId>(&body["id"])?) {
+                Some(body) => body.start,
+                None => return Ok(None),
+            },
+        };
+        let last = tokens.iter().map(at).rfind(|token| token.end <= body);
+        Ok(Some(Head {
+            generics: generics.map_or(open.start, |angle| angle.start)..open.start,
+            params: open.end..open.end,
+            tail: close.end..last.map_or(close.end, |token| token.end.max(close.end)),
+        }))
+    }
+
+    fn parameters(&mut self, a: &Value, b: &Value) -> Check<bool> {
+        let (Some(xs), Some(ys)) = (a["params"].as_array(), b["params"].as_array()) else {
+            return Ok(false);
+        };
+        let ranges = xs.iter().map(|item| {
+            let range = self.ranges.params.get(&read(&item["binder"]["id"])?);
+            Ok(range.ok_or("形参缺少原文区间")?.clone())
+        });
+        let ranges = ranges.collect::<Check<Vec<_>>>()?;
+        let text = |file: &File, items: &[Value]| -> Check<Vec<String>> {
+            let items = items.iter().map(|item| render::param(file, &read(item)?));
+            items.collect()
+        };
+        let (before, after) = (text(self.old, xs)?, text(self.new, ys)?);
+        let named = |i: usize, j: usize| xs[i]["binder"]["name"] == ys[j]["binder"]["name"];
+        // 先后不变的形参留在原处，连同它们之间的注释，能多留就多留，其次少改写。其余的删去或写到新的
+        // 位置。
+        let pairs = merge::aligned([ys.len(), xs.len()], |j, i| match named(i, j) {
+            true => xs.len() as u32 + 1 + u32::from(before[i] == after[j]),
+            false => 0,
+        });
+        let anchors = pairs.into_iter().enumerate();
+        let anchors = anchors.filter_map(|(j, i)| Some((i?, j)));
+        let anchors = anchors.collect::<Vec<_>>();
+        for &(i, j) in &anchors {
+            if !self.visit(&xs[i], &ys[j], Context::Normal)? {
+                return Ok(false);
+            }
+        }
+        let source = self.source;
+        // 换了位置而没有改写的形参沿用作者的写法。
+        let written = |j: usize| {
+            let same = (0..xs.len()).find(|i| named(*i, j) && before[*i] == after[j]);
+            same.map_or_else(
+                || after[j].clone(),
+                |i| source[ranges[i].clone()].replace('\r', ""),
+            )
+        };
+        let kept = |i: usize| (0..ys.len()).any(|j| named(i, j));
+        let (mut i, mut j) = (0, 0);
+        for (to, end) in anchors.into_iter().chain([(xs.len(), ys.len())]) {
+            let (old, new) = (i..to, j..end);
+            let previous = i.checked_sub(1);
+            let following = Some(to).filter(|to| *to < xs.len());
+            (i, j) = (to + 1, end + 1);
+            // 个数相同时逐个改写，它们之间的注释也留下。
+            if old.len() == new.len() {
+                for (x, y) in old.zip(new) {
+                    self.edit(Some(&ranges[x]), Ok(written(y)))?;
+                }
+                continue;
+            }
+            let text = new.clone().map(written).collect::<Vec<_>>().join(", ");
+            if old.is_empty() {
+                match (previous, following) {
+                    (Some(previous), _) => {
+                        let end = ranges[previous].end;
+                        self.edit(Some(&(end..end)), Ok(format!(", {text}")))?;
+                    }
+                    (None, Some(following)) => {
+                        let start = ranges[following].start;
+                        let text = format!("{text}, ");
+                        // 后面的形参自己也要改写时，两处改动从同一处开始，合成一项。
+                        let mut edits = self.edits.iter_mut();
+                        match edits.find(|edit| edit.range.start == start) {
+                            Some(edit) => edit.text.insert_str(0, &text),
+                            None => self.edit(Some(&(start..start)), Ok(text))?,
+                        }
+                    }
+                    (None, None) => match self.head(a)? {
+                        Some(head) => self.edit(Some(&head.params), Ok(text))?,
+                        None => return Ok(false),
+                    },
+                }
+                continue;
+            }
+            // 依次是各个形参和它们后面的间隔，新写的形参放在第一个的位置。
+            let mut cuts = Vec::<Edit>::new();
+            let mut cut = |range: Range<usize>, text: &str| match cuts.last_mut() {
+                Some(last) if last.range.end == range.start => {
+                    last.range.end = range.end;
+                    last.text.push_str(text);
+                }
+                _ => cuts.push(Edit {
+                    range,
+                    text: text.to_owned(),
+                }),
+            };
+            if let (true, None, Some(previous)) = (new.is_empty(), following, previous) {
+                let gap = ranges[previous].end..ranges[old.start].start;
+                for range in self.gap(gap, [true, kept(old.start)])? {
+                    cut(range, "");
+                }
+            }
+            for at in old.clone() {
+                let range = &ranges[at];
+                cut(range.clone(), if at == old.start { &text } else { "" });
+                let next = Some(at + 1).filter(|next| *next < to);
+                let next = next.or(following.filter(|_| new.is_empty()));
+                if let Some(next) = next {
+                    let gap = range.end..ranges[next].start;
+                    for range in self.gap(gap, [kept(at), kept(next)])? {
+                        cut(range, "");
+                    }
+                } else if new.is_empty() && previous.is_none() {
+                    // 全部删去时，末尾多写的逗号也不能留下。
+                    let rest = &source[range.end..];
+                    let mut tokens = faux::token_ranges(rest)?.into_iter();
+                    let comma = tokens.find(|token| !rest[token.clone()].trim().is_empty());
+                    if let Some(comma) = comma.filter(|token| &rest[token.clone()] == ",") {
+                        cut(range.end..range.end + comma.end, "");
+                    }
+                }
+            }
+            self.edits.extend(cuts);
+        }
+        Ok(true)
+    }
+
+    // 两个形参之间的间隔要删去的部分。kept 说明前后两个形参是否还在新的形参表里。还在的形参后面的
+    // 注释留在原处，只去掉逗号。不在的连同行尾的注释删去，另起一行的注释说明的是后一个形参。
+    fn gap(&self, gap: Range<usize>, kept: [bool; 2]) -> Check<Vec<Range<usize>>> {
+        let text = &self.source[gap.clone()];
+        if !text.contains("//") {
+            return Ok(vec![gap]);
+        }
+        let own = || {
+            let line = text.find('\n')?;
+            Some(line + text[line..].find("//")?)
+        };
+        let end = match kept {
+            [true, _] => 0,
+            [_, true] => own().unwrap_or(text.len()),
+            _ => text.len(),
+        };
+        let commas = faux::token_ranges(text)?.into_iter();
+        let commas = commas.filter(|token| token.start >= end && &text[token.clone()] == ",");
+        let parts = std::iter::once(0..end).chain(commas);
+        let parts = parts.filter(|part| !part.is_empty());
+        Ok(parts
+            .map(|part| gap.start + part.start..gap.start + part.end)
+            .collect())
     }
 
     // 必填与有默认值之间切换，保留作者写下的字段名、类型和缩进。

@@ -352,6 +352,7 @@ fn build_index(
                 entries.insert(define.target.id, &ranges.decls[index]);
                 continue;
             }
+            Removed => continue,
         };
         names.insert(name, index);
     }

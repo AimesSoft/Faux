@@ -3,7 +3,7 @@
 use super::additions::Addition;
 use super::*;
 use ast::{Decl, Record};
-use faux::core::Ty;
+use faux::core::{Generic, GenericKind, Ty};
 use fields::Field;
 use std::borrow::Cow;
 
@@ -66,15 +66,21 @@ pub(super) fn method_owner(method: &Id) -> Option<Id> {
 
 impl Introduction {
     fn added_type(&self, name: &str) -> Option<&Addition> {
-        self.addition(name).filter(|entry| entry.is_type())
+        self.appended(name).filter(|entry| entry.is_type())
     }
 }
 
 impl Release {
-    /// 声明或类型的自有成员属于哪次追加。
+    /// 声明最近一次单独引入的记录。改过签名的函数和接口以那次为准。
     pub(super) fn addition_of(&self, id: &Id) -> Option<&Addition> {
         let intro = self.archive.introductions.get(&id.pkg)?;
-        if let Some(entry) = intro.addition(&id.name) {
+        intro.resigned(&id.name).or_else(|| self.appended_of(id))
+    }
+
+    /// 声明或类型的自有成员属于哪次追加，不看以后改过的签名。
+    pub(super) fn appended_of(&self, id: &Id) -> Option<&Addition> {
+        let intro = self.archive.introductions.get(&id.pkg)?;
+        if let Some(entry) = intro.appended(&id.name) {
             return Some(entry);
         }
         if let Some(owner) = internal_owner(&id.name) {
@@ -121,7 +127,7 @@ impl Release {
             return field.ordinal;
         }
         let added = self.added_functions(field.package);
-        match added.iter().find(|(_, name)| *name == field.owner.name) {
+        match added.functions.iter().find(|(_, name)| *name == field.owner.name) {
             Some((at, _)) => (*at, field.ordinal.1),
             None => field.ordinal,
         }
@@ -144,8 +150,8 @@ impl Release {
         Cow::Borrowed(intro.map_or(file, |intro| &intro.file))
     }
 
-    /// 类型名 → 在签名、字段、变体、接口实现、扩展或方法名中写到它的声明或成员。函数体之外的
-    /// 引用没有执行节点，静态依赖图里看不到。
+    /// 类型或接口名 → 在签名、约束、字段、变体、接口实现、扩展或方法名中写到它的声明或成员。
+    /// 函数体之外的引用没有执行节点，静态依赖图里看不到。
     pub(in crate::release) fn signature_users(&self) -> BTreeMap<String, BTreeSet<String>> {
         let mut users = BTreeMap::<String, BTreeSet<String>>::new();
         let mut record = |user: &str, ty: &Ty| {
@@ -156,14 +162,26 @@ impl Release {
                 users.entry(name).or_default().insert(user.to_owned());
             }
         };
+        let mut interfaces = vec![];
         for module in self.definitions_by_module() {
             for decl in &module.decls {
                 let user = key(&decl.id);
+                let bounds = decl.generics.iter().flat_map(|generic| match generic {
+                    Generic::Declared { kind: GenericKind::Type { bounds }, .. } => bounds.as_slice(),
+                    _ => &[],
+                });
+                let implemented = decl.implementation.as_ref().map(|item| &item.iface);
+                interfaces.extend(bounds.chain(implemented).map(|iface| (key(iface), user.clone())));
                 let methods = decl.members.iter().filter_map(|member| member.api.as_ref());
-                for api in methods.chain([&decl.api]) {
+                for api in methods {
                     let params = api.params.iter().map(|param| &param.ty);
                     params.chain([&api.result]).for_each(|ty| record(&user, ty));
                 }
+                // 形参可以单独增减，各算一项。
+                for param in &decl.api.params {
+                    record(&signatures::parameter_name(&user, &param.key), &param.ty);
+                }
+                record(&user, &decl.api.result);
                 // 字段和变体可以分别改动，接口的方法随接口一起。
                 for member in &decl.members {
                     let data = member.api.is_none();
@@ -187,6 +205,9 @@ impl Release {
                     record(&user, &target);
                 }
             }
+        }
+        for (iface, user) in interfaces {
+            users.entry(iface).or_default().insert(user);
         }
         // 没有 self 的方法只在名字里写了所属的类型。
         for (method, found) in faux::method_owners(self.syntax().to_vec()) {

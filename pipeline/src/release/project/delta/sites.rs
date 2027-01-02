@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::release) struct Draft<'a> {
     pub(in crate::release) order: &'a [String],
     pub(in crate::release) hosts: usize,
+    // 模块的次序、范围或其中的声明有没有变化。没有变化时这批编辑不依赖草稿，草稿只用来给出行列。
+    pub(in crate::release) changed: bool,
     pub(super) files: Vec<Input>,
     pub(super) fresh: BTreeSet<Id>,
     // 各模块草稿中新写的普通函数、方法和类型，按原文先后排列。

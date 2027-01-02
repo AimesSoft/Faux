@@ -769,6 +769,7 @@ fn render_decl(
             code_block(out, source.snippet(part));
         }
         DeclKind::Phase { .. } => unreachable!("阶段由库的声明形式写出，语法分析不单独产生"),
+        DeclKind::Removed => unreachable!("空位只出现在归档的语法里"),
         DeclKind::Routine(routine) => {
             let generic_set: HashSet<String> = routine.generics.iter().cloned().collect();
             let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses)

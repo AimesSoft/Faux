@@ -287,7 +287,7 @@ impl Release {
         Ok(origins)
     }
 
-    fn definitions(&self) -> BTreeMap<String, (&Id, Value)> {
+    pub(super) fn definitions(&self) -> BTreeMap<String, (&Id, Value)> {
         let mut definitions = BTreeMap::new();
         for module in self.definitions_by_module() {
             for decl in &module.decls {
@@ -516,7 +516,7 @@ impl Release {
             json!({"id":format!("{pkg}::*"),"version":self.version(),"module":pkg,
             "index":index,"host":index<self.hosts(),"origin":sources[index],"bindings":bindings,
             "forms":forms,"formApplications":applications,
-            "definitions":definitions,"members":members,"moduleEdits":[{"module":file,"path":path}],
+            "definitions":definitions,"members":members,"moduleEdits":[{"module":project::compact(file),"path":path}],
             "introducedEdits":initial}),
         )
     }
@@ -698,6 +698,11 @@ impl Release {
             "registryChecks":self.registry_checks(id),"registrations":self.registrations(id),
             "sites":sites,"anonymous":anonymous,"uses":uses,"layers":layers,"dispatch":dispatch,
             "stateRoots":roots,"unknown":unknown});
+        let [signature, introduced] = self.inspect_signature(file, id)?;
+        if !signature.is_null() {
+            info["editableSignature"] = signature;
+            info["introducedSignature"] = introduced;
+        }
         if !form_arguments.is_empty() {
             info["formArguments"] = Value::Array(form_arguments);
         }
@@ -731,17 +736,33 @@ impl Release {
     pub fn impact(&self, next: &Release) -> Value {
         let before = self.revision_definitions();
         let after = next.revision_definitions();
+        // 改名前后是同一个声明，不算一删一增。
+        let renames = self.renames(next);
+        let renamed = renames
+            .iter()
+            .map(|(old, new)| (key(old), key(new)))
+            .collect::<BTreeMap<_, _>>();
+        // 名字让给另一条声明时，同一个地址在两版中不是同一个声明。
         let added = after
             .keys()
-            .filter(|id| !before.contains_key(*id))
+            .filter(|id| {
+                let old = next.address_in(self, id);
+                old.is_none_or(|old| !before.contains_key(&*old))
+            })
             .collect::<Vec<_>>();
         let removed = before
             .keys()
-            .filter(|id| !after.contains_key(*id))
+            .filter(|id| {
+                let current = self.address_in(next, id);
+                current.is_none_or(|name| !after.contains_key(&*name))
+            })
             .collect::<Vec<_>>();
         let changed = after
             .keys()
-            .filter(|id| before.contains_key(*id) && before[*id] != after[*id])
+            .filter(|id| {
+                next.address_in(self, id).as_deref() == Some(id.as_str())
+                    && before.get(*id).is_some_and(|old| *old != after[*id])
+            })
             .collect::<Vec<_>>();
         let old_fields = self.fields();
         let fields = next.fields();
@@ -783,7 +804,7 @@ impl Release {
             .chain(&reintroduced)
             .chain(&new_members)
             .chain(&changed_members);
-        pending.extend(current.copied().cloned());
+        pending.extend(current.copied().chain(renamed.values()).cloned());
         for module in self.modules().iter().chain(next.modules()) {
             if self.modules().iter().find(|m| m.pkg == module.pkg)
                 != next.modules().iter().find(|m| m.pkg == module.pkg)
@@ -803,6 +824,9 @@ impl Release {
         let mut report = json!({"base":self.version(),"target":next.version(),"added":added,"removed":removed,
             "members":{"added":new_members,"removed":removed_members,"changed":changed_members},
             "changed":changed,"reintroduced":reintroduced,"affected":affected,"unknown":unknown});
+        if !renamed.is_empty() {
+            report["renamed"] = json!(renamed);
+        }
         if let Some(base) = self.project_revision() {
             report["baseProjectRevision"] = json!(base);
         }

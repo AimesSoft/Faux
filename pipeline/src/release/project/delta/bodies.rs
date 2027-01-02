@@ -4,7 +4,8 @@ use super::*;
 use crate::link::key;
 use crate::release::project::arrange;
 use crate::release::revision::{
-    Function, Reshaped, appendable, comparable_body, plain_declaration, without_bodies,
+    Function, Reshaped, appendable, comparable_body, differences, matching, plain_declaration,
+    plain_function, without_bodies,
 };
 use ast::{Advice, Block, DeclKind, Expr, Routine};
 
@@ -17,20 +18,35 @@ pub(super) struct Aligned {
 }
 
 /// 从草稿中分出新写的普通函数、方法和类型。基础版追加过的声明按完整名字找回原来的位置，
-/// 名字不在基础版中才算新增。其余声明的数目不变才继续，是否逐条对应由调用方核对。
-pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<Aligned>, String> {
-    let old = &base.syntax()[index].1;
-    let known = old
-        .decls
-        .iter()
-        .filter_map(|decl| match &decl.kind {
+/// 名字不在基础版中才算新增，草稿中不再出现的函数留下空位。其余声明的数目不变才继续，
+/// 是否逐条对应由调用方核对。old 是基础版的语法，本次改名已经换好。
+pub(super) fn align(
+    base: &Release,
+    index: usize,
+    old: &File,
+    mut added: Added,
+    new: &File,
+) -> Result<Option<Aligned>, String> {
+    let named = |file: &File| {
+        let names = file.decls.iter().filter_map(|decl| match &decl.kind {
             DeclKind::Routine(routine) => Some(routine.name.join(".")),
             DeclKind::Record { name, .. } | DeclKind::Enum { name, .. } => Some(name.clone()),
             _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    let mut added = base.added_functions(index);
+        });
+        names.collect::<BTreeSet<_>>()
+    };
+    let (known, written) = (named(old), named(new));
     let count = old.decls.len();
+    let removed = old.decls.iter().enumerate().filter_map(|(at, decl)| {
+        let name = plain_function(decl).filter(|name| !written.contains(name))?;
+        let before = old.applications.iter().filter(|(next, _)| *next <= at);
+        Some((name, (at, before.count())))
+    });
+    for (name, gap) in removed {
+        added.functions.retain(|(_, other)| *other != name);
+        added.removed.push(gap);
+    }
+    added.removed.sort_unstable();
     let functions = new
         .decls
         .iter()
@@ -39,13 +55,13 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
         .filter(|name| !known.contains(name))
         .enumerate()
         .map(|(offset, name)| (count + offset, name));
-    added.extend(functions);
-    let total = new.decls.len();
-    let fresh = added.iter().filter(|(at, _)| *at >= count).count();
-    if total != count + fresh {
+    added.functions.extend(functions);
+    let total = new.decls.len() + added.removed.len();
+    let fresh = added.functions.iter().filter(|(at, _)| *at >= count);
+    if total != count + fresh.count() {
         return Ok(None);
     }
-    // 追加过的声明被删掉、改名或写成别种声明时，在这里找不到对应。
+    // 类型被删掉、改名，或函数写成别种声明时，在这里找不到对应。
     let Ok(order) = arrange::order(new, &added) else {
         return Ok(None);
     };
@@ -56,7 +72,7 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
         .into_iter()
         .map(|decl| Function::detach(&mut file, decl))
         .collect::<Result<_, _>>()?;
-    let Some(fields) = Reshaped::extract(base, index, &mut file)? else {
+    let Some(fields) = Reshaped::extract(base, index, old, &mut file)? else {
         return Ok(None);
     };
     Ok(Some(Aligned {
@@ -67,19 +83,47 @@ pub(super) fn align(base: &Release, index: usize, new: &File) -> Result<Option<A
     }))
 }
 
+// 声明头修订写回基础版的名字。同一批里的改名另有一项编辑。
+fn base_name(edit: &mut Value, pkg: &str, written: &File, renamed: &File) {
+    let pairs = written.decls.iter().zip(&renamed.decls);
+    let names = pairs.filter_map(|(old, new)| match (&old.kind, &new.kind) {
+        (DeclKind::Routine(a), DeclKind::Routine(b)) => Some((&a.name, &b.name)),
+        _ => None,
+    });
+    for (old, new) in names.filter(|(old, new)| old != new) {
+        if edit["signature"] == format!("{pkg}::{}", new.join(".")) {
+            edit["signature"] = json!(format!("{pkg}::{}", old.join(".")));
+            edit["declaration"]["decl"]["kind"]["Routine"]["name"] = json!(old);
+            return;
+        }
+    }
+}
+
+/// old 是基础版的语法，本次改名已经换好。编辑仍按基础版的地址书写。
 pub(super) fn edits(
     base: &Release,
     index: usize,
+    old: &File,
     new: &File,
 ) -> Result<Option<Vec<Value>>, String> {
-    let old = &base.syntax()[index].1;
+    let pkg = &base.modules()[index].pkg;
+    let written = &base.syntax()[index].1;
+    let (old, removed) = matching(old, new)?;
+    // 声明头可以单独修订。换上新头部以后，其余部分仍按原来的规则逐条比较。
+    let (mut signatures, staged) = match differences(&old, new)? {
+        Some((edits, file)) => (edits, Some(file)),
+        None => (vec![], None),
+    };
+    for edit in &mut signatures {
+        base_name(edit, pkg, written, &old);
+    }
+    let old = staged.as_ref().unwrap_or(&old);
     if !equivalent(&without_bodies(old), &without_bodies(new)) {
         return Ok(None);
     }
 
     // 签名相同才允许按声明顺序配对。登记的编辑地址由原版的展开结果决定，
     // 不能根据登记名猜测，也不能拿新版文件的节点号去查旧版。
-    let pkg = &base.modules()[index].pkg;
     let mut registrations = BTreeMap::new();
     let mut applications = BTreeMap::new();
     for id in base.entry_values.keys().filter(|id| id.pkg == *pkg) {
@@ -93,12 +137,21 @@ pub(super) fn edits(
     let mut delta = Delta {
         old,
         new,
-        edits: vec![],
+        edits: removed
+            .into_iter()
+            .map(|name| json!({"remove":format!("{pkg}::{name}")}))
+            .collect(),
     };
     for (i, (left, right)) in old.decls.iter().zip(&new.decls).enumerate() {
         use DeclKind::*;
         match (&left.kind, &right.kind) {
-            (Routine(a), Routine(b)) => delta.routine(pkg, a, b)?,
+            (Routine(a), Routine(b)) => {
+                let name = match &written.decls[i].kind {
+                    Routine(before) => &before.name,
+                    _ => &a.name,
+                };
+                delta.routine(&format!("{pkg}::{}", name.join(".")), a, b)?;
+            }
             (Generate { name, body: a, .. }, Generate { body: b, .. }) => {
                 delta.block(json!({"revise":format!("{pkg}::{name}")}), a, b)?;
             }
@@ -141,7 +194,8 @@ pub(super) fn edits(
     }
     for (i, ((_, a), (_, b))) in old.applications.iter().zip(&new.applications).enumerate() {
         if a.routine.body.is_some() {
-            delta.routine(pkg, &a.routine, &b.routine)?;
+            let owner = format!("{pkg}::{}", a.routine.name.join("."));
+            delta.routine(&owner, &a.routine, &b.routine)?;
         }
         let left = a.clauses.iter().flat_map(|(_, values)| values);
         let right = b.clauses.iter().flat_map(|(_, values)| values);
@@ -164,7 +218,8 @@ pub(super) fn edits(
             )?;
         }
     }
-    Ok(Some(delta.edits))
+    signatures.extend(delta.edits);
+    Ok(Some(signatures))
 }
 
 struct Delta<'a> {
@@ -174,8 +229,7 @@ struct Delta<'a> {
 }
 
 impl Delta<'_> {
-    fn routine(&mut self, pkg: &str, left: &Routine, right: &Routine) -> Result<(), String> {
-        let owner = format!("{pkg}::{}", left.name.join("."));
+    fn routine(&mut self, owner: &str, left: &Routine, right: &Routine) -> Result<(), String> {
         for (a, b) in left.params.iter().zip(&right.params) {
             if let (Some(x), Some(y)) = (&a.default, &b.default) {
                 self.expr(json!({"revise":owner,"parameter":a.binder.name}), x, y)?;
@@ -258,7 +312,9 @@ mod tests {
 
     fn compare(base: &Release, rebuilt: &Release, index: usize) -> Vec<Value> {
         let new = &rebuilt.syntax()[index].1;
-        let edits = edits(base, index, new).unwrap().unwrap();
+        let edits = edits(base, index, &base.syntax()[index].1, new)
+            .unwrap()
+            .unwrap();
         let revised = base.edit(&json!(edits)).unwrap();
         let reopened = Release::decode(&revised.encode().unwrap()).unwrap();
         assert!(equivalent(&reopened.syntax()[index].1, new));
@@ -283,7 +339,8 @@ mod tests {
         assert_eq!(delta.len(), 1);
         assert_eq!(delta[0]["revise"], "counters::first");
         let renamed = compile(&[&source.replace("first", "previous")]);
-        assert!(edits(&base, 0, &renamed.syntax()[0].1).unwrap().is_none());
+        let old = &base.syntax()[0].1;
+        assert!(edits(&base, 0, old, &renamed.syntax()[0].1).unwrap().is_none());
     }
 
     #[test]
@@ -384,7 +441,8 @@ mod tests {
         for (from, to) in [("in tick", "in later"), ("Phases.tick", "Phases.later")] {
             draft[i].text = host.replace(from, to);
             let parsed = faux::parse_sources(&draft).unwrap();
-            assert!(edits(&base, i, &parsed[i].1).unwrap().is_none());
+            let old = &base.syntax()[i].1;
+            assert!(edits(&base, i, old, &parsed[i].1).unwrap().is_none());
         }
     }
 

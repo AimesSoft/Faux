@@ -137,6 +137,9 @@ impl Release {
                     additions: vec![],
                     fields: vec![],
                     renames: Default::default(),
+                    signatures: BTreeMap::new(),
+                    removed: BTreeSet::new(),
+                    renamed: BTreeMap::new(),
                 });
             initial.group = Some(group.clone());
         }
@@ -176,6 +179,9 @@ impl Release {
                         additions: vec![],
                         fields: vec![],
                         renames: Default::default(),
+                        signatures: BTreeMap::new(),
+                        removed: BTreeSet::new(),
+                        renamed: BTreeMap::new(),
                     },
                 );
             }
@@ -212,7 +218,8 @@ impl Release {
     /// 重开时核对各包引入时记下的追加声明。派生中的候选还没有登记完，由绑定检查负责。
     ///
     /// 引入时写下、现在仍保留的引用必须有记录，批次与现在的追加相同。修订掉的引用无从核对，
-    /// 补丁也可能早已改选目标，都按合法的历史接受。归档没有防伪，这里只查出不一致。
+    /// 补丁也可能早已改选目标，都按合法的历史接受。记录按当时的名字写下，那条声明删除后，名字
+    /// 可以改归另一条原有的声明，不能拿后者去核对。归档没有防伪，这里只查出不一致。
     pub(in crate::release) fn check_recorded_additions(&self) -> Check<()> {
         let recorded = |intro: &Introduction| {
             let mut members = intro.group.iter().flat_map(|group| &group.0);
@@ -220,7 +227,7 @@ impl Release {
         };
         let mut introductions = self.archive.introductions.values();
         let extended = |intro: &Introduction| {
-            !intro.additions.is_empty() || !intro.fields.is_empty()
+            !intro.additions.is_empty() || !intro.fields.is_empty() || !intro.signatures.is_empty()
         };
         if !introductions.any(|intro| recorded(intro) || extended(intro)) {
             return Ok(());
@@ -296,7 +303,13 @@ impl Release {
                     || provided.contains_key(name);
                 // 目标包没有重新引入过时，它最初就有的声明和字段不会是后来追加的。
                 let batch = provided.get(name).cloned().flatten();
+                // 使用方仍在用的声明不能删除，所以它必定修订过。
+                let earlier = !unrevised
+                    && self.took_released_name(&id)
+                    && !intro
+                        .is_some_and(|intro| self.named_at_introduction(at, &checked, intro, &id));
                 if declared
+                    && !earlier
                     && self.added_batch(&id).or(batch).is_none()
                     && groups[&id.pkg].identity(&id.pkg)? == *change
                 {

@@ -2,7 +2,8 @@
 //! 对应表和派生基础。编辑时只产生新快照，不写入原工程或安装目录。
 use super::*;
 mod arrange;
-use arrange::{Added, arranged};
+pub(super) use arrange::{Added, compact};
+use arrange::arranged;
 mod delta;
 pub(super) use delta::Draft;
 mod diagnostics;
@@ -317,12 +318,13 @@ impl Release {
         let mut inputs = BTreeMap::new();
         let mut reconstructed = BTreeSet::new();
         for (i, file) in files.iter().enumerate() {
-            let pkg = if draft {
-                file.parsed.0.module.join(".")
+            // 草稿已是改后的样子。结构化编辑的原文还是基础版，先按基础版的次序排列。
+            if draft {
+                inputs.insert(file.parsed.0.module.join("."), file.clone());
             } else {
-                self.modules()[i].pkg.clone()
-            };
-            inputs.insert(pkg, file.clone());
+                let file = file.clone().arrange(self.added_functions(i))?;
+                inputs.insert(self.modules()[i].pkg.clone(), file);
+            }
         }
         // 重建的是一次具体引入的原文。作者撤销后交回同名源文件时，
         // 不能把旧标记转给它，同一引入的移动或局部修订则保留标记。
@@ -391,12 +393,17 @@ impl Release {
                     is_mod: true,
                 })?
             };
-            file = file.arrange(next.added_functions(i))?;
+            if draft {
+                file = file.arrange(next.added_functions(i))?;
+            }
             file.source.is_mod = i >= next.hosts();
             let map = match correspondence(syntax, &file.parsed.0) {
                 Ok(ids) => ids,
                 Err(_) => {
-                    file.revise(&positions::before_relocation(syntax, &file.parsed.0))?;
+                    file.revise_as(
+                        &positions::before_relocation(syntax, &file.parsed.0),
+                        next.added_functions(i),
+                    )?;
                     correspondence(syntax, &file.parsed.0)
                         .map_err(|e| format!("{}:{e}", file.path))?
                 }

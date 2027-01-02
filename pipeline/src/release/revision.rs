@@ -1,8 +1,9 @@
 //! 修改体时保留引入时的包和绑定。发布物只需当前语法及有修订的包的初始记录，
 //! 不需要沿着历次版本重放变更。
-use super::*;
+use super::{project::Added, *};
 use ast::{Advice, Block, DeclKind, File, Site};
 use fields::Field;
+use std::borrow::Cow;
 
 mod choices;
 mod additions;
@@ -15,18 +16,26 @@ mod generated;
 mod members;
 mod parameters;
 mod record_fields;
+mod removals;
+mod renames;
 mod retarget;
+mod signature_uses;
+mod signatures;
 mod sources;
 mod types;
 mod written;
-pub(super) use additions::Function;
-use additions::plain_function;
+pub(super) use additions::{Function, plain_function};
 pub(super) use bindings::{Bound, Pairing, described};
 pub(super) use record_fields::{Reshaped, same_fields, written_fields};
+pub(super) use removals::{matching, same_declarations};
+pub(super) use renames::Renames;
 pub(super) use retarget::Retarget;
 pub(super) use types::{appendable, plain_declaration, written_owner};
 pub(super) use written::Mentions;
 use written::Statement;
+pub(crate) use signature_uses::literal_default;
+pub(super) use signature_uses::{Confirm, StaleUse, confirmed, unconfirmed};
+pub(super) use signatures::{SignatureEdit, differences};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +49,15 @@ pub(super) struct BodyEdit {
     body: syntax::Input,
     #[serde(default)]
     targets: BTreeMap<String, String>,
+}
+
+/// 一批对已有声明的修订。
+#[derive(Default)]
+pub(super) struct Revisions {
+    pub(super) bodies: Vec<BodyEdit>,
+    pub(super) signatures: Vec<SignatureEdit>,
+    pub(super) moves: Vec<Retarget>,
+    pub(super) confirms: Vec<Confirm>,
 }
 
 impl BodyEdit {
@@ -71,6 +89,15 @@ pub(super) struct Introduction {
     additions: Vec<additions::Addition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fields: Vec<record_fields::FieldList>,
+    // 签名改到旧用法不能沿用的函数，各存最近一次重新引入时的声明。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    signatures: BTreeMap<String, additions::Addition>,
+    // 引入时的声明中后来删除的那些，按首次语法中的下标。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<usize>,
+    // 改过名的声明依次用过的名字，按定义图中的下标。引入时的名字在首次语法中。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    renamed: BTreeMap<usize, Vec<String>>,
     #[serde(skip)]
     renames: record_fields::Renames,
 }
@@ -243,11 +270,13 @@ pub(super) fn without_bodies(file: &File) -> File {
 }
 
 // 不能借由携带旧的引入记录使不同的类型、字段、根、参数或词法声明同源。
-fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
+fn signature(release: &Release, file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
     let mut template = without_bodies(file);
+    release.introduced_uses(&mut template.uses);
     for decl in &mut template.decls {
         if let DeclKind::Patch(patch) = &mut decl.kind {
             patch.site = Site::Boundary;
+            patch.advice.iter_mut().for_each(signatures::erase_notice);
             if introduction.selectors.contains_key(&patch.name) {
                 patch.target.clear();
             }
@@ -259,6 +288,8 @@ fn signature(file: &File, introduction: &Introduction) -> Check<Vec<u8>> {
 pub(super) fn validate(release: &Release) -> Check<()> {
     let files = release.syntax();
     let introductions = &release.archive.introductions;
+    removals::validate(release)?;
+    renames::validate(release)?;
     if introductions.is_empty() {
         return Ok(());
     }
@@ -278,7 +309,8 @@ pub(super) fn validate(release: &Release) -> Check<()> {
         if template.decls.iter().any(record_fields::renames) {
             record_fields::settle_renames(template.to_mut(), file);
         }
-        if signature(&template, initial)? != signature(file, initial)? {
+        let settled = signatures::settled(&template, file)?;
+        if signature(release, &template, initial)? != signature(release, &settled, initial)? {
             return Err(format!("修订与引入记录的声明不一致：{pkg}"));
         }
         if initial.group.is_none()
@@ -577,6 +609,9 @@ impl Release {
                         additions: vec![],
                         fields: vec![],
                         renames: Default::default(),
+                        signatures: BTreeMap::new(),
+                        removed: BTreeSet::new(),
+                        renamed: BTreeMap::new(),
                     }
                 });
                 initial.group = Some(group.clone());
@@ -728,12 +763,15 @@ impl Release {
 
     /// 两份各自编号的语法中，选中的操作和类型是否相同。局部变量槽和匿名函数的内部编号
     /// 不参与比较，它们指向哪一处由调用方按原文核对。
-    pub(super) fn same_written_operation(&self, next: &Release, old: &Anchor, now: &Anchor) -> bool {
+    pub(super) fn same_written_operation(&self, next: &Release, patch: &Id, old: &Anchor, now: &Anchor) -> bool {
+        // 另一侧给被调函数新增可选形参时，调用计划只多出默认槽。
+        let extended = operation(self, old).zip(operation(next, now))
+            .is_some_and(|(a, b)| self.same_selected_call(next, patch, a, b));
         let describe = |release: &Release, target: &Anchor| {
             let (node, whole) = selected(release, target)?;
             // 可选登记项不存在时，操作只剩下 none。以查找的表和键为准，有无可以变化。
             let lookup = release.registry_lookup(&target.decl, node).map(|(table, entry, _)| (table, entry));
-            let op = lookup.is_none().then(|| unnumbered(&node.op));
+            let op = (lookup.is_none() && !extended).then(|| unnumbered(&node.op));
             Some(json!([op, lookup, node.ty, node.access, node.tick, whole,
                 release.parameter(target), release.form_argument(target)]))
         };
@@ -941,8 +979,9 @@ impl Release {
         include: impl Fn(&Id) -> bool,
         targets: &Targets,
     ) -> Check<()> {
-        let generated = self.batch_generated_targets(next, &include)?;
-        self.check_generated_targets(next, include, targets, &generated)
+        let before = self.renamed_as(next)?;
+        let generated = before.batch_generated_targets(next, &include)?;
+        before.check_generated_targets(next, include, targets, &generated)
     }
 
     pub(super) fn check_generated_targets(
@@ -1004,7 +1043,7 @@ impl Release {
                         (Some((left, lkey, _)), Some((right, rkey, _))) => {
                             left == right && lkey == rkey
                         }
-                        (None, None) => same_op(a, b)
+                        (None, None) => (same_op(a, b) || self.same_selected_call(next, id, a, b))
                             && (!matches!(a.op, Op::Field { .. }) ||
                                 fields::projected(a, &self.nodes(&old.decl)) == fields::projected(b, &next.nodes(&now.decl)))
                             && (a.op != Op::CallFn || self.call_bindings(&old.decl)
@@ -1042,13 +1081,17 @@ impl Release {
     }
 }
 
+fn is_generated(id: &Id) -> bool {
+    id.derivation().is_some() || id.name.starts_with("$default.")
+}
+
 // 修改函数体可以增删匿名函数。源声明和子句排在派生体前面，序号不因此移动。
 pub(super) fn definition_order<'a>(
     module: &'a Artifact,
     file: &'a File,
 ) -> impl Iterator<Item = Id> + 'a {
     let decls = module.decls.iter().map(|decl| &decl.id);
-    let generated = |id: &&Id| id.derivation().is_some() || id.name.starts_with("$default.");
+    let generated = |id: &&Id| is_generated(id);
     // 静态条件开关不改变同包后续子句的局部序号。
     let patches = file
         .decls

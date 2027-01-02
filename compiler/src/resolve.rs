@@ -384,7 +384,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Generate { name, .. } => (name.clone(), SymKind::Generate),
                     DeclKind::Patch(patch) => (patch.name.clone(), SymKind::Patch),
                     DeclKind::Routine(routine) => (routine.name.join("."), SymKind::Routine),
-                    DeclKind::Define(_) | DeclKind::Extend { .. } => continue,
+                    DeclKind::Define(_) | DeclKind::Extend { .. } | DeclKind::Removed => continue,
                 };
                 let id = SymId(self.out.symbols.len());
                 self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index, private: decl.private });
@@ -733,6 +733,7 @@ impl<'a> Resolver<'a> {
                         self.variants(ctx, variants);
                     }
                     DeclKind::Patch(patch) => self.patch(ctx, patch, pos, index),
+                    DeclKind::Removed => {}
                 }
             }
         }

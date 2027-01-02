@@ -15,13 +15,14 @@ impl Instance {
 
     pub fn deliver(&mut self, entry: &Registration, args: &[Value]) -> Result<Value, Error> {
         self.admit()?;
-        let name = entry.resolve(
+        let (name, args) = entry.resolve(
             &self.owner,
             self.generation,
             self.loaded(),
             Some(self.current_release()),
+            args,
         )?;
-        self.execute(name, args, None, false, None)?
+        self.execute(name, &args, None, false, None)?
             .ok_or_else(|| Error::Failed("同步入口挂起".into()))
     }
 }

@@ -181,8 +181,10 @@ type CheckChoice<'a> = dyn Fn(&Value) -> Check<(Option<Change>, Release)> + 'a;
 impl Release {
     /// 有冲突时带回实际来源和重绑目标。简易接口 preview 仍只返回错误文字。
     pub fn preview_with_conflicts(&self, edits: &Value) -> Result<(Change, Self), Value> {
-        let (change, candidate) = self.structured_preview(edits)
-            .map_err(|error| self.conflict_report(edits, error, None, &BTreeMap::new()))?;
+        let (change, candidate) = self.structured_preview(edits).map_err(|error| {
+            let uses = self.pinned_edits(edits).map(|edits| self.pending_uses(&edits, None));
+            self.conflict_report(edits, error, None, &BTreeMap::new(), &uses.unwrap_or_default())
+        })?;
         if self.project_revision().is_none() {
             return Ok((change, candidate));
         }
@@ -211,6 +213,7 @@ impl Release {
         error: String,
         draft: Option<&dyn Fn(&Value) -> Check<Release>>,
         appended: &BTreeMap<String, Vec<Function>>,
+        uses: &[StaleUse],
     ) -> Value {
         // 文件草稿中的模块顺序和角色也参与核对。缺少该清单的独立 Change
         // 不能重现这种候选，因此只列出可在原草稿上提交的对应。
@@ -226,6 +229,15 @@ impl Release {
         };
         let mut report = json!({"error":error,"version":self.version(),"selectors":[]});
         self.stamp(&mut report);
+        // 旧用法和补丁目标可能都要确认。下面试验的各种对应先带上所需的确认，两者要一起提交。
+        let mut proposed = edits.clone();
+        if !uses.is_empty() {
+            let operations = signature_uses::confirmations(uses);
+            if let Some(edits) = proposed.as_array_mut() { edits.extend(operations.iter().cloned()); }
+            report["signatures"] = json!({"uses":signature_uses::listed(uses),"operations":operations,
+                "valid":check(&proposed).is_ok()});
+        }
+        let edits = &proposed;
         let methods = self.proposed_methods(edits, appended);
         if let Ok((mut selectors, mut groups)) = self.choices(edits, &methods, &check) {
             self.shadowed(edits, &methods, &mut selectors, &mut groups, &check);
@@ -269,6 +281,7 @@ impl Release {
         let mut positions = BTreeMap::new();
         let mut revisions = Vec::new();
         let mut moves = Vec::new();
+        let mut signatures = Vec::new();
         let mut removed = BTreeSet::new();
         let mut removal = BTreeMap::new();
         for (at, value) in edits.as_array().ok_or("需要编辑数组")?.iter().enumerate() {
@@ -287,10 +300,15 @@ impl Release {
                     removed.insert(remove);
                 }
                 Edit::Retarget(edit) => moves.push(edit),
+                // 作者写的文本先固定成语法，与实际派生相同。
+                Edit::Signature(edit) => {
+                    let pinned = self.pinned_signature(edit, value.clone())?;
+                    signatures.push((at, serde_json::from_value(pinned).map_err(|e| e.to_string())?));
+                }
                 _ => (),
             }
         }
-        if revisions.is_empty() && removed.is_empty() {
+        if revisions.is_empty() && removed.is_empty() && signatures.is_empty() {
             return Ok((vec![], vec![]));
         }
         if !removed.is_empty() {
@@ -317,7 +335,12 @@ impl Release {
             .filter(|(_, file)| !removed.contains(&file.module.join(".")))
             .cloned()
             .collect::<Vec<_>>();
-        let (_, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves, &BTreeSet::new())?;
+        let (mut introductions, supplied) = self.revise(&mut files, &removed, &[], revisions, &moves, &BTreeSet::new())?;
+        let mut resigned = BTreeMap::new();
+        for (at, edit) in signatures {
+            let signed = self.sign(&mut files, &mut introductions, &[edit])?;
+            resigned.extend(signed.resigned.into_iter().map(|id| (id, at)));
+        }
         let moved = moves
             .into_iter()
             .map(|m| qualified(&m.retarget))
@@ -355,6 +378,15 @@ impl Release {
                         .any(|c| c["valid"] == true);
                     groups.push(group);
                 }
+                selectors.push(item);
+                continue;
+            }
+            if let Some((function, at)) = self.signature_target(anchor, &resigned) {
+                let (item, group) = self.resigned_target(
+                    edits, (at, function), &files, (&members, methods), id, anchor, check,
+                );
+                solved |= item["candidates"].as_array().unwrap().iter().any(|c| c["valid"] == true);
+                groups.push(group);
                 selectors.push(item);
                 continue;
             }
@@ -674,6 +706,49 @@ impl Release {
         (item, Some(group))
     }
 
+    // 目标函数改了签名，或选中的调用以它为被调者。原位置仍在，确认后沿用，函数体
+    // 也改过时再列出体内相符的位置。
+    fn resigned_target<'a>(
+        &'a self,
+        edits: &Value,
+        (edit, function): (usize, &Id),
+        files: &[Syntax],
+        (members, methods): (&BTreeMap<String, String>, &Methods),
+        id: &'a Id,
+        anchor: &'a Anchor,
+        check: &CheckChoice<'_>,
+    ) -> (Value, Alternatives<'a>) {
+        let raw = key(&anchor.decl);
+        let target = members.get(&raw).cloned().unwrap_or(raw);
+        let owner = match members.contains_key(&key(&anchor.decl)) && methods.keys().any(|m| key(m) == target) {
+            true => qualified(&target).map_or(target.clone(), |id| key(&batch::explicit_member(id))),
+            false => target.clone(),
+        };
+        let mut item = json!({"edit":edit,"kind":"signature","clause":key(id),"origin":self.origins[&key(id)],
+            "function":key(function),"target":target,"targetOrigin":self.origins.get(&target),"key":anchor.key});
+        describe(self, id, &mut item);
+        let mut keys = vec![anchor.key.clone()];
+        let file = files.iter().find(|(_, file)| file.module.join(".") == anchor.decl.pkg);
+        if anchor.key != "$entry"
+            && let Some((_, file)) = file
+            && let Some(old) = operation(self, anchor)
+            && let Ok(Some(body)) = self.candidate_body(
+                file, &anchor.decl, self.parameter(anchor), self.in_condition(anchor),
+                self.form_argument(anchor), self.fields().get(&target),
+            )
+        {
+            let found = alternatives(&body.block, &old.op, anchor.key.ends_with("$expr"));
+            keys.extend(found.into_iter().map(|(key, _)| key).filter(|key| *key != anchor.key));
+        }
+        let group = Alternatives {
+            edit: edits.as_array().map_or(0, Vec::len),
+            clause: id,
+            choices: keys.into_iter().map(|key| Some(Destination { owner: Some(owner.clone()), key })).collect(),
+        };
+        item["candidates"] = self.candidates(edits, &group, check);
+        (item, group)
+    }
+
     fn candidates(&self, edits: &Value, group: &Alternatives<'_>, check: &CheckChoice<'_>) -> Value {
         let mut candidates = vec![];
         for dest in group.choices.iter().flatten() {
@@ -688,7 +763,7 @@ impl Release {
             });
             match checked {
                 Ok((change, next)) => {
-                    candidate["targetOrigin"] = json!(next.origins.get(owner));
+                    candidate["targetOrigin"] = json!(next.origins.get(&self.reported_address(&next, owner.clone())));
                     candidate["valid"] = json!(true);
                     if let Some(change) = change {
                         candidate["change"] = json!(change);
@@ -750,7 +825,7 @@ impl Release {
                                 json!({"edit":g.edit,"clause":key(g.clause),"key":anchor.key});
                             if let Some(owner) = &anchor.owner {
                                 item["owner"] = json!(owner);
-                                item["targetOrigin"] = json!(next.origins.get(owner));
+                                item["targetOrigin"] = json!(next.origins.get(&self.reported_address(&next, owner.clone())));
                             }
                             describe(&next, g.clause, &mut item);
                             item

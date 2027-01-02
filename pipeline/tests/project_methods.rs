@@ -876,10 +876,31 @@ fn withdrawing_or_reshaping_a_method_still_creates_a_new_identity() {
     let mut live = added.instantiate().unwrap();
     live.invoke(RECEIVE, &[json!("two")]).unwrap();
     let retarget = json!([{"retarget":"rule::double","target":"service::decode","key":"$entry"}]);
+    // 后来追加的方法也能单独改签名，不影响模块和选中同模块函数的补丁。
+    let scaled =
+        "fn Connection.average(self: Connection, scale: i32 = 1) -> i32 { self.total * scale }";
+    let next = apply(&added, &with(scaled));
+    retained(&added, &next);
+    let plan = live.prepare_project(&added, &next, Default::default());
+    assert!(plan.unwrap().blockers().is_empty());
+    // 没有别处使用的方法可以单独删除，其余声明不变。写回来时是另一个声明。
+    let deleted = apply(&added, &with(""));
+    assert_eq!(added.impact(&deleted)["reintroduced"], json!([]));
+    assert_eq!(origin(&deleted, RECEIVE), origin(&added, RECEIVE));
+    let restored = apply(&deleted, &with(METHOD));
+    let average = "service::Connection.average";
+    assert_ne!(origin(&restored, average), origin(&added, average));
+    // 换一种写法的名字是另一个声明，不接上原来的来源。
+    let spelled = METHOD.replace("fn Connection", "fn service.Connection");
+    let spelled = apply(&added, &with(&spelled));
+    assert_eq!(added.impact(&spelled)["reintroduced"], json!([]));
+    assert_eq!(added.impact(&spelled)["removed"], json!([average]));
+    assert_ne!(
+        origin(&spelled, "service::service.Connection.average"),
+        origin(&added, average)
+    );
     for method in [
-        "",
-        "fn Connection.average(self: Connection, scale: i32 = 1) -> i32 { self.total * scale }",
-        "fn service.Connection.average(self: Connection) -> i32 { self.total * 10 / self.accepted }",
+        "extern fn Connection.average(self: Connection) -> i32",
     ] {
         assert!(
             derive(&added, &with(method), json!([])).is_err(),

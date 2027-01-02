@@ -58,6 +58,20 @@ impl Field<'_> {
         }
     }
 
+    /// 写下这个成员的原文，不含同一声明中相邻的成员。
+    pub(super) fn written(&self, file: &File) -> Option<Value> {
+        let (Slot::Field(index, at) | Slot::Variant(index, at)) = self.slot(file)?;
+        match &file.decls[index].kind {
+            DeclKind::Record { fields, .. } => Some(json!(fields[at])),
+            DeclKind::Enum { variants, .. } => Some(json!(variants[at])),
+            DeclKind::Extend { fields, variants, .. } => match self.slot(file)? {
+                Slot::Field(..) => Some(json!(fields[at])),
+                Slot::Variant(..) => Some(json!(variants[at])),
+            },
+            _ => None,
+        }
+    }
+
     pub(in crate::release) fn expression<'a>(&self, file: &'a File) -> Option<&'a Expr> {
         match self.slot(file)? {
             Slot::Field(index, at) => match &file.decls[index].kind {

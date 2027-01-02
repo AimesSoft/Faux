@@ -249,6 +249,10 @@ impl<'a> Texts<'a> {
     ) -> Result<(), String> {
         let old: BTreeMap<_, _> = base.selectors().collect();
         let now: BTreeMap<_, _> = merged.selectors().collect();
+        // 另一侧可能改了函数的名字。操作在换好名的这一侧和合并结果之间比较，原文仍取这一侧的。
+        let renamed = edits.release.renamed_as(merged);
+        let renamed = renamed.map_err(|why| format!("工程合并冲突：不能对应两侧的改名，{why}"))?;
+        let chosen: BTreeMap<_, _> = renamed.selectors().collect();
         for (id, target) in edits.release.selectors() {
             let name = key(id);
             let retained = old.get(id).is_some_and(|before| before.decl == target.decl)
@@ -306,7 +310,8 @@ impl<'a> Texts<'a> {
                 continue;
             }
             // 另一侧可能改写了宿主并确认过新的绑定，这时选中的原文和标签都没有变。
-            let mut same = edits.release.same_written_operation(merged, target, found);
+            let own_target = chosen[id];
+            let mut same = renamed.same_written_operation(merged, id, own_target, found);
             if let (WrittenSite::Range(at, range), WrittenSite::Range(to, chosen)) = (before, after)
             {
                 let module = &target.decl.pkg;
@@ -316,10 +321,11 @@ impl<'a> Texts<'a> {
                 };
                 let expected = meaning(own, &files[0][at].text, range)
                     .map(|used| {
-                        used.placed(|module, end| {
+                        let used = used.placed(|module, end| {
                             let pieces = self.pieces(side, module)?;
-                            Ok(pieces.and_then(|pieces| place_end(&pieces, end)))
-                        })
+                            Ok::<_, String>(pieces.and_then(|pieces| place_end(&pieces, end)))
+                        })?;
+                        Ok::<_, String>(used.renamed(edits.release, merged))
                     })
                     .transpose()?;
                 // 整条语句由 same_call_source 逐个核对其中的名字，作者也可以改写它。
@@ -330,9 +336,8 @@ impl<'a> Texts<'a> {
                     merged.node_ranges(to, &files[1][to])?,
                 ];
                 let pieces = self.pieces(side, module)?.unwrap_or_default();
-                same &= edits
-                    .release
-                    .same_call_source(merged, target, found, |a, b| {
+                same &= renamed
+                    .same_call_source(merged, own_target, found, |a, b| {
                         let [a, b] = [(a, &ranges[0]), (b, &ranges[1])]
                             .map(|(node, ranges)| ranges.get(&node).copied());
                         a.is_some_and(|range| place(&pieces, range) == b && b.is_some())

@@ -52,6 +52,17 @@ impl Reference {
         Ok(Self { target, ty })
     }
 
+    /// from 中的引用在 to 中改用的名字。另一侧可以给它指向的函数改名。
+    pub(super) fn renamed(mut self, from: &Release, to: &Release) -> Self {
+        if let Target::Declared(name) = &mut self.target
+            && let Ok(id) = batch::target(name)
+            && let Some(next) = from.renamed_in(to, &id)
+        {
+            *name = key(&next);
+        }
+        self
+    }
+
     pub(super) fn package(&self) -> Option<&str> {
         match &self.target {
             Target::Declared(name) => Some(name.split_once("::")?.0),
@@ -158,15 +169,25 @@ impl Release {
         at: usize,
         source: &SourceFile,
     ) -> Check<BTreeMap<NodeId, (usize, usize)>> {
-        let error = |why| format!("{}:{why}", source.path);
         let raw = self.original(at, source)?;
-        let view = arranged(&raw, &self.added_functions(at)).map_err(error)?;
-        let ids = correspondence(&self.syntax()[at].1, &view.0).map_err(error)?;
-        let ranges = ids.into_iter().filter_map(|(node, written)| {
-            let range = view.1.nodes.get(&written)?;
+        let ids = self.written_nodes_in(at, source)?.into_iter();
+        let ranges = ids.filter_map(|(node, written)| {
+            let range = raw.1.nodes.get(&written)?;
             Some((node, (range.start, range.end)))
         });
         Ok(ranges.collect())
+    }
+
+    /// 归档语法的节点 → 给定原文重新解析后的节点。
+    pub(super) fn written_nodes_in(
+        &self,
+        at: usize,
+        source: &SourceFile,
+    ) -> Check<BTreeMap<NodeId, NodeId>> {
+        let error = |why| format!("{}:{why}", source.path);
+        let raw = self.original(at, source)?;
+        let view = arranged(&raw, &self.added_functions(at)).map_err(error)?;
+        correspondence(&self.syntax()[at].1, &view.0).map_err(error)
     }
 
     /// files 按本版的模块次序给出原文，只取 wanted 选中的文件。末尾的隐式依赖没有

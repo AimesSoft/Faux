@@ -39,7 +39,7 @@ impl Input {
             source,
             parsed: raw.clone(),
             raw,
-            added: Added::new(),
+            added: Added::default(),
         }
     }
 
@@ -53,11 +53,17 @@ impl Input {
     }
 
     pub(super) fn revise(&mut self, syntax: &ast::File) -> Check<()> {
-        let (text, raw, parsed) = writeback::write(&self.text, &self.parsed, syntax, &self.added)
+        self.revise_as(syntax, self.added.clone())
+    }
+
+    /// 写回后的原文改按 added 排列。结构化编辑删除声明时，原文和次序一起变化。
+    pub(super) fn revise_as(&mut self, syntax: &ast::File, added: Added) -> Check<()> {
+        let (text, raw, parsed) = writeback::write(&self.text, &self.parsed, syntax, &added)
             .map_err(|why| format!("{}:{why}", self.path))?;
         self.source.text = text;
         self.raw = raw;
         self.parsed = parsed;
+        self.added = added;
         Ok(())
     }
 }

@@ -52,10 +52,15 @@ impl Release {
         let edits = Value::Array(all);
         let next = self.apply_edits(&edits)?;
         if changes.len() > 1 {
+            let parts = changes.iter().map(|change| self.derive(change)).collect::<Check<Vec<_>>>()?;
             // 在整批检查前，新增子句不在基础程序的选择器表中。只检查
             // 合并结果会把它直接编到另一份变更重建的声明或同名调用上。
             for (i, change) in changes.iter().enumerate() {
-                let part = self.derive(change)?;
+                let part = &parts[i];
+                let others = parts.iter().enumerate().filter(|(at, _)| *at != i).map(|(_, part)| part);
+                self.check_independent_signatures(part, &others.collect::<Vec<_>>(), |id| {
+                    removals.contains_key(id.pkg.as_str()) || retargets.contains_key(id)
+                }, &next)?;
                 // 独立修订通知体时，next 和 host 是在原目标上检查的。另一份变更
                 // 若要同时改它的目标，需要作为同一个编辑数组重新提交检查。
                 for name in change.edits().as_array().unwrap().iter()

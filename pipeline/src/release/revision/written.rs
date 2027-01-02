@@ -6,7 +6,7 @@ use super::*;
 use ast::NodeId;
 use std::cell::OnceCell;
 
-fn id(value: &Value) -> Option<NodeId> {
+pub(super) fn id(value: &Value) -> Option<NodeId> {
     serde_json::from_value(value.get("id")?.clone()).ok()
 }
 
@@ -15,7 +15,7 @@ fn own((key, value): &(&String, &Value)) -> bool {
     *key != "Node" || value.get("whole").is_none()
 }
 
-fn find(value: &Value, wanted: NodeId) -> Option<&Value> {
+pub(super) fn find(value: &Value, wanted: NodeId) -> Option<&Value> {
     if id(value) == Some(wanted) {
         return Some(value);
     }
@@ -127,8 +127,22 @@ pub(super) fn tree(file: &File) -> Value {
     tree
 }
 
-// 一条声明可以分别改写的各部分和名字。结构、枚举和扩展的成员各自成项，其余部分另成一项。
+// 一条声明可以分别改写的各部分和名字。结构、枚举和扩展的成员，以及函数的形参各自成项，其余部分
+// 另成一项。
 fn pieces(item: &Value) -> Vec<(String, Value)> {
+    // 用声明形式写下的登记：各个子句、回调的形参和回调的其余部分分别改写。它前面的声明数目不算。
+    if let [_, app] = item.as_array().map_or(&[][..], Vec::as_slice) {
+        let routine = &app["routine"];
+        let name = routine["name"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let name = name.collect::<Vec<_>>().join(".");
+        let entry = format!("{} {name}", app["form"].as_str().unwrap_or_default());
+        let clauses = app["clauses"].as_array().into_iter().flatten();
+        let clauses = clauses.map(|clause| (entry.clone(), clause.clone()));
+        let mut result = clauses.collect::<Vec<_>>();
+        let callback = json!({"kind":{"Routine":routine}});
+        result.extend(pieces(&callback));
+        return result;
+    }
     let kind = item["kind"].as_object().and_then(|kind| kind.iter().next());
     let path = |value: &Value| match value {
         Value::String(name) => Some(name.clone()),
@@ -142,14 +156,22 @@ fn pieces(item: &Value) -> Vec<(String, Value)> {
     let name = name.unwrap_or_else(|| "登记".into());
     let mut whole = item.clone();
     let mut result = vec![];
-    if let Some((form, _)) = kind.filter(|(form, _)| ["Record", "Enum", "Extend"].contains(&form.as_str())) {
-        for list in ["fields", "variants"] {
+    if let Some((form, _)) = kind {
+        let lists = match form.as_str() {
+            "Record" | "Enum" | "Extend" => &["fields", "variants"][..],
+            "Routine" => &["params"],
+            _ => &[],
+        };
+        for list in lists {
             let Some(members) = whole["kind"][form].get_mut(list) else {
                 continue;
             };
             for member in members.as_array_mut().into_iter().flat_map(std::mem::take) {
-                let member_name = member["name"].as_str().unwrap_or_default();
-                result.push((format!("{name}.{member_name}"), member));
+                let part = match member["binder"]["name"].as_str() {
+                    Some(param) => signatures::parameter_name(&name, param),
+                    None => format!("{name}.{}", member["name"].as_str().unwrap_or_default()),
+                };
+                result.push((part, member));
             }
         }
     }

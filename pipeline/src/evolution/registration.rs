@@ -4,9 +4,9 @@ use super::{Error, Instance, Loaded, Release};
 use faux::core::{Domain, Kind};
 use faux_exec::abi::{Layout, Names, Signature, Ty};
 use serde_json::Value;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
@@ -16,7 +16,8 @@ struct Entry {
     owner: Arc<()>,
     name: String,
     contract: Contract,
-    checked: AtomicU64,
+    // 最近核对过的代次，以及那一版在末尾新增、需要替旧消息补齐的实参。
+    checked: Mutex<(u64, Arc<[Value]>)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -24,6 +25,8 @@ struct Contract {
     origin: Value,
     domain: Domain,
     signature: Signature,
+    // 执行布局不区分按值传入和转移所有权，另记声明中的传递方式。
+    modes: Vec<faux::core::Mode>,
     graph: LayoutGraph,
 }
 
@@ -128,6 +131,12 @@ impl Contract {
             origin,
             domain: loaded.linked.domains[&decl.id.pkg].clone(),
             signature: signature.clone(),
+            modes: decl
+                .api
+                .params
+                .iter()
+                .map(|slot| slot.mode.clone())
+                .collect(),
             graph: LayoutGraph::default(),
         };
         message_layouts(loaded, name, signature, |ty, layout| {
@@ -137,7 +146,59 @@ impl Contract {
     }
 }
 
+impl Contract {
+    /// 注册以后只在末尾新增了可省略的形参时，给出旧消息缺少的实参。注册时可见的布局和
+    /// 来源须逐项不变。默认值要在当前版本中求值，这里只接受字面常量，其余由宿主
+    /// 按新签名重新注册。
+    fn added(&self, current: &Contract, loaded: &Loaded, name: &str) -> Option<Vec<Value>> {
+        let count = self.signature.params.len();
+        let (kept, added) = current.signature.params.split_at_checked(count)?;
+        if self.origin != current.origin
+            || self.domain != current.domain
+            || self.signature.result != current.signature.result
+            || self.signature.params != kept
+            || !current.modes.starts_with(&self.modes)
+            || !self.graph.within(&current.graph)
+        {
+            return None;
+        }
+        let decl = &loaded.linked.decls[name];
+        // 补丁可以改写默认表达式中的字面量。
+        let patched = |key: &str| {
+            let mut patches = loaded.linked.patches.iter();
+            patches.any(|p| p.target.decl == decl.id && p.target.key == key)
+        };
+        let values = added.iter().map(|(param, _)| {
+            let (ty, value) = crate::release::literal_default(decl, param)?;
+            let slot = decl.api.params.iter().find(|slot| slot.key == *param)?;
+            if slot.default_root.as_deref().is_some_and(patched) {
+                return None;
+            }
+            crate::lower::transform(&loaded.linked, &loaded.tables, ty, value, None).ok()
+        });
+        values.collect()
+    }
+}
+
 impl LayoutGraph {
+    fn within(&self, current: &LayoutGraph) -> bool {
+        self.layouts
+            .iter()
+            .all(|(id, item)| current.layouts.get(id) == Some(item))
+            && self
+                .order
+                .iter()
+                .all(|(id, item)| current.order.get(id) == Some(item))
+            && self
+                .members
+                .iter()
+                .all(|(id, item)| current.members.get(id) == Some(item))
+            && self
+                .registrations
+                .iter()
+                .all(|(id, item)| current.registrations.get(id) == Some(item))
+    }
+
     fn insert(&mut self, loaded: &Loaded, release: Option<&Release>, ty: &str, layout: &Layout) {
         if let Some(order) = loaded.program.config.order.get(ty) {
             self.order.insert(ty.to_owned(), order.clone());
@@ -217,7 +278,7 @@ impl Registration {
             owner,
             name: name.into(),
             contract: Contract::read(loaded, release, name)?,
-            checked: AtomicU64::new(generation),
+            checked: Mutex::new((generation, Arc::default())),
         })))
     }
 
@@ -225,26 +286,36 @@ impl Registration {
         &self.0.contract.signature
     }
 
-    /// 每个新代次首次进入时复核。由实例在串行接纳区内检查并执行。
-    pub fn resolve(
+    /// 每个新代次首次进入时复核。由实例在串行接纳区内检查并执行。返回的实参已补上
+    /// 注册以后新增的默认值，个数和内容仍由执行器按当前签名检查。
+    pub fn resolve<'a>(
         &self,
         owner: &Arc<()>,
         generation: u64,
         loaded: &Loaded,
         release: Option<&Release>,
-    ) -> Result<&str, Error> {
+        args: &'a [Value],
+    ) -> Result<(&str, Cow<'a, [Value]>), Error> {
         let entry = &self.0;
         if !Arc::ptr_eq(&entry.owner, owner) {
             return Err(Error::Invalid);
         }
-        if entry.checked.load(Ordering::Relaxed) != generation {
+        let mut checked = entry.checked.lock().unwrap();
+        if checked.0 != generation {
             let current = Contract::read(loaded, release, &entry.name).map_err(|_| Error::Stale)?;
-            if current != entry.contract {
-                return Err(Error::Stale);
-            }
-            entry.checked.store(generation, Ordering::Relaxed);
+            let added = match current == entry.contract {
+                true => vec![],
+                false => {
+                    (entry.contract.added(&current, loaded, &entry.name)).ok_or(Error::Stale)?
+                }
+            };
+            *checked = (generation, added.into());
         }
-        Ok(&entry.name)
+        let args = match &checked.1[..] {
+            [] => Cow::Borrowed(args),
+            added => Cow::Owned([args, added].concat()),
+        };
+        Ok((&entry.name, args))
     }
 }
 
@@ -261,12 +332,13 @@ impl Instance<'_> {
 
     pub fn deliver(&mut self, entry: &Registration, args: &[Value]) -> Result<Value, Error> {
         self.admit()?;
-        let name = entry.resolve(
+        let (name, args) = entry.resolve(
             &self.owner,
             self.generation,
             self.revision().loaded(),
             self.current_release(),
+            args,
         )?;
-        self.execute(name, args, None)
+        self.execute(name, &args, None)
     }
 }

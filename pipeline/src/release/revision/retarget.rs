@@ -19,6 +19,9 @@ pub(super) struct Original {
     // 原目标本身若包装后来引入的匿名函数或子句，另存其初次绑定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     derived_target: Option<Value>,
+    // 只因引用的函数改名而换了写法，作者没有改选目标。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    followed: bool,
 }
 
 fn selector<'a>(file: &'a File, name: &str) -> Option<&'a ast::Patch> {
@@ -30,7 +33,7 @@ fn selector<'a>(file: &'a File, name: &str) -> Option<&'a ast::Patch> {
 
 impl Introduction {
     fn selector(&self, name: &str) -> Option<&ast::Patch> {
-        selector(&self.file, name).or_else(|| self.addition(name)?.patch())
+        selector(&self.file, name).or_else(|| self.appended(name)?.patch())
     }
 }
 
@@ -44,7 +47,7 @@ pub(super) fn validate(release: &Release, pkg: &str, introduction: &Introduction
             return Err(format!("原选择器缺少绑定：{}", key(&id)));
         };
         let owner = batch::target(&original.owner)?;
-        let mut bound = if let Some(entry) = introduction.addition(name) {
+        let mut bound = if let Some(entry) = introduction.appended(name) {
             if entry.owner != original.owner {
                 return Err(format!("原选择器与追加子句的目标不符：{}", key(&id)));
             }
@@ -125,7 +128,7 @@ impl Release {
     }
 
     pub(in crate::release) fn explicitly_retargeted(&self, id: &Id) -> bool {
-        self.original_selector(id).is_some()
+        self.original_selector(id).is_some_and(|original| !original.followed)
     }
 
     pub(in crate::release) fn introduced_target(&self, id: &Id, info: &mut Value) {
@@ -143,7 +146,7 @@ impl Release {
             if let Some(key) = &source.key {
                 // 它的地址可能已让给后来追加的同名方法。重交的同名字段来源不同，
                 // 不是原来的目标，仍按记录列出。
-                let current = self.member_address(source.owner.clone());
+                let current = self.current_address(&source.owner);
                 let owner = if self.origins.get(&current) == Some(&source.origin) {
                     current
                 } else {
@@ -208,6 +211,7 @@ impl Release {
                 && old.key == edit.key
                 && self.origins.get(owner) == next.origins.get(&edit.target)
                 && (self.names_member(&id) || !shadowed(&old.decl, &id.pkg))
+                && !self.target_changed(next, old)
             {
                 return Err(format!("目标未改变：{}", key(&id)));
             }
@@ -283,24 +287,22 @@ impl Release {
             .ok_or_else(|| format!("子句目标缺少来源：{}", key(id)))
     }
 
-    pub(in crate::release) fn retarget(
+    /// 目标的写法改变前，记下选择器最初的目标。followed 表示只是跟随改名。
+    pub(super) fn remember_targets(
         &self,
-        files: &mut [Syntax],
         introductions: &mut Introductions,
-        supplied: &Targets,
-        moves: &[Retarget],
-    ) -> Check<Vec<(Id, Id, String)>> {
-        if moves.is_empty() && supplied.is_empty() {
-            return Ok(vec![]);
-        }
+        followed: bool,
+        wanted: impl Fn(&Id) -> bool,
+    ) -> Check<()> {
         let names = fields::member_names(&self.fields());
-        let mut remember = |id: &Id, old: &Anchor| -> Check<()> {
+        for (id, old) in self.selectors().filter(|(id, _)| wanted(id)) {
             let source = introductions
                 .get_mut(&id.pkg)
                 .ok_or_else(|| format!("子句来源丢失：{}", key(id)))?;
             let name = clause(&id.name).0;
-            if source.selectors.contains_key(name) {
-                return Ok(());
+            if let Some(original) = source.selectors.get_mut(name) {
+                original.followed &= followed;
+                continue;
             }
             let raw = key(&old.decl);
             let owner = names.get(&raw).cloned().unwrap_or(raw);
@@ -325,24 +327,31 @@ impl Release {
                         .and_then(|(_, unchanged)| unchanged.then(|| old.key.clone())),
                     origin: origin.clone(),
                     derived_target,
+                    followed,
                 },
             );
-            Ok(())
-        };
-        for (id, old) in self
-            .selectors()
-            .filter(|(id, _)| supplied.contains_key(*id))
-        {
-            remember(id, old)?;
         }
+        Ok(())
+    }
+
+    pub(in crate::release) fn retarget(
+        &self,
+        files: &mut [Syntax],
+        introductions: &mut Introductions,
+        supplied: &Targets,
+        moves: &[Retarget],
+    ) -> Check<Vec<(Id, Id, String)>> {
+        if moves.is_empty() && supplied.is_empty() {
+            return Ok(vec![]);
+        }
+        self.remember_targets(introductions, false, |id| supplied.contains_key(id))?;
         let mut seen = BTreeSet::new();
         let mut anchors = vec![];
         for edit in moves {
             let id = qualified(&edit.retarget)?;
-            let (_, old) = self
-                .selectors()
-                .find(|(peer, _)| **peer == id)
-                .ok_or_else(|| format!("没有可改目标的子句：{}", key(&id)))?;
+            if !self.selectors().any(|(peer, _)| *peer == id) {
+                return Err(format!("没有可改目标的子句：{}", key(&id)));
+            }
             let group = condition::owner(&id);
             if !seen.insert(group.clone()) || supplied.contains_key(&id) {
                 return Err(format!("子句组重复指定目标：{}", key(&group)));
@@ -368,7 +377,7 @@ impl Release {
                     })
                 })
                 .ok_or_else(|| format!("子句来源丢失：{}", key(&id)))?;
-            remember(&id, old)?;
+            self.remember_targets(introductions, false, |peer| *peer == id)?;
             patch.target = path;
             patch.site = site;
             for (peer, _) in self

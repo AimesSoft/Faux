@@ -2,7 +2,6 @@
 //! 每次追加另存首次声明与当时的绑定，之后只需要当前体和这份记录。
 use super::*;
 use ast::{Decl, NodeId, RoutineKind, Type};
-use std::borrow::Cow;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,9 +17,29 @@ pub(super) struct Addition {
     // 函数体中状态根的类型实参不在声明树里。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     state_args: Vec<(NodeId, Type)>,
+    // 声明已删除时，它引入时的名字。同批写下的同名成员以此辨认当时的地址。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    gone: String,
 }
 
 impl Addition {
+    pub(super) fn function(
+        decl: Decl,
+        nodes: u32,
+        batch: String,
+        state_args: Vec<(NodeId, Type)>,
+    ) -> Self {
+        Self {
+            decl,
+            nodes,
+            batch,
+            owner: String::new(),
+            binding: String::new(),
+            state_args,
+            gone: String::new(),
+        }
+    }
+
     pub(super) fn file(&self, pkg: &str) -> File {
         let mut file = syntax::empty(pkg);
         file.nodes = self.nodes;
@@ -48,6 +67,32 @@ impl Addition {
     fn name(&self) -> Option<String> {
         appended_name(&self.decl)
     }
+
+    /// 追加的函数或方法引入时的名字。
+    pub(super) fn introduced_name(&self) -> Option<String> {
+        plain_function(&self.decl)
+    }
+
+    pub(super) fn is_removed(&self) -> bool {
+        matches!(self.decl.kind, DeclKind::Removed)
+    }
+
+    /// 这次追加的声明已删除时，它引入时的名字。
+    pub(super) fn released_name(&self) -> Option<String> {
+        self.is_removed().then(|| self.gone.clone())
+    }
+
+    // 这次追加写下的是不是这个函数或方法，已删除的也算。
+    fn wrote(&self, name: &str) -> bool {
+        self.gone == name || self.introduced_name().as_deref() == Some(name)
+    }
+
+    /// 删除后只占住下标和节点号，以后各次追加的记录不变。
+    pub(super) fn remove(&mut self) {
+        self.gone = self.introduced_name().unwrap_or_default();
+        self.decl = syntax::removed();
+        self.state_args.clear();
+    }
 }
 
 /// 可以独立追加的函数和类型上的方法，返回声明上的完整名字。方法会参与按类型的
@@ -58,7 +103,6 @@ pub(in crate::release) fn plain_function(decl: &Decl) -> Option<String> {
         return None;
     };
     (!decl.external
-        && decl.was.is_none()
         && routine.implementation.is_none()
         && routine.phase.is_none()
         && routine.order.is_empty()
@@ -95,9 +139,12 @@ pub(super) fn state_arguments(file: &File, item: &impl Serialize) -> Check<Vec<(
     Ok(result.into_iter().collect())
 }
 
-/// 草稿中新写的函数或类型，沿用草稿文件的节点号。加入定义图时重新分配。
+/// 草稿中新写的函数、类型或声明头，沿用草稿文件的节点号。加入定义图时重新分配。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::release) struct Function {
-    decl: Decl,
+    pub(super) decl: Decl,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     state_args: Vec<(NodeId, Type)>,
 }
 
@@ -112,6 +159,14 @@ impl Function {
     }
 
     pub(in crate::release) fn append(&self, file: &mut File) -> Check<()> {
+        let mut decl = self.adopt(file)?;
+        separate(file, &mut decl);
+        file.decls.push(decl);
+        Ok(())
+    }
+
+    /// 换成 file 中未用过的节点号，状态实参写入 file。声明由调用方放置。
+    pub(super) fn adopt(&self, file: &mut File) -> Check<Decl> {
         let mut tree = json!((&self.decl, &self.state_args));
         let mut mapped = BTreeMap::new();
         syntax::nodes(&mut tree, &mut |old, _| {
@@ -123,15 +178,13 @@ impl Function {
             }
             Ok(new)
         })?;
-        let (mut decl, state_args): (Decl, Vec<(NodeId, Type)>) =
+        let (decl, state_args): (Decl, Vec<(NodeId, Type)>) =
             serde_json::from_value(tree).map_err(|e| e.to_string())?;
         for (id, ty) in state_args {
             let id = *mapped.get(&id).ok_or("状态实参引用不存在的节点")?;
             file.state_args.insert(id, ty);
         }
-        separate(file, &mut decl);
-        file.decls.push(decl);
-        Ok(())
+        Ok(decl)
     }
 }
 
@@ -162,29 +215,47 @@ fn separate(file: &File, decl: &mut Decl) {
 }
 
 impl Introduction {
+    /// 声明最近一次单独引入的记录，包括后来的追加和改签名。
     pub(super) fn addition(&self, name: &str) -> Option<&Addition> {
-        self.additions
-            .iter()
-            .find(|entry| entry.name().as_deref() == Some(name))
+        self.resigned(name).or_else(|| self.appended(name))
+    }
+
+    /// 改签名时留下的记录。改签名以后可以再改名，记录仍用当时的名字。
+    pub(super) fn resigned(&self, name: &str) -> Option<&Addition> {
+        let names = self.names_of(name)?;
+        names.into_iter().rev().find_map(|name| self.signatures.get(&name))
+    }
+
+    /// 后来追加这条声明时的记录，不看以后改过的签名。
+    pub(super) fn appended(&self, name: &str) -> Option<&Addition> {
+        let count = self.file.decls.len();
+        let mut entries = self.additions.iter().enumerate();
+        let found = entries.find(|(offset, entry)| match self.current_name(count + offset) {
+            Some(current) => current == name,
+            None => entry.name().as_deref() == Some(name),
+        });
+        found.map(|(_, entry)| entry)
     }
 
     /// 追加的函数和类型在定义图中的下标。原有声明在前，各次追加按先后排列。
-    pub(in crate::release) fn functions(&self) -> Vec<(usize, String)> {
+    pub(super) fn functions(&self) -> Vec<(usize, String)> {
         self.additions
             .iter()
             .enumerate()
             .filter_map(|(offset, entry)| {
+                let at = self.file.decls.len() + offset;
                 let name = plain_declaration(&entry.decl)?;
-                Some((self.file.decls.len() + offset, name))
+                Some((at, self.current_name(at).cloned().unwrap_or(name)))
             })
             .collect()
     }
 
     pub(super) fn with_additions(&self, release: &Release, pkg: &str) -> Check<Cow<'_, File>> {
-        if self.additions.is_empty() && self.fields.is_empty() {
+        let changed = !self.additions.is_empty() || !self.fields.is_empty() || !self.signatures.is_empty();
+        if !changed && self.removed.is_empty() && self.renamed.is_empty() {
             return Ok(Cow::Borrowed(&self.file));
         }
-        let mut template = self.file.clone();
+        let mut template = self.retained()?;
         let mut seen = BTreeSet::new();
         let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         let extension = release.modules()[release.hosts()..]
@@ -196,6 +267,20 @@ impl Introduction {
             return Err(format!("追加子句缺少原扩展：{pkg}"));
         }
         for entry in &self.additions {
+            if entry.is_removed() {
+                if !valid(&entry.batch)
+                    || entry.gone.is_empty()
+                    || !entry.owner.is_empty()
+                    || !entry.binding.is_empty()
+                    || !entry.state_args.is_empty()
+                    || entry.nodes < template.nodes
+                {
+                    return Err(format!("已删除声明的引入记录无效：{pkg}"));
+                }
+                template.nodes = entry.nodes;
+                template.decls.push(entry.decl.clone());
+                continue;
+            }
             let name = entry.name().ok_or("追加的声明不是子句、普通函数、方法或类型")?;
             let shape = match entry.patch() {
                 Some(patch) => {
@@ -205,7 +290,9 @@ impl Introduction {
                         && valid(&entry.binding)
                         && entry.state_args.is_empty()
                 }
-                None => entry.owner.is_empty() && entry.binding.is_empty(),
+                None => {
+                    entry.owner.is_empty() && entry.binding.is_empty() && entry.decl.was.is_none()
+                }
             };
             if !shape
                 || !valid(&entry.batch)
@@ -231,6 +318,8 @@ impl Introduction {
             template.nodes = current.map_or(template.nodes, |(_, file)| file.nodes);
             self.with_fields(&mut template, pkg)?;
         }
+        self.apply_renames(&mut template)?;
+        self.with_signatures(&mut template, pkg)?;
         syntax::validate(&template)?;
         Ok(Cow::Owned(template))
     }
@@ -245,40 +334,94 @@ impl Introduction {
 }
 
 impl Release {
-    /// 来源记录里的成员地址。后来追加的同名方法只改变查询时的写法，不改变成员
+    /// 来源记录里的成员地址。后来追加、删除或改名的同名方法只改变查询时的写法，不改变成员
     /// 引入时的身份。与方法同时引入的成员一直带 #member，包括同一批追加的类型和方法。
     pub(crate) fn introduced_address(&self, name: String) -> String {
-        self.address_before(name, |method| {
-            let batch = |id: &Id| {
-                let intro = self.archive.introductions.get(&id.pkg)?;
-                Some(&intro.addition(&id.name)?.batch)
+        if let Some((owner, member)) = name.split_once(".#member.") {
+            let raw = format!("{owner}.{member}");
+            return match qualified(&raw).is_ok_and(|id| self.introduced_method(&id)) {
+                true => name,
+                false => raw,
             };
-            let added = batch(method);
-            added.is_some() && types::method_owner(method).and_then(|ty| batch(&ty)) != added
-        })
-    }
-
-    fn address_before(&self, name: String, appended: impl Fn(&Id) -> bool) -> String {
-        let Some((owner, member)) = name.split_once(".#member.") else {
-            return name;
-        };
-        let raw = format!("{owner}.{member}");
-        if qualified(&raw).is_ok_and(|id| appended(&id)) {
-            raw
-        } else {
-            name
+        }
+        if let Ok(id) = batch::target(&name)
+            && let Some(introduced) = self.introduced_id(&id)
+        {
+            return key(&introduced);
+        }
+        // 现在没有同名方法，这个地址只能指成员。
+        match qualified(&name) {
+            Ok(id) if !self.member_aliases.contains_key(&name) && self.introduced_method(&id) => {
+                key(&batch::explicit_member(id))
+            }
+            _ => name,
         }
     }
 
-    /// 首次写下这条声明时的语法。追加的声明不在模块最初的语法里。
+    // 所属类型首次写下时是否已有这个方法，不看它后来有没有删除或改名。追加的类型以那次追加
+    // 为准。只有 `类型.方法` 的地址会和成员相同，写法范围与 fields::aliases 一致。
+    fn introduced_method(&self, id: &Id) -> bool {
+        let member = id.name.split_once('.');
+        if !member.is_some_and(|(owner, name)| !owner.starts_with('$') && !name.contains('.')) {
+            return false;
+        }
+        let intro = self.archive.introductions.get(&id.pkg);
+        let ty = types::method_owner(id);
+        if let Some(ty) = intro.and_then(|intro| intro.appended(&ty?.name)) {
+            let mut entries = intro.into_iter().flat_map(|intro| &intro.additions);
+            return entries.any(|entry| entry.batch == ty.batch && entry.wrote(&id.name));
+        }
+        let file = intro.map(|intro| &intro.file).or_else(|| {
+            let mut files = self.syntax().iter().map(|(_, file)| file);
+            files.find(|file| file.module.join(".") == id.pkg)
+        });
+        file.is_some_and(|file| {
+            file.decls.iter().any(|decl| {
+                matches!(&decl.kind, DeclKind::Routine(r) if r.name.join(".") == id.name)
+            })
+        })
+    }
+
+    /// 来源记录里的地址现在怎样写。
+    pub(super) fn current_address(&self, recorded: &str) -> String {
+        let renamed = batch::target(recorded).ok().and_then(|id| self.current_id(&id));
+        renamed.map_or_else(
+            || self.member_address(recorded.replacen(".#member.", ".", 1)),
+            |id| key(&id),
+        )
+    }
+
+    /// 首次写下这条声明时的语法。追加的声明不在模块最初的语法里。改过名的声明用
+    /// 现在的名字查找。
     pub(super) fn introduced_file<'a>(&'a self, file: &'a File, id: &Id) -> Cow<'a, File> {
         let Some(intro) = self.archive.introductions.get(&id.pkg) else {
             return Cow::Borrowed(file);
         };
-        match intro.addition(&id.name) {
+        let mut initial = match intro.addition(&id.name) {
+            // 登记的回调连同登记的子句一起查，仍放回最初的文件。
+            Some(entry) if syntax::application(&intro.file, id).is_some() => {
+                let mut file = intro.file.clone();
+                match signatures::replace(&mut file, &entry.file(&id.pkg), &id.name) {
+                    Ok(()) => Cow::Owned(file),
+                    Err(_) => Cow::Owned(entry.file(&id.pkg)),
+                }
+            }
             Some(entry) => Cow::Owned(entry.file(&id.pkg)),
-            None => Cow::Borrowed(&intro.file),
+            None if intro.removed.is_empty() => Cow::Borrowed(&intro.file),
+            // 已删除的声明可能叫过现在这个名字。
+            None => intro.retained().map_or(Cow::Borrowed(&intro.file), Cow::Owned),
+        };
+        if self.introduced_id(id).is_some() {
+            let names = intro.names_of(&id.name).unwrap_or_default();
+            for decl in &mut initial.to_mut().decls {
+                if plain_function(decl).is_some_and(|name| names.contains(&name))
+                    && let DeclKind::Routine(routine) = &mut decl.kind
+                {
+                    routine.name = id.name.split('.').map(str::to_owned).collect();
+                }
+            }
         }
+        initial
     }
 
     fn function_additions(&self, pkg: &str) -> Vec<(usize, String)> {
@@ -289,17 +432,21 @@ impl Release {
             .unwrap_or_default()
     }
 
-    pub(in crate::release) fn added_functions(&self, at: usize) -> Vec<(usize, String)> {
-        self.function_additions(&self.modules()[at].pkg)
+    /// 模块后来追加和删除的声明在定义图中的位置，供原文排成同样的次序。
+    pub(in crate::release) fn added_functions(&self, at: usize) -> Added {
+        let intro = self.archive.introductions.get(&self.modules()[at].pkg);
+        intro.map(Introduction::arrangement).unwrap_or_default()
     }
 
-    /// 追加的函数和类型不占用原有声明和子句的序号，它们仍与引入时相同。
+    /// 追加的函数和类型不占用原有声明和子句的序号，删除的原有声明仍占着自己的序号，其余
+    /// 声明的序号都与引入时相同。
     pub(in crate::release) fn definition_ordinals(
         &self,
         module: &Artifact,
         file: &File,
     ) -> Vec<(usize, Id)> {
         let functions = self.function_additions(&module.pkg);
+        let removed = self.removed_ordinals(module);
         let mut next = 0;
         definition_order(module, file)
             .map(|id| {
@@ -309,8 +456,9 @@ impl Release {
                         .find_map(|(at, name)| (*name == id.name).then_some(*at))
                 });
                 let ordinal = added.flatten().unwrap_or_else(|| {
+                    let gaps = removed.iter().filter(|before| **before <= next).count();
                     next += 1;
-                    next - 1
+                    next - 1 + gaps
                 });
                 (ordinal, id)
             })
@@ -320,14 +468,16 @@ impl Release {
     pub(in crate::release) fn record_additions(
         &mut self,
         appending: &BTreeSet<String>,
+        resigned: &BTreeSet<Id>,
         introduced: &BTreeSet<String>,
     ) -> Check<()> {
         if appending.is_empty()
+            && resigned.is_empty()
             && self
                 .archive
                 .introductions
                 .values()
-                .all(|i| i.additions.is_empty() && i.fields.is_empty())
+                .all(|i| i.additions.is_empty() && i.fields.is_empty() && i.signatures.is_empty())
         {
             return Ok(());
         }
@@ -335,7 +485,8 @@ impl Release {
         // 追加子句。目标包的完整来源可能反过来依赖本批，须等编号齐备后再取。
         let mut pending = BTreeMap::new();
         let mut appended = vec![];
-        if !appending.is_empty() {
+        let mut signed = vec![];
+        if !appending.is_empty() || !resigned.is_empty() {
             let batch = digest(
                 &serde_json::to_vec(&(self.syntax(), &self.archive.introductions))
                     .map_err(|e| e.to_string())?,
@@ -358,6 +509,14 @@ impl Release {
                     pending.insert(Id::named(pkg.clone(), name), batch.clone());
                     appended.push((pkg, file, decl, batch.clone()));
                 }
+            }
+            for id in resigned {
+                let file = self.syntax().iter().map(|(_, file)| file);
+                let mut file = file.filter(|file| file.module.join(".") == id.pkg);
+                let file = file.next().ok_or("改签名的函数缺少模块")?;
+                let decl = signatures::declaration(file, &id.name).ok_or("改签名的函数缺少声明")?;
+                pending.insert(id.clone(), batch.clone());
+                signed.push((id.clone(), Addition::signed(file, &decl, batch.clone())?));
             }
         }
         let (changes, new_groups) = self.bind_addition_users(&pending, introduced)?;
@@ -413,19 +572,24 @@ impl Release {
                 }
             }
         }
-        if appending.is_empty() && new_groups.is_empty() {
+        if appending.is_empty() && signed.is_empty() && new_groups.is_empty() {
             return Ok(());
         }
         let mut records = vec![];
         for (pkg, file, decl, batch) in appended {
             let (owner, binding, state_args) = if let DeclKind::Patch(patch) = &decl.kind {
                 let (owner, source, _) = binding(pkg, patch)?;
-                // 同批的方法还没有写入引入记录，也算后来追加的。
-                let owner = self.introduced_address(owner);
-                let owner = self.address_before(owner, |id| {
-                    let owner = types::method_owner(id);
-                    pending.contains_key(id) && !owner.is_some_and(|ty| pending.contains_key(&ty))
+                // 同批的方法和类型还没有写入引入记录。两者同时写下时，成员也算与方法一起引入。
+                let raw = owner.split_once(".#member.");
+                let raw = raw.and_then(|(ty, member)| qualified(&format!("{ty}.{member}")).ok());
+                let together = raw.is_some_and(|id| {
+                    let ty = types::method_owner(&id);
+                    pending.contains_key(&id) && ty.is_some_and(|ty| pending.contains_key(&ty))
                 });
+                let owner = match together {
+                    true => owner,
+                    false => self.introduced_address(owner),
+                };
                 (owner, source, vec![])
             } else {
                 (String::new(), String::new(), state_arguments(file, decl)?)
@@ -439,6 +603,7 @@ impl Release {
                     owner,
                     binding,
                     state_args,
+                    gone: String::new(),
                 },
             ));
         }
@@ -452,7 +617,20 @@ impl Release {
                 .additions
                 .push(entry);
         }
+        for (id, entry) in signed {
+            let intro = archive.introductions.get_mut(&id.pkg);
+            let intro = intro.ok_or("改签名的函数缺少引入记录")?;
+            // 改名以前留下的记录由这一份代替。
+            intro.forget_signature(&id.name);
+            intro.signatures.insert(id.name, entry);
+        }
         Ok(())
+    }
+
+    /// 首次追加这条声明时的来源。匿名函数的绑定以它为准：引用的函数改了签名而引用处仍可沿用时，
+    /// 没有改写的匿名函数不能跟着换来源。
+    pub(super) fn appended_identity(&self, id: &Id) -> Check<Option<String>> {
+        self.appended_of(id).map(Addition::identity).transpose()
     }
 
     pub(in crate::release) fn addition_identity(&self, id: &Id) -> Check<Option<String>> {

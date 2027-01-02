@@ -185,7 +185,7 @@ impl Release {
             let added = source
                 .introductions
                 .get(&parsed.0.module.join("."))
-                .map(|intro| intro.functions())
+                .map(|intro| intro.arrangement())
                 .unwrap_or_default();
             let file = arranged(&parsed, &added)
                 .and_then(|view| doc.layout.restore(&view.0, &ids))

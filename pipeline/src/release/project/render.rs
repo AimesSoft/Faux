@@ -9,13 +9,8 @@ type Text = Result<String, String>;
 
 pub(super) fn file(file: &File) -> Text {
     let mut header = format!("module {} : {}", file.module.join("."), file.domain);
-    for import in &file.uses {
-        let suffix = match &import.names {
-            Imported::Itself => String::new(),
-            Imported::All => ".*".into(),
-            Imported::Some(names) => format!(".{{{}}}", names.join(", ")),
-        };
-        header.push_str(&format!("\nuse {}{suffix}", import.path.join(".")));
+    for item in &file.uses {
+        header.push_str(&format!("\n{}", import(item)));
     }
     let mut parts = vec![header];
     for form in &file.forms {
@@ -46,7 +41,9 @@ pub(super) fn file(file: &File) -> Text {
         if matches!(&item.kind, DeclKind::Routine(r) if r.implementation.is_some()) {
             return Err(format!("第 {} 个声明中的方法脱离了实现", at + 1));
         }
-        parts.push(decl(file, item)?);
+        if !matches!(item.kind, DeclKind::Removed) {
+            parts.push(decl(file, item)?);
+        }
         if let DeclKind::Impl { methods, .. } = &item.kind {
             at += methods.len();
         }
@@ -56,6 +53,15 @@ pub(super) fn file(file: &File) -> Text {
         return Err(format!("形式应用 {} 的位置无法写入源码", app.form));
     }
     Ok(parts.join("\n\n") + "\n")
+}
+
+pub(super) fn import(item: &Use) -> String {
+    let suffix = match &item.names {
+        Imported::Itself => String::new(),
+        Imported::All => ".*".into(),
+        Imported::Some(names) => format!(".{{{}}}", names.join(", ")),
+    };
+    format!("use {}{suffix}", item.path.join("."))
 }
 
 fn braces(items: Vec<String>, separator: &str) -> String {
@@ -161,8 +167,29 @@ fn result_type(file: &File, result: &Option<Type>) -> Text {
     }
 }
 
-fn signature(file: &File, r: &Routine) -> Text {
+/// 名字后面尖括号中的泛型。
+pub(super) fn generics(file: &File, r: &Routine) -> Text {
     let mut generics = vec![];
+    for name in &r.generics {
+        let t = r
+            .const_generics
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.as_ref());
+        let bounds = r.bounds.iter().filter(|(n, _)| n == name).map(|(_, p)| p);
+        generics.push(generic(file, name, t, bounds)?);
+    }
+    Ok(angles(generics))
+}
+
+/// 形参表之后、函数体之前的结果、先后约束和承诺。
+pub(super) fn promises(file: &File, r: &Routine) -> Text {
+    let result = result_type(file, &r.result)?;
+    Ok(format!("{result}{}{}", orders(&r.order), claims(&r.claims)))
+}
+
+fn signature(file: &File, r: &Routine) -> Text {
+    let mut angled = String::new();
     let name = if let Some(owner) = &r.implementation {
         // 实现的泛型及约束由外层 impl 声明，不能在每个方法上重复一遍。
         let [symbol] = r.name.as_slice() else {
@@ -174,28 +201,19 @@ fn signature(file: &File, r: &Routine) -> Text {
             .ok_or_else(|| format!("方法 {symbol} 不属于实现 {owner}"))?
             .into()
     } else {
-        for name in &r.generics {
-            let t = r
-                .const_generics
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, t)| t.as_ref());
-            let bounds = r.bounds.iter().filter(|(n, _)| n == name).map(|(_, p)| p);
-            generics.push(generic(file, name, t, bounds)?);
-        }
+        angled = generics(file, r)?;
         r.name.join(".")
     };
     Ok(format!(
-        "{name}{}{}{}",
-        angles(generics),
+        "{name}{angled}{}{}",
         params(file, &r.params)?,
         result_type(file, &r.result)?
     ))
 }
 
-fn claims_and_body(file: &File, r: &Routine) -> Text {
+fn claims(claims: &[Claim]) -> String {
     let mut text = String::new();
-    for claim in &r.claims {
+    for claim in claims {
         match claim {
             Claim::Pure => text.push_str(" pure"),
             Claim::NoSuspend => text.push_str(" nosuspend"),
@@ -211,6 +229,11 @@ fn claims_and_body(file: &File, r: &Routine) -> Text {
             }
         }
     }
+    text
+}
+
+fn claims_and_body(file: &File, r: &Routine) -> Text {
+    let mut text = claims(&r.claims);
     if let Some(body) = &r.body {
         text.push(' ');
         text.push_str(&block(file, body)?);
@@ -380,6 +403,7 @@ pub(super) fn decl(file: &File, item: &Decl) -> Text {
         Registry { name, entry } => format!("registry {name}: {}", ty(file, entry)?),
         Stage { name, order } => format!("stage {name}{}", orders(order)),
         Phase { name, .. } => return Err(format!("阶段 {name} 缺少展开前的形式应用")),
+        Removed => return Err("空位没有原文".into()),
         Define(d) => format!(
             "define {} = {}",
             expr(file, &d.target)?,

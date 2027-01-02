@@ -258,6 +258,16 @@ pub fn resolve_explicit_syntax(files: Vec<(String, ast::File)>) -> Result<(resol
     resolve_files(files, None)
 }
 
+/// 一次调用怎样对应被调者的形参。
+#[derive(Clone)]
+pub struct Arguments {
+    pub callee: String,
+    /// 各个写出的实参落到的形参，按实参的先后排列。
+    pub taken: Vec<Option<String>>,
+    /// 可以写出的形参，按声明的先后排列，不含接收者。
+    pub params: Vec<String>,
+}
+
 /// 检查后的引用。名称解析给不出其中的类型，也不知道 `host.x` 指哪个变量。
 pub struct CheckedUses {
     pub resolution: resolve::Resolution,
@@ -284,6 +294,12 @@ pub struct CheckedUses {
     pub stores: BTreeMap<(usize, ast::NodeId), Vec<(String, String)>>,
     /// 调用 → 没有写出的实参所取的默认值表达式。
     pub omitted: BTreeMap<(usize, ast::NodeId), Vec<(usize, ast::NodeId)>>,
+    /// 每处调用的被调者和实参。补丁的 `next` 按位置接收，形参写作序号。
+    pub arguments: BTreeMap<(usize, ast::NodeId), Arguments>,
+    /// 数值字面量按推断出的类型取得的值。同一个数可以有几种写法。
+    pub literals: BTreeMap<(usize, ast::NodeId), String>,
+    /// 这些表达式中接收者 x 的类型。
+    pub receivers: BTreeMap<(usize, ast::NodeId), String>,
 }
 
 /// 与 `resolve_explicit_syntax` 相同，另逐处给出检查后才确定的含义。只供比较两份
@@ -295,6 +311,8 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
     let written = |at: &(usize, ast::NodeId)| Some(written_type(&resolution, checked.types.get(at)?));
     let members: std::collections::BTreeSet<_> = checked.receivers.iter()
         .filter(|((file, _), base)| checked.types.contains_key(&(*file, **base))).map(|(at, _)| *at).collect();
+    let receivers = checked.receivers.iter()
+        .filter_map(|(at, base)| Some((*at, written(&(at.0, *base))?))).collect();
     let names = resolution.refs.keys().chain(checked.host_reads.keys());
     let types = names.chain(checked.callees.keys()).chain(&members).filter_map(|at| {
         let call = checked.callees.get(at).map(|call| (at.0, *call));
@@ -314,7 +332,31 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
         mention(&resolution, ty, mentions.entry(*at).or_default());
     }
     let mut omitted = BTreeMap::new();
+    let mut arguments = BTreeMap::new();
+    for (at, slots) in &checked.next_slots {
+        let count = slots.iter().max().map_or(0, |last| last + 1);
+        arguments.insert(*at, Arguments {
+            callee: "next".into(),
+            taken: slots.iter().map(|slot| Some(slot.to_string())).collect(),
+            params: (0..count).map(|slot| slot.to_string()).collect(),
+        });
+    }
     for (at, plan) in &checked.calls {
+        let name = |id: &resolve::SymId| format!("{}::{}", resolution.symbols[id.0].module, resolution.symbols[id.0].name);
+        let (callee, signature) = match &plan.method {
+            Some((iface, method, _)) => (format!("{}.{method}", name(iface)),
+                signatures.interfaces[iface].iter().find(|(name, _)| name == method).map(|(_, signature)| signature)),
+            None => (name(&plan.target), signatures.routines.get(&plan.target)),
+        };
+        let (mut taken, mut params) = (vec![], vec![]);
+        for (param, slot) in signature.into_iter().flat_map(|signature| &signature.params).zip(&plan.slots) {
+            if slot.from != check::Source::Receiver { params.push(param.name.clone()); }
+            if let check::Source::Arg(index) = slot.from {
+                taken.resize(taken.len().max(index + 1), None);
+                taken[index] = Some(param.name.clone());
+            }
+        }
+        arguments.insert(*at, Arguments { callee, taken, params });
         if let Some((iface, _, receiver)) = &plan.method {
             let names = mentions.entry(*at).or_default();
             mention(&resolution, receiver, names);
@@ -327,6 +369,7 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
             .filter_map(|(param, _)| Some((target.file, param.default.as_ref()?.id))).collect::<Vec<_>>();
         if !defaults.is_empty() { omitted.insert(*at, defaults); }
     }
+    let literals = checked.literals.iter().map(|(at, value)| (*at, format!("{value:?}"))).collect();
     let variants = resolution.refs.iter().filter_map(|(&at, target)| match target {
         resolve::Target::Variant(owner, name) => {
             let owner = &resolution.symbols[owner.0];
@@ -380,7 +423,7 @@ pub fn resolve_uses(files: Vec<(String, ast::File)>) -> Result<CheckedUses, Vec<
         ast::DeclKind::Patch(patch) => Some(((at, index), patch.name.clone())),
         _ => None,
     })).collect();
-    Ok(CheckedUses { resolution, hosts, types, members, mentions, records, variants, resolved, patches, providers, stores, omitted })
+    Ok(CheckedUses { resolution, hosts, types, members, receivers, mentions, records, variants, resolved, patches, providers, stores, omitted, arguments, literals })
 }
 
 fn mention(res: &resolve::Resolution, ty: &types::Ty, output: &mut std::collections::BTreeSet<String>) {

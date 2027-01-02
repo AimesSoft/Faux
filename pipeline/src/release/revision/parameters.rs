@@ -2,10 +2,17 @@
 //! 形参顺序、类型与能否省略都属于签名，不随默认表达式变化。
 use super::*;
 
+fn default<'a>(file: &'a File, id: &Id, parameter: &str) -> Option<&'a ast::Expr> {
+    let routine = syntax::routine(file, id)?;
+    let mut params = routine.params.iter();
+    params
+        .find(|p| p.binder.name == parameter)?
+        .default
+        .as_ref()
+}
+
 pub(super) fn body(file: &File, id: &Id, parameter: &str) -> Check<syntax::EditableBody> {
-    let default = syntax::routine(file, id)
-        .and_then(|r| r.params.iter().find(|p| p.binder.name == parameter))
-        .and_then(|p| p.default.as_ref())
+    let default = default(file, id, parameter)
         .ok_or_else(|| format!("{} 没有形参 {parameter} 的默认值", key(id)))?;
     let block = syntax::expression_block(file, default)?;
     Ok(syntax::extract(file, &block))
@@ -62,10 +69,14 @@ impl Release {
             let initial = self.introduced_file(file, id);
             for slot in &decl.api.params {
                 if let Some(root) = &slot.default_root {
+                    // 改签名时新增的形参和默认值，引入时还没有。
+                    let introduced = default(&initial, id, &slot.key)
+                        .map(|_| body(&initial, id, &slot.key))
+                        .transpose()?;
                     args.insert(
                         &slot.key,
                         json!({"root":root,"uses":uses.remove(&slot.key).unwrap_or_default(),"editableBody":body(file,id,&slot.key)?,
-                        "introducedBody":body(&initial,id,&slot.key)?}),
+                        "introducedBody":introduced}),
                     );
                 }
             }

@@ -236,8 +236,14 @@ impl Release {
 
     /// 本版的 name 所指声明在 other 中的地址。新增同名方法会使成员改用 #member
     /// 地址，原来的写法转指方法，跨版本查找时不能直接沿用同一个字符串。
-    /// 那个地址在 other 中属于另一种声明时返回 None，其他声明是否存在由调用方查询。
+    /// 那个地址在 other 中属于另一种声明，或属于本版中另有名字的声明时返回 None，其他声明是否
+    /// 存在由调用方查询。
     pub(crate) fn address_in<'a>(&self, other: &Release, name: &'a str) -> Option<Cow<'a, str>> {
+        if let Ok(id) = batch::target(name)
+            && let Some(next) = self.renamed_in(other, &id)
+        {
+            return Some(key(&next).into());
+        }
         let address: Cow<'a, str> = if let Some((owner, member)) = name.split_once(".#member.") {
             other.member_address(format!("{owner}.{member}")).into()
         } else {
@@ -247,6 +253,12 @@ impl Release {
                 None => name.into(),
             }
         };
+        // 本版的声明删去以后，另一条声明可以改用它的名字。
+        if let Ok(id) = batch::target(&address)
+            && other.renamed_in(self, &id).is_some_and(|old| key(&old) != name)
+        {
+            return None;
+        }
         // 一版只有字段、另一版只有同名方法时，两者的地址相同。
         match (self.names_field(name), other.names_field(&address)) {
             (Some(a), Some(b)) if a != b => None,
@@ -260,7 +272,8 @@ impl Release {
     }
 
     /// 两版放在同一份报告里时，仍在新版中的声明一律用新版的地址，已撤下的保留旧写法。
-    /// 撤下的声明若把地址让给了另一种同名声明，写成 #method 或 #member，不合成一项。
+    /// 撤下的声明若把地址让给了另一条同名声明，写成 #method 或 #member，不合成一项。让出名字的
+    /// 普通函数也写成 #method。
     pub fn reported_address(&self, next: &Release, name: String) -> String {
         match self.address_in(next, &name) {
             Some(new) if next.origins.contains_key(&*new) => new.into_owned(),
@@ -277,6 +290,7 @@ impl Release {
     pub(super) fn same_address(&self, recorded: &str, current: &str) -> bool {
         recorded == current
             || self.member_aliases.get(recorded).is_some_and(|id| key(id) == current)
+            || self.introduced_address(current.to_owned()) == recorded
     }
 
     // 遍历节点只保留游标。循槽绑定回到这次打开的序列或注册表，得到行类型。
@@ -553,11 +567,14 @@ impl Release {
     pub(super) fn fields(&self) -> BTreeMap<String, Field<'_>> {
         let mut fields = BTreeMap::new();
         for (package, module) in self.modules().iter().enumerate() {
+            // 删除的声明仍占着原来的位置，后面各类型的成员不换序号。
+            let removed = self.removed_slots.get(&module.pkg).map_or(&[][..], Vec::as_slice);
+            let position = |i: usize| i + removed.iter().filter(|at| **at <= i).count();
             let declared = module
                 .decls
                 .iter()
                 .enumerate()
-                .map(|(i, d)| (false, i, &d.id, &d.members));
+                .map(|(i, d)| (false, position(i), &d.id, &d.members));
             let extensions = module
                 .extensions
                 .iter()

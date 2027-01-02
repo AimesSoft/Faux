@@ -104,6 +104,9 @@ pub enum DeclKind {
     Routine(Routine),
     Extend { target: Path, fields: Vec<Field>, variants: Vec<Variant> },
     Patch(Patch),
+    /// 已删除的声明留下的空位，源码里写不出来。实现、扩展和登记按声明下标取名，
+    /// 后面的声明要保持原来的下标。
+    Removed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -2433,6 +2433,8 @@ pub struct ReleaseBindings {
     /// 名称解析给不出这些绑定。后两种写作 `接口.#interface.方法` 和 `类型.#member.字段`。
     /// 声明名允许 `模块::Score.value` 同时指接口方法和导入类型上的方法，不能省去标记。
     pub member_calls: BTreeMap<(usize, ast::NodeId), Id>,
+    /// 模块 → 每个空位之前已发射的声明数，按空位先后排列。
+    pub removed: BTreeMap<String, Vec<usize>>,
     pub conditions: PatchConditions,
     /// 省去恒假子句或折叠条件的模块另存完整的类型图，供重绑、查询和再次编辑。
     pub unpruned: BTreeMap<String, Artifact>,
@@ -2667,6 +2669,12 @@ fn emit_graph(program: &Program, res: &Resolution, sigs: &Signatures, checked: &
                     target,
                     members,
                 });
+                continue;
+            }
+            if matches!(source.kind, DeclKind::Removed) {
+                if let Some(bindings) = bindings.as_deref_mut() {
+                    bindings.removed.entry(artifact.pkg.clone()).or_default().push(artifact.decls.len());
+                }
                 continue;
             }
             if matches!(source.kind, DeclKind::Patch(_)) { continue; }

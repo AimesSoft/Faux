@@ -2,8 +2,9 @@
 //! 只比较保留下来的语法。修订体使用新节点，重交模块重新解析全部名字。
 use super::*;
 use faux::resolve::{Owner, Resolution, Selector, SymId, Target};
+use std::borrow::Cow;
 
-#[derive(Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 enum Site {
     Node(ast::NodeId),
     Fresh(String),
@@ -30,7 +31,11 @@ fn owner(at: usize, decl: &ast::Decl) -> String {
 
 // 独立编制的编辑合并时，同一文件的两处修订可能从同一个号开始。
 // 旧节点仍按原号比较，新增节点只在各自修订的语法内按结构配对。
-fn fresh(file: &File, limit: u32) -> Check<BTreeMap<ast::NodeId, String>> {
+fn fresh(
+    release: &Release,
+    file: &File,
+    limit: u32,
+) -> Check<BTreeMap<ast::NodeId, String>> {
     fn visit(
         file: &File,
         limit: u32,
@@ -67,7 +72,7 @@ fn fresh(file: &File, limit: u32) -> Check<BTreeMap<ast::NodeId, String>> {
     }
     let mut ids = BTreeMap::new();
     for (at, decl) in file.decls.iter().enumerate() {
-        visit(file, limit, &json!(decl), &owner(at, decl), &mut ids)?;
+        visit(file, limit, &json!(decl), &release.site_owner(file, at, decl), &mut ids)?;
     }
     visit(file, limit, &json!(file.applications), "登记", &mut ids)?;
     Ok(ids)
@@ -110,7 +115,7 @@ fn selectors<'a>(
 }
 
 // 每个文件中名字和成员调用的节点及其目标。
-fn node_targets(release: &Release, resolved: &Resolution) -> Vec<BTreeMap<ast::NodeId, String>> {
+pub(super) fn node_targets(release: &Release, resolved: &Resolution) -> Vec<BTreeMap<ast::NodeId, String>> {
     let target = |id: SymId| {
         let sym = &resolved.symbols[id.0];
         format!("{}::{}", sym.module, sym.name)
@@ -144,6 +149,13 @@ fn node_targets(release: &Release, resolved: &Resolution) -> Vec<BTreeMap<ast::N
         }
     }
     result
+}
+
+/// 每个文件中名字和成员调用的节点及其目标。
+pub(super) fn declared_targets(release: &Release) -> Check<Vec<BTreeMap<ast::NodeId, String>>> {
+    let (_, resolved) = faux::resolve_explicit_syntax(release.syntax().to_vec())
+        .map_err(|errors| errors.join("\n"))?;
+    Ok(node_targets(release, &resolved))
 }
 
 /// 一处引用的含义。
@@ -187,7 +199,7 @@ fn bindings(
             && !removed.contains(pkg)
             && matches!(pairing, Pairing::Independent(_))
         {
-            fresh_sites.insert(index, fresh(file, limit)?);
+            fresh_sites.insert(index, fresh(release, file, limit)?);
         }
     }
     let symbol = |id: SymId| &resolved.symbols[id.0];
@@ -221,6 +233,10 @@ fn bindings(
     for (&(file, decl), &id) in &resolved.extends {
         record(file, Site::Extension(decl), target(id));
     }
+    // 函数可能在两版之间改名，一律用引入时的名字配对。
+    let named = |symbol: &faux::resolve::Symbol| {
+        release.site_name(&symbol.module, symbol.name.clone())
+    };
     // 方法所属的类型写在函数名里。没有 self 的方法不会在别处引用这个类型。
     for ((owner, _), &id) in &resolved.methods {
         let sym = symbol(id);
@@ -228,7 +244,7 @@ fn bindings(
             Owner::Sym(id) => target(*id),
             Owner::Intrinsic(name) => name.clone(),
         };
-        record(sym.file, Site::Receiver(sym.name.clone()), owner);
+        record(sym.file, Site::Receiver(named(sym)), owner);
     }
     for (&owner, &(id, _)) in &resolved.impls {
         let sym = symbol(owner);
@@ -245,7 +261,7 @@ fn bindings(
     for (owner, roots) in resolved.declared_touches() {
         let sym = symbol(owner);
         for (index, &id) in roots.iter().enumerate() {
-            record(sym.file, Site::Touches(sym.name.clone(), index), target(id));
+            record(sym.file, Site::Touches(named(sym), index), target(id));
         }
     }
     // 选择器按宿主的作用域解析，宿主新增的同名声明会使它改指。改选过的补丁不再写着名字。
@@ -268,7 +284,7 @@ fn bindings(
             };
             let bounds = resolved.bounds.get(&(index, pos)).into_iter().flatten();
             for (n, &(_, id)) in bounds.enumerate() {
-                record(index, Site::Bound(owner(at, decl), n), target(id));
+                record(index, Site::Bound(release.site_owner(file, at, decl), n), target(id));
             }
         }
     }
@@ -300,8 +316,10 @@ impl Release {
         let module = |pkg: &str| format!("{pkg}::");
         let initial = |name: &str| {
             let id = Id::named(pkg.clone(), name.to_owned());
-            self.addition_of(&id).is_none()
+            self.appended_of(&id).is_none()
         };
+        // 改过签名的声明头不再是最初写下的。方法所属的类型写在名字里，不随签名改变。
+        let resigned = |name: &str| intro.is_some_and(|intro| intro.resigned(name).is_some());
         // 完整写出的 `模块.类型.方法` 只绑定到方法，中间的类型没有单独的节点。
         let receivers = resolved.methods.iter().filter_map(|((owner, _), method)| match owner {
             Owner::Sym(id) => Some((method.0, *id)),
@@ -334,6 +352,7 @@ impl Release {
         let phases = resolved.phases.iter().map(|(&owner, &id)| (owner, id));
         let touches = resolved.declared_touches();
         let touches = touches.flat_map(|(owner, roots)| roots.iter().map(move |&id| (owner, id)));
+        let touches = touches.filter(|(owner, _)| !resigned(&resolved.symbols[owner.0].name));
         let heads = owners.chain(interfaces).chain(phases).chain(touches);
         result.extend(heads.filter(|(owner, _)| own(*owner)).map(|(_, id)| target(id)));
         for decl in &file.decls {
@@ -350,7 +369,7 @@ impl Release {
                 }
                 _ => continue,
             };
-            if !initial(&name) {
+            if !initial(&name) || resigned(&name) {
                 continue;
             }
             let bounds = resolved.bounds.get(&(at, pos)).into_iter().flatten();
@@ -445,10 +464,25 @@ impl Release {
     }
 
     // 检查全部语法，并给出名字和成员调用绑定的声明。
-    pub(super) fn checked_targets(&self) -> Check<(Vec<BTreeMap<ast::NodeId, String>>, faux::CheckedUses)> {
+    pub(in crate::release) fn checked_targets(&self) -> Check<(Vec<BTreeMap<ast::NodeId, String>>, faux::CheckedUses)> {
         let checked =
             faux::resolve_uses(self.syntax().to_vec()).map_err(|errors| errors.join("\n"))?;
         Ok((node_targets(self, &checked.resolution), checked))
+    }
+
+    fn site_name(&self, pkg: &str, name: String) -> String {
+        let introduced = self.introduced_id(&Id::named(pkg.to_owned(), name.clone()));
+        introduced.map_or(name, |id| id.name)
+    }
+
+    fn site_owner(&self, file: &File, at: usize, decl: &ast::Decl) -> String {
+        match &decl.kind {
+            DeclKind::Routine(routine) => {
+                let name = self.site_name(&file.module.join("."), routine.name.join("."));
+                format!("fn {name}")
+            }
+            _ => owner(at, decl),
+        }
     }
 
     /// 逐文件列出名字和成员调用的节点及其含义，包括局部变量和补丁中的 `host.x`。
@@ -495,7 +529,7 @@ impl Release {
     }
 
     // 节点号只在归档中有意义，另写明所在的声明和工程原文中的位置。
-    fn describe_node(&self, module: &str, node: ast::NodeId, written: Option<String>) -> String {
+    pub(super) fn describe_node(&self, module: &str, node: ast::NodeId, written: Option<String>) -> String {
         let mut places = vec![];
         if let Some(at) = self.modules().iter().position(|m| m.pkg == module) {
             let contains = |decl: &ast::Decl| {
@@ -532,13 +566,14 @@ impl Release {
         written: &dyn Fn(&str, ast::NodeId) -> Option<String>,
     ) -> Check<()> {
         // 即使包集合没有变化，给已有包追加子句也能改变通配引入的解析结果。
+        // 改了声明头也一样，新增的类型形参会遮住体内的同名类型。
         if removed.is_empty()
             && self.modules().len() == after.modules().len()
             && self
                 .syntax()
                 .iter()
                 .zip(after.syntax())
-                .all(|((_, a), (_, b))| a.module == b.module && a.decls.len() == b.decls.len())
+                .all(|((_, a), (_, b))| a.module == b.module && signatures::same_heads(a, b))
         {
             return Ok(());
         }
@@ -567,12 +602,35 @@ impl Release {
             .collect();
         let current = bindings(after, removed, &shared, pairing)?;
         for (site, old) in bindings(self, removed, &shared, pairing)? {
-            if let Some(new) = current.get(&site) {
+            // 约束和 touches 写在声明头里。头部改写后按原来的写法找到同一项。
+            let mut place = Cow::Borrowed(&site);
+            if let (pkg, Site::Bound(owner, index) | Site::Touches(owner, index)) = &site {
+                let bound = matches!(site.1, Site::Bound(..));
+                let name = owner.strip_prefix("fn ").unwrap_or(owner);
+                let id = Id::named(pkg.clone(), name.into());
+                let Some(at) = self.constraint_in(after, &id, *index, bound) else {
+                    continue;
+                };
+                if at != *index {
+                    let owner = owner.clone();
+                    let moved = match bound {
+                        true => Site::Bound(owner, at),
+                        false => Site::Touches(owner, at),
+                    };
+                    place = Cow::Owned((pkg.clone(), moved));
+                }
+            }
+            if let Some(new) = current.get(&*place) {
                 // 仅在声明中用到的名字（如未实际写入的 touches 根）未必出现在
                 // 产物的运行依赖中。重交的同名提供者也需要重新确认。
                 let withdrawn = old.split_once("::").map(|(pkg, _)| pkg);
                 let withdrawn = withdrawn.filter(|pkg| removed.contains(*pkg));
-                if new == &old && withdrawn.is_none() {
+                let moved = || {
+                    let next = self.renamed_in(after, &batch::target(&old).ok()?)?;
+                    Some(key(&next) == *new)
+                };
+                let same = new == &old || moved() == Some(true);
+                if same && withdrawn.is_none() {
                     continue;
                 }
                 let (module, location) = site;

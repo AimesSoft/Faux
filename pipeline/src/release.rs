@@ -35,6 +35,7 @@ mod revision;
 mod syntax;
 pub use fields::Observation;
 pub use query::RevisionDiff;
+pub(crate) use revision::literal_default;
 use revision::{BodyEdit, Introductions};
 
 type Syntax = (String, ast::File);
@@ -60,6 +61,8 @@ pub struct Release {
     member_calls: Arc<BTreeMap<(usize, ast::NodeId), Id>>,
     entry_values: Arc<BTreeMap<Id, ast::NodeId>>,
     position_sites: Arc<BTreeMap<Id, (usize, ast::NodeId)>>,
+    // 各模块的空位之前已发射的声明数，按空位先后排列。
+    removed_slots: Arc<BTreeMap<String, Vec<usize>>>,
     version: String,
     origins: Arc<BTreeMap<String, Value>>,
 }
@@ -144,6 +147,8 @@ impl Change {
 #[serde(untagged, deny_unknown_fields)]
 enum Edit {
     Revise(BodyEdit),
+    Signature(revision::SignatureEdit),
+    Confirm(revision::Confirm),
     Retarget(revision::Retarget),
     Add {
         add: String,
@@ -162,6 +167,11 @@ enum Edit {
     },
     Remove {
         remove: String,
+    },
+    /// 普通函数和方法的明确改名，两边都写完整地址。
+    Rename {
+        rename: String,
+        to: String,
     },
     Patch {
         patch: String,
@@ -218,7 +228,7 @@ impl Release {
     }
 
     fn checked(files: Vec<Syntax>, hosts: usize, introductions: Introductions) -> Check<Self> {
-        let release = Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new(), &BTreeSet::new())?;
+        let release = Self::checked_with_additions(files, hosts, introductions, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new())?;
         release.check_recorded_additions()?;
         Ok(release)
     }
@@ -228,6 +238,7 @@ impl Release {
         hosts: usize,
         introductions: Introductions,
         appending: &BTreeSet<String>,
+        resigned: &BTreeSet<Id>,
         introduced: &BTreeSet<String>,
     ) -> Check<Self> {
         if files.iter().any(|(_, f)| {
@@ -273,6 +284,7 @@ impl Release {
                 .map(|e| (e.value.clone(), e.target)).collect()),
             entries: Arc::new(bindings.registrations),
             position_sites: Arc::new(bindings.position_sites),
+            removed_slots: Arc::new(bindings.removed),
             forms: Arc::new(bindings.forms),
             folded_initializers: Arc::new(folded_initializers),
             member_aliases: Arc::new(aliases),
@@ -281,7 +293,7 @@ impl Release {
             version: String::new(),
             origins: Arc::default(),
         };
-        release.record_additions(appending, introduced)?;
+        release.record_additions(appending, resigned, introduced)?;
         release.version = Arc::make_mut(&mut release.archive).version()?;
         revision::validate(&release)?;
         release.origins = Arc::new(release.definition_origins()?);
@@ -411,7 +423,7 @@ impl Release {
         if names.len() != modules.len() {
             return Err("撤销目标重复".into());
         }
-        let next = self.compose(names, batch::Packages::default(), vec![], vec![], None)?;
+        let next = self.compose(names, BTreeSet::new(), batch::Packages::default(), revision::Revisions::default(), None, &mut vec![])?;
         self.write_project(next, &json!([]))
     }
 
@@ -459,20 +471,40 @@ impl Release {
 
     // 源码工程提交的清单同时固定模块顺序和基础模块范围。
     fn apply_edits_with_layout(&self, edits: &Value, layout: Option<&project::Draft<'_>>) -> Check<Self> {
+        self.compose_edits(edits, layout, &mut vec![])
+    }
+
+    /// 这批编辑还有哪些旧用法没有改写也没有确认。其他检查失败时也给出已经查到的。
+    fn pending_uses(&self, edits: &Value, layout: Option<&project::Draft<'_>>) -> Vec<revision::StaleUse> {
+        let mut uses = vec![];
+        let _ = self.compose_edits(edits, layout, &mut uses);
+        uses
+    }
+
+    fn compose_edits(
+        &self,
+        edits: &Value,
+        layout: Option<&project::Draft<'_>>,
+        uses: &mut Vec<revision::StaleUse>,
+    ) -> Check<Self> {
         document::check_value(edits, 1)?;
+        let raw = edits;
         let edits: Vec<Edit> =
-            serde_json::from_value(edits.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
+            serde_json::from_value(raw.clone()).map_err(|e| format!("变更格式错误：{e}"))?;
         let mut added = batch::Packages::default();
         let mut removed = BTreeSet::new();
-        let mut revisions = Vec::new();
-        let mut moves = Vec::new();
+        let mut withdrawn = BTreeSet::new();
+        let mut renames = revision::Renames::new();
+        let mut revisions = revision::Revisions::default();
         if !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::Module { dependency: true, .. })) {
             return Err("变更只有随附依赖，缺少编辑".into());
         }
         for edit in edits {
             match edit {
-                Edit::Revise(edit) => revisions.push(edit),
-                Edit::Retarget(edit) => moves.push(edit),
+                Edit::Revise(edit) => revisions.bodies.push(edit),
+                Edit::Retarget(edit) => revisions.moves.push(edit),
+                Edit::Signature(edit) => revisions.signatures.push(edit),
+                Edit::Confirm(edit) => revisions.confirms.push(edit),
                 Edit::Add { add, path } => {
                     let path =
                         path.unwrap_or_else(|| format!("change/{}.fox", digest(add.as_bytes())));
@@ -494,9 +526,19 @@ impl Release {
                         *module,
                     ))?;
                 }
+                // 带 :: 的是模块里的一条声明，其余是整个模块。
                 Edit::Remove { remove } => {
-                    if !removed.insert(remove.clone()) {
+                    let fresh = match remove.contains("::") {
+                        true => withdrawn.insert(qualified(&remove)?),
+                        false => removed.insert(remove.clone()),
+                    };
+                    if !fresh {
                         return Err(format!("撤销目标重复：{remove}"));
+                    }
+                }
+                Edit::Rename { rename, to } => {
+                    if renames.insert(qualified(&rename)?, qualified(&to)?).is_some() {
+                        return Err(format!("改名目标重复：{rename}"));
                     }
                 }
                 Edit::Patch {
@@ -510,7 +552,38 @@ impl Release {
                 }
             }
         }
-        self.compose(removed, added, revisions, moves, layout)
+        if !renames.is_empty() {
+            return self.compose_renamed(raw, renames, (removed, withdrawn), layout, uses);
+        }
+        self.compose(removed, withdrawn, added, revisions, layout, uses)
+    }
+
+    // 先单独换名，再在换好名的这一版上完成其余编辑。引用换名后节点号不变，补丁和匿名函数
+    // 因此沿用，其余检查也不必区分新旧名字。
+    fn compose_renamed(
+        &self,
+        edits: &Value,
+        renames: revision::Renames,
+        (removed, withdrawn): (BTreeSet<String>, BTreeSet<Id>),
+        layout: Option<&project::Draft<'_>>,
+        uses: &mut Vec<revision::StaleUse>,
+    ) -> Check<Self> {
+        if let Some(old) = renames.keys().find(|old| removed.contains(&old.pkg) || withdrawn.contains(old)) {
+            return Err(format!("同一次修改既改名又删除 {}", key(old)));
+        }
+        let rest = Self::after_renames(edits, &renames);
+        let released = renames.keys().cloned().collect();
+        let mut renamed = self.with_renames(renames)?;
+        let complete = rest.as_array().is_some_and(Vec::is_empty) && !layout.is_some_and(|draft| draft.changed);
+        let next = if complete {
+            renamed
+        } else {
+            // 新模块的逻辑路径和报告中的行列仍取自当前工程。
+            Arc::make_mut(&mut renamed.archive).project = self.archive.project.clone();
+            renamed.compose_edits(&rest, layout, uses)?
+        };
+        self.check_released_names(&next, &released, &removed)?;
+        Ok(next)
     }
 
     fn check_anchors(&self, anchors: Vec<(Id, Id, String)>) -> Check<()> {
@@ -532,11 +605,14 @@ impl Release {
     fn compose(
         &self,
         removed: BTreeSet<String>,
+        withdrawn: BTreeSet<Id>,
         added: batch::Packages,
-        revisions: Vec<BodyEdit>,
-        moves: Vec<revision::Retarget>,
+        revisions: revision::Revisions,
         layout: Option<&project::Draft<'_>>,
+        uses: &mut Vec<revision::StaleUse>,
     ) -> Check<Self> {
+        let revision::Revisions { bodies: revisions, signatures, moves, confirms } = revisions;
+        let (draft, layout) = (layout, layout.filter(|draft| draft.changed));
         // 基础模块可以在同一批里交回一份新定义。它保留原来的发布顺序与角色，
         // 但既不继承旧来源，也不把旧引用悄悄接到新名字上。
         let mut files = Vec::new();
@@ -569,10 +645,20 @@ impl Release {
                 *path = format!("{}{}", snapshot.prefix(), path);
             }
         }
-        if layout.is_none() && added.is_empty() && patches.is_empty() && removed.is_empty() && revisions.is_empty() && moves.is_empty() {
+        if layout.is_none() && added.is_empty() && patches.is_empty() && removed.is_empty() && withdrawn.is_empty() && revisions.is_empty() && signatures.is_empty() && moves.is_empty() && confirms.is_empty() {
             return Err("缺少变更".into());
         }
-        let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves, &appending)?;
+        let touched = signatures.iter().map(revision::SignatureEdit::package)
+            .chain(appending.iter().chain(withdrawn.iter().map(|id| &id.pkg)).cloned().map(Ok))
+            .collect::<Check<BTreeSet<_>>>()?;
+        if let Some(pkg) = signatures.iter().filter_map(|edit| edit.package().ok()).find(|pkg| removed.contains(pkg)) {
+            return Err(format!("{pkg} 在同一变更中撤销，不能另外修订其中的声明头"));
+        }
+        self.check_signature_defaults(&signatures, &revisions)?;
+        let remaining = self.check_removals(&withdrawn, &removed, &revisions, &signatures, &moves)?;
+        let (mut introductions, targets) = self.revise(&mut files, &removed, &added, revisions, &moves, &touched)?;
+        let signed = self.sign(&mut files, &mut introductions, &signatures)?;
+        self.withdraw(&mut files, &mut introductions, &withdrawn)?;
         for (pkg, items) in functions.into_iter().flatten() {
             let (_, file) = files.iter_mut().find(|(_, file)| file.module.join(".") == *pkg)
                 .ok_or_else(|| format!("找不到要追加声明的模块：{pkg}"))?;
@@ -615,7 +701,8 @@ impl Release {
             &mut files, &removed, &moved, &targets, &mut anchors, &appending,
         )?;
         let expected = layout.map(|draft| draft.bind(&mut files)).transpose()?;
-        let result = Self::checked_with_additions(files, host_count, introductions, &appending, &introduced)?;
+        self.check_remaining(&files, remaining)?;
+        let result = Self::checked_with_additions(files, host_count, introductions, &appending, &signed.resigned, &introduced)?;
         for (patch, (host, nodes)) in expected.into_iter().flatten() {
             if !result.position_sites.get(&patch).is_some_and(|(at, node)| *at == host && nodes.contains(node)) {
                 return Err(format!("补丁 {} 在原文与候选中选中的位置不一致", key(&patch)));
@@ -623,9 +710,15 @@ impl Release {
         }
         self.check_composed_dependencies(&result, &removed, &moved, layout.is_some())?;
         self.check_field_providers(&result, &removed)?;
-        self.check_lexical_bindings(&result, &removed, revision::Pairing::Derived, &|module, node| {
-            layout?.written_node(&result, module, node)
+        let written = |module: &str, node| draft?.written_node(&result, module, node);
+        self.check_lexical_bindings(&result, &removed, revision::Pairing::Derived, &written)?;
+        self.check_signature_names(&result, &signed, &written)?;
+        *uses = revision::confirmed(self.stale_uses(&result, &signed.resigned, &removed, &written)?, &confirms)?;
+        revision::unconfirmed(uses)?;
+        self.check_signature_targets(&result, &signed.resigned, |id| {
+            removed.contains(&id.pkg) || moved.contains(id) || targets.contains_key(id)
         })?;
+        self.check_released_names(&result, &withdrawn, &removed)?;
         result.check_anchors(anchors)?;
         self.check_retargets(&result, &moves)?;
         self.check_generated_targets(&result, |id| !removed.contains(&id.pkg) && !moved.contains(id), &targets, &generated)?;

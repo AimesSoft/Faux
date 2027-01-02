@@ -190,13 +190,14 @@ fn detach(file: &mut File, field: ast::Field) -> Check<(ast::Field, Vec<(NodeId,
 impl Reshaped {
     /// 找出草稿中字段表有变的声明，并把 new 换回原来的字段表，供其余部分按原有规则比较。
     /// 同名字段视为保留，它的类型是否改变由那次比较决定。同一类型的字段从一条声明移到
-    /// 另一条时返回 None，由调用方按重新引入处理。
+    /// 另一条时返回 None，由调用方按重新引入处理。old 是基础版的语法，同批改过的函数名已经
+    /// 换好。
     pub(in crate::release) fn extract(
         base: &Release,
         index: usize,
+        old: &File,
         new: &mut File,
     ) -> Check<Option<Vec<Self>>> {
-        let old = &base.syntax()[index].1;
         let pkg = &base.modules()[index].pkg;
         let introduced = match base.archive.introductions.get(pkg) {
             Some(intro) => intro.with_additions(base, pkg)?,

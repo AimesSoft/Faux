@@ -416,6 +416,7 @@ fn classify_decl(
             name.clone(),
         ),
         DeclKind::Phase { .. } => unreachable!("阶段由库的声明形式写出，语法分析不单独产生"),
+        DeclKind::Removed => unreachable!("空位只出现在归档的语法里"),
         DeclKind::Define(define) => {
             let target = format_expr(&define.target);
             (DeclCategory::Define, "define", target.clone(), None, target)
